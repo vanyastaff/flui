@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (2026-10-06)
 - **Date:** 2026-10-06
-- **Revised:** 2026-12-23 (item 6: what the debt for a queued commit follows)
+- **Revised:** 2026-12-23 (item 6: what the debt for a queued commit follows), 2026-12-24 (items 4 and 6:
+  what a store owes from before runs ahead of a completion, and a grant that fails holds nothing back)
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   only where items 2 and 8 and the consequences retain a later failure or a failed scope's values
   per ADR-0127: a later payload goes to `discard_payload`, and the values are destroyed under the
@@ -111,7 +112,13 @@ framework does not control is contained.
    client's composition through the same path, before the incoming client is installed (on a
    pull host, a completion queued ahead of the incoming focus): which field the focus manager
    tells first does not matter, and the blurred field's own later completion and detach carry a
-   stale token and do nothing. A failure in that commit is kept and the attach goes on.
+   stale token and do nothing. A failure in that commit is kept and the attach goes on. What the
+   store owes from before (an edit its observer has not heard of, the grants queued in it) runs
+   ahead of the request, each failure of it contained, for that code would otherwise take the
+   request down with it: the store would refuse it unrun, or a grant a host had queued by then
+   would stay with nobody to run it. The request itself is made once, and what waits in the store
+   after it is owed a run (item 6). A host that fails in it has answered nothing, and nothing is
+   committed in its place: its input method may still compose.
 5. **A commit anchor skipped by an unwound frame is a debt of the UI runtime**, paid at its next owner
    turn (a drained inbox, a background pump or a pump), not at the next frame, and a failed wake
    does not clear it.
@@ -126,13 +133,24 @@ framework does not control is contained.
    its last turn and opens the gate for good: no anchor follows it, so a completion queued in a
    frame the close cuts short commits (item 4) before its store is retired. An accepted
    composition commit is completed and the rest of the queued tail is cancelled: a pull host's
-   queued completion runs through the host (in place if it abandons it), and a store whose
-   in-place commit was queued as a grant (behind the shut gate, or behind a grant running on the
-   store when the completion was asked for from inside it, which may fail and leave it queued;
-   the owner records the debt while the store holds its commit, whatever the gate says) runs its queued
-   grants, in request order, so the commit lands behind the grants accepted before it; every
-   other store's queued grants are dropped with the store. Each runs inside the close's
-   containment, and after a failure the rest are retired, not run.
+   queued completion runs through the host (in place if it abandons it, or puts it off until a call
+   of its platform returns, which the close does not wait for), and a store in which the
+   commit waits (behind the shut gate, or behind a grant running on the store when the completion
+   was asked for from inside it, which may fail and leave it queued; the owner asks the store
+   how many grants wait in it (`TextStore::pending_grants`) and records the debt whoever queued
+   the commit, itself or the host (which ends in place what a field still composes as it stops
+   serving it), whatever the gate says) runs its queued grants, in request order, so the commit
+   lands behind the grants accepted before it; every other store's queued grants are dropped with
+   the store. A store takes locks for that run though its owner is closed by then
+   (`TextInputHandle::ensure_serving`). What the host commits by itself as the close takes the focus from
+   it is no part of that run. A completion the host put off before the close, and does as its platform's
+   call returns after it, is refused by the field.
+   A grant that fails ends its store's run and not the commit
+   behind it: the store is run again until a run comes through, at a completion, an anchor and a
+   close alike. A store whose runs fail more often than its queue is long fails by itself: it is
+   left at that, and an anchor goes on with the stores after it and runs it again at the next. In a
+   close each runs inside the close's containment, and after a failure the stores and the
+   operations that follow are retired, not run.
 7. **ADR-0090 §3's platform mapping follows a pull host.** The Win32 backend receives the focused
    store from the presentation through an owner-thread host rather than reading
    `TextInputOwner::active_store`, which is removed.
@@ -222,6 +240,10 @@ In place:
   its failing `on_changed` is raised after it) and its `attach: replacing a composing client …`
   rows, `a_pointer_down_and_a_paste_commit_the_composition_first` and
   `moving_focus_off_a_composing_field_commits_it_in_either_mount_order`.
+- Item 4, code that fails ahead of a completion: `flui-interaction`
+  `the_owner_drives_its_text_store_host`, its rows `a commit behind code that fails` (one grant,
+  a full queue, an observer), `a field left from inside a failing grant` and `a composition ended
+  in a frame` (the anchor, a close), each with a commit in place, by a host and on a push platform.
 - Item 4, the runtime's pointer-down: `flui-runtime`
   `a_press_outside_the_field_commits_the_composition_before_its_handlers`.
 - Item 5, with item 2's report when no dispatch or anchor follows: `flui-runtime`

@@ -68,9 +68,9 @@ use flui_foundation::geometry::Bounds;
 use flui_platform::ImeEvent;
 use flui_platform::PlatformTextInput;
 use flui_platform::text::store::{
-    CommitGate, CompositionEnd, EditCommand, OwnerCalls, SelectionUi, TextChange, TextStore,
-    TextStoreError, TextStoreHost, TextStoreObserver, commit_composition_in_place,
-    project_ime_event,
+    CommitGate, CompositionEnd, DEFERRED_LOCK_CAPACITY, EditCommand, OwnerCalls, SelectionUi,
+    TextChange, TextStore, TextStoreError, TextStoreHost, TextStoreObserver,
+    commit_composition_in_place, project_ime_event,
 };
 
 use crate::close::{CloseMode, ClosePanic, CloseTombstone};
@@ -207,24 +207,26 @@ impl std::fmt::Debug for TextInputBackend {
 enum HostOp {
     /// Tell the host which store is focused.
     Focus(Option<Rc<dyn TextStore>>),
+    /// The host stopped serving this store at the focus before. It ends in place what the field still composes, and
+    /// a commit it had to queue is owed a run.
+    Left(Rc<dyn TextStore>),
     /// End the composition in this store, captured when it was asked for.
     Complete(Rc<dyn TextStore>),
     /// Show the soft keyboard over this store's field, which was tapped.
     ShowKeyboard(Rc<dyn TextStore>),
 }
 
-/// Counts one owner call on the host for as long as it runs, unwinding
-/// included; the queue is drained explicitly, never from here.
-struct HostCall<'a>(&'a Cell<u32>);
+/// Counts one of the owner's own calls for as long as it runs, unwinding included.
+struct Counted<'a>(&'a Cell<u32>);
 
-impl<'a> HostCall<'a> {
+impl<'a> Counted<'a> {
     fn enter(depth: &'a Cell<u32>) -> Self {
         depth.set(depth.get() + 1);
         Self(depth)
     }
 }
 
-impl Drop for HostCall<'_> {
+impl Drop for Counted<'_> {
     fn drop(&mut self) {
         self.0.set(self.0.get() - 1);
     }
@@ -242,46 +244,46 @@ enum HostTurn {
     Behind,
 }
 
-/// Ask `host` to end its composition in `store`, committing it in place
-/// when the host abandoned it, does not serve `store` or is gone. A
-/// `Deferred` answer leaves it to the host, which finishes it when the
-/// platform call in progress returns.
-fn complete_through(host: &dyn TextStoreHost, store: &Rc<dyn TextStore>, commit: &CommitInPlace) {
+/// Ask `host` to end its composition in `store`, committing it in place when the host abandoned it, does not serve
+/// `store` or is gone. A host that defers it finishes it when the platform call in progress returns, and the
+/// answer is the store a caller who cannot wait for that commits through.
+fn complete_through(
+    host: &dyn TextStoreHost,
+    store: &Rc<dyn TextStore>,
+) -> Option<Rc<dyn TextStore>> {
     let through = host.commits_through(store);
     match host.complete_composition(store) {
+        Ok(CompositionEnd::Deferred) => return Some(through),
         Ok(CompositionEnd::Abandoned) => {}
         Err(error) => {
             tracing::debug!(%error, "the host did not end the composition; committing it in place");
         }
-        Ok(_) => return,
+        Ok(_) => return None,
     }
-    commit.ask(&*through);
+    commit_in_place(&*through);
+    None
 }
 
-/// The commit in place of one store's composition. Its grant holds a share of it until the store
-/// has run or dropped the grant, so the share says whether the commit waits in the store, also after
-/// a request that panicked and answered nothing.
-#[derive(Default)]
-struct CommitInPlace(Rc<()>);
-
-impl CommitInPlace {
-    /// Ask `store` for the commit. A refusal leaves the composition where it is and owes nothing:
-    /// it is reported, at once or when the queued commit runs.
-    fn ask(&self, store: &dyn TextStore) {
-        let share = Rc::clone(&self.0);
-        let late_refusal = move |error| {
-            report_refused_commit(error);
-            drop(share);
-        };
-        if let Err(error) = commit_composition_in_place(store, late_refusal) {
-            report_refused_commit(error);
-        }
+/// Ask `store` to commit its composition in place. A refusal leaves the composition where it is: it is
+/// reported, at once or when the queued commit runs.
+fn commit_in_place(store: &dyn TextStore) {
+    if let Err(error) = commit_composition_in_place(store, report_refused_commit) {
+        report_refused_commit(error);
     }
+}
 
-    /// Whether the store queued the commit, behind its shut gate or a grant ahead of it, and still
-    /// holds it.
-    fn waits(&self) -> bool {
-        Rc::strong_count(&self.0) > 1
+/// Run what `store` has queued, each run through `contained`, which answers whether it came through.
+///
+/// A run ends at the first grant that fails and takes that grant with it, so the next one reaches what is behind.
+/// A store that fails more often than its queue is long fails by itself, and is left at that.
+fn run_through_failures(
+    store: &dyn TextStore,
+    mut contained: impl FnMut(&dyn Fn() -> usize) -> bool,
+) {
+    for _ in 0..=DEFERRED_LOCK_CAPACITY {
+        if contained(&|| store.run_deferred_grants()) {
+            return;
+        }
     }
 }
 
@@ -431,11 +433,9 @@ struct OwnerState {
     /// runs at the anchor that closes this frame, not whenever the field is
     /// next focused.
     retired: Vec<Rc<dyn TextStore>>,
-    /// Stores whose in-place composition commit waits as a queued grant,
-    /// oldest first: behind the shut gate (a completion asked for inside a
-    /// frame on a push or storeless backend), or behind a grant that was
-    /// running on the store when it was asked for, which may fail and leave
-    /// it queued. The anchor runs them; a close runs them too, since no
+    /// Stores the owner owes a run: grants waited in them once a composition's end was asked for in them, or once
+    /// the host stopped serving them, and one may be the commit. They wait behind the shut gate, or behind a
+    /// grant that was running on the store. Oldest first. The anchor runs them; a close runs them too, since no
     /// anchor follows it, while it cancels every other store's queued grants.
     completing: Vec<Rc<dyn TextStore>>,
     /// Pull host operations not yet applied, oldest first.
@@ -487,6 +487,8 @@ pub struct TextInputOwner {
     /// How many owner calls on the pull host are running; non-zero queues
     /// the next.
     host_depth: Cell<u32>,
+    /// How many runs of accepted work in a store are out ([`Self::ensure_serving`]).
+    serving: Cell<u32>,
     /// Shut while the presentation is inside a frame transaction, where text
     /// stores may not commit (ADR-0027 §3); installed into every attached
     /// store.
@@ -506,6 +508,7 @@ impl TextInputOwner {
             close_mode: CloseTombstone::default(),
             backend: RefCell::new(backend),
             host_depth: Cell::new(0),
+            serving: Cell::new(0),
             gate: CommitGate::new(),
             state: RefCell::new(OwnerState {
                 lifecycle: OwnerLifecycle::Open,
@@ -562,6 +565,16 @@ impl TextInputOwner {
             Ok(())
         } else {
             Err(TextInputError::Closed)
+        }
+    }
+
+    /// Whether a store of this owner still takes locks: while the owner is open, and once it is closed for the
+    /// owner's own run of what it had accepted by then.
+    fn ensure_serving(&self) -> Result<(), TextInputError> {
+        if self.serving.get() > 0 {
+            Ok(())
+        } else {
+            self.ensure_open()
         }
     }
 
@@ -644,7 +657,7 @@ impl TextInputOwner {
                 .map(|active| Rc::clone(&active.client.store))
         };
         if let Some(store) = outgoing {
-            self.commit_or_owe(&store, &mut calls, |commit| commit.ask(&*store));
+            self.end_composition(&store, &mut calls);
             calls.retire_parking(&self.gate, store);
             // The outgoing store's commit may have closed the owner.
             if let Err(error) = self.ensure_open() {
@@ -686,6 +699,10 @@ impl TextInputOwner {
             }
             if let Some(store) = focus {
                 state.host_ops.push_back(HostOp::Focus(Some(store)));
+                if let Some(replaced) = &replaced {
+                    let left = Rc::clone(&replaced.client.store);
+                    state.host_ops.push_back(HostOp::Left(left));
+                }
             }
             (enable_platform, replaced)
         };
@@ -770,7 +787,9 @@ impl TextInputOwner {
                 state.retire(active, transaction_open);
                 state.platform_enabled = false;
                 if pull {
+                    let left = Rc::clone(&active.client.store);
                     state.host_ops.push_back(HostOp::Focus(None));
+                    state.host_ops.push_back(HostOp::Left(left));
                 }
             }
             active
@@ -895,8 +914,9 @@ impl TextInputOwner {
     /// # Panics
     ///
     /// Resumes the first failure once every queued host operation has run:
-    /// one parked in this presentation's gate before the call, then one a
-    /// grant settled inside a host call parked, then the host call's own
+    /// one parked in this presentation's gate before the call, then one of the
+    /// store's queued grants or its observer, which run ahead of the host call,
+    /// then one a grant settled inside a host call parked, then the host call's own
     /// panic. Later ones are retained.
     pub fn complete_composition(&self) {
         self.gate
@@ -979,42 +999,79 @@ impl TextInputOwner {
             // the running grant when asked for from inside one on this store,
             // gate open or not: the store is then owed its anchor, or the
             // close, whichever comes first.
-            self.commit_or_owe(&store, &mut calls, |commit| commit.ask(&*store));
+            self.end_composition(&store, &mut calls);
             calls.retire_parking(&self.gate, store);
         }
         calls.resume();
     }
 
-    /// Run `ask`, which has `store` commit its composition in place, and owe the store a run where
-    /// the commit waits in it. A grant ahead of the commit may panic out of the request and leave
-    /// the commit queued with the gate open.
-    fn commit_or_owe(
-        &self,
-        store: &Rc<dyn TextStore>,
-        calls: &mut OwnerCalls,
-        ask: impl FnOnce(&CommitInPlace),
-    ) {
-        let commit = CommitInPlace::default();
-        calls.run_parking(&self.gate, || ask(&commit));
-        if commit.waits() {
-            self.owe_commit(store, calls);
-        }
+    /// End the composition of `store` in place, and owe the store a run of what waits in it then: the
+    /// commit, where a grant runs or a frame is open.
+    ///
+    /// What the store owes from before runs first, each failure of it contained: application code that failed inside
+    /// the request would take it down with it.
+    fn end_composition(&self, store: &Rc<dyn TextStore>, calls: &mut OwnerCalls) {
+        let _serving = Counted::enter(&self.serving);
+        self.run_ahead(&**store, calls);
+        calls.run_parking(&self.gate, || commit_in_place(&**store));
+        self.owe_what_waits(store, calls);
     }
 
-    /// Record that `store` holds a queued in-place commit this owner
-    /// accepted, for the anchor or the close to run (whichever comes first).
-    /// The record follows what the request did, not the gate: a grant ahead
-    /// of the commit that fails leaves it queued with the gate open.
-    fn owe_commit(&self, store: &Rc<dyn TextStore>, calls: &mut OwnerCalls) {
+    /// Have `host` end the composition of `store`, as [`Self::end_composition`] does in place: a grant the host
+    /// queued before would stay in the store with nobody to run it. Answers the store back where what ran ahead
+    /// began a frame: the host is asked at the anchor that ends it.
+    fn end_composition_through(
+        &self,
+        host: &dyn TextStoreHost,
+        store: Rc<dyn TextStore>,
+        calls: &mut OwnerCalls,
+    ) -> Option<Rc<dyn TextStore>> {
+        let _serving = Counted::enter(&self.serving);
+        self.run_ahead(&*store, calls);
+        let is_open = self.ensure_open().is_ok();
+        if is_open && self.is_transaction_open() {
+            return Some(store);
+        }
+        calls.run_parking(&self.gate, || {
+            if is_open {
+                let _deferred = complete_through(host, &store);
+            } else {
+                // What ran ahead closed this owner or withdrew it, and a host is asked for nothing more then.
+                commit_in_place(&*store);
+            }
+        });
+        self.owe_what_waits(&store, calls);
+        // A host call that detached the client left this clone the store's last owner.
+        calls.retire_parking(&self.gate, store);
+        None
+    }
+
+    fn run_ahead(&self, store: &dyn TextStore, calls: &mut OwnerCalls) {
+        run_through_failures(store, |run| calls.run_parking(&self.gate, run).is_some());
+    }
+
+    /// Whether grants wait in `store`. One that fails to say may hold some.
+    fn waits(&self, store: &dyn TextStore, calls: &mut OwnerCalls) -> bool {
+        let pending = calls.run_parking(&self.gate, || store.pending_grants());
+        pending.is_none_or(|pending| pending > 0)
+    }
+
+    /// Record that `store` is owed a run where grants wait in it, whoever queued them, for the anchor or the close to
+    /// make (whichever comes first). The gate does not tell: a grant ahead of a commit that fails leaves it queued
+    /// with the gate open.
+    /// An owner withdrawn meanwhile is still to be closed.
+    fn owe_what_waits(&self, store: &Rc<dyn TextStore>, calls: &mut OwnerCalls) {
+        if !self.waits(&**store, calls) {
+            return;
+        }
         let mut state = self.state.borrow_mut();
-        if state.lifecycle == OwnerLifecycle::Open {
-            push_unique(&mut state.completing, Rc::clone(store));
-        } else {
-            // A custom store's request closed this owner meanwhile: the
-            // close opened the gate before the commit was recorded, so it
-            // runs now.
+        if state.lifecycle == OwnerLifecycle::Closed {
+            // The store's own code closed this owner meanwhile, and the close opened the gate before the commit
+            // was recorded: it runs now.
             drop(state);
-            calls.run_parking(&self.gate, || store.run_deferred_grants());
+            self.run_ahead(&**store, calls);
+        } else {
+            push_unique(&mut state.completing, Rc::clone(store));
         }
     }
 
@@ -1054,7 +1111,7 @@ impl TextInputOwner {
                 (op, host)
             };
             {
-                let _call = HostCall::enter(&self.host_depth);
+                let _call = Counted::enter(&self.host_depth);
                 if turn == HostTurn::Own {
                     calls.take_parked(&self.gate);
                 }
@@ -1062,13 +1119,15 @@ impl TextInputOwner {
                     HostOp::Focus(store) => {
                         calls.run_parking(&self.gate, || host.focus_store(store));
                     }
-                    HostOp::Complete(store) => {
-                        self.commit_or_owe(&store, calls, |commit| {
-                            complete_through(&*host, &store, commit);
-                        });
-                        // A host call that detached the client left this
-                        // clone the store's last owner.
+                    HostOp::Left(store) => {
+                        self.owe_what_waits(&store, calls);
                         calls.retire_parking(&self.gate, store);
+                    }
+                    HostOp::Complete(store) => {
+                        if let Some(store) = self.end_composition_through(&*host, store, calls) {
+                            let op = HostOp::Complete(store);
+                            self.state.borrow_mut().host_ops.push_front(op);
+                        }
                     }
                     HostOp::ShowKeyboard(store) => {
                         calls.run_parking(&self.gate, || host.show_keyboard(&store));
@@ -1229,20 +1288,30 @@ impl TextInputOwner {
                 self.retain_pending_stores(&mut stores, index);
                 break;
             }
-            let count = calls.run_parking(&self.gate, || stores[index].run_deferred_grants());
-            ran += count.unwrap_or(0);
-            if count.is_none() || self.is_transaction_open() || self.ensure_open().is_err() {
-                // A failed store may still owe grants, as do later stores, and
-                // a store may have a tail behind a newly shut gate: ownership
-                // is restored before the first failure propagates.
+            run_through_failures(&*stores[index], |run| {
+                let count = calls.run_parking(&self.gate, run);
+                ran += count.unwrap_or(0);
+                count.is_some()
+            });
+            if self.is_transaction_open() || self.ensure_open().is_err() {
+                // A store may have a tail behind a newly shut gate, and later
+                // ones were not run.
                 self.retain_pending_stores(&mut stores, index);
                 break;
             }
         }
-        // What is left ran to completion: a commit they owed is done.
-        Vec::retain(&mut self.state.borrow_mut().completing, |owed| {
-            !stores.iter().any(|ran| Rc::ptr_eq(ran, owed))
-        });
+        // Grants still wait in a store that goes on failing, and in one with a grant that runs now, whose code
+        // this anchor was called from. The others ran to completion: a commit they owed is done.
+        let (mut waiting, mut stores): (Vec<_>, Vec<_>) = stores
+            .into_iter()
+            .partition(|store| self.waits(&**store, calls));
+        self.state
+            .borrow_mut()
+            .completing
+            .retain(|owed| !stores.iter().any(|ran| Rc::ptr_eq(ran, owed)));
+        self.retain_pending_stores(&mut waiting, 0);
+        // Closed by a store meanwhile, the owner took none of them.
+        stores.append(&mut waiting);
         retire_stores(stores, calls, &self.gate);
         ran
     }
@@ -1326,12 +1395,16 @@ impl TextInputOwner {
         // accepted before it. Every other store's queued grants are
         // cancelled with it below. After a failure the rest are retired, as
         // the rest of a failed close is.
+        let serving = Counted::enter(&self.serving);
         for store in completing {
             if !failure.preserving() {
-                close_host_call(&self.gate, &mut failure, || store.run_deferred_grants());
+                run_through_failures(&*store, |run| {
+                    close_host_call(&self.gate, &mut failure, run).is_some()
+                });
             }
             close_retire(&self.gate, &mut failure, store);
         }
+        drop(serving);
         let backend = self.backend.replace(TextInputBackend::Unsupported);
         match &backend {
             TextInputBackend::Push(platform) if active.is_some() => {
@@ -1380,7 +1453,7 @@ impl TextInputOwner {
         mut focused: bool,
         failure: &mut ClosePanic,
     ) {
-        let _call = HostCall::enter(&self.host_depth);
+        let _call = Counted::enter(&self.host_depth);
         for op in ops {
             if failure.preserving() {
                 failure.retire(op);
@@ -1395,17 +1468,25 @@ impl TextInputOwner {
                         .is_none_or(|()| names_store);
                 }
                 HostOp::Complete(store) => {
-                    // The gate is open and no anchor follows, so nothing is owed for a commit left
-                    // queued: the store is retired with it.
-                    let commit = CommitInPlace::default();
-                    close_host_call(&self.gate, failure, || {
-                        complete_through(host, &store, &commit);
+                    // As in `end_composition_through`, but that nothing follows: a host that defers it is not
+                    // waited for, and nothing is owed for a commit left queued.
+                    let serving = Counted::enter(&self.serving);
+                    run_through_failures(&*store, |run| {
+                        close_host_call(&self.gate, failure, run).is_some()
                     });
+                    close_host_call(&self.gate, failure, || {
+                        if let Some(through) = complete_through(host, &store) {
+                            commit_in_place(&*through);
+                        }
+                    });
+                    drop(serving);
                     close_retire(&self.gate, failure, store);
                 }
                 // A closing presentation shows no keyboard: the field's
                 // focus goes with it.
-                HostOp::ShowKeyboard(store) => close_retire(&self.gate, failure, store),
+                HostOp::Left(store) | HostOp::ShowKeyboard(store) => {
+                    close_retire(&self.gate, failure, store);
+                }
             }
         }
         if focused {
@@ -1586,12 +1667,23 @@ impl TextInputHandle {
         }
     }
 
+    /// Whether a store of the presentation still takes locks: while the presentation does
+    /// ([`Self::ensure_open`]), and once it is closed for its owner's own run of the work accepted by then, such as a
+    /// composition's commit queued behind the frame the close cut short.
+    ///
+    /// # Errors
+    ///
+    /// [`TextInputError::Closed`] or [`TextInputError::OwnerGone`]: a store refuses every lock.
+    pub fn ensure_serving(&self) -> Result<(), TextInputError> {
+        self.owner()?.ensure_serving()
+    }
+
     /// Whether the presentation still takes text input.
     ///
     /// # Errors
     ///
     /// [`TextInputError::Closed`] or [`TextInputError::OwnerGone`] once the
-    /// presentation is closing or gone: a store then refuses every lock.
+    /// presentation is closing or gone.
     pub fn ensure_open(&self) -> Result<(), TextInputError> {
         self.owner()?.ensure_open()
     }

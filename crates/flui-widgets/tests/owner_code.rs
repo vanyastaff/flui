@@ -529,6 +529,10 @@ impl TextStore for DropHook {
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
     }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
+    }
     fn set_commit_gate(&self, gate: CommitGate) {
         self.inner.set_commit_gate(gate);
     }
@@ -2290,6 +2294,10 @@ impl TextStore for RefusesGate {
     fn run_deferred_grants(&self) -> usize {
         self.0.run_deferred_grants()
     }
+
+    fn pending_grants(&self) -> usize {
+        self.0.pending_grants()
+    }
     fn set_commit_gate(&self, _: CommitGate) {
         panic!("store failure installing the gate");
     }
@@ -2344,6 +2352,10 @@ impl TextStore for ParksTakingTheGate {
     }
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
+    }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
     }
     fn set_commit_gate(&self, gate: CommitGate) {
         park_through(&self.other, "parked while taking the gate");
@@ -2427,6 +2439,10 @@ impl TextStore for ParksWhileUnwinding {
     }
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
+    }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
     }
     fn set_commit_gate(&self, _: CommitGate) {
         let _cleanup = ParksWhenDropped(Rc::clone(&self.other));
@@ -2540,6 +2556,10 @@ impl TextStore for Refuses {
         Err(TextStoreError::Detached)
     }
     fn run_deferred_grants(&self) -> usize {
+        0
+    }
+
+    fn pending_grants(&self) -> usize {
         0
     }
     fn set_commit_gate(&self, _: CommitGate) {}

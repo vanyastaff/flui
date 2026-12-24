@@ -16,7 +16,7 @@
 //! - A field tells the platform of itself only while it has the focus, also from a
 //!   grant its store held back (`ServedField`).
 //! - A request accepted is answered. One whose predecessor panics still runs, and
-//!   a completion accepted before the window closed still commits; the first
+//!   a completion accepted before the window closed is still asked of its store; the first
 //!   panic resumes once the queue is empty.
 //!
 //! TSF serves several documents to one text service, and keeps an algorithm of
@@ -223,7 +223,7 @@ pub(crate) fn serve_anew(host: &impl MirrorHost) {
 }
 
 /// The window closed, and [`MirrorHost::is_retired`] says so: the focused field
-/// is let go. A completion accepted before still commits in place.
+/// is let go. A completion accepted before is still asked of its store.
 pub(crate) fn retire(host: &impl MirrorHost) {
     let mut failure = FirstPanic::new();
     {

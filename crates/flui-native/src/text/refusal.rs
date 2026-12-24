@@ -91,6 +91,10 @@ pub(crate) mod read_only {
             ran
         }
 
+        fn pending_grants(&self) -> usize {
+            self.queued.borrow().len()
+        }
+
         fn set_commit_gate(&self, _: CommitGate) {}
 
         fn set_observer(&self, _: Option<Rc<dyn TextStoreObserver>>) {}

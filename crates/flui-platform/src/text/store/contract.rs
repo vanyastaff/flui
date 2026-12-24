@@ -38,10 +38,17 @@ pub trait TextStore {
         timing: LockTiming,
     ) -> Result<LockOutcome, TextStoreError>;
 
-    /// Run the grants queued while commits were closed, if commits are
-    /// allowed now. The store's owner calls this at each commit anchor;
-    /// returns how many ran.
+    /// Run the queued grants, if commits are allowed now and nothing holds
+    /// the lock; returns how many ran. The store's owner calls this at each
+    /// commit anchor, and before it asks for a composition to end.
+    ///
+    /// A grant that panics ends the run and is gone; the ones queued behind it
+    /// wait for the next.
     fn run_deferred_grants(&self) -> usize;
+
+    /// How many grants are queued: accepted, and waiting for
+    /// [`Self::run_deferred_grants`] or for the grant that runs to end.
+    fn pending_grants(&self) -> usize;
 
     /// Follow `gate` from now on: while it is shut, a sync lock is refused
     /// and an async one waits for [`Self::run_deferred_grants`].

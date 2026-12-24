@@ -400,6 +400,10 @@ impl TextStore for Asked {
         self.store.run_deferred_grants()
     }
 
+    fn pending_grants(&self) -> usize {
+        self.store.pending_grants()
+    }
+
     fn set_commit_gate(&self, gate: CommitGate) {
         self.store.set_commit_gate(gate);
     }
