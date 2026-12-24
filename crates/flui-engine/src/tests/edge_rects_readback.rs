@@ -164,7 +164,7 @@ fn page(painter: &mut FramePainter) {
 }
 
 fn translucent() -> Paint {
-    Paint::fill(Color::rgba(20, 140, 60, 170)).with_seamless(true)
+    Paint::fill(Color::rgba(20, 140, 60, 170)).with_shared_edges(true)
 }
 
 #[track_caller]
@@ -445,7 +445,7 @@ fn a_refused_rect_draws_its_edges_at_one_sample() {
             painter,
             8.0,
             8.0,
-            &Paint::fill(Color::BLUE).with_seamless(true),
+            &Paint::fill(Color::BLUE).with_shared_edges(true),
         );
     });
     assert_eq!(work.sample_downgrades, 1);
@@ -480,7 +480,7 @@ fn a_refused_scratch_draws_its_edges_at_one_sample() {
             painter,
             8.0,
             8.0,
-            &Paint::fill(Color::BLUE).with_seamless(true),
+            &Paint::fill(Color::BLUE).with_shared_edges(true),
         );
     });
     assert_eq!(work.texture_creations, 1, "precondition: the attachment");
@@ -527,7 +527,7 @@ fn window_scene(caret: Color) -> Scene {
     );
     canvas.draw_path(
         &wedge(Rect::from_xywh(420.0, 400.0, 40.0, 40.0)),
-        &Paint::fill(caret).with_seamless(true),
+        &Paint::fill(caret).with_shared_edges(true),
     );
     canvas.draw_rect(
         Rect::from_xywh(100.0, 380.0, 400.0, 40.0),

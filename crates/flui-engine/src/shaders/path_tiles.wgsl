@@ -1,4 +1,4 @@
-// A path's fill drawn as tiles (ADR-0511).
+// A path's fill drawn as tiles (ADR-0512).
 //
 // Vertex slot 0 holds the 16-byte `TileVertex` corners of the path's tiles in
 // tile space, the path's own space times a power of two. Vertex slot 1 holds

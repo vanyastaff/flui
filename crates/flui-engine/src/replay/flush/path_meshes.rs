@@ -1,6 +1,6 @@
 //! The tessellated paths of a segment: the geometry baked into its arenas and
 //! the meshes resident on the GPU (ADR-0466) and the tiles of fills
-//! (ADR-0511), uploaded once a flush and drawn
+//! (ADR-0512), uploaded once a flush and drawn
 //! batch by batch in whichever pass replays their runs.
 
 use std::ops::Range;
@@ -298,8 +298,12 @@ impl GpuReplay {
         let mut baked_bound = false;
         // The pages of pieces, vertices and indices the last tiles drew from.
         let mut tile_pages_bound = None;
-        for index in range {
-            let batch = &segment.resident_mesh_batches[index];
+        let batches = &segment.resident_mesh_batches;
+        let mut next = range.start;
+        while next < range.end {
+            let index = next;
+            next += 1;
+            let batch = &batches[index];
             let geometry = match batch.geometry {
                 PathGeometry::Mesh => prepared.geometry(index, batch).map(DrawnPath::Mesh),
                 PathGeometry::Tiles => prepared
@@ -309,6 +313,16 @@ impl GpuReplay {
             let Some(geometry) = geometry else {
                 continue;
             };
+            // One draw covers the batches that go on from this one: the rows
+            // of a list each draw the same icon, and a run that was joined
+            // holds a batch for each. A baked batch has indices of its own.
+            let mut covered = batch.instances();
+            if !matches!(geometry, DrawnPath::Mesh(ResidentGeometry::Baked { .. })) {
+                while next < range.end && batches[next - 1].runs_on_into(&batches[next]) {
+                    covered.end = batches[next].instances().end;
+                    next += 1;
+                }
+            }
             if !set_clamped_scissor(
                 &mut open.pass,
                 batch.scissor,
@@ -338,8 +352,7 @@ impl GpuReplay {
                         .set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     baked_bound = false;
                     tile_pages_bound = None;
-                    open.pass
-                        .draw_indexed(0..mesh.index_count, 0, batch.instances());
+                    open.pass.draw_indexed(0..mesh.index_count, 0, covered);
                 }
                 DrawnPath::Mesh(ResidentGeometry::Baked {
                     vertex_buffer,
@@ -366,7 +379,7 @@ impl GpuReplay {
                     }
                     baked_bound = false;
                     open.pass
-                        .draw_indexed(tiles.drawn, tiles.base_vertex, batch.instances());
+                        .draw_indexed(tiles.drawn, tiles.base_vertex, covered);
                 }
             }
         }

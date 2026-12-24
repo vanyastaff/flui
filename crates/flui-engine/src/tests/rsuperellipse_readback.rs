@@ -276,10 +276,14 @@ fn rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_r
     // Device TL radii are `(4, 40)`. At `(0, 10)` (`dx = 3.5/4 = 0.875`, `dy = 29.5/40 = 0.7375`,
     // `0.875^4 + 0.7375^4 = 0.586 + 0.296 = 0.882 < 1` inside, while at `(0, 4)` (`dy = 35.5/40 = 0.8875`,
     // `0.586 + 0.621 = 1.207 > 1` -> outside! If treated as circular `(4, 4)`, `(0, 4)` would be inside `y >= 4`!).
-    assert_eq!(
-        pixel_at(&micro_bytes, 84, 0, 4),
-        [255, 255, 255, 255],
-        "zoomed elliptical corner (4, 40) must exclude (0, 4), not collapse to circular (4, 4)"
+    // The corner's curve crosses that pixel from `x = 0.94` at its top to `x = 0.79` at its bottom, so
+    // the fill holds 14% of it, and a fill drawn by the area it covers (ADR-0512) leaves it 219. A
+    // circular corner would leave it black.
+    let excluded = pixel_at(&micro_bytes, 84, 0, 4);
+    assert!(
+        excluded[0] >= 210 && excluded[0] == excluded[1] && excluded[1] == excluded[2],
+        "zoomed elliptical corner (4, 40) must exclude (0, 4), not collapse to circular (4, 4): \
+         {excluded:?}"
     );
 
     // `width = 1e40` at identity transform is a typed geometry error, not a packed `f32::INFINITY`:

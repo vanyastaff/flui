@@ -190,7 +190,7 @@ pub struct Paint {
     /// of a map. It is read for an anti-aliased fill of a path, and for
     /// nothing else.
     #[cfg_attr(feature = "serde", serde(default))]
-    pub seamless: bool,
+    pub shares_edges: bool,
 
     /// How an image this paint draws is sampled: [`FilterQuality::None`]
     /// reads the nearest texel, [`FilterQuality::Low`] filters bilinearly,
@@ -227,7 +227,7 @@ impl Paint {
             stroke_miter_limit: 4.0,
             blend_mode: BlendMode::SrcOver,
             anti_alias: true,
-            seamless: false,
+            shares_edges: false,
             filter_quality: FilterQuality::Low,
             shader: None,
             mask_filter: None,
@@ -252,7 +252,7 @@ impl Paint {
             stroke_miter_limit: 4.0,
             blend_mode: BlendMode::SrcOver,
             anti_alias: true,
-            seamless: false,
+            shares_edges: false,
             filter_quality: FilterQuality::Low,
             shader: None,
             mask_filter: None,
@@ -344,11 +344,11 @@ impl Paint {
     }
 
     /// Sets whether a filled path is drawn so that fills sharing an edge
-    /// leave no seam ([`Self::seamless`]).
+    /// leave no seam ([`Self::shares_edges`]).
     #[must_use]
     #[inline]
-    pub const fn with_seamless(mut self, seamless: bool) -> Self {
-        self.seamless = seamless;
+    pub const fn with_shared_edges(mut self, shares_edges: bool) -> Self {
+        self.shares_edges = shares_edges;
         self
     }
 
@@ -556,11 +556,11 @@ impl PaintBuilder {
     }
 
     /// Sets whether a filled path is drawn so that fills sharing an edge
-    /// leave no seam ([`Paint::seamless`]).
+    /// leave no seam ([`Paint::shares_edges`]).
     #[must_use]
     #[inline]
-    pub const fn seamless(mut self, seamless: bool) -> Self {
-        self.paint.seamless = seamless;
+    pub const fn shares_edges(mut self, shares_edges: bool) -> Self {
+        self.paint.shares_edges = shares_edges;
         self
     }
 

@@ -726,7 +726,7 @@ fn hash_paint<H: Hasher>(paint: &Paint, hasher: &mut H) {
         stroke_miter_limit,
         blend_mode,
         anti_alias,
-        seamless,
+        shares_edges,
         filter_quality,
         shader,
         mask_filter,
@@ -740,7 +740,7 @@ fn hash_paint<H: Hasher>(paint: &Paint, hasher: &mut H) {
     hasher.write_u64(canonical_f64_bits(*stroke_miter_limit));
     mem::discriminant(blend_mode).hash(hasher);
     hasher.write_u8(u8::from(*anti_alias));
-    hasher.write_u8(u8::from(*seamless));
+    hasher.write_u8(u8::from(*shares_edges));
     mem::discriminant(filter_quality).hash(hasher);
     if let Some(shader) = shader {
         hasher.write_u8(1);

@@ -302,7 +302,7 @@ coverage_shaders! {
         "@vertex fn vs_isolation(input: VertexInput, instance: InstanceInput) -> VertexOutput { return isolateVertex(vertexStage(input, instance)); }\n"
     );
 
-    /// A path's fill drawn as tiles at one sample (ADR-0511): folded,
+    /// A path's fill drawn as tiles at one sample (ADR-0512): folded,
     /// dual-source and isolation assemblies.
     PATH_TILES = coverage_correct_shader!(
         "path_tiles.wgsl",

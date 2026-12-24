@@ -130,7 +130,7 @@ fn path_edges_match_the_coverage_oracle() {
         );
     }
 
-    // 3. 300 px fill rotated 17 deg. Drawn seamless, at four samples, every
+    // 3. 300 px fill rotated 17 deg. Drawn as a fill that shares edges, at four samples, every
     // edge holds the three fractional levels (1/4, 1/2, 3/4) and stays within
     // mean error 1/8 of the 8x8 coverage oracle. Drawn by the default, as
     // tiles, a pixel holds the area the fill covers of it: mean error 1/32.
@@ -151,7 +151,7 @@ fn path_edges_match_the_coverage_oracle() {
             fill_cy + lx * sin_a + ly * cos_a,
         )
     });
-    let rotated_fill = |seamless: bool| {
+    let rotated_fill = |shared: bool| {
         render_canvas(&renderer, (fill_w, fill_h), |canvas| {
             canvas.draw_rect(
                 Rect::from_xywh(0.0, 0.0, f64::from(fill_w), f64::from(fill_h)),
@@ -167,7 +167,7 @@ fn path_edges_match_the_coverage_oracle() {
                 }
             }
             poly.close();
-            canvas.draw_path(&poly, &Paint::fill(Color::WHITE).with_seamless(seamless));
+            canvas.draw_path(&poly, &Paint::fill(Color::WHITE).with_shared_edges(shared));
         })
     };
     let in_fill =
@@ -176,7 +176,7 @@ fn path_edges_match_the_coverage_oracle() {
         &rotated_fill(true),
         fill_w,
         fill_h,
-        "300 px 17 deg seamless fill",
+        "300 px 17 deg fill that shares edges",
         in_fill,
     );
     let as_tiles = edge_error(&rotated_fill(false), fill_w, fill_h, in_fill);
@@ -252,7 +252,7 @@ fn path_edges_match_the_coverage_oracle() {
         corner.line_to(Point::new(10.0, 3.0));
         corner.line_to(Point::new(3.0, 10.0));
         corner.close();
-        canvas.draw_path(&corner, &Paint::fill(Color::BLUE).with_seamless(true));
+        canvas.draw_path(&corner, &Paint::fill(Color::BLUE).with_shared_edges(true));
 
         canvas.save();
         canvas.translate(f64::from(img_cx), f64::from(img_cy));
@@ -891,8 +891,8 @@ fn inside_triangle(vertices: &[(f32, f32); 3], x: f32, y: f32) -> bool {
     sides.iter().all(|&s| s >= 0.0) || sides.iter().all(|&s| s <= 0.0)
 }
 
-/// Two fills that share a fractional edge, white on red, in `seamless` or not.
-fn fills_that_meet(renderer: &HeadlessRenderer, seamless: bool) -> Vec<u8> {
+/// Two fills that share a fractional edge, white on red, whose paint says they share edges, or not.
+fn fills_that_meet(renderer: &HeadlessRenderer, shared: bool) -> Vec<u8> {
     render_canvas(renderer, (64, 64), |canvas| {
         canvas.draw_rect(
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
@@ -912,16 +912,16 @@ fn fills_that_meet(renderer: &HeadlessRenderer, seamless: bool) -> Vec<u8> {
         right.line_to(Point::new(28.63, 56.0));
         right.close();
 
-        let white = Paint::fill(Color::WHITE).with_seamless(seamless);
+        let white = Paint::fill(Color::WHITE).with_shared_edges(shared);
         canvas.draw_path(&left, &white);
         canvas.draw_path(&right, &white);
     })
 }
 
-/// Two seamless fills meeting along a shared fractional edge inside one 4x
-/// MSAA target leave no background seam (ADR-0454 §4, ADR-0511 §5).
+/// Two fills whose paint says they share edges, meeting along a fractional edge inside one 4x
+/// MSAA target leave no background seam (ADR-0454 §4, ADR-0512 §5).
 #[test]
-fn seamless_paths_that_meet_leave_no_seam() {
+fn paths_that_say_they_share_an_edge_leave_no_seam() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
@@ -943,7 +943,7 @@ fn seamless_paths_that_meet_leave_no_seam() {
 
 /// Two fills drawn by the default meet in a seam: each holds its own share of
 /// a pixel on the edge, and the two shares are composited one after the other,
-/// so at most a quarter of the background stays (ADR-0511 §5). The pixels off
+/// so at most a quarter of the background stays (ADR-0512 §5). The pixels off
 /// the edge are whole.
 #[test]
 fn paths_that_meet_by_default_keep_at_most_a_quarter_of_the_background() {
@@ -1060,13 +1060,13 @@ fn a_partial_frame_keeps_the_pixels_outside_its_rects() {
         wedge.line_to(Point::new(80.0, 33.0));
         wedge.line_to(Point::new(31.0, 80.0));
         wedge.close();
-        canvas.draw_path(&wedge, &Paint::fill(Color::GREEN).with_seamless(true));
+        canvas.draw_path(&wedge, &Paint::fill(Color::GREEN).with_shared_edges(true));
         let mut inside = Path::new();
         inside.move_to(Point::new(50.0, 48.0));
         inside.line_to(Point::new(66.0, 53.0));
         inside.line_to(Point::new(55.0, 66.0));
         inside.close();
-        canvas.draw_path(&inside, &Paint::fill(inner).with_seamless(true));
+        canvas.draw_path(&inside, &Paint::fill(inner).with_shared_edges(true));
         let mut tree = LayerTree::new(Layer::from(PictureLayer::new(canvas.finish())));
         let root = tree.root();
         tree.push_child(

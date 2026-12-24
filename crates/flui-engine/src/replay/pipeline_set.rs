@@ -58,7 +58,7 @@ use crate::{
 pub(crate) struct PipelineSet {
     pub(super) shape_cache: PipelineVariants,
     pub(super) resident_shape_cache: PipelineVariants,
-    /// The pipelines that draw path fills as tiles (ADR-0511).
+    /// The pipelines that draw path fills as tiles (ADR-0512).
     pub(super) path_tile_cache: PipelineVariants,
 
     /// The run pipelines of a one-sample pass, built with the set.
@@ -529,7 +529,7 @@ impl PipelineSet {
     }
 
     /// The pipeline that draws path fills as tiles under `key` at `samples`
-    /// and `depth` (ADR-0511).
+    /// and `depth` (ADR-0512).
     pub(crate) fn path_tile_pipeline(
         &mut self,
         device: &wgpu::Device,

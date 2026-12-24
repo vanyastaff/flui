@@ -1,4 +1,4 @@
-//! The tiles a path's fill is drawn as (ADR-0511).
+//! The tiles a path's fill is drawn as (ADR-0512).
 //!
 //! A fill is the area its contours wind around. [`TileBinner`] lays a grid of
 //! square tiles over the contours, once for a path and a scale octave, in

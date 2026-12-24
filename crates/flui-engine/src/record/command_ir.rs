@@ -245,7 +245,7 @@ pub(crate) enum PathGeometry {
     /// The triangles of a mesh, whose edges four samples smooth (ADR-0466).
     Mesh,
     /// The tiles of a fill, which work out their coverage at one sample
-    /// (ADR-0511).
+    /// (ADR-0512).
     Tiles,
 }
 
@@ -290,6 +290,23 @@ impl ResidentMeshBatch {
     /// The batch's instances in [`DrawSegment::resident_mesh_instances`].
     pub(crate) const fn instances(&self) -> std::ops::Range<u32> {
         self.instance_start..self.instance_start + self.instance_count
+    }
+
+    /// Whether one draw can cover this batch's instances and `next`'s: the
+    /// same entry, pipeline, scissor and clip, instances that follow this
+    /// batch's own, and no single-coverage step, which each stroke that needs
+    /// one takes alone (ADR-0481 §2).
+    pub(crate) fn runs_on_into(&self, next: &Self) -> bool {
+        use crate::device::samples::SingleCoverage;
+        self.single_coverage == SingleCoverage::NotNeeded
+            && next.single_coverage == SingleCoverage::NotNeeded
+            && self.slot == next.slot
+            && self.generation == next.generation
+            && self.geometry == next.geometry
+            && self.pipeline_key == next.pipeline_key
+            && self.scissor == next.scissor
+            && self.clip == next.clip
+            && self.instances().end == next.instance_start
     }
 }
 
@@ -428,7 +445,7 @@ pub(crate) struct DrawSegment {
     pub(crate) resident_mesh_instances: crate::record::budget::BudgetVec<ResidentMeshDraw>,
     /// The batches of paths drawn by instance: meshes resident on the GPU
     /// (ADR-0466 §2), in runs of [`DrawRun::ResidentMesh`], and the tiles of
-    /// fills (ADR-0511), in runs of [`DrawRun::PathTiles`].
+    /// fills (ADR-0512), in runs of [`DrawRun::PathTiles`].
     pub(crate) resident_mesh_batches: crate::record::budget::BudgetVec<ResidentMeshBatch>,
     /// Glyph quads, sampled from the painter's glyph atlas. Text is a batch
     /// like any other, so it takes its place in the segment's phase order
@@ -576,7 +593,7 @@ pub(crate) enum DrawRun {
     ResidentMesh(std::ops::Range<usize>),
     /// Batches of the same arena as [`Self::ResidentMesh`], each the tiles
     /// of a path's fill: they draw their own coverage at one sample
-    /// (ADR-0511).
+    /// (ADR-0512).
     PathTiles(std::ops::Range<usize>),
     CachedImage(std::ops::Range<usize>),
     ExternalImage(std::ops::Range<usize>),

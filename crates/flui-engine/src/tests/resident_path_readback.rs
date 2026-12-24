@@ -109,7 +109,7 @@ fn uploaded_bytes_of_a_resident_path_frame_is_the_instance_only() {
         (SIZE, SIZE),
     );
     let path = polygon_path(40.0, 40.0, 24.0, 10_000);
-    let paint = Paint::fill(Color::rgb(220, 60, 40)).with_seamless(true);
+    let paint = Paint::fill(Color::rgb(220, 60, 40)).with_shared_edges(true);
 
     let mut uploads = Vec::new();
     for frame in 0..10_u32 {
@@ -166,7 +166,7 @@ fn resident_and_baked_path_read_back_equal_under_rotation_and_non_uniform_scale(
         (SIZE, SIZE),
     );
     let path = polygon_path(0.0, 0.0, 28.0, 300);
-    let paint = Paint::fill(Color::rgba(40, 140, 220, 200)).with_seamless(true);
+    let paint = Paint::fill(Color::rgba(40, 140, 220, 200)).with_shared_edges(true);
 
     let draw_transformed = |p: &mut FramePainter| {
         p.save();
@@ -213,7 +213,7 @@ fn an_evicted_resident_mesh_in_a_cached_recording_misses_at_splice() {
     let mut canvas = Canvas::new();
     canvas.draw_path(
         &path,
-        &Paint::fill(Color::rgb(60, 190, 90)).with_seamless(true),
+        &Paint::fill(Color::rgb(60, 190, 90)).with_shared_edges(true),
     );
     let dl = canvas.finish();
 
@@ -297,7 +297,7 @@ fn a_mesh_retessellated_every_frame_by_a_crossing_scale_stays_baked() {
         (SIZE, SIZE),
     );
     let path = polygon_path(0.0, 0.0, 20.0, 300);
-    let paint = Paint::fill(Color::rgb(200, 120, 40)).with_seamless(true);
+    let paint = Paint::fill(Color::rgb(200, 120, 40)).with_shared_edges(true);
 
     let mut scale = 1.0_f32;
     for _ in 0..6 {
@@ -338,9 +338,12 @@ fn resident_mesh_keeps_draw_order_between_baked_neighbours() {
     let baked_b = polygon_path(64.0, 64.0, 20.0, 4);
 
     let draw_all = |p: &mut FramePainter| {
-        p.draw_path(&baked_a, &Paint::fill(Color::RED).with_seamless(true));
-        p.draw_path(&resident_p, &Paint::fill(Color::GREEN).with_seamless(true));
-        p.draw_path(&baked_b, &Paint::fill(Color::BLUE).with_seamless(true));
+        p.draw_path(&baked_a, &Paint::fill(Color::RED).with_shared_edges(true));
+        p.draw_path(
+            &resident_p,
+            &Paint::fill(Color::GREEN).with_shared_edges(true),
+        );
+        p.draw_path(&baked_b, &Paint::fill(Color::BLUE).with_shared_edges(true));
     };
 
     // Warm through frame 3 so `resident_p` is resident while A and B stay baked.
@@ -373,7 +376,7 @@ fn consecutive_resident_draws_under_different_scissors_stay_separate_draws() {
         (SIZE, SIZE),
     );
     let path = polygon_path(32.0, 32.0, 24.0, 300);
-    let paint = Paint::fill(Color::rgb(180, 50, 210)).with_seamless(true);
+    let paint = Paint::fill(Color::rgb(180, 50, 210)).with_shared_edges(true);
 
     // Promote path to resident.
     for _ in 0..2 {
@@ -516,7 +519,7 @@ fn a_resident_draw_whose_buffers_are_gone_at_flush_draws_baked() {
         (SIZE, SIZE),
     );
     let path = polygon_path(64.0, 64.0, 36.0, 300);
-    let paint = Paint::fill(Color::rgb(90, 170, 240)).with_seamless(true);
+    let paint = Paint::fill(Color::rgb(90, 170, 240)).with_shared_edges(true);
 
     // Promote to resident and capture reference pixels.
     let (_, _) = render_frame(&device, &queue, &mut painter, &texture, |p| {
@@ -578,7 +581,7 @@ fn in_frame_overflow_does_not_evict_a_live_resident_path() {
     // within one frame without inflating test runtime.
     painter.batcher.path_cache = crate::record::path_cache::PathCache::new(512);
     let resident_p = polygon_path(32.0, 32.0, 20.0, 256);
-    let paint_p = Paint::fill(Color::RED).with_seamless(true);
+    let paint_p = Paint::fill(Color::RED).with_shared_edges(true);
 
     // Frame 1: insert P (baked).
     let (_, _) = render_frame(&device, &queue, &mut painter, &texture, |p| {
@@ -588,7 +591,7 @@ fn in_frame_overflow_does_not_evict_a_live_resident_path() {
 
     // Frame 2: promote P to resident, then insert 520 distinct new paths
     // (exceeding PathCache's 512-entry capacity) in the same frame.
-    let overflow_paint = Paint::fill(Color::BLUE).with_seamless(true);
+    let overflow_paint = Paint::fill(Color::BLUE).with_shared_edges(true);
     let (_, pixels) = render_frame(&device, &queue, &mut painter, &texture, |p| {
         p.draw_path(&resident_p, &paint_p);
         for i in 0..520_u32 {
@@ -648,7 +651,7 @@ fn a_layer_is_sized_to_the_resident_paths_in_it() {
                 (SIZE, SIZE),
             );
             let mut canvas = Canvas::new();
-            canvas.draw_path(&path, &Paint::fill(Color::RED).with_seamless(true));
+            canvas.draw_path(&path, &Paint::fill(Color::RED).with_shared_edges(true));
             if beside {
                 canvas.draw_rect(
                     Rect::from_xywh(60.0, 60.0, 8.0, 8.0),

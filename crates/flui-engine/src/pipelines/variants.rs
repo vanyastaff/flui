@@ -307,7 +307,7 @@ pub(crate) fn coverage_must_not_fold(mode: BlendMode) -> bool {
 /// Whether partial coverage under `mode` folds exactly into the source a
 /// fixed-function blend takes: the `Absorbing` class of
 /// [`BlendMode::coverage_class`]. A fill under such a mode is drawn as tiles,
-/// whose coverage is in their colour on every device (ADR-0511).
+/// whose coverage is in their colour on every device (ADR-0512).
 pub(crate) fn coverage_folds(mode: BlendMode) -> bool {
     matches!(mode.coverage_class(), CoverageClass::Absorbing)
 }
@@ -429,7 +429,7 @@ impl BlendAssembly {
 /// (slot 0), GPU-resident path meshes with per-instance transforms and
 /// colours (slot 0 positions, slot 1 `ResidentMeshDraw`, ADR-0466 §2), or the
 /// tiles of path fills (slot 0 `TileVertex`, slot 1 `ResidentMeshDraw`,
-/// ADR-0511).
+/// ADR-0512).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ShapeGeometry {
     Baked,
@@ -586,7 +586,7 @@ impl PipelineVariants {
         )
     }
 
-    /// The cache of the pipelines that draw path fills as tiles (ADR-0511),
+    /// The cache of the pipelines that draw path fills as tiles (ADR-0512),
     /// sharing the baked cache's viewport and clip layouts. It holds no
     /// pipeline: the deferred warm-up builds `SrcOver`, and a frame that
     /// first draws tiles under another mode builds that one.

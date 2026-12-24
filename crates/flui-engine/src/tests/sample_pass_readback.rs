@@ -135,13 +135,16 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
             ("sweep_gradient", Compare::Whole)
         }
         DrawRun::Tess(_) => {
-            painter.draw_path(&wedge(area), &Paint::fill(Color::GREEN).with_seamless(true));
+            painter.draw_path(
+                &wedge(area),
+                &Paint::fill(Color::GREEN).with_shared_edges(true),
+            );
             ("tess", Compare::Whole)
         }
         DrawRun::ResidentMesh(_) => {
             painter.draw_path(
                 &polygon(area),
-                &Paint::fill(Color::GREEN).with_seamless(true),
+                &Paint::fill(Color::GREEN).with_shared_edges(true),
             );
             ("resident_mesh", Compare::Whole)
         }
@@ -342,7 +345,7 @@ fn draw_frame(
     if with_path {
         painter.draw_path(
             &wedge(Rect::from_ltrb(72.0, 64.0, 120.0, 120.0)),
-            &Paint::fill(Color::BLUE).with_seamless(true),
+            &Paint::fill(Color::BLUE).with_shared_edges(true),
         );
     }
     let mut encoder = FrameEncoder::new(&device, None);
@@ -994,7 +997,7 @@ fn draw_whole(painter: &mut FramePainter) {
 fn wedge_at(painter: &mut FramePainter, x: f64, color: Color) {
     painter.draw_path(
         &wedge(Rect::from_ltrb(x, 8.0, x + 16.0, 24.0)),
-        &Paint::fill(color).with_seamless(true),
+        &Paint::fill(color).with_shared_edges(true),
     );
 }
 

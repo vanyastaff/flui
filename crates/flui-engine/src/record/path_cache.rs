@@ -203,7 +203,7 @@ pub struct PathCache<S = RandomState> {
     dropped: DroppedBytes,
     /// Cuts a fill into tiles on a miss of [`Self::tiles`].
     tiler: FillTiler,
-    /// Where the tiles of the entries of tile keys live (ADR-0511).
+    /// Where the tiles of the entries of tile keys live (ADR-0512).
     tile_pages: TilePages,
 }
 
@@ -572,7 +572,7 @@ impl<S: BuildHasher> PathCache<S> {
     }
 
     /// The tiles of `path`'s fill in the tile space of `scale`, cut and
-    /// placed on a miss (ADR-0511). `None` where the fill is not drawn as
+    /// placed on a miss (ADR-0512). `None` where the fill is not drawn as
     /// tiles, which the entry remembers, or the cache has no room for one
     /// more entry: the triangles of [`Self::key`] draw the path then.
     pub(crate) fn tiles(&mut self, path: &Path, scale: TileScale) -> Option<TileHit> {

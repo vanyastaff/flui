@@ -929,7 +929,7 @@ impl FramePainter {
             .path_cache
             .prepare_resident_meshes(&self.device, &mut self.resources.memory);
         encoder.count_uploaded_bytes(resident_uploaded);
-        // The pages of the fills recorded as tiles (ADR-0511). The ledger
+        // The pages of the fills recorded as tiles (ADR-0512). The ledger
         // may refuse a new page, and with it the frame.
         let tiles_uploaded = self.batcher.path_cache.prepare_tiles(
             &self.device,
