@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use flui_animation::{MotionSpec, ProxyAnimation};
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::Angle;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
@@ -51,17 +52,21 @@ pub struct AnimatedRotation {
     path: RotationPath,
     motion: MotionSpec,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl AnimatedRotation {
     /// Rotate to `angle`, with no child yet, turning numerically, over the 200 ms default duration
     /// along an ease-in-out curve.
+    #[track_caller]
     pub fn new(angle: Angle) -> Self {
         Self {
             angle,
             path: RotationPath::default(),
             motion: MotionSpec::default(),
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 

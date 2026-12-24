@@ -73,7 +73,7 @@
 
 use std::rc::Rc;
 
-use flui_sdk::foundation::{Listenable, Subscription};
+use flui_sdk::foundation::{CreationSite, Listenable, Subscription};
 use flui_sdk::interaction::FocusNode;
 use flui_sdk::platform::text_store::TextInputOptions;
 use flui_sdk::view::RebuildHandle;
@@ -155,6 +155,7 @@ pub struct TextField {
     on_submitted: Option<SubmitCallback>,
     /// Forwarded to [`EditableText::on_changed`] — see [`Self::on_changed`].
     on_changed: Option<TextChanged>,
+    site: CreationSite,
 }
 
 /// Callback for [`TextField::on_changed`], with the dispatch's [`EventContext`].
@@ -178,7 +179,7 @@ impl std::fmt::Debug for TextField {
             .field("identifier", &self.identifier)
             .field("on_submitted", &self.on_submitted.is_some())
             .field("on_changed", &self.on_changed.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -245,6 +246,7 @@ impl TextField {
     /// [`InputDecoration::enabled`]'s own `true` default — see
     /// [`Self::enabled`]).
     #[must_use]
+    #[track_caller]
     pub fn new(controller: TextEditingController) -> Self {
         Self {
             controller,
@@ -259,6 +261,7 @@ impl TextField {
             identifier: None,
             on_submitted: None,
             on_changed: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -337,6 +340,10 @@ impl TextField {
 impl View for TextField {
     fn create_element(self: std::rc::Rc<Self>) -> flui_sdk::view::element::ElementKind {
         flui_sdk::view::element::ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

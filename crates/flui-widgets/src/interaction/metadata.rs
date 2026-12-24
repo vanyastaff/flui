@@ -4,6 +4,7 @@
 
 use std::any::Any;
 
+use flui_foundation::CreationSite;
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
 use flui_objects::RenderMetadata;
 use flui_rendering::protocol::BoxProtocol;
@@ -41,6 +42,7 @@ pub struct Metadata {
     payload: Option<HitMetadata>,
     behavior: HitTestBehavior,
     child: Child,
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for Metadata {
@@ -53,11 +55,13 @@ impl std::fmt::Debug for Metadata {
 }
 
 impl Default for Metadata {
+    #[track_caller]
     fn default() -> Self {
         Self {
             payload: None,
             behavior: HitTestBehavior::DeferToChild,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -65,6 +69,7 @@ impl Default for Metadata {
 impl Metadata {
     /// Attach `payload` to this subtree.
     #[must_use]
+    #[track_caller]
     pub fn new(payload: impl Any) -> Self {
         Self {
             payload: Some(HitMetadata::new(payload)),
@@ -74,6 +79,7 @@ impl Metadata {
 
     /// Attach an already-shared payload, so several nodes can carry one value.
     #[must_use]
+    #[track_caller]
     pub fn shared(payload: HitMetadata) -> Self {
         Self {
             payload: Some(payload),
@@ -126,4 +132,4 @@ impl RenderView for Metadata {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(Metadata);
+impl_render_view!(Metadata, site = site);

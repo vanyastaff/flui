@@ -320,8 +320,8 @@ snapshot, so every property arrives typed:
 
 - `inspect.widget_tree`: the element tree and the lists that build their rows as they scroll into
   view, one tree through `InspectTree`. Each node reports its view kind and the module that declares
-  it, key, element kind (`debug_kind`), lifecycle state, the linked render id, the creation site,
-  and the fields of `View::inspect` when the view describes itself.
+  it, key, element kind (`debug_kind`), lifecycle state, the linked render id, the line that made it,
+  the line its type is written on, and the fields of `View::inspect` when the view describes itself.
 - `inspect.render_tree`: the render tree's `InspectTree` replaces `PipelineOwner::debug_diagnostics_tree`.
   It reports constraints, size, offset, dirty flags and the linked semantics node, with the render
   object's own `Inspect` fields, and where the window shows the object

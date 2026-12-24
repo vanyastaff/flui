@@ -27,7 +27,7 @@ use std::any::Any;
 use std::rc::Rc;
 
 use flui_sdk::animation::{AnimatedValue, AnimatedValueView, Animation, MotionSpec};
-use flui_sdk::foundation::TextDirection;
+use flui_sdk::foundation::{CreationSite, TextDirection};
 use flui_sdk::foundation::{Listenable, Subscription};
 use flui_sdk::geometry::{Point, RRect, Rect, Size};
 use flui_sdk::painting::paint::Paint;
@@ -177,6 +177,8 @@ pub struct Switch {
     active_thumb_color: Option<Color>,
     motion: MotionSpec,
     identifier: Option<std::sync::Arc<str>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for Switch {
@@ -199,6 +201,7 @@ impl Switch {
     /// Creates a switch at `value`, no change handler (disabled), no
     /// overrides.
     #[must_use]
+    #[track_caller]
     pub fn new(value: bool) -> Self {
         Self {
             value,
@@ -206,6 +209,7 @@ impl Switch {
             active_thumb_color: None,
             motion: MotionSpec::default(),
             identifier: None,
+            site: CreationSite::here(),
         }
     }
 

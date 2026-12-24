@@ -8,8 +8,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use flui_foundation::ValueKey;
 use flui_foundation::geometry::{Offset, Point};
+use flui_foundation::{CreationSite, ValueKey};
 use flui_interaction::events::{PointerButton, PointerEvent};
 use flui_interaction::gesture::{
     DownTake, GestureComposition, MultiTapDetails, PanZoomDisposition, ScaleEndDetails,
@@ -700,9 +700,12 @@ pub struct GestureDetector {
     recognizer_owner: Option<Rc<()>>,
     admission: Option<ContactAdmission>,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Default for GestureDetector {
+    #[track_caller]
     fn default() -> Self {
         Self {
             press: PressCallbacks::default(),
@@ -715,6 +718,7 @@ impl Default for GestureDetector {
             recognizer_owner: None,
             admission: None,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -746,6 +750,7 @@ impl std::fmt::Debug for GestureDetector {
 impl GestureDetector {
     /// A detector with no slots yet.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self::default()
     }

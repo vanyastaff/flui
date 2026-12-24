@@ -2,6 +2,7 @@
 
 use std::any::Any;
 
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, RRect, Radius, Rect, Size};
 use flui_objects::{Oval, StackFit};
 use flui_painting::BoxShape;
@@ -122,12 +123,15 @@ pub struct RawMagnifier {
     shape: MagnifierShape,
     decoration: MagnifierDecoration,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl RawMagnifier {
     /// A circular loupe of `size`, enlarging `scale` times what is under
     /// its centre.
     #[must_use]
+    #[track_caller]
     pub fn new(size: Size<f64>, scale: MagnifierScale) -> Self {
         Self {
             size,
@@ -136,6 +140,7 @@ impl RawMagnifier {
             shape: MagnifierShape::Circle,
             decoration: MagnifierDecoration::new(),
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 

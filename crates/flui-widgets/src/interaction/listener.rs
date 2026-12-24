@@ -2,6 +2,7 @@
 //! pointer events landing on its child to callbacks, each one carrying both
 //! the listener's own space and the root's (`PointerDispatch`).
 
+use flui_foundation::CreationSite;
 use flui_foundation::panic::FirstPanic;
 use std::rc::Rc;
 
@@ -144,6 +145,7 @@ pub struct Listener {
     on_smart_zoom_claim: Option<SmartZoomClaimCallback>,
     behavior: HitTestBehavior,
     child: Child,
+    site: CreationSite,
 }
 
 /// The per-kind callbacks of a [`Listener`] that has any, shared with the
@@ -246,6 +248,7 @@ impl PointerTargetHandler for ListenerHandler {
 }
 
 impl Default for Listener {
+    #[track_caller]
     fn default() -> Self {
         Self {
             recognizers: RecognizerSet::default(),
@@ -263,6 +266,7 @@ impl Default for Listener {
             on_smart_zoom_claim: None,
             behavior: HitTestBehavior::DeferToChild,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -295,6 +299,7 @@ impl std::fmt::Debug for Listener {
 impl Listener {
     /// A listener with no callbacks (a transparent pass-through until one is
     /// set), defaulting to [`HitTestBehavior::DeferToChild`].
+    #[track_caller]
     pub fn new() -> Self {
         Self::default()
     }
@@ -861,4 +866,4 @@ impl RenderView for Listener {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(Listener);
+impl_render_view!(Listener, site = site);

@@ -4,6 +4,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::view::handler::{EventCallback, event_callback};
 use flui_sdk::view::prelude::*;
@@ -66,6 +67,8 @@ pub struct FilledButton {
     identifier: Option<Arc<str>>,
     variant: FilledButtonVariant,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for FilledButton {
@@ -81,6 +84,7 @@ impl std::fmt::Debug for FilledButton {
 impl FilledButton {
     /// A filled `FilledButton` around `child` with no press handler
     /// (disabled) and no style override.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             on_pressed: None,
@@ -88,11 +92,13 @@ impl FilledButton {
             identifier: None,
             variant: FilledButtonVariant::Filled,
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
     /// The "filled tonal" variant: `secondaryContainer`/`onSecondaryContainer`
     /// in place of `primary`/`onPrimary`.
+    #[track_caller]
     pub fn tonal(child: impl IntoView) -> Self {
         Self {
             variant: FilledButtonVariant::Tonal,

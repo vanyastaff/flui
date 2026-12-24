@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+use flui_foundation::CreationSite;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{EventContextError, RebuildHandle, RebuildReason};
@@ -526,6 +527,7 @@ pub struct FormField<T> {
     handle: Option<FormFieldHandle<T>>,
     value_sink: Option<ValueSink<T>>,
     value_source: Option<ValueSource<T>>,
+    site: CreationSite,
 }
 
 impl<T: Clone> Clone for FormField<T> {
@@ -542,6 +544,7 @@ impl<T: Clone> Clone for FormField<T> {
             handle: self.handle.clone(),
             value_sink: self.value_sink.clone(),
             value_source: self.value_source.clone(),
+            site: self.site,
         }
     }
 }
@@ -560,6 +563,7 @@ impl<T> std::fmt::Debug for FormField<T> {
 impl<T: Clone + 'static> FormField<T> {
     /// A field starting at `initial_value`, its content built by `builder`.
     #[must_use]
+    #[track_caller]
     pub fn new(
         initial_value: T,
         builder: impl Fn(&dyn BuildContext, &FormFieldHandle<T>) -> BoxedView + 'static,
@@ -576,6 +580,7 @@ impl<T: Clone + 'static> FormField<T> {
             handle: None,
             value_sink: None,
             value_source: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -658,6 +663,10 @@ impl<T: Clone + 'static> View for FormField<T> {
 
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

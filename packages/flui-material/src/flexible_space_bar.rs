@@ -1,6 +1,7 @@
 //! [`FlexibleSpaceBar`] — the expanding background-and-title treatment a
 //! collapsing [`SliverAppBar`](crate::SliverAppBar) paints across its box.
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::view::BuildContextExt as _;
 use flui_sdk::view::prelude::StatelessView;
 use flui_sdk::view::{
@@ -32,15 +33,18 @@ pub struct FlexibleSpaceBarData {
 pub struct FlexibleSpaceBarSettings {
     data: FlexibleSpaceBarData,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl FlexibleSpaceBarSettings {
     /// Wrap `child` in a scope carrying `data`.
     #[must_use]
+    #[track_caller]
     pub fn new(data: FlexibleSpaceBarData, child: impl IntoView) -> Self {
         Self {
             data,
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 }
@@ -70,7 +74,7 @@ impl InheritedView for FlexibleSpaceBarSettings {
     }
 }
 
-impl_inherited_view!(FlexibleSpaceBarSettings);
+impl_inherited_view!(FlexibleSpaceBarSettings, site = site);
 
 /// The expanding treatment for a collapsing app bar: a `background` that
 /// fades and parallaxes away as the bar collapses, and a `title` that grows
@@ -119,17 +123,21 @@ pub struct FlexibleSpaceBar {
     background: Option<BoxedView>,
     center_title: bool,
     expanded_title_scale: f64,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl FlexibleSpaceBar {
     /// An empty flexible space: no title, no background.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             title: None,
             background: None,
             center_title: false,
             expanded_title_scale: 1.5,
+            site: CreationSite::here(),
         }
     }
 
@@ -168,6 +176,7 @@ impl FlexibleSpaceBar {
 }
 
 impl Default for FlexibleSpaceBar {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }

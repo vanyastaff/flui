@@ -13,7 +13,7 @@ use flui_sdk::animation::{
     Animation, AnimationController, DrivenController, RepeatMode, Simulation, SimulationError,
     SpringDescription, SpringSimulation, Tolerance, Vsync,
 };
-use flui_sdk::foundation::Listenable;
+use flui_sdk::foundation::{CreationSite, Listenable};
 use flui_sdk::geometry::{Matrix4, Point, Size};
 use flui_sdk::painting::paint::{Morph, Paint, Path, PathCommand, material_shapes};
 use flui_sdk::painting::styling::Color;
@@ -132,6 +132,8 @@ fn morph_spring() -> Result<SpringSimulation, SimulationError> {
 pub struct LoadingIndicator {
     value: Option<f64>,
     label: String,
+    #[view(site)]
+    site: CreationSite,
 }
 
 /// A [`LoadingIndicator`] on a 48 dp circular container: the theme's primary container
@@ -142,11 +144,14 @@ pub struct LoadingIndicator {
 pub struct ContainedLoadingIndicator {
     value: Option<f64>,
     label: String,
+    #[view(site)]
+    site: CreationSite,
 }
 
 macro_rules! loading_builders {
     ($name:ident) => {
         impl Default for $name {
+            #[track_caller]
             fn default() -> Self {
                 Self::new()
             }
@@ -155,10 +160,12 @@ macro_rules! loading_builders {
         impl $name {
             /// An indeterminate indicator labelled "Loading".
             #[must_use]
+            #[track_caller]
             pub fn new() -> Self {
                 Self {
                     value: None,
                     label: "Loading".to_owned(),
+                    site: CreationSite::here(),
                 }
             }
 

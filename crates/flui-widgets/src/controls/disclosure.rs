@@ -4,8 +4,8 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Point, Size};
+use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
@@ -77,6 +77,8 @@ pub struct Disclosure {
     indicator_color: Color,
     label: Terminal<Option<String>>,
     identifier: Option<std::sync::Arc<str>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for Disclosure {
@@ -104,6 +106,7 @@ impl Clone for Disclosure {
             indicator_color: self.indicator_color,
             label,
             identifier: self.identifier.clone(),
+            site: self.site,
         }
     }
 }
@@ -121,6 +124,7 @@ impl Drop for Disclosure {
 impl Disclosure {
     /// Create a disabled section with application-owned `state` and children.
     #[must_use]
+    #[track_caller]
     pub fn new(state: ExpansionState, header: impl IntoView, body: impl IntoView) -> Self {
         let mut header = Terminal::new(header);
         let mut body = Terminal::new(body);
@@ -135,6 +139,7 @@ impl Disclosure {
             indicator_color: Color::BLACK,
             label: Terminal::new(None),
             identifier: None,
+            site: CreationSite::here(),
         }
     }
 

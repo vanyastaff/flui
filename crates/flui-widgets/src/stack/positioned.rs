@@ -13,6 +13,7 @@
 //!
 //! [`Stack`]: crate::Stack
 
+use flui_foundation::CreationSite;
 use flui_rendering::parent_data::{HorizontalInsets, StackParentData};
 use flui_view::{BoxedView, IntoView, ParentDataView, ViewExt, impl_parent_data_view};
 
@@ -73,33 +74,39 @@ pub struct Positioned {
     right: Option<f64>,
     placement: Placement,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl Positioned {
     /// A child with no positioning set yet — chain the edge/size builders to
     /// place it. With nothing set the child stays non-positioned (aligned).
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             left: None,
             right: None,
             placement: Placement::default(),
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
     /// A child placed by its distances from the stack's reading edges
     /// (`start`/`end`) instead of its `left`/`right` edges; the stack resolves
     /// them against the ambient `Directionality`.
+    #[track_caller]
     pub fn directional(child: impl IntoView) -> DirectionalPositioned {
         DirectionalPositioned {
             start: None,
             end: None,
             placement: Placement::default(),
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
     /// Pin the child to all four edges of the stack (zero insets).
+    #[track_caller]
     pub fn fill(child: impl IntoView) -> Self {
         Self::new(child).left(0.0).top(0.0).right(0.0).bottom(0.0)
     }
@@ -183,7 +190,7 @@ impl ParentDataView for Positioned {
     }
 }
 
-impl_parent_data_view!(Positioned);
+impl_parent_data_view!(Positioned, site = site);
 
 /// Positions its child within a [`Stack`] relative to the stack's reading
 /// edges: `start` is the left edge in left-to-right text and the right edge in
@@ -200,6 +207,7 @@ pub struct DirectionalPositioned {
     end: Option<f64>,
     placement: Placement,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl DirectionalPositioned {
@@ -282,4 +290,4 @@ impl ParentDataView for DirectionalPositioned {
     }
 }
 
-impl_parent_data_view!(DirectionalPositioned);
+impl_parent_data_view!(DirectionalPositioned, site = site);

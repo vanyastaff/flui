@@ -7,7 +7,7 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Rect, Size};
 use flui_foundation::panic::commit;
-use flui_foundation::{Listenable, Subscription};
+use flui_foundation::{CreationSite, Listenable, Subscription};
 use flui_layer::LayerLink;
 use flui_rendering::pipeline::{LeaderGeometry, LeaderWatch};
 use flui_scheduler::PostFrameHandle;
@@ -324,6 +324,8 @@ pub struct VisibilityObserver {
     thresholds: VisibilityThresholds,
     margin: EdgeInsets,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl VisibilityObserver {
@@ -341,6 +343,7 @@ impl VisibilityObserver {
             thresholds: VisibilityThresholds::default(),
             margin: EdgeInsets::ZERO,
             child: Child::some(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 

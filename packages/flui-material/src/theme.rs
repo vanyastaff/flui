@@ -7,6 +7,7 @@
 
 use std::rc::Rc;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, FieldMask, InheritedData, InheritedView, impl_inherited_view};
 use flui_sdk::widgets::{DefaultFocusRingStyle, DefaultSelectionStyle, InheritedTheme};
@@ -35,6 +36,7 @@ pub struct Theme {
     data: Rc<ThemeData>,
     /// The single child subtree this node wraps.
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl Theme {
@@ -46,6 +48,7 @@ impl Theme {
     /// `data` is a `ThemeData` or an `Rc<ThemeData>` already shared, such as
     /// one [`Theme::of`] returned.
     #[must_use]
+    #[track_caller]
     pub fn new(data: impl Into<Rc<ThemeData>>, child: impl IntoView) -> Self {
         let data: Rc<ThemeData> = data.into();
         let (focus_ring, selection) = (data.focus_ring, data.selection);
@@ -56,6 +59,7 @@ impl Theme {
                 DefaultSelectionStyle::new(selection, child),
             )
             .boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -155,7 +159,7 @@ impl InheritedView for Theme {
     }
 }
 
-impl_inherited_view!(Theme);
+impl_inherited_view!(Theme, site = site);
 
 impl InheritedTheme for Theme {
     fn wrap(&self, _ctx: &dyn BuildContext, child: BoxedView) -> BoxedView {
@@ -183,6 +187,8 @@ pub struct AnimatedTheme {
     data: Rc<ThemeData>,
     motion: flui_sdk::animation::MotionSpec,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl AnimatedTheme {
@@ -191,11 +197,13 @@ impl AnimatedTheme {
     ///
     /// `data` is a `ThemeData` or an `Rc<ThemeData>` already shared: the
     /// theme at rest reaches the [`Theme`] below by reference count.
+    #[track_caller]
     pub fn new(data: impl Into<Rc<ThemeData>>, child: impl IntoView) -> Self {
         Self {
             data: data.into(),
             motion: flui_sdk::animation::MotionSpec::default(),
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 }

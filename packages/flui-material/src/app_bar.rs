@@ -1,6 +1,7 @@
 //! [`AppBar`] — a Material app bar: a leading/title/actions toolbar on a
 //! [`Material`] surface.
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::Size;
 use flui_sdk::painting::AlignmentDirectional;
 use flui_sdk::painting::styling::Color;
@@ -184,6 +185,8 @@ pub struct AppBar {
     /// divergence" note on why this crate resolves it once rather than
     /// re-consulting it later.
     bottom_preferred_height: f64,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl AppBar {
@@ -191,6 +194,7 @@ impl AppBar {
     /// ([`DEFAULT_TOOLBAR_HEIGHT`]), `automatically_imply_leading: true`, and
     /// every color/elevation left to the M3 theme defaults.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             leading: None,
@@ -204,6 +208,7 @@ impl AppBar {
             bottom: None,
             flexible_space: None,
             bottom_preferred_height: 0.0,
+            site: CreationSite::here(),
         }
     }
 
@@ -305,6 +310,7 @@ impl AppBar {
 }
 
 impl Default for AppBar {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }

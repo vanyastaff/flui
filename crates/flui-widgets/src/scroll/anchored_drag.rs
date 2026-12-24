@@ -28,11 +28,11 @@ use std::time::Duration;
 use flui_animation::{
     Animation, AnimationStatus, ConstantAnimation, ProxyAnimation, SharedCurve, StatusObserver,
 };
-use flui_foundation::InputSequenceId;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Axis, DevicePixelRatio, Offset, Vec2};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ChangeNotifier, Listenable, ListenerObserver, Subscription};
+use flui_foundation::{CreationSite, InputSequenceId};
 use flui_interaction::haptics::HapticsHandle;
 use flui_platform::HapticFeedback;
 use flui_platform::haptics::{HapticRequest, HapticTiming};
@@ -645,6 +645,7 @@ pub struct AnchoredDrag<K> {
     cancelled: Option<Rc<dyn Fn()>>,
     /// `None` inside a widget whose own alternatives perform its outcomes.
     alternatives: Option<GestureAlternatives>,
+    site: CreationSite,
 }
 
 /// What assistive technology sees of an [`AnchoredDrag`].
@@ -691,6 +692,7 @@ impl<K: Copy + Eq + 'static> AnchoredDrag<K> {
     /// Drag `child` along `axis` between `controller`'s anchors, moved
     /// between them without a drag through `alternatives`, whose commands
     /// name [`AnchorIntent`].
+    #[track_caller]
     pub fn new(
         controller: AnchoredDragController<K>,
         axis: Axis,
@@ -705,12 +707,14 @@ impl<K: Copy + Eq + 'static> AnchoredDrag<K> {
             admission: None,
             cancelled: None,
             alternatives: Some(alternatives),
+            site: CreationSite::here(),
         }
     }
 
     /// The drag of a widget that reaches its outcomes by assistive
     /// technology, the keyboard and one pointer itself (a swiped row): no
     /// slider and no alternatives of its own.
+    #[track_caller]
     pub(crate) fn inside(
         controller: AnchoredDragController<K>,
         axis: Axis,
@@ -724,6 +728,7 @@ impl<K: Copy + Eq + 'static> AnchoredDrag<K> {
             admission: None,
             cancelled: None,
             alternatives: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -1188,6 +1193,10 @@ impl<K: Copy + Eq + 'static> View for AnchoredDrag<K> {
 
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::animated(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

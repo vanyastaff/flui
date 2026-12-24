@@ -26,26 +26,22 @@ pub struct IndexedSemantics {
 }
 
 impl Default for IndexedSemantics {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(0, CreationSite::here())
+        Self::new(0)
     }
 }
 
 impl IndexedSemantics {
-    fn at(index: usize, site: CreationSite) -> Self {
-        Self {
-            index,
-            child: Child::empty(),
-            site,
-        }
-    }
-
     /// Creates an indexed-semantics widget for a zero-based `index`.
     #[must_use]
     #[track_caller]
     pub fn new(index: usize) -> Self {
-        Self::at(index, CreationSite::here())
+        Self {
+            index,
+            child: Child::empty(),
+            site: CreationSite::here(),
+        }
     }
 
     /// Set the child.

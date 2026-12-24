@@ -16,6 +16,7 @@ use flui_animation::{
     Animation, AnimationController, ConstantAnimation, DrivenController, MotionPolicy,
     ProxyAnimation, RepeatMode,
 };
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderPaintAnchor, RenderSkeleton, ShimmerBand};
 use flui_painting::styling::Color;
@@ -72,6 +73,8 @@ pub struct Shimmer {
     band: ShimmerBand,
     enabled: bool,
     label: String,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Shimmer {
@@ -81,6 +84,7 @@ impl Shimmer {
 
     /// A shimmer over `child`, sweeping left to right every
     /// [`DEFAULT_PERIOD`](Self::DEFAULT_PERIOD).
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: child.into_view().boxed(),
@@ -88,6 +92,7 @@ impl Shimmer {
             band: ShimmerBand::new(DEFAULT_HIGHLIGHT),
             enabled: true,
             label: "Loading".to_owned(),
+            site: CreationSite::here(),
         }
     }
 
@@ -358,6 +363,8 @@ pub struct Skeleton {
     shape: Shape,
     color: Color,
     corner_radius: Option<f64>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Skeleton {
@@ -375,6 +382,7 @@ impl Skeleton {
     /// A rectangle of `size`, corners rounded by
     /// [`RECT_RADIUS`](Self::RECT_RADIUS).
     #[must_use]
+    #[track_caller]
     pub fn rect(size: Size) -> Self {
         Self::of(Shape::Rect(size))
     }
@@ -382,12 +390,14 @@ impl Skeleton {
     /// One line of text, `width_fraction` of the available width wide and
     /// [`LINE_HEIGHT`](Self::LINE_HEIGHT) tall, with fully rounded ends.
     #[must_use]
+    #[track_caller]
     pub fn line(width_fraction: f64) -> Self {
         Self::of(Shape::Line(width_fraction))
     }
 
     /// A circle `diameter` across, as for an avatar.
     #[must_use]
+    #[track_caller]
     pub fn circle(diameter: f64) -> Self {
         Self::of(Shape::Circle(diameter))
     }
@@ -395,15 +405,18 @@ impl Skeleton {
     /// A paragraph of `lines` lines: full width, the last of several
     /// [`LAST_LINE`](Self::LAST_LINE) of it.
     #[must_use]
+    #[track_caller]
     pub fn text(lines: usize) -> Self {
         Self::of(Shape::Text(lines))
     }
 
+    #[track_caller]
     fn of(shape: Shape) -> Self {
         Self {
             shape,
             color: DEFAULT_BASE,
             corner_radius: None,
+            site: CreationSite::here(),
         }
     }
 

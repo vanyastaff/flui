@@ -17,6 +17,7 @@
 //! unrelated rebuild).
 
 use flui_animation::{MotionSpec, SpringDescription};
+use flui_foundation::CreationSite;
 use flui_objects::{RenderAnimatedSize, SizeMotion, SizeMotionHandle};
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
@@ -49,6 +50,8 @@ pub struct AnimatedSize {
     clip_behavior: Clip,
     on_end: Option<EndCallback>,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl AnimatedSize {
@@ -57,6 +60,7 @@ impl AnimatedSize {
     /// `Alignment::CENTER` and `Clip::HardEdge`. The child is optional: a
     /// childless `AnimatedSize` exercises the tight/no-child fast path, a
     /// real configuration.
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             alignment: Alignment::CENTER,
@@ -67,6 +71,7 @@ impl AnimatedSize {
             clip_behavior: Clip::HardEdge,
             on_end: None,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -107,6 +112,7 @@ impl AnimatedSize {
 }
 
 impl Default for AnimatedSize {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }

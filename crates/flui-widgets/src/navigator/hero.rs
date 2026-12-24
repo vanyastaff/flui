@@ -75,6 +75,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_animation::{Animatable, Animation, Curve, SharedCurve, curves};
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::Rect;
 use flui_foundation::geometry::Size;
 use flui_foundation::{RenderId, ViewKey};
@@ -1062,6 +1063,7 @@ pub struct Hero {
     curve: Terminal<SharedCurve>,
     reverse_curve: Option<SharedCurve>,
     transition_on_user_gestures: bool,
+    site: CreationSite,
 }
 
 impl Clone for Hero {
@@ -1075,6 +1077,7 @@ impl Clone for Hero {
             curve: Terminal::new(self.curve.clone()),
             reverse_curve: self.reverse_curve.clone(),
             transition_on_user_gestures: self.transition_on_user_gestures,
+            site: self.site,
         }
     }
 }
@@ -1095,6 +1098,7 @@ impl Drop for Hero {
 impl Hero {
     /// A hero identified by `tag`. Any [`ViewKey`] works — `ValueKey::new("photo")`,
     /// a domain newtype — and two heroes fly together iff their tags compare equal.
+    #[track_caller]
     pub fn new(tag: impl ViewKey, child: impl IntoView) -> Self {
         Self {
             tag: Terminal::new(HeroTag::new(tag)),
@@ -1105,6 +1109,7 @@ impl Hero {
             curve: Terminal::new(SharedCurve::new(curves::FAST_OUT_SLOW_IN)),
             reverse_curve: None,
             transition_on_user_gestures: false,
+            site: CreationSite::here(),
         }
     }
 
@@ -1204,6 +1209,10 @@ impl fmt::Debug for Hero {
 impl View for Hero {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 
@@ -1389,15 +1398,18 @@ impl ViewState<Hero> for HeroState {
 pub struct HeroMode {
     enabled: bool,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl HeroMode {
     /// A scope that allows hero flights — `enabled` defaults to `true`,
     /// so a bare `HeroMode` changes nothing.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             enabled: true,
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
@@ -1420,6 +1432,10 @@ impl fmt::Debug for HeroMode {
 impl View for HeroMode {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateless(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

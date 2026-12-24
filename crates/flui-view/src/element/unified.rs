@@ -152,6 +152,10 @@ where
         self.core.creation_site()
     }
 
+    fn declared_at(&self) -> flui_foundation::CreationSite {
+        self.core.view().declared_at()
+    }
+
     fn inspect_view(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         View::inspect(self.core.view(), out);
     }

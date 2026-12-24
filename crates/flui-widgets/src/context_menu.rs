@@ -12,7 +12,7 @@
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
+use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::SubtreeAnchor;
 use flui_rendering::pipeline::PipelineCell;
@@ -65,6 +65,8 @@ pub struct ContextMenuArea {
     /// The checked commands as a menu; the mounted area presents it.
     alternatives: GestureAlternatives,
     child: Option<BoxedView>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl ContextMenuArea {
@@ -75,6 +77,7 @@ impl ContextMenuArea {
     /// [`GestureAlternativesError::EmptyLabel`] for a command without a
     /// label, [`GestureAlternativesError::DuplicateLabel`] for two commands
     /// with one.
+    #[track_caller]
     pub fn try_new(
         first: GestureCommand,
         more: impl IntoIterator<Item = GestureCommand>,
@@ -85,6 +88,7 @@ impl ContextMenuArea {
         Ok(Self {
             alternatives: GestureAlternatives::try_new(Alternative::ContextMenu(menu))?,
             child: None,
+            site: CreationSite::here(),
         })
     }
 

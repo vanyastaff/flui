@@ -22,6 +22,7 @@
 //! the private surface view's `RenderView::RenderObject` associated type
 //! does not need to vary with which shape is configured.
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::PaintValue;
 use flui_sdk::painting::paint::Clip;
 use flui_sdk::painting::styling::Color;
@@ -129,6 +130,8 @@ pub struct Material {
     shape: MaterialShape,
     clip_behavior: Clip,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Material {
@@ -148,6 +151,7 @@ impl Material {
     /// scheme's surface, as Flutter's `Theme.of` falls back to
     /// `ThemeData.fallback()`.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             color: None,
@@ -155,6 +159,7 @@ impl Material {
             shape: MaterialShape::default(),
             clip_behavior: Clip::None,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -205,6 +210,7 @@ impl Material {
 }
 
 impl Default for Material {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }

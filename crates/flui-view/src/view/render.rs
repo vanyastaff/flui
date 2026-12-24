@@ -843,17 +843,7 @@ pub trait RenderView: Clone + 'static + Sized {
 /// ```
 #[macro_export]
 macro_rules! impl_render_view {
-    ($ty:ty) => {
-        impl $crate::View for $ty {
-            $crate::__adopt_element!($crate::element::RenderElement<Self>);
-
-            fn create_element(self: std::rc::Rc<Self>) -> $crate::element::ElementKind {
-                $crate::element::ElementKind::render_variable(self)
-            }
-        }
-        $crate::__adopter_entry!($ty, $crate::element::RenderElement<$ty>);
-    };
-    ($ty:ty, site = $field:ident) => {
+    ($ty:ty $(, site = $field:ident)?) => {
         impl $crate::View for $ty {
             $crate::__adopt_element!($crate::element::RenderElement<Self>);
 
@@ -861,9 +851,15 @@ macro_rules! impl_render_view {
                 $crate::element::ElementKind::render_variable(self)
             }
 
-            fn creation_site(&self) -> $crate::__private::CreationSite {
-                self.$field
+            fn declared_at(&self) -> $crate::__private::CreationSite {
+                $crate::__private::CreationSite::here()
             }
+
+            $(
+                fn creation_site(&self) -> $crate::__private::CreationSite {
+                    self.$field
+                }
+            )?
         }
         $crate::__adopter_entry!($ty, $crate::element::RenderElement<$ty>);
     };

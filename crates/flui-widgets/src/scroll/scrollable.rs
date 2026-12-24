@@ -62,7 +62,7 @@
 //! `ScrollPosition` is merged into `ScrollController` (v1 restriction: one
 //! position per controller).
 
-use flui_foundation::Subscription;
+use flui_foundation::{CreationSite, Subscription};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -253,6 +253,8 @@ pub struct Scrollable {
     /// Set when a control scrolls its own content through this scrollable: see
     /// [`Scrollable::part_of_control`].
     part_of_control: bool,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for Scrollable {
@@ -279,12 +281,14 @@ impl Scrollable {
     /// [`ScrollView::controller`] to share the position with a
     /// [`Scrollbar`](super::Scrollbar) beside it or to read the offset programmatically;
     /// a bar over it finds the position by itself.
+    #[track_caller]
     pub fn new(viewport: impl Fn(ScrollPosition) -> BoxedView + 'static) -> Self {
         Self::with_config(ScrollViewConfig::default(), Rc::new(viewport))
     }
 
     /// The scrollable a standard scroll view composes: its own configuration
     /// over its own viewport.
+    #[track_caller]
     pub(crate) fn with_config(config: ScrollViewConfig, viewport: ViewportBuilder) -> Self {
         Self {
             config,
@@ -292,6 +296,7 @@ impl Scrollable {
             viewport,
             anchored: None,
             part_of_control: false,
+            site: CreationSite::here(),
         }
     }
 

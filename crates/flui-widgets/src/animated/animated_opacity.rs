@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use flui_animation::{MotionSpec, ProxyAnimation};
+use flui_foundation::CreationSite;
 use flui_objects::RenderAnimatedOpacity;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
@@ -20,15 +21,19 @@ pub struct AnimatedOpacity {
     opacity: f64,
     motion: MotionSpec,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl AnimatedOpacity {
     /// Animate toward `opacity` with a 200 ms ease-in-out transition.
+    #[track_caller]
     pub fn new(opacity: f64) -> Self {
         Self {
             opacity,
             motion: MotionSpec::default(),
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 

@@ -80,7 +80,12 @@ use derive::view::ViewKind;
 /// A field of type `CreationSite` marked `#[view(site)]` is the view's
 /// creation site (`View::creation_site`). Its `#[track_caller]` constructor
 /// fills it with `CreationSite::here()`, and the element copies it at mount.
-/// One field of a struct, named or positional, can carry the mark.
+/// One field of a struct, named or positional, can carry the mark. A `default`
+/// that makes the view is `#[track_caller]` too, so `Default` is written by
+/// hand: a derived one does not compile beside the field.
+///
+/// With or without the field, `View::declared_at` answers the line of the
+/// derive.
 ///
 /// ```rust,ignore
 /// #[derive(Clone, StatelessView)]

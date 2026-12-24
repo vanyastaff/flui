@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::RenderId;
+use flui_foundation::{CreationSite, RenderId};
 use flui_interaction::pointer::{
     TapPhase, TapRegionCell, TapRegionEvent, TapRegionGroup, TapRegionId, TapRegionRegistration,
     TapSide,
@@ -63,6 +63,7 @@ pub struct TapRegion {
     on_tap_outside: Option<TapCallback>,
     on_tap_inside: Option<TapCallback>,
     on_event: Option<EventCallback>,
+    site: CreationSite,
 }
 
 impl fmt::Debug for TapRegion {
@@ -77,6 +78,7 @@ impl fmt::Debug for TapRegion {
 impl TapRegion {
     /// A region around `child`, in a group its state mints.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: child.into_view().boxed(),
@@ -85,6 +87,7 @@ impl TapRegion {
             on_tap_outside: None,
             on_tap_inside: None,
             on_event: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -157,6 +160,10 @@ impl TapRegion {
 impl View for TapRegion {
     fn create_element(self: Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 
@@ -386,14 +393,17 @@ impl_render_view!(TapRegionBox);
 #[derive(Clone, Debug)]
 pub struct TapRegionScope {
     child: Child,
+    site: CreationSite,
 }
 
 impl TapRegionScope {
     /// A scope around `child`.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: Child::some(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 }
@@ -420,4 +430,4 @@ impl RenderView for TapRegionScope {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(TapRegionScope);
+impl_render_view!(TapRegionScope, site = site);

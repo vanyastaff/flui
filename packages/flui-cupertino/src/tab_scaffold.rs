@@ -7,7 +7,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_sdk::foundation::{BuildPhase, ChangeNotifier, Listenable, MutatedDuringBuild};
+use flui_sdk::foundation::{
+    BuildPhase, ChangeNotifier, CreationSite, Listenable, MutatedDuringBuild,
+};
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::BoxDecoration;
 use flui_sdk::rendering::objects::StackFit;
@@ -191,6 +193,7 @@ pub struct CupertinoTabScaffold {
     tab_builder: TabBuilder,
     background_color: Option<CupertinoColor>,
     resize_to_avoid_bottom_inset: bool,
+    site: CreationSite,
 }
 
 impl CupertinoTabScaffold {
@@ -198,6 +201,7 @@ impl CupertinoTabScaffold {
     /// for `controller`'s current index above it, with the theme's
     /// `scaffold_background_color` and `resize_to_avoid_bottom_inset: true`.
     #[must_use]
+    #[track_caller]
     pub fn new(
         tab_bar: CupertinoTabBar,
         controller: CupertinoTabController,
@@ -209,6 +213,7 @@ impl CupertinoTabScaffold {
             tab_builder: Rc::new(tab_builder),
             background_color: None,
             resize_to_avoid_bottom_inset: true,
+            site: CreationSite::here(),
         }
     }
 
@@ -238,7 +243,7 @@ impl std::fmt::Debug for CupertinoTabScaffold {
     }
 }
 
-impl_animated_view!(CupertinoTabScaffold);
+impl_animated_view!(CupertinoTabScaffold, site = site);
 
 impl AnimatedView for CupertinoTabScaffold {
     /// Rebuilds whenever the controller's index changes.

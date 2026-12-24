@@ -52,6 +52,7 @@
 
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_objects::{LayoutConstraintsCell, RenderLayoutBuilder};
 use flui_rendering::{constraints::BoxConstraints, protocol::BoxProtocol};
 
@@ -115,12 +116,14 @@ pub(crate) type LayoutWidgetBuilder = Rc<dyn Fn(&dyn BuildContext, BoxConstraint
 pub struct LayoutBuilder {
     /// Called with the constraints published by the render object.
     builder: LayoutWidgetBuilder,
+    site: CreationSite,
 }
 
 impl LayoutBuilder {
     /// Build a child from the constraints this widget's parent imposes.
     ///
     /// The closure is called during layout with the real incoming constraints.
+    #[track_caller]
     pub fn new<F, R>(builder: F) -> Self
     where
         F: Fn(&dyn BuildContext, BoxConstraints) -> R + 'static,
@@ -128,6 +131,7 @@ impl LayoutBuilder {
     {
         Self {
             builder: Rc::new(move |ctx, constraints| builder(ctx, constraints).into_view().boxed()),
+            site: CreationSite::here(),
         }
     }
 }
@@ -195,6 +199,10 @@ impl View for LayoutBuilder {
 
     fn uncompared(&self) -> Option<&'static str> {
         None
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 
@@ -550,6 +558,7 @@ mod tests {
         let log = Rc::new(std::cell::RefCell::new(Vec::new()));
         let view = LayoutBuilder {
             builder: recording_builder(Rc::clone(&log)),
+            site: CreationSite::here(),
         };
 
         let first = tight(120.0, 80.0);

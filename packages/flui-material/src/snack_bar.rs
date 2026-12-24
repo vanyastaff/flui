@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_sdk::animation::{Animation, AnimationController, Curve, curves};
-use flui_sdk::foundation::Listenable;
+use flui_sdk::foundation::{CreationSite, Listenable};
 use flui_sdk::painting::paint::Clip;
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::RebuildHandle;
@@ -186,6 +186,8 @@ impl std::fmt::Debug for SnackBar {
 pub struct SnackBarAction {
     label: String,
     on_pressed: std::rc::Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>)>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl SnackBarAction {
@@ -201,6 +203,7 @@ impl SnackBarAction {
         Self {
             label: label.into(),
             on_pressed: event_callback(on_pressed),
+            site: CreationSite::here(),
         }
     }
 }

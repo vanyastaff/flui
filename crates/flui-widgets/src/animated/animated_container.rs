@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use flui_animation::{Animation, MotionSpec, MotionUpdate, MotionValue, Vsync, VsyncUpdate};
-use flui_foundation::ChangeNotifier;
 use flui_foundation::geometry::{EdgeInsets, Matrix4};
+use flui_foundation::{ChangeNotifier, CreationSite};
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
 use flui_rendering::traits::Motion;
@@ -41,11 +41,14 @@ pub struct AnimatedContainer {
     transform: Option<Matrix4>,
     motion: MotionSpec,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl AnimatedContainer {
     /// An animated container with no child and no properties set yet, the
     /// 200 ms default duration, and an ease-in-out curve.
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             alignment: None,
@@ -57,6 +60,7 @@ impl AnimatedContainer {
             transform: None,
             motion: MotionSpec::default(),
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -122,6 +126,7 @@ impl AnimatedContainer {
 }
 
 impl Default for AnimatedContainer {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }

@@ -14,7 +14,7 @@
 
 use std::rc::Rc;
 
-use flui_sdk::foundation::TextDirection;
+use flui_sdk::foundation::{CreationSite, TextDirection};
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration, Color};
 use flui_sdk::painting::typography::TextStyle;
@@ -314,6 +314,8 @@ pub struct DataTable {
     column_spacing: Option<f64>,
     divider_thickness: Option<f64>,
     checkbox_horizontal_margin: Option<f64>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for DataTable {
@@ -339,6 +341,7 @@ impl DataTable {
     /// which meant a release build walked straight into `row.cells[col_index]`
     /// and panicked with an index-out-of-bounds instead. Repairing rather than
     /// rejecting is this library's rule for caller configuration.
+    #[track_caller]
     pub fn new(columns: Vec<DataColumn>, rows: Vec<DataRow>) -> Self {
         let rows = square_up_rows(rows, columns.len());
         Self {
@@ -359,6 +362,7 @@ impl DataTable {
             column_spacing: None,
             divider_thickness: None,
             checkbox_horizontal_margin: None,
+            site: CreationSite::here(),
         }
     }
 

@@ -25,6 +25,7 @@
 //! right-to-left `Directionality`, `Icon` mirrors the arrow so it points to the
 //! reading start.
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::view::handler::{EventCallback, event_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Icon, IconData, PageHandle, WidgetsLocalizations};
@@ -60,16 +61,25 @@ pub(crate) fn back_arrow_icon_data() -> IconData {
 /// let _default = BackButton::new();
 /// let _overridden = BackButton::new().on_pressed(|_ctx| { /* custom pop */ });
 /// ```
-#[derive(Clone, Default, StatelessView)]
+#[derive(Clone, StatelessView)]
 pub struct BackButton {
     on_pressed: Option<EventCallback>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for BackButton {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BackButton")
             .field("has_override", &self.on_pressed.is_some())
-            .finish()
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for BackButton {
+    #[track_caller]
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -78,8 +88,12 @@ impl BackButton {
     /// [`PageHandle::maybe_pop`](flui_sdk::widgets::PageHandle::maybe_pop)
     /// on the route it is on.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            on_pressed: None,
+            site: CreationSite::here(),
+        }
     }
 
     /// Replaces the default `maybe_pop` behavior with `callback`.

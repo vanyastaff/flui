@@ -22,6 +22,7 @@
 //! `crate::icon_button`'s own `default_style` already applies for the
 //! identical reason (see that module's `default_style`).
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
@@ -223,9 +224,12 @@ pub struct ListTile {
     min_vertical_padding: Option<f64>,
     min_leading_width: Option<f64>,
     min_tile_height: Option<f64>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Default for ListTile {
+    #[track_caller]
     fn default() -> Self {
         Self {
             leading: None,
@@ -252,6 +256,7 @@ impl Default for ListTile {
             min_vertical_padding: None,
             min_leading_width: None,
             min_tile_height: None,
+            site: CreationSite::here(),
         }
     }
 }
@@ -276,6 +281,7 @@ impl ListTile {
     /// An empty `ListTile` — `enabled: true`, every other property falling
     /// through to its M3 default or theme override.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self::default()
     }

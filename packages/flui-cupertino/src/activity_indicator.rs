@@ -18,7 +18,7 @@ use flui_sdk::animation::{
     Animation, AnimationController, DrivenController, JumpAt, Keyframes, RepeatMode, Stagger,
     StaggerOrigin, Steps,
 };
-use flui_sdk::foundation::Listenable;
+use flui_sdk::foundation::{CreationSite, Listenable};
 use flui_sdk::geometry::{RRect, Rect, Size};
 use flui_sdk::painting::paint::Paint;
 use flui_sdk::painting::styling::Color;
@@ -82,6 +82,8 @@ pub struct CupertinoActivityIndicator {
     /// Finite, positive, and with a finite diameter.
     radius: f64,
     reveal: Reveal,
+    #[view(site)]
+    site: CreationSite,
 }
 
 /// What the indicator shows.
@@ -94,6 +96,7 @@ enum Reveal {
 }
 
 impl Default for CupertinoActivityIndicator {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -102,11 +105,13 @@ impl Default for CupertinoActivityIndicator {
 impl CupertinoActivityIndicator {
     /// A spinning indicator of the default radius and color.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             color: None,
             radius: RADIUS,
             reveal: Reveal::Spinning { animating: true },
+            site: CreationSite::here(),
         }
     }
 
@@ -121,6 +126,7 @@ impl CupertinoActivityIndicator {
     /// Flutter asserts `0 <= progress <= 1`; here a progress above `1.0` is
     /// read as `1.0`, and one below `0.0` or NaN as `0.0` (no tick).
     #[must_use]
+    #[track_caller]
     pub fn partially_revealed(progress: f64) -> Self {
         // `progress > 0.0` is false for NaN and both zeros, so neither a NaN
         // nor a `-0.0` reaches paint or semantics.

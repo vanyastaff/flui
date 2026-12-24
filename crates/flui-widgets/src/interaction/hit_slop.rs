@@ -1,6 +1,7 @@
 //! [`HitSlop`] — extends a child's hit area past its bounds, and
 //! [`ContentShape`] — hit-tests a child by a shape instead of its box.
 
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::EdgeInsets;
 use flui_objects::{HitShape, MinTarget, RenderContentShape, RenderHitSlop};
 use flui_rendering::protocol::BoxProtocol;
@@ -36,14 +37,18 @@ pub struct HitSlop {
     slop: EdgeInsets,
     min_target: Option<f64>,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Default for HitSlop {
+    #[track_caller]
     fn default() -> Self {
         Self {
             slop: EdgeInsets::ZERO,
             min_target: None,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -51,6 +56,7 @@ impl Default for HitSlop {
 impl HitSlop {
     /// A slop area grown to the gesture settings' minimum target only.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self::default()
     }
@@ -141,15 +147,18 @@ impl_render_view!(HitSlopArea);
 pub struct ContentShape {
     shape: HitShape,
     child: Child,
+    site: CreationSite,
 }
 
 impl ContentShape {
     /// Hit-test the child by `shape`.
     #[must_use]
+    #[track_caller]
     pub fn new(shape: HitShape) -> Self {
         Self {
             shape,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -183,4 +192,4 @@ impl RenderView for ContentShape {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(ContentShape);
+impl_render_view!(ContentShape, site = site);

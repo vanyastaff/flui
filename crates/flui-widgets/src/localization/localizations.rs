@@ -28,6 +28,7 @@ use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
+use flui_foundation::CreationSite;
 use flui_platform::Locale;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, InheritedView, impl_inherited_view};
@@ -230,6 +231,8 @@ pub struct Localizations {
     locale: Locale,
     delegates: Rc<[BoxedLocalizationsDelegate]>,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl fmt::Debug for Localizations {
@@ -252,6 +255,7 @@ impl Localizations {
     /// [`text_direction`](WidgetsLocalizations::text_direction) has nothing
     /// to resolve without it.
     #[must_use]
+    #[track_caller]
     pub fn new(
         locale: Locale,
         delegates: Vec<BoxedLocalizationsDelegate>,
@@ -269,6 +273,7 @@ impl Localizations {
             locale,
             delegates: delegates.into(),
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
