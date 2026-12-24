@@ -16,6 +16,7 @@ mod pending;
 mod siblings;
 mod table;
 mod version;
+mod watched;
 
 pub use background::SceneBackground;
 pub use content::{BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark, Entry, EntryIndex};
@@ -30,6 +31,7 @@ pub use owner::{
     ScenePublication, SceneWriter, SurfaceKey,
 };
 pub use version::{AnnotationScratch, EntryAddress, LeaderPlacement, SceneNode, SceneVersion};
+pub use watched::WatchedLeaders;
 
 use crate::tree::LayerTree;
 

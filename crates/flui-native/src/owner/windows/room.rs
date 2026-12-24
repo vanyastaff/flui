@@ -21,8 +21,8 @@ use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_foundation::FrameStamp;
 use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::{FrameStamp, GpuFrameTime};
 use flui_platform::{NewSwapChain, RoomSignal};
 use smallvec::SmallVec;
 use web_time::Instant;
@@ -31,8 +31,9 @@ use windows::Win32::Graphics::Gdi::{GetUpdateRect, InvalidateRect, ValidateRect}
 use windows::Win32::System::Threading::WaitForSingleObject;
 
 use super::deadline_wait::{serve_sent_messages, wait_until_sent_message};
-use crate::owner::frame_hold::{CountedRoom, ShownWait};
-use crate::owner::frame_lead::{Awaits, ChainState, Ticked};
+use crate::owner::counted_room::CountedRoom;
+use crate::owner::frame_hold::{Begun, FrameHold, RoomWait, ShownWait};
+use crate::owner::frame_lead::{Asked, ChainState};
 
 /// The room in the swap chain of one window: told of the chain and its presents
 /// by the thread that presents, read by the window's.
@@ -52,6 +53,18 @@ struct Kept {
     /// When a refresh began that showed a present of this chain, the newest its
     /// statistics told of.
     refreshed: Option<Instant>,
+    /// When the thread woke that slept for the signal, until the next ask.
+    woke: Option<Instant>,
+}
+
+/// A wait that ends sooner found what it waited for there already.
+const SLEPT: Duration = Duration::from_micros(100);
+
+/// When a wait that `began` then ended, which is now, if the thread slept in it: what ended
+/// it came at that moment.
+pub(crate) fn woke_after(began: Instant) -> Option<Instant> {
+    let now = Instant::now();
+    (now.saturating_duration_since(began) >= SLEPT).then_some(now)
 }
 
 /// The handle of `signal`, to wait on while `signal` is kept.
@@ -139,22 +152,43 @@ impl SwapChainRoom {
         self.0.lock().count.window_rests();
     }
 
-    /// What the chain has for the window's next frame, which starts at `now` where that
-    /// is what it `awaits` ([`CountedRoom::state_for_frame`]).
-    pub(crate) fn state_for_frame(&self, awaits: Awaits, now: Instant) -> ChainState {
+    /// What holds back, by the `wait` of the window's frames, one asked for at `now` and
+    /// `wanted` since then.
+    pub(crate) fn holds(
+        &self,
+        wait: &mut RoomWait,
+        wanted: Option<Instant>,
+        now: Instant,
+    ) -> FrameHold {
         let chain = self
-            .answers(|count, holds, take| count.state_for_frame(holds, awaits, now, take))
+            .answers(|count, holds, take| count.state_for_frame(holds, take))
             .unwrap_or(ChainState::Unawaited);
-        if chain == ChainState::Empty {
-            self.0.lock().shown = ShownWait::default();
+        let mut kept = self.0.lock();
+        if matches!(chain, ChainState::Holds { presents: 0, .. }) {
+            kept.shown = ShownWait::default();
         }
-        chain
+        let asked = Asked {
+            chain,
+            refreshed: kept.refreshed,
+            left: kept.woke.take(),
+            wanted,
+            drawn_between: kept.count.ticked(),
+        };
+        let hold = wait.hold(asked, kept.count.frames_took(), now);
+        if chain == ChainState::Unawaited {
+            return hold;
+        }
+        if hold == FrameHold::Free {
+            kept.count.frame_may_start(now);
+        } else {
+            kept.count.frame_waits(wait.due(), now);
+        }
+        hold
     }
 
-    /// What the presenter drew of its own since the window's last frame started
-    /// ([`CountedRoom::ticked`]).
-    pub(crate) fn ticked(&self) -> Ticked {
-        self.0.lock().count.ticked()
+    /// How long the GPU took for a frame.
+    pub(crate) fn gpu(&self, time: GpuFrameTime) {
+        self.0.lock().count.gpu(time);
     }
 
     /// The chain's statistics tell of a present shown at the refresh that `began` then,
@@ -164,6 +198,7 @@ impl SwapChainRoom {
     }
 
     /// When a refresh of the display the chain is shown on began, the newest told.
+    #[cfg(test)]
     pub(crate) fn refreshed(&self) -> Option<Instant> {
         self.0.lock().refreshed
     }
@@ -242,22 +277,23 @@ impl SwapChainRoom {
 
     /// Wait at most `timeout` for the chain's room, handling the messages other
     /// threads send to this thread's windows meanwhile, which ends the wait too:
-    /// the caller asks [`Self::state_for_frame`] or [`Self::is_empty`] again.
+    /// the caller asks [`Self::holds`] or [`Self::is_empty`] again.
     pub(crate) fn wait(&self, timeout: Duration) {
         let Some(signal) = self.signal() else {
             return;
         };
+        let began = Instant::now();
         if wait_until_sent_message(handle(&signal), timeout) {
             // Kept before a message is handled, whose code may start a frame.
+            self.0.lock().woke = woke_after(began);
             self.took(&signal);
         }
         serve_sent_messages();
     }
 
-    /// A frame starts at `now`, as an `overrun` though the chain has no room for
-    /// its present, right `after` a refresh ([`CountedRoom::frame_starts`]).
-    pub(crate) fn frame_starts(&self, overrun: bool, after: Option<Instant>, now: Instant) {
-        self.0.lock().count.frame_starts(overrun, after, now);
+    /// A frame has `begun` at `now` ([`CountedRoom::frame_starts`]).
+    pub(crate) fn frame_starts(&self, begun: Begun, now: Instant) {
+        self.0.lock().count.frame_starts(begun, now);
     }
 
     fn signal(&self) -> Option<Arc<OwnedHandle>> {
@@ -278,26 +314,26 @@ impl SwapChainRoom {
     }
 }
 
-/// A window's paint that waits for room in its swap chain.
+/// A window's paint that waits for room in its swap chain, or for its time.
 #[derive(Debug, Clone)]
 pub(crate) struct HeldPaint {
     window: HWND,
-    /// When it goes ahead without room.
+    /// When it goes ahead whatever the chain says.
     until: Instant,
-    room: Arc<SwapChainRoom>,
-    signal: Arc<OwnedHandle>,
+    /// The chain whose word it waits for, with the signal of that; `None` where time
+    /// alone ends the wait.
+    chain: Option<(Arc<SwapChainRoom>, Arc<OwnedHandle>)>,
 }
 
 impl HeldPaint {
-    /// The paint of `window`, which waits until `until` or until `room` has
-    /// some. `None` where the chain gives no signal: nothing would end the wait.
-    pub(crate) fn new(window: HWND, until: Instant, room: &Arc<SwapChainRoom>) -> Option<Self> {
-        Some(Self {
+    /// The paint of `window`, which waits until `until` and no longer than a word of
+    /// `chain`, where it awaits one.
+    pub(crate) fn new(window: HWND, until: Instant, chain: Option<&Arc<SwapChainRoom>>) -> Self {
+        Self {
             window,
             until,
-            signal: room.signal()?,
-            room: Arc::clone(room),
-        })
+            chain: chain.and_then(|chain| Some((Arc::clone(chain), chain.signal()?))),
+        }
     }
 
     /// The window it is of.
@@ -305,19 +341,29 @@ impl HeldPaint {
         self.window
     }
 
-    /// When it goes ahead without room.
+    /// When it goes ahead whatever the chain says.
     pub(crate) fn until(&self) -> Instant {
         self.until
     }
 
     /// What tells that its chain has room, open while `self` is held.
-    pub(crate) fn signal(&self) -> HANDLE {
-        handle(&self.signal)
+    pub(crate) fn signal(&self) -> Option<HANDLE> {
+        self.chain.as_ref().map(|(_, signal)| handle(signal))
     }
 
     /// The loop's wait ended with [`Self::signal`], which took the room.
     pub(crate) fn took(&self) {
-        self.room.took(&self.signal);
+        if let Some((room, signal)) = &self.chain {
+            room.took(signal);
+        }
+    }
+
+    /// The loop slept for the signals of several windows and `woke` with one of them: the
+    /// others that came did so then too.
+    pub(crate) fn woke(&self, woke: Option<Instant>) {
+        if let Some((room, _)) = &self.chain {
+            room.0.lock().woke = woke;
+        }
     }
 }
 
@@ -439,8 +485,8 @@ mod tests {
 
     /// Whether `room` takes one present more now.
     fn has_room(room: &SwapChainRoom) -> bool {
-        room.state_for_frame(Awaits::Room, Instant::now())
-            .has(Awaits::Room)
+        let state = room.answers(|count, holds, take| count.state_for_frame(holds, take));
+        state.is_none_or(|state| matches!(state, ChainState::Holds { room: true, .. }))
     }
 
     /// A chain takes its presents and no more, and one again for each that
@@ -611,7 +657,8 @@ mod tests {
         let room = Arc::new(SwapChainRoom::default());
         let [first, second] = [Low, Low].map(StandInChain::new);
         room.chain(Some(first.told(Low)));
-        let held = HeldPaint::new(HWND::default(), Instant::now(), &room).expect("a signal");
+        let held = HeldPaint::new(HWND::default(), Instant::now(), Some(&room));
+        assert!(held.signal().is_some());
         room.chain(Some(second.told(Low)));
         room.presents(None);
         held.took();

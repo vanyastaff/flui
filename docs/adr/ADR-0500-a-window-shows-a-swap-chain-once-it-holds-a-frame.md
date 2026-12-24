@@ -180,7 +180,7 @@ and that thread draws no tick of an animation meanwhile (ADR-0495 §2), or the c
 - `window::windows::frame_tests::a_step_of_a_live_resize_ends_with_its_frame_shown`: a step returns with
   its frame shown, though the chain has room for another, and the next size waits for a frame drawn
   between. `a_display_that_does_not_answer_holds_no_two_steps_in_a_row` holds the end of the wait there,
-  `owner::frame_hold`'s `a_chain_is_empty_once_every_present_left_it` and
+  `owner::counted_room`'s `a_chain_is_empty_once_every_present_left_it` and `owner::frame_hold`'s
   `steps_the_display_does_not_answer_wait_less_and_less` the count and the steps that go without, and
   `owner::windows::room`'s `a_display_that_answers_is_waited_for_again` what starts them over.
 - No test on wgpu's no-op backend sees the wait for the GPU: it is held by the run below.

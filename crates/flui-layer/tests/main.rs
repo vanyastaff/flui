@@ -47,6 +47,8 @@ mod scene_reclaim;
 mod texture_registry;
 #[path = "track.rs"]
 mod track;
+#[path = "watched_leaders.rs"]
+mod watched_leaders;
 
 /// Each row is a plain function; a failing row is named.
 fn run_rows(family: &str, rows: &[(&str, fn())]) {
@@ -939,6 +941,46 @@ fn leader_placement() {
             (
                 "a_clip_projected_onto_a_line_covers_nothing",
                 p::a_clip_projected_onto_a_line_covers_nothing,
+            ),
+        ],
+    );
+}
+
+/// Each new version names the watched leaders it may draw elsewhere: those under what it
+/// changed, and no other.
+#[test]
+fn watched_leaders() {
+    use watched_leaders as w;
+    run_rows(
+        "watched_leaders",
+        &[
+            (
+                "a_patch_names_the_leaders_under_the_effects_it_changed",
+                w::a_patch_names_the_leaders_under_the_effects_it_changed,
+            ),
+            (
+                "a_patch_names_the_leaders_under_what_it_changed",
+                w::a_patch_names_the_leaders_under_what_it_changed,
+            ),
+            (
+                "a_leader_is_named_as_it_comes_and_goes",
+                w::a_leader_is_named_as_it_comes_and_goes,
+            ),
+            (
+                "a_leader_let_go_leaves_nothing_of_the_nodes_over_it",
+                w::a_leader_let_go_leaves_nothing_of_the_nodes_over_it,
+            ),
+            (
+                "a_leader_another_chain_places_is_named_each_time",
+                w::a_leader_another_chain_places_is_named_each_time,
+            ),
+            (
+                "a_version_out_of_turn_names_every_leader",
+                w::a_version_out_of_turn_names_every_leader,
+            ),
+            (
+                "no_patch_moves_a_leader_it_does_not_name",
+                w::no_patch_moves_a_leader_it_does_not_name,
             ),
         ],
     );

@@ -28,7 +28,7 @@ mod redact;
 mod replay;
 mod writer;
 
-pub use codegen::{CodegenOptions, codegen};
+pub use codegen::{CodegenOptions, codegen, is_test_name};
 pub(crate) use codegen::{TestLine, test_of_lines};
 pub use format::{
     CommandRow, EndRow, EventRow, FORMAT_VERSION, Fidelity, GapReason, GapRow, Header, Positions,

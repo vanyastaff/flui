@@ -329,10 +329,10 @@ pub struct PipelineOwner {
     /// none (ADR-0439 §4): until then a hit test's answer depends on the time it asks about.
     tracks_settle_at: Option<flui_layer::TrackTime>,
 
-    /// The live [`LeaderWatch`]es of this pipeline, checked against each
-    /// layer tree paint commits. Shared with the [`PipelineCell`], which
+    /// The live [`LeaderWatch`]es of this pipeline, read in each applied
+    /// scene that changes what stands over their leaders. Shared with the [`PipelineCell`], which
     /// registers them without checking the owner out.
-    leader_watches: Rc<LeaderWatches>,
+    pub(crate) leader_watches: Rc<LeaderWatches>,
 
     /// What this owner keeps of each repaint boundary it published in the
     /// scene (ADR-0304 §8): its node, its content and where its parent placed

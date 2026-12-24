@@ -81,6 +81,10 @@ impl NodeRecord {
         }
     }
 
+    pub(crate) fn key(&self) -> NodeKey {
+        self.key
+    }
+
     /// Whether this is `key`'s record, its slot not reused since.
     pub(crate) fn is(&self, key: NodeKey) -> bool {
         self.key == key
@@ -656,6 +660,18 @@ impl VersionInner {
         self.nodes
             .get(key.table_key())
             .filter(|record| record.is(key))
+    }
+
+    /// The slot that names `node` in its parent's content, `None` for one without a parent.
+    pub(crate) fn slot_of(&self, node: NodeKey) -> Option<Address> {
+        let parent = self.record(node).and_then(NodeRecord::parent)?;
+        let entry = (self.record(parent))
+            .and_then(|parent| parent.content().slot_entry(node))
+            .expect("BUG: a node's parent names it in a slot");
+        Some(Address {
+            node: parent,
+            entry,
+        })
     }
 
     /// Takes every address of a removed node out of the named link and

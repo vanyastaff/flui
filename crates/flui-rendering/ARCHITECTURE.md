@@ -1648,8 +1648,8 @@ its end's line, an observer that reports where its child landed or how much of i
 watches it: `PipelineCell::watch_leader(link, lane) -> LeaderWatch`, a `Listenable` with
 `geometry() -> Option<LeaderGeometry>`. The watches live in a registry the cell and the owner
 share, so registering never checks the owner out, and an owner replaced through `with_mut` takes
-the cell's registry. After a paint's patch is applied, the owner reads each live watch's leader
-from the applied `SceneVersion`: `leader_size(link)`, and `leader_placement(link)`, which walks the
+the cell's registry. After a paint's patch is applied, the owner reads the leaders the patch may have moved
+(`flui_layer::WatchedLeaders`, below) from the applied `SceneVersion`: `leader_size(link)`, and `leader_placement(link)`, which walks the
 leader's chain to the scene root once for a transform and a clip in the surface's device pixels.
 The leader's corner under that transform is its origin; `leader_origin(link)` walks the chain again
 only where the placement is refused, since a clip with no rect leaves the origin readable. A watch
@@ -1680,11 +1680,21 @@ every render-tree borrow.
 (ADR-0367), so a widget could re-register one each frame, read its leader and compare; that loop
 costs nothing while the presentation is idle, but on every frame an animation runs it costs a
 registration and a read per widget, whether or not its leader moved. The values are already in
-the applied scene, and the owner that applies it knows when they change: the watch pass reuses
-its scratch buffer across applied scenes (allocating nothing once warmed up,
-`transform_allocations::a_warm_leader_watch_check_allocates_nothing`), costs one size lookup and
-two root-ward walks per live watch per applied scene, and queues no delivery and requests no
-frame while the values hold (`leader_watch::a_watch_hears_only_changes`). A value each render
+the applied scene, and the owner that applies it knows when they change. The watch pass compares
+the version applied with the one before it, which share all a patch did not write, and reads the
+watches whose leader stands under what differs: a spinner in a boundary of its own or beside the
+observed rows reads none of them (`leader_watch::a_frame_reads_the_leaders_it_moved_and_no_other`,
+over 10 and over 40 rows). The comparison itself visits the effects of each changed content that
+holds a watched leader (`flui-layer`'s [decision 9](../flui-layer/ARCHITECTURE.md)). A leader whose
+chain does not tell its place is read on every applied scene, and another ratio or window reads
+every watch. The pass reuses its buffers across applied scenes and once warm allocates nothing,
+whether it reads the watches or not (`transform_allocations::a_warm_leader_watch_check_allocates_nothing`),
+except where a watched leader comes to stand at another entry or under another node. It
+queues no delivery and requests no frame while the values hold
+(`leader_watch::a_watch_hears_only_changes`). It holds the version applied last, so a panic on the
+way (a `tracing` subscriber's, the frame-scheduled hook's) takes no change from the watches not read
+yet: the next applied scene reads every one (`a_panic_while_the_leaders_are_read_loses_no_change`).
+A value each render
 object reports from `perform_layout` needs an opt-in per object and a flush hook beside it, and
 cannot see a move that needs no layout of the object (a scroll, a transform above it).
 

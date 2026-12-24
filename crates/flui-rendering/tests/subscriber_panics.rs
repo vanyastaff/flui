@@ -116,12 +116,12 @@ fn a_subscriber_that_panics_as_a_layout_root_closes_leaves_the_owner_usable() {
     });
 }
 
-/// Panics at the event that tells of the patch a paint buffered, which its fields name.
-struct PanicsOnPatch;
+/// Panics at an event with a field of this name.
+pub(crate) struct PanicsOnEventWith(pub(crate) &'static str);
 
-impl tracing::Subscriber for PanicsOnPatch {
+impl tracing::Subscriber for PanicsOnEventWith {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.is_event() && metadata.fields().field("ops").is_some()
+        metadata.is_event() && metadata.fields().field(self.0).is_some()
     }
     fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
         Some(tracing::level_filters::LevelFilter::DEBUG)
@@ -132,7 +132,7 @@ impl tracing::Subscriber for PanicsOnPatch {
     fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
     fn event(&self, _: &tracing::Event<'_>) {
-        panic!("a subscriber that cannot take the patch");
+        panic!("a subscriber that cannot take an event with {}", self.0);
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
@@ -173,7 +173,8 @@ fn a_paint_that_unwinds_lets_go_of_no_boundary() {
 
     stage.update_window(|window| window.scroll = 0.0);
     let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    let unwound = tracing::subscriber::with_default(PanicsOnPatch, || {
+    // The event that tells of the patch a paint buffered.
+    let unwound = tracing::subscriber::with_default(PanicsOnEventWith("ops"), || {
         tracing::callsite::rebuild_interest_cache();
         catch_unwind(AssertUnwindSafe(|| stage.tree()))
     });

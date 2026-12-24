@@ -23,7 +23,7 @@ Citations below name symbols, not line numbers.
 | `MotionTrack`, `TransformTrack`, `TrackTime`, `TrackCadence` | [`src/track.rs`](src/track.rs), `src/track/spring.rs`, `src/track/bezier.rs` | An animation as a pure function of time, carried by `TransformLayer::tracked` and `OpacityLayer::tracked` (decision 10). |
 | `SceneBuilder` push/pop, `build` to a `Scene` | [`src/compositor/builder.rs`](src/compositor/builder.rs) `SceneBuilder` | Hand-authored scenes only; the production frame is a scene patch (decision 5). |
 | `Scene` | [`src/scene.rs`](src/scene.rs) `Scene` | One `SceneVersion`; `Scene::new` converts a hand-built `LayerTree` (decision 6). |
-| Retained scene | [`src/scene/`](src/scene/) `SceneOwner`, `SceneVersion`, `BoundaryContent`, `SceneOp` | A persistent version changed by typed patches (decision 9), which `flui-rendering`'s paint writes; what ADR-0304 still owes is its item of [`docs/gaps.md`](../../docs/gaps.md). |
+| Retained scene | [`src/scene/`](src/scene/) `SceneOwner`, `SceneVersion`, `BoundaryContent`, `SceneOp`, `WatchedLeaders` | A persistent version changed by typed patches (decision 9), which `flui-rendering`'s paint writes; what ADR-0304 still owes is its item of [`docs/gaps.md`](../../docs/gaps.md). |
 | Retained layers across frames | the retained scene (decision 9) | A clean repaint boundary keeps its `BoundaryContent` in the next version and costs no operation; the engine walks the version in place and steps over each boundary, effect and chunk a partial frame's damage cannot reach (`SceneVersion::subtree_cull`). Cross-frame damage is the footprint of the patch (decision 9), not a comparison of frames. |
 | Composition callbacks | none | They would fire after a scene-add step this architecture does not have. |
 | `TextureLayer`, `PlatformViewLayer` | none | A texture is a `DrawOp::Texture` in a picture (ADR-0233), so it sits under the clips and transforms of its chunk and in its recording; a native view inside the UI has no scene form yet ([`docs/gaps.md`](../../docs/gaps.md), "No native views inside the UI"). |
@@ -335,6 +335,17 @@ and those of the operations no version holds after it (published then retired, o
 in one patch), go the same way. Each content is let go of even if a value in another panics as it
 drops, and the first panic goes on once the rest are gone.
 
+Two versions tell what a patch changed: `Table::changes` walks the leaves they do not share, so
+it costs what was written between them. `WatchedLeaders` (`src/scene/watched.rs`) names by it the
+leaders a new version may draw elsewhere, of those somebody watches. Where a leader is drawn is
+read over its chain, so it keeps the slots and leaders that lead to a watched one, by their entries
+in each content, as the tree they are in the version last read. A node placed elsewhere names those
+under it; one whose effects were updated, those in the scope of an effect that differs; one painted
+again, those with another chain of effects over them, wherever their entries stand now. A node
+changed only in its stored bounds names none. A leader whose chain does not tell its place alone
+(inside a follower, published by several nodes, or where the root does not reach) is named by every
+version.
+
 Pinned by `layer_it`: `pending_log_contract`, `scene_patch_damage`, `patch_damage_covers_diff_damage` (random patches,
 whose damage must cover what `LayerDiffer` finds between the flattened versions),
 `scene_apply_contract`, `content_version_contract` and `scene_table_cost`
@@ -348,7 +359,8 @@ a repaint writes into a reclaimed chunk and never into a held one
 (`a_repaint_records_into_the_chunks_the_owner_reclaimed`), a repaint builds into a reclaimed
 content and never into a held one (`a_repaint_builds_into_the_content_the_owner_reclaimed`), and a
 refused update drops none of its layers while the writer borrows the owner
-(`a_refused_effect_update_drops_its_layers_outside_the_writer`).
+(`a_refused_effect_update_drops_its_layers_outside_the_writer`). `watched_leaders`: a patch names the
+leaders under what it changed and no other, and over random patches no leader moves unnamed.
 
 ### 10. A motion track is a value in the layer it moves ([ADR-0439 §1, §2, §6](../../docs/adr/ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md))
 

@@ -48,8 +48,11 @@ name: Nightly platforms
 # adopt raises, then adds a field to the counter's state and reads the new label with the count
 # at 0 after the restart.
 #
-# The export scenario, `the_dylib_of_every_official_package_fits_a_windows_dll` in the same
-# file, runs on the Windows leg (the others skip it): it runs a counter that names every
+# The exploration, `a_counter_that_fails_at_three_is_found` in cli_drive_explore.rs, runs on the desktop
+# legs: `flui drive explore` finds the presses that break a counter and writes them as a test.
+#
+# The export scenario, `the_dylib_of_every_official_package_fits_a_windows_dll` in
+# cli_live_agent.rs, runs on the Windows leg (the others skip it): it runs a counter that names every
 # official package and every facade feature that links one, and reads the export count of its
 # development dylib against the budget of ADR-0096 §4.
 #
@@ -129,7 +132,7 @@ env:
   SCENARIO: cli_live_agent::an_agent_presses_the_counter_on_a_live_device
   # The desktop legs also run the reload scenario and drive the acceptance application
   # through `flui mcp`, timing its frames.
-  DESKTOP_SCENARIOS: "test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll) | test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop) | test(=cli_live_agent::an_agent_drives_the_acceptance_app_on_the_desktop) | test(=cli_live_agent::the_acceptance_app_records_its_frame_times)"
+  DESKTOP_SCENARIOS: "test(=cli_live_agent::an_agent_presses_the_counter_on_a_live_device) | test(=cli_live_agent::an_edited_counter_keeps_its_count_across_two_images) | test(=cli_live_agent::the_dylib_of_every_official_package_fits_a_windows_dll) | test(=cli_live_agent::the_acceptance_app_builds_and_answers_on_the_desktop) | test(=cli_live_agent::an_agent_drives_the_acceptance_app_on_the_desktop) | test(=cli_live_agent::the_acceptance_app_records_its_frame_times) | test(=cli_drive_explore::a_counter_that_fails_at_three_is_found)"
 
 jobs:
   desktop:

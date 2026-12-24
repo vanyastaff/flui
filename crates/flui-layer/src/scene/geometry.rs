@@ -1375,18 +1375,31 @@ impl<'v> Geometry<'v> {
                 above = content.entries()[effect.get()].parent();
             }
             steps.push(Up::Place(node));
-            match self.version.record(node).and_then(NodeRecord::parent) {
-                Some(parent) => {
-                    entry = self
-                        .record(parent)
-                        .content()
-                        .slot_entry(node)
-                        .expect("BUG: a node's parent names it in a slot");
-                    node = parent;
-                }
+            match self.version.slot_of(node) {
+                Some(slot) => (node, entry) = (slot.node, slot.entry),
                 None if node == self.version.root => return Ok(steps),
                 None => return Err(Unattached),
             }
+        }
+    }
+
+    /// Whether the nodes over the entry at `at` tell where it is drawn: the root reaches it,
+    /// through no follower, whose place another leader's chain tells too.
+    pub(crate) fn stands_by_its_chain(self, at: Address) -> bool {
+        let (mut node, mut entry) = (at.node, at.entry);
+        loop {
+            let content = self.record(node).content();
+            let mut above = content.entries()[entry.get()].parent();
+            while let Some(effect) = above {
+                if let Some(Layer::Follower(_)) = content.effect_layer(effect) {
+                    return false;
+                }
+                above = content.entries()[effect.get()].parent();
+            }
+            let Some(slot) = self.version.slot_of(node) else {
+                return node == self.version.root;
+            };
+            (node, entry) = (slot.node, slot.entry);
         }
     }
 
@@ -1505,15 +1518,10 @@ impl<'v> Geometry<'v> {
             if node == outer.node {
                 return in_scope(self.record(node).content(), entry, outer.entry);
             }
-            let Some(parent) = self.version.record(node).and_then(NodeRecord::parent) else {
+            let Some(slot) = self.version.slot_of(node) else {
                 return false;
             };
-            entry = self
-                .record(parent)
-                .content()
-                .slot_entry(node)
-                .expect("BUG: a node's parent names it in a slot");
-            node = parent;
+            (node, entry) = (slot.node, slot.entry);
         }
     }
 }

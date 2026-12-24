@@ -2164,8 +2164,10 @@ pub fn limit_reduction(
 /// ([`SurfaceTarget::pre_present_notify`](flui_platform::SurfaceTarget::pre_present_notify)),
 /// each frame it was told is on its way to one
 /// ([`SurfaceTarget::frame_sent_notify`](flui_platform::SurfaceTarget::frame_sent_notify)),
-/// and each it was told ended without it, or that none is on its way
-/// ([`SurfaceTarget::frames_settled_notify`](flui_platform::SurfaceTarget::frames_settled_notify)).
+/// each it was told ended without it, or that none is on its way
+/// ([`SurfaceTarget::frames_settled_notify`](flui_platform::SurfaceTarget::frames_settled_notify)),
+/// and how long the GPU took for each it was told of
+/// ([`SurfaceTarget::frame_gpu_time_notify`](flui_platform::SurfaceTarget::frame_gpu_time_notify)).
 #[derive(Debug)]
 pub struct FakeWindow {
     id: std::ffi::c_ulong,
@@ -2173,6 +2175,7 @@ pub struct FakeWindow {
     frames_sent: flui_foundation::sync::CrossThreadMutex<Vec<flui_foundation::FrameStamp>>,
     frames_settled:
         flui_foundation::sync::CrossThreadMutex<Vec<Option<flui_foundation::FrameStamp>>>,
+    gpu_times: flui_foundation::sync::CrossThreadMutex<Vec<flui_foundation::GpuFrameTime>>,
     announced: flui_foundation::sync::CrossThreadMutex<Vec<AnnouncedPresent>>,
     swap_chains: flui_foundation::sync::CrossThreadMutex<Vec<AnnouncedSwapChain>>,
     pacing: flui_platform::FramePacing,
@@ -2208,6 +2211,7 @@ impl FakeWindow {
             kept_past_close: std::sync::atomic::AtomicUsize::new(0),
             frames_sent: flui_foundation::sync::CrossThreadMutex::default(),
             frames_settled: flui_foundation::sync::CrossThreadMutex::default(),
+            gpu_times: flui_foundation::sync::CrossThreadMutex::default(),
             announced: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
             swap_chains: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
             pacing: flui_platform::FramePacing::Display,
@@ -2250,6 +2254,12 @@ impl FakeWindow {
     #[must_use]
     pub fn frames_settled(&self) -> Vec<Option<flui_foundation::FrameStamp>> {
         self.frames_settled.lock().clone()
+    }
+
+    /// How long the GPU took for each frame the window was told of, in order.
+    #[must_use]
+    pub fn gpu_times(&self) -> Vec<flui_foundation::GpuFrameTime> {
+        self.gpu_times.lock().clone()
     }
 
     /// How many times the host asked to keep this window past its close.
@@ -2346,6 +2356,10 @@ impl flui_platform::SurfaceTarget for FakeWindow {
 
     fn frames_settled_notify(&self, frame: Option<flui_foundation::FrameStamp>) {
         self.frames_settled.lock().push(frame);
+    }
+
+    fn frame_gpu_time_notify(&self, time: flui_foundation::GpuFrameTime) {
+        self.gpu_times.lock().push(time);
     }
 
     fn tick_has_room(&self, _interval: std::time::Duration) -> bool {

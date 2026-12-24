@@ -56,6 +56,31 @@ struct Branch<T>([Option<Node<T>>; FANOUT]);
 struct Leaf<T>([Option<T>; LEAF_FANOUT]);
 
 impl<T> Node<T> {
+    /// The child of a branch at `at`.
+    fn child(&self, at: usize) -> Option<&Self> {
+        match self {
+            Self::Branch(branch) => branch.0[at].as_ref(),
+            Self::Leaf(_) => None,
+        }
+    }
+
+    /// The value of a leaf at `at`.
+    fn value(&self, at: usize) -> Option<&T> {
+        match self {
+            Self::Branch(_) => None,
+            Self::Leaf(leaf) => leaf.0[at].as_ref(),
+        }
+    }
+
+    /// Whether `other` is this node, held by another table.
+    fn is_shared_with(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Branch(a), Self::Branch(b)) => Arc::ptr_eq(a, b),
+            (Self::Leaf(a), Self::Leaf(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
     fn is_empty(&self) -> bool {
         match self {
             Self::Branch(branch) => branch.0.iter().all(Option::is_none),
@@ -344,6 +369,42 @@ impl<T: Clone> Table<T> {
         Iter { stack }
     }
 
+    /// Calls `changed` with each key whose value may be another in `after`, in key order, and
+    /// its value in each: every key of the leaves the two tables do not share. A write shares
+    /// every leaf but its own, so what this costs is what was written between them, not what
+    /// they hold.
+    pub(crate) fn changes<'a>(
+        &'a self,
+        after: &'a Self,
+        changed: &mut impl FnMut(u64, Option<&'a T>, Option<&'a T>),
+    ) {
+        let (mut old, mut new) = (self.root.as_ref(), after.root.as_ref());
+        if old.is_none() || new.is_none() {
+            return node_changes(old, new, 0, changed);
+        }
+        let shared = self.height.min(after.height);
+        // The levels only one of them has: the other table is the first child of the lowest.
+        let mut above = SmallVec::<[Side<'a, T>; 4]>::new();
+        for _ in shared..self.height {
+            above.push(Side::Old(old));
+            old = old.and_then(|node| node.child(0));
+        }
+        for _ in shared..after.height {
+            above.push(Side::New(new));
+            new = new.and_then(|node| node.child(0));
+        }
+        node_changes(old, new, 0, changed);
+        for side in above.iter().rev() {
+            for at in 1..FANOUT {
+                let (old, new) = match *side {
+                    Side::Old(node) => (node.and_then(|node| node.child(at)), None),
+                    Side::New(node) => (None, node.and_then(|node| node.child(at))),
+                };
+                node_changes(old, new, at as u64, changed);
+            }
+        }
+    }
+
     /// Adds levels above the root until the table holds `height`; each is
     /// one new node whose first child is the old root.
     fn grow_to(&mut self, height: u32, cost: &mut TableCost) {
@@ -448,6 +509,46 @@ impl<T> Spares<T> {
         self.branches
             .pop()
             .unwrap_or_else(|| Arc::new(Branch(std::array::from_fn(|_| None))))
+    }
+}
+
+/// A node above the root of the table it is compared with.
+enum Side<'a, T> {
+    Old(Option<&'a Node<T>>),
+    New(Option<&'a Node<T>>),
+}
+
+/// [`Table::changes`] under two nodes of one level that cover the keys under `prefix`.
+fn node_changes<'a, T>(
+    old: Option<&'a Node<T>>,
+    new: Option<&'a Node<T>>,
+    prefix: u64,
+    changed: &mut impl FnMut(u64, Option<&'a T>, Option<&'a T>),
+) {
+    match (old, new) {
+        (None, None) => {}
+        (Some(old), Some(new)) if old.is_shared_with(new) => {}
+        (Some(Node::Leaf(_)), _) | (_, Some(Node::Leaf(_))) => {
+            for at in 0..LEAF_FANOUT {
+                let (old, new) = (
+                    old.and_then(|node| node.value(at)),
+                    new.and_then(|node| node.value(at)),
+                );
+                if old.is_some() || new.is_some() {
+                    changed((prefix << LEAF_BITS) | at as u64, old, new);
+                }
+            }
+        }
+        _ => {
+            for at in 0..FANOUT {
+                node_changes(
+                    old.and_then(|node| node.child(at)),
+                    new.and_then(|node| node.child(at)),
+                    (prefix << BITS) | at as u64,
+                    changed,
+                );
+            }
+        }
     }
 }
 
@@ -568,15 +669,6 @@ mod tests {
         ]
     }
 
-    /// Whether both are the same shared node.
-    fn same<T>(a: &Node<T>, b: &Node<T>) -> bool {
-        match (a, b) {
-            (Node::Branch(a), Node::Branch(b)) => Arc::ptr_eq(a, b),
-            (Node::Leaf(a), Node::Leaf(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        }
-    }
-
     fn assert_matches(table: &Table<u32>, model: &BTreeMap<u64, u32>) {
         assert_eq!(table.len(), model.len());
         let walked: Vec<(u64, u32)> = table.iter().map(|(k, v)| (k, *v)).collect();
@@ -612,6 +704,70 @@ mod tests {
         }
     }
 
+    proptest! {
+        /// Between two tables, one written from the other or not, every key whose value
+        /// differs is named once, in order, with its value in each.
+        #[test]
+        fn changes_name_every_key_whose_value_differs(
+            shared in prop::collection::vec(op(), 0..60),
+            before in prop::collection::vec(op(), 0..20),
+            after in prop::collection::vec(op(), 0..20),
+        ) {
+            let write = |table: &mut Table<u32>, ops: Vec<Op>| {
+                let mut cost = TableCost::default();
+                for op in ops {
+                    match op {
+                        Op::Insert(k, v) => table.insert(k, v, &mut cost),
+                        Op::Remove(k) => table.remove(k, &mut cost),
+                    };
+                }
+            };
+            let mut old = Table::<u32>::default();
+            write(&mut old, shared);
+            let mut new = old.clone();
+            write(&mut old, before);
+            write(&mut new, after);
+            let mut named = Vec::new();
+            old.changes(&new, &mut |key, was, is| named.push((key, was.copied(), is.copied())));
+            prop_assert!(named.is_sorted_by_key(|(key, ..)| *key));
+            for (key, was, is) in &named {
+                prop_assert_eq!((was.as_ref(), is.as_ref()), (old.get(*key), new.get(*key)));
+            }
+            let keys = old.iter().chain(new.iter()).map(|(key, _)| key);
+            let differ = keys.filter(|key| old.get(*key) != new.get(*key));
+            for key in differ {
+                prop_assert_eq!(named.iter().filter(|(named, ..)| *named == key).count(), 1);
+            }
+        }
+    }
+
+    /// A write is found by the leaf it copied, whatever the table holds, and a table that grew
+    /// a level is compared under it.
+    #[test]
+    fn changes_visit_the_leaves_written_alone() {
+        let mut table = Table::<u32>::default();
+        let mut cost = TableCost::default();
+        for k in 0..256u64 {
+            table.insert(k, 0, &mut cost);
+        }
+        let before = table.clone();
+        table.insert(9, 1, &mut cost);
+        table.insert(300, 1, &mut cost);
+        for (old, new, other) in [(&before, &table, None), (&table, &before, Some(1))] {
+            let mut named = Vec::new();
+            old.changes(new, &mut |key, was, _| named.push((key, was.copied())));
+            let mut expected: Vec<(u64, Option<u32>)> = (8..16).map(|k| (k, Some(0))).collect();
+            if other.is_some() {
+                expected[1].1 = other;
+            }
+            expected.push((300, other));
+            assert_eq!(named, expected);
+        }
+        before.changes(&before.clone(), &mut |key, _, _| {
+            panic!("{key} did not change")
+        });
+    }
+
     /// A write copies the path to its leaf and shares every other subtree
     /// with the table before it.
     #[test]
@@ -631,13 +787,11 @@ mod tests {
         else {
             panic!("2 000 keys need more than one level");
         };
-        assert!(!same(
-            old.0[0].as_ref().expect("written"),
-            new.0[0].as_ref().expect("written")
-        ));
+        let first = |children: &Branch<u32>| children.0[0].clone().expect("written");
+        assert!(!first(old).is_shared_with(&first(new)));
         for (old, new) in old.0.iter().zip(new.0.iter()).skip(1) {
             match (old, new) {
-                (Some(old), Some(new)) => assert!(same(old, new)),
+                (Some(old), Some(new)) => assert!(old.is_shared_with(new)),
                 (None, None) => {}
                 _ => panic!("an untouched subtree changed shape"),
             }
@@ -686,10 +840,8 @@ mod tests {
         let Some(Node::Branch(children)) = table.root.as_ref() else {
             panic!("a grown table has a branch root");
         };
-        assert!(same(
-            children.0[0].as_ref().expect("the old root"),
-            shared.root.as_ref().expect("256 keys"),
-        ));
+        let old_root = children.0[0].as_ref().expect("the old root");
+        assert!(old_root.is_shared_with(shared.root.as_ref().expect("256 keys")));
     }
 
     /// Removing the last key of a subtree prunes it, and a table emptied by

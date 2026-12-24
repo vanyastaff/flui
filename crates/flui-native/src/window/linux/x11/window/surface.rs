@@ -2,7 +2,6 @@
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
@@ -10,6 +9,7 @@ use raw_window_handle::{
 };
 
 use super::present_events::PresentEvents;
+use crate::owner::frame_asked::FrameAsked;
 use crate::owner::linux::x11::{Doorbell, X11Connection};
 use crate::owner::window_delivery::Retirement;
 
@@ -109,6 +109,13 @@ impl flui_platform::SurfaceTarget for X11Surface {
         }
     }
 
+    /// What the window's next frame needs is guessed by what this one took.
+    fn frame_gpu_time_notify(&self, time: flui_foundation::GpuFrameTime) {
+        if let Some(presents) = &self.presents {
+            presents.gpu(time);
+        }
+    }
+
     /// Records the keep and changes nothing else: a window still open keeps
     /// showing and taking input. Its retirement, whichever way it comes (a
     /// user's close, a command, the platform's release at quit), then unmaps
@@ -125,7 +132,7 @@ impl flui_platform::SurfaceTarget for X11Surface {
 /// the loop's doorbell. It holds no window, so a requester a waker keeps
 /// never keeps a closed window alive.
 pub(super) struct X11Redraw {
-    pub(super) redraw: Arc<AtomicBool>,
+    pub(super) asked: Arc<FrameAsked>,
     pub(super) doorbell: Doorbell,
     pub(super) retirement: Retirement,
 }
@@ -135,7 +142,7 @@ impl flui_platform::RedrawRequester for X11Redraw {
         if self.retirement.is_retired() {
             return;
         }
-        self.redraw.store(true, Ordering::Release);
+        self.asked.ask();
         if let Err(error) = self.doorbell.ring() {
             tracing::error!(%error, "a frame request could not wake the X11 loop");
         }

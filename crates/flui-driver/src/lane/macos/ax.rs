@@ -217,10 +217,40 @@ pub(super) fn focused_pid() -> Result<Option<i32>, String> {
     else {
         return Ok(None);
     };
+    Ok(pid_of(focused))
+}
+
+/// The process `element` belongs to.
+fn pid_of(element: &AXUIElement) -> Option<i32> {
     let mut pid: libc::pid_t = 0;
     // SAFETY: a live element and a local the call writes.
-    let error = unsafe { focused.pid(NonNull::from(&mut pid)) };
-    Ok((error == AXError::Success).then_some(pid))
+    let error = unsafe { element.pid(NonNull::from(&mut pid)) };
+    (error == AXError::Success).then_some(pid)
+}
+
+/// The process whose element the system finds at `point`, past the windows that let the mouse
+/// through; none where it finds none or did not answer.
+///
+/// AppKit's `windowNumberAtPoint:belowWindowWithWindowNumber:` names the window itself, but it is
+/// the main thread's, which a lane does not run on.
+pub(super) fn hit_pid(point: Point) -> Option<i32> {
+    // SAFETY: no arguments.
+    let system = unsafe { AXUIElement::new_system_wide() };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the API takes single precision, exact to under a hundredth of a point on any desktop"
+    )]
+    let (x, y) = (point.x as f32, point.y as f32);
+    let mut element: *const AXUIElement = std::ptr::null();
+    // SAFETY: a live element and a local the call writes a +1 element into.
+    let error = unsafe { system.copy_element_at_position(x, y, NonNull::from(&mut element)) };
+    if error != AXError::Success {
+        return None;
+    }
+    let element = NonNull::new(element.cast_mut())?;
+    // SAFETY: a `Copy` call's element, owned by the caller with its +1 count.
+    let element = unsafe { CFRetained::from_raw(element) };
+    pid_of(&element)
 }
 
 /// Whether the app `pid` says it is the active one, which the window server and the Dock take it for. One that does

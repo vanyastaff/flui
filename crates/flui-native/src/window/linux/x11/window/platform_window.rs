@@ -52,7 +52,7 @@ impl PlatformWindow for X11Window {
 
     fn redraw_requester(&self) -> Arc<dyn flui_platform::RedrawRequester> {
         Arc::new(X11Redraw {
-            redraw: Arc::clone(&self.redraw),
+            asked: Arc::clone(&self.asked),
             doorbell: self.doorbell.clone(),
             retirement: self.delivery.retirement(),
         })

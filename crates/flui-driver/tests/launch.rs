@@ -143,3 +143,36 @@ fn what_a_killed_driver_launched_ends_with_it() {
         assert_ends(pid);
     }
 }
+
+/// Whoever waits for an app to start stops waiting for it: the launch ends long before its connect wait, and
+/// the app with it.
+#[cfg(unix)]
+#[test]
+fn an_interrupt_ends_the_wait_for_an_app_that_starts() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let pid_file = dir.path().join("pid");
+    let interrupt = flui_driver::Interrupt::new();
+    let started = Instant::now();
+    let launched = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let is_written =
+                || std::fs::read_to_string(&pid_file).is_ok_and(|pid| pid.ends_with('\n'));
+            while !is_written() && started.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            interrupt.raise();
+        });
+        Driver::launch(
+            Launch::executable("/bin/sh")
+                .arg("-c")
+                .arg("echo $$ > \"$0\"; sleep 600 & wait")
+                .arg(&pid_file)
+                .connect_wait(Duration::from_mins(5))
+                .interruptible(&interrupt),
+        )
+    });
+    assert!(launched.is_err(), "the script serves no agent");
+    assert!(started.elapsed() < Duration::from_mins(1), "{launched:?}");
+    let pid = std::fs::read_to_string(&pid_file).expect("the app wrote its id");
+    assert_ends(pid.trim());
+}

@@ -5,9 +5,9 @@
 - **Supersedes:** [ADR-0353](ADR-0353-production-is-paced-by-the-platform-and-a-frame-that-showed-nothing-waits-for-the-fallback.md)'s
   "Per-backend facts" only, its X11 and Windows row (the `Fifo` acquire does the pacing): the host's
   wait for room paces them.
-- **Superseded-by:** [ADR-0508](ADR-0508-a-windows-frame-starts-one-refresh-ahead-and-a-refresh-earlier-only-while-its-frames-need-it.md)
-  for §2 only, what a frame on X11 and Win32 waits for: an empty chain, and room in it only while the
-  window's frames take longer than a refresh
+- **Superseded-by:** [ADR-0514](ADR-0514-a-windows-frame-starts-as-late-before-its-refresh-as-its-frames-allow.md)
+  for §2 only, what a frame on X11 and Win32 waits for (room in the chain, and then its time, as late before its
+  refresh as the window's frames allow) and when the renderer draws a tick beside it
 - **Related:** [ADR-0356](ADR-0356-a-surface-its-compositor-paces-presents-without-waiting-on-the-compositor.md)
   (the same rule on Wayland, by the frame callback), [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   §5 (the slot configures the surface and notifies its target) and §10 (where the executor runs),
@@ -179,7 +179,8 @@ presents before may have left it, and no signal the loop waits on would say so.
   `a_deadline_is_met_after_the_present_before_it_left` and
   `a_moving_deadline_sleeps_while_the_window_waits_for_its_chain`.
 - `owner::windows::room::tests`, `a_chain_set_to_hold_fewer_presents_gives_no_more_room_than_that`
-  among them, and `owner::frame_hold::tests`: the grace, the count and the wake deadline.
+  among them, `owner::counted_room::tests` and `owner::frame_hold::tests`: the count, the grace and the wake
+  deadline.
 - `flui-engine`'s `gpu_context::tests::each_swap_chain_is_told_of_before_its_first_present`.
 - Owed on devices: a DX12 window on Windows (alone, two animating, in a resize, minimized) and an X11
   window on Mesa and on NVIDIA; their rows are in

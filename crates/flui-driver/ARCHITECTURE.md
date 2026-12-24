@@ -77,7 +77,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   budget ends is withdrawn too, without waiting for the answer: an app that was stopped reads the
   request and its withdrawal together when it goes on. One loop waits over every transport on the wall
   clock (`Wire`), and looks at its interrupts every 10 ms, events or none; the in-process connection
-  looks once a frame. The interrupts nest: a call ends when any of those around it is raised.
+  looks once a frame. The interrupts nest: a call ends when any of those around it is raised. The wait for
+  an app that starts takes one as well (`Launch::interruptible`), and ends the app.
 - **A timed-out call is resent only when it repeats.** A call with no answer in its budget is
   `timeout`, with `may_have_run` and retry `never` for a call that does not repeat
   (`Method::repeats`, ADR-0421 §4: an act, a start, a stop), and retry `soon` for one that does
@@ -226,6 +227,9 @@ app's trees, frames and input, and this crate composes that with what only the O
   asks the same before every event). No desktop lets a client hold the stacking still, so a window
   that opens between the check and the press the system plays is not seen; the X11 lane does not
   grab the server for it.
+  On macOS the window list says what covers a point, not what takes the mouse there (the Dock of
+  macOS 27 lists a window of the whole screen that every click passes), so where only other
+  processes' windows are listed over the app's, accessibility is asked whose the point is.
 - **A lane imports no other lane.** What more than one lane uses is a module of `lane`:
   `lane::walk` (the bounded accessibility walk), `lane::ax` (the macOS accessibility API's rules,
   such as an element's label, on every host, and its client on macOS, which the macOS lane and
