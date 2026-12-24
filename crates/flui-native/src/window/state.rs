@@ -836,7 +836,7 @@ impl WindowStateCell {
     /// the same snapshot, draws nothing for a window that is not
     /// [seen](WindowState::is_seen), but for the frame a second a covered one owes
     /// (ADR-0389), which starts when it is due.
-    #[cfg(any(windows, x11_host))]
+    #[cfg(room_host)]
     pub(crate) fn presents_frames(&self) -> bool {
         self.last.lock().state.is_seen()
     }

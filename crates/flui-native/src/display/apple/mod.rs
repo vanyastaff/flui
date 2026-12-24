@@ -530,8 +530,6 @@ pub(crate) mod screen_cadence {
 
     use flui_platform::RefreshPeriod;
 
-    use crate::version::gate::{Gate, apple::MacOSVersion};
-
     /// The rate Low Power Mode holds a built-in panel to, in hertz.
     const LOW_POWER_HERTZ: f64 = 60.0;
 
@@ -552,18 +550,6 @@ pub(crate) mod screen_cadence {
         Normal,
         /// Low Power Mode is on.
         LowPower,
-    }
-
-    /// `NSProcessInfo.isLowPowerModeEnabled` and
-    /// `NSProcessInfoPowerStateDidChangeNotification` (macOS 12). Before them
-    /// the system has no Low Power Mode, and a screen paces at what its mode
-    /// says.
-    #[derive(Debug, Clone, Copy)]
-    pub(crate) struct ProcessPowerState;
-
-    impl Gate for ProcessPowerState {
-        type Version = MacOSVersion;
-        const SINCE: u64 = MacOSVersion::new(12, 0, 0).rank();
     }
 
     /// A `CVTime`, laid out as CoreVideo returns it: `time_value / time_scale`
@@ -632,8 +618,7 @@ pub(crate) mod screen_cadence {
     mod tests {
         use flui_platform::RefreshPeriod;
 
-        use super::{CvTime, Panel, PowerMode, ProcessPowerState, refresh_period};
-        use crate::version::gate::apple::MacOSVersion;
+        use super::{CvTime, Panel, PowerMode, refresh_period};
 
         fn hertz(rate: f64) -> RefreshPeriod {
             RefreshPeriod::from_hz(rate).expect("BUG: a test rate describes a cadence")
@@ -875,17 +860,6 @@ pub(crate) mod screen_cadence {
                     "{panel:?}: a revision for a changed period, none for the same one"
                 );
             }
-        }
-
-        #[test]
-        fn process_power_state_gate_table() {
-            let failures = crate::version::gate::testing::row::<ProcessPowerState>(
-                "ProcessPowerState",
-                MacOSVersion::new(11, 99, 99),
-                MacOSVersion::new(12, 0, 0),
-                MacOSVersion::UNKNOWN,
-            );
-            assert!(failures.is_empty(), "{failures:#?}");
         }
     }
 }

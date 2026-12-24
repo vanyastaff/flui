@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{FrameEpoch, FrameStamp, PresentationAddress, SurfaceGeneration};
-#[cfg(any(windows, linux_host, test))]
+#[cfg(any(lead_host, test))]
 use flui_platform::RefreshPeriod;
 use flui_platform::{EventTime, FramePresented, FrameRequest};
 
-#[cfg(any(windows, linux_host, test))]
+#[cfg(any(lead_host, test))]
 use super::{frame_hold::Begun, frame_lead::Start};
 
 /// A frame request for a backend whose platform reports no frame timestamp: the vsync is this
@@ -42,7 +42,7 @@ pub fn frame_request_timed(
 /// The request of a frame that starts now as `begun` says, or `otherwise` where that knows no
 /// refresh; with the interval of the window's frames where each is shown for several refreshes,
 /// or of its motion tracks alone where this one keeps to none.
-#[cfg(any(windows, linux_host, test))]
+#[cfg(any(lead_host, test))]
 pub(crate) fn frame_request_of(
     begun: Begun,
     otherwise: impl FnOnce() -> FrameRequest,
@@ -61,7 +61,7 @@ pub(crate) fn frame_request_of(
 
 /// The request of a frame that starts now as `start` says: at the refresh its animations
 /// follow, to be shown at the one it is for. `None` where neither is known, or that is past.
-#[cfg(any(windows, linux_host, test))]
+#[cfg(any(lead_host, test))]
 fn frame_request_for(start: Start) -> Option<FrameRequest> {
     let (follows, due) = (start.follows?, start.due?);
     let now = web_time::Instant::now();

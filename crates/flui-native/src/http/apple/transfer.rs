@@ -15,6 +15,7 @@
 
 use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, CrossThreadMutexGuard};
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use flui_platform::http::HttpError;
 
@@ -27,6 +28,11 @@ const SUSPEND_AT: usize = 256 * 1024;
 
 /// Body bytes held below which a suspended task is resumed.
 const RESUME_BELOW: usize = 64 * 1024;
+
+/// How long a failed task whose reason its metrics decide waits for them.
+/// They are due with the task's end, so the wait only bounds a system that
+/// never hands them over.
+const METRICS_WAIT: Duration = Duration::from_millis(250);
 
 /// What the delegate does with the task after one of its events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,10 +64,26 @@ pub(super) enum Reached {
     /// A byte of the response arrived: the session handed its head over, or
     /// the metrics saw the response start. A response whose connection ended
     /// inside its body can end its task with no head handed over, and then
-    /// only the metrics know. Apple documents no order between the metrics
-    /// and the task's end; in the runs seen (macOS 27) the metrics came
-    /// first, and metrics that came after the end are too late for it.
+    /// only the metrics know.
     Response,
+}
+
+/// How a task ended.
+#[derive(Debug)]
+enum End {
+    /// Completed (`Ok`), failed or cancelled.
+    Settled(Result<(), HttpError>),
+    /// Failed before its metrics came, for a reason they decide. Apple
+    /// documents no order between the metrics and the task's end (the metrics
+    /// came first in the runs seen, on macOS 27), so the request's thread
+    /// waits for them until `until`.
+    AwaitsMetrics {
+        /// The failure if the metrics saw no response, or never came.
+        without_response: HttpError,
+        /// The failure if they saw one start.
+        inside_response: HttpError,
+        until: Instant,
+    },
 }
 
 /// One task's transfer, shared by the session's delegate and the request's
@@ -86,10 +108,27 @@ struct TransferState {
     multiplexed: bool,
     /// How far the task's response got.
     reached: Reached,
-    /// The task ended: completed (`Ok`), failed or cancelled.
-    end: Option<Result<(), HttpError>>,
+    /// The task's metrics came, read or not.
+    measured: bool,
+    /// The task ended.
+    end: Option<End>,
     /// The delegate suspended the task while the buffer is full.
     suspended: bool,
+}
+
+impl TransferState {
+    /// How the task ended, once its reason is known: a failure that awaits
+    /// its metrics is settled without them when their time is up.
+    fn ended(&self) -> Option<Result<(), HttpError>> {
+        match self.end.as_ref()? {
+            End::Settled(end) => Some(end.clone()),
+            End::AwaitsMetrics {
+                without_response,
+                until,
+                ..
+            } => (Instant::now() >= *until).then(|| Err(without_response.clone())),
+        }
+    }
 }
 
 impl Transfer {
@@ -97,13 +136,24 @@ impl Transfer {
         self.state.lock()
     }
 
-    /// Records the end, unless the task ended already, and wakes the
-    /// request's thread.
+    /// Blocks the request's thread until the transfer changed, or the time
+    /// of the metrics its end awaits is up.
+    fn wait_for_change(&self, state: &mut CrossThreadMutexGuard<'_, TransferState>) {
+        if let Some(End::AwaitsMetrics { until, .. }) = state.end {
+            // The caller reads the state again whichever ended the wait.
+            let _ = self.changed.wait_until(state, until);
+        } else {
+            self.changed.wait(state);
+        }
+    }
+
+    /// Records the end, unless the task's end is settled already, and wakes
+    /// the request's thread.
     pub(super) fn end(&self, end: Result<(), HttpError>) {
         {
             let mut state = self.lock();
-            if state.end.is_none() {
-                state.end = Some(end);
+            if !matches!(state.end, Some(End::Settled(_))) {
+                state.end = Some(End::Settled(end));
             }
         }
         self.changed.notify_all();
@@ -118,10 +168,10 @@ impl Transfer {
             if let Some(head) = state.head.take() {
                 return head;
             }
-            if let Some(end) = &state.end {
+            if let Some(end) = state.ended() {
                 // A task that ended without a response: its failure, or one
                 // the stack never explained.
-                return Err(end.clone().err().unwrap_or_else(|| HttpError::Protocol {
+                return Err(end.err().unwrap_or_else(|| HttpError::Protocol {
                     detail: "the task ended without a response".to_owned(),
                 }));
             }
@@ -132,7 +182,7 @@ impl Transfer {
                 state = self.lock();
                 continue;
             }
-            self.changed.wait(&mut state);
+            self.wait_for_change(&mut state);
         }
     }
 
@@ -151,10 +201,10 @@ impl Transfer {
                 }
                 return Ok(Some(chunk));
             }
-            if let Some(end) = &state.end {
-                return end.clone().map(|()| None);
+            if let Some(end) = state.ended() {
+                return end.map(|()| None);
             }
-            self.changed.wait(&mut state);
+            self.wait_for_change(&mut state);
         }
     }
 
@@ -224,12 +274,28 @@ impl Transfer {
     }
 
     /// The delegate heard how the task went; `read` reads its metrics.
-    /// Metrics that failed to read tell nothing, and lower no reach.
+    /// Metrics that failed to read tell nothing, and lower no reach. A
+    /// failure that awaited them is settled by what they saw.
     pub(super) fn measured(&self, read: impl FnOnce() -> Measured) {
         let measured = contain_os_entry("a URL session task's metrics", read).unwrap_or_default();
-        let mut state = self.lock();
-        state.multiplexed = measured.multiplexed;
-        state.reached = state.reached.max(measured.reached);
+        {
+            let mut state = self.lock();
+            state.measured = true;
+            state.multiplexed = measured.multiplexed;
+            state.reached = state.reached.max(measured.reached);
+            state.end = state.end.take().map(|end| match end {
+                End::AwaitsMetrics {
+                    without_response,
+                    inside_response,
+                    ..
+                } => End::Settled(Err(match state.reached {
+                    Reached::Nothing => without_response,
+                    Reached::Response => inside_response,
+                })),
+                settled @ End::Settled(_) => settled,
+            });
+        }
+        self.changed.notify_all();
     }
 
     /// Whether the task's connection carried others beside it, once the task
@@ -239,14 +305,40 @@ impl Transfer {
     }
 
     /// The delegate heard the task's end. `read_failure` reads why it
-    /// failed, for a response that got as far as the delegate heard by then;
-    /// `None` is a task that completed.
-    pub(super) fn completed(&self, read_failure: impl FnOnce(Reached) -> Option<HttpError>) {
-        let reached = self.lock().reached;
-        let end = contain_os_entry("a URL session task's end", || {
-            read_failure(reached).map_or(Ok(()), Err)
-        })
-        .unwrap_or_else(|| Err(delegate_failed("end")));
+    /// failed, for a response that got that far; `None` is a task that
+    /// completed. Where the task's metrics are still to come and could change
+    /// the reason, the end awaits them.
+    pub(super) fn completed(&self, read_failure: impl Fn(Reached) -> Option<HttpError>) {
+        let (reached, open) = {
+            let state = self.lock();
+            let open = !state.measured && state.reached == Reached::Nothing;
+            (state.reached, open)
+        };
+        let read = contain_os_entry("a URL session task's end", || {
+            let failure = read_failure(reached);
+            let inside_response = open.then(|| read_failure(Reached::Response)).flatten();
+            (failure, inside_response)
+        });
+        let end = match read {
+            None => Err(delegate_failed("end")),
+            Some((Some(without_response), Some(inside_response)))
+                if without_response != inside_response =>
+            {
+                let mut state = self.lock();
+                // An abort that came first stands.
+                if state.end.is_none() {
+                    state.end = Some(End::AwaitsMetrics {
+                        without_response,
+                        inside_response,
+                        until: Instant::now() + METRICS_WAIT,
+                    });
+                }
+                drop(state);
+                self.changed.notify_all();
+                return;
+            }
+            Some((failure, _)) => failure.map_or(Ok(()), Err),
+        };
         self.end(end);
     }
 }
@@ -404,10 +496,11 @@ mod tests {
 
     /// The task's end reads its failure for a response that got as far as
     /// the delegate heard: a head handed over, or metrics that saw the
-    /// response start where the session held its head back. What rose stays.
+    /// response start where the session held its head back. What rose stays,
+    /// and the metrics count on either side of the end.
     #[test]
     fn a_failure_is_read_for_how_far_the_response_got() {
-        /// What the delegate hears before the end.
+        /// What the delegate hears.
         type Heard = dyn Fn(&Transfer);
         fn started() -> Measured {
             Measured {
@@ -418,51 +511,119 @@ mod tests {
         fn unseen() -> Measured {
             Measured::default()
         }
-        let cases: [(&str, &Heard, Reached); 6] = [
-            ("nothing heard", &|_| (), Reached::Nothing),
+        fn lost(reached: Reached) -> HttpError {
+            let detail = "the connection was lost".to_owned();
+            match reached {
+                Reached::Nothing => HttpError::Connect { detail },
+                Reached::Response => HttpError::Protocol { detail },
+            }
+        }
+        let nothing: &Heard = &|_| ();
+        let saw_a_response: &Heard = &|transfer| transfer.measured(started);
+        let saw_nothing: &Heard = &|transfer| transfer.measured(unseen);
+        let failed_to_read: &Heard =
+            &|transfer| delegate_method(|| transfer.measured(|| panic!("no metrics")));
+        let head_came: &Heard = &|transfer| {
+            let _ = transfer.responded(|| Ok(head()));
+        };
+        let head_refused: &Heard = &|transfer| {
+            let _ = transfer.responded(|| Err(HttpError::Cancelled));
+        };
+        let head_then_nothing: &Heard = &|transfer| {
+            let _ = transfer.responded(|| Ok(head()));
+            transfer.measured(unseen);
+        };
+        let cases: [(&str, &Heard, &Heard, Reached); 9] = [
             (
                 "metrics saw the response start",
-                &|transfer| transfer.measured(started),
+                saw_a_response,
+                nothing,
                 Reached::Response,
             ),
             (
                 "metrics that failed to read",
-                &|transfer| delegate_method(|| transfer.measured(|| panic!("no metrics"))),
+                failed_to_read,
+                nothing,
                 Reached::Nothing,
             ),
             (
                 "a head handed over, no metrics",
-                &|transfer| {
-                    let _ = transfer.responded(|| Ok(head()));
-                },
+                head_came,
+                nothing,
                 Reached::Response,
             ),
             (
                 "a head the contract refused",
-                &|transfer| {
-                    let _ = transfer.responded(|| Err(HttpError::Cancelled));
-                },
+                head_refused,
+                nothing,
                 Reached::Response,
             ),
             (
                 "metrics that saw nothing after a head",
-                &|transfer| {
-                    let _ = transfer.responded(|| Ok(head()));
-                    transfer.measured(unseen);
-                },
+                head_then_nothing,
+                nothing,
                 Reached::Response,
             ),
+            (
+                "metrics after the end saw the response start",
+                nothing,
+                saw_a_response,
+                Reached::Response,
+            ),
+            (
+                "metrics after the end saw nothing",
+                nothing,
+                saw_nothing,
+                Reached::Nothing,
+            ),
+            (
+                "metrics after the end failed to read",
+                nothing,
+                failed_to_read,
+                Reached::Nothing,
+            ),
+            ("no metrics at all", nothing, nothing, Reached::Nothing),
         ];
-        for (case, steps, expected) in cases {
+        for (case, before, after, expected) in cases {
             let transfer = Transfer::default();
-            steps(&transfer);
-            let reached = Cell::new(None);
-            transfer.completed(|got| {
-                reached.set(Some(got));
-                None
-            });
-            assert_eq!(reached.get(), Some(expected), "{case}");
+            before(&transfer);
+            transfer.completed(|got| Some(lost(got)));
+            after(&transfer);
+            assert_eq!(transfer.await_chunk(|| ()), Err(lost(expected)), "{case}");
         }
+    }
+
+    /// Only a failure the metrics can change waits for them: a request that
+    /// timed out or was cancelled ends at once, and so does one whose reason
+    /// is still open when its caller gives it up.
+    #[test]
+    fn an_end_the_metrics_cannot_change_does_not_wait_for_them() {
+        let read_differently = |reached| {
+            Some(match reached {
+                Reached::Nothing => HttpError::Timeout,
+                Reached::Response => HttpError::Cancelled,
+            })
+        };
+        let known = |transfer: &Transfer| transfer.lock().ended();
+
+        let transfer = Transfer::default();
+        transfer.completed(|_| Some(HttpError::Timeout));
+        assert_eq!(known(&transfer), Some(Err(HttpError::Timeout)));
+
+        let transfer = Transfer::default();
+        transfer.completed(|_| None);
+        assert_eq!(known(&transfer), Some(Ok(())));
+
+        let transfer = Transfer::default();
+        transfer.completed(read_differently);
+        assert_eq!(known(&transfer), None, "the reason awaits the metrics");
+        transfer.end(Err(HttpError::Cancelled));
+        assert_eq!(known(&transfer), Some(Err(HttpError::Cancelled)));
+
+        let transfer = Transfer::default();
+        transfer.end(Err(HttpError::Cancelled));
+        transfer.completed(read_differently);
+        assert_eq!(known(&transfer), Some(Err(HttpError::Cancelled)));
     }
 
     /// A buffer at its limit suspends the task once, and the reader resumes

@@ -29,6 +29,7 @@ pub(crate) mod backdrop;
 pub(crate) mod cursor;
 pub(crate) mod delegate;
 pub(crate) mod ext;
+mod redraw;
 
 pub use backdrop::{
     GlassStyle, GlassTint, LiquidGlass, MacOSBackdrop, MacOSBackdropError, MacOSMaterial,
@@ -45,7 +46,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::{
-    Arc, OnceLock,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -65,6 +66,7 @@ use flui_platform::{
     WindowGeometry, WindowMode, WindowPosition, WindowState,
 };
 
+use self::redraw::{MacOSRedraw, schedule_timed_frame};
 use crate::version::gate::apple::{AppleVersion, MacOSVersion};
 use crate::window::apple::activation::{PendingAttention, cooperative};
 use crate::window::apple::geometry::{
@@ -91,15 +93,11 @@ use raw_window_handle::{
 use crate::host::{self, WindowFacets, WindowPositions};
 use crate::host_window::HostWindow;
 use crate::owner::apple::MacOSLoop;
+use crate::owner::apple::layer_frames::{LayerFrames, LayerRefresh, NewRefresh};
 use crate::owner::apple::macos::content_view::{self, ViewHooks};
-use crate::owner::apple::macos::display_pass;
-use crate::owner::apple::macos::{
-    ContentViewRef, HostDisplays, WeakWakePump, WindowRegistry, exec_async_on_owner,
-    on_owner_thread,
-};
-use crate::owner::apple::metal_layer::{LayerRefresh, NewRefresh};
+use crate::owner::apple::macos::{ContentViewRef, HostDisplays, WeakWakePump, WindowRegistry};
 use crate::owner::apple::pump_delivery::FollowedDelivery;
-use crate::owner::apple::timed_frame::{ArmedTick, TimedFrame, TimedTick};
+use crate::owner::apple::timed_frame::TimedFrame;
 
 use crate::{
     owner::OpenWindowError,
@@ -532,7 +530,7 @@ impl MacOSWindow {
             state.layer_refresh.update(&snapshot, display)
         };
         if let Some(NewRefresh(refresh)) = push {
-            content_view::set_layer_refresh(&self.view, refresh);
+            content_view::frames(&self.view).set_refresh(refresh);
         }
     }
 
@@ -541,9 +539,7 @@ impl MacOSWindow {
     /// Called once, by [`UnshownWindow::show`], before the window is shown or
     /// handed to anyone who could redraw it.
     fn install_wake_pump(&self, pump: WeakWakePump) {
-        // The slot is read on every redraw, from any thread, so a window never
-        // changes pumps: a second install is ignored.
-        let _ = self.redraw().wake_pump.set(pump);
+        self.redraw().install_wake_pump(pump);
     }
 
     /// The window's redraw requester.
@@ -727,9 +723,19 @@ impl MacOSWindow {
             ns_window.setAlphaValue(0.0);
         }
 
-        // Create content view for input events. `frame` is
-        // objc2-foundation's `NSRect`, the type `create_content_view` takes.
-        let content_view = content_view::create(frame, Rc::downgrade(&delivery), view_hooks, main);
+        let snapshot = Arc::new(WindowStateCell::new(
+            WindowState::new(WindowGeometry::unplaced(content), content)
+                .with_title(Some(options.title.clone()))
+                .with_constraints(constraints)
+                .with_resizable(options.resizable)
+                .with_frame(options.frame),
+        ));
+        let seen = {
+            let snapshot = Arc::clone(&snapshot);
+            move || snapshot.presents_frames()
+        };
+        let content_view =
+            content_view::create(frame, Rc::downgrade(&delivery), seen, view_hooks, main);
 
         // What the features beside the window make their part of it from.
         let closed = Arc::new(AtomicBool::new(false));
@@ -789,22 +795,16 @@ impl MacOSWindow {
             redraw: OnceCell::new(),
             timed_frame: RefCell::new(TimedFrame::default()),
             displays: OnceCell::new(),
-            snapshot: Arc::new(WindowStateCell::new(
-                WindowState::new(WindowGeometry::unplaced(content), content)
-                    .with_title(Some(options.title.clone()))
-                    .with_constraints(constraints)
-                    .with_resizable(options.resizable)
-                    .with_frame(options.frame),
-            )),
+            snapshot,
             wait_end_read: Cell::new(WaitEndRead::default()),
         });
 
-        let redraw = Arc::new(MacOSRedraw {
-            window: Arc::new(MainWeakWindow::new(&window, main)),
+        let redraw = Arc::new(MacOSRedraw::new(
+            MainWeakWindow::new(&window, main),
             owner,
             owner_is_main,
-            wake_pump: OnceLock::new(),
-        });
+            Arc::clone(content_view::frames(&window.view)),
+        ));
         assert!(
             window.redraw.set(redraw).is_ok(),
             "BUG: a window's redraw requester is set once, as the window is made"
@@ -941,266 +941,6 @@ impl UnshownWindow {
     }
 }
 
-/// Choose which arm a redraw request takes on the owner thread — the
-/// display-pass deferral, or the inline send — and start it.
-///
-/// Free-standing so an always-run test can pin the *choice* without an
-/// NSWindow, which a bare test process cannot construct. Both arms arrive as
-/// closures, so what a test observes is exactly which one started; what the
-/// window's own `request_redraw` supplies for them is pinned by the bundled
-/// frame-pump probe, which reads frames rather than closures.
-///
-/// AppKit discards a `setNeedsDisplay:` issued while it is displaying the view,
-/// and the frame a display pass runs asks for its next frame from exactly there
-/// (`updateLayer` → frame request → scheduler wake): that one request is dropped
-/// and the pump stops for good — no frame, no wake, no frame. See
-/// `display_pass` for the measurement behind that. The same call one turn
-/// of the owner lane later is honoured instead, because the pass has unwound by
-/// then; this is ADR-0039 §4(c) realised on AppKit — a wake that arrives while
-/// the drain gate is closed defers rather than draining.
-///
-/// A request from any other moment is already outside the pass (a request from
-/// another thread reaches the owner on a lane turn of its own), so it stays
-/// inline rather than paying a turn. The marker's grain is the thread, not this
-/// window's pass, so a request for another window issued while any view on this
-/// thread is displaying also defers: conservative, and one lane turn late at
-/// worst, never dropped.
-fn dispatch_redraw_request(defer: impl FnOnce(), send_inline: impl FnOnce()) {
-    if display_pass::in_display_pass() {
-        defer();
-        return;
-    }
-    send_inline();
-}
-
-impl MacOSWindow {
-    /// Ask AppKit to display this window's content view.
-    ///
-    /// The one place `setNeedsDisplay:` is sent: a request outside a display
-    /// pass sends it at once, and a deferred one a turn of the owner lane
-    /// later. `deferred` records which of the two sent it, because the two are
-    /// only distinguishable in a log by their timing otherwise, and telling
-    /// "the frame re-armed itself and the pump continued" from "the frame
-    /// re-armed itself and was discarded" is what this whole path exists to
-    /// make observable.
-    ///
-    /// Main thread only, which the window being neither `Send` nor `Sync` proves.
-    fn set_needs_display(&self, deferred: bool) {
-        // The frame this asks for carries the display's current refresh: a
-        // rate change since the last frame is a new snapshot revision.
-        self.sync_layer_refresh();
-        self.view.setNeedsDisplay(true);
-        // AppKit owns the display pass that turns this into a
-        // call of `updateLayer` — nothing in this backend can observe it, so the
-        // two ends of the pump are instrumented separately: this line
-        // (the request went out) and the content view's `update_layer` (AppKit
-        // asked for content). A request with no matching `updateLayer` is
-        // otherwise invisible from here, so when a trace subscriber is
-        // attached, report the AppKit state the display pass is gated
-        // on. The reads are messages, so they are behind the level
-        // check rather than unconditional fields.
-        if tracing::enabled!(tracing::Level::TRACE) {
-            let app = NSApplication::sharedApplication(self.main);
-            let view_frame = self.view.frame();
-            tracing::trace!(
-                window_visible = self.ns_window.isVisible(),
-                occlusion = self.ns_window.occlusionState().0,
-                needs_display = self.view.needsDisplay(),
-                view_in_window = self.view.window().is_some(),
-                is_key = self.ns_window.isKeyWindow(),
-                app_active = app.isActive(),
-                policy = app.activationPolicy().0,
-                window_number = self.ns_window.windowNumber(),
-                on_active_space = self.ns_window.isOnActiveSpace(),
-                has_screen = self.ns_window.screen().is_some(),
-                alpha = self.ns_window.alphaValue(),
-                level = self.ns_window.level(),
-                view_hidden = self.view.isHiddenOrHasHiddenAncestor(),
-                vx = view_frame.origin.x,
-                vy = view_frame.origin.y,
-                vw = view_frame.size.width,
-                vh = view_frame.size.height,
-                backing_scale = self.ns_window.backingScaleFactor(),
-                deferred,
-                "request_redraw: setNeedsDisplay sent to content view"
-            );
-        }
-    }
-
-    /// Ask AppKit for a frame of this window now, on its owner thread: inline,
-    /// or a lane turn later from inside a display pass
-    /// ([`dispatch_redraw_request`]). `handle` is this window's weak handle,
-    /// which the deferred turn finds it through.
-    fn redraw_on_owner(&self, handle: &Arc<MainWeakWindow>) {
-        dispatch_redraw_request(
-            // The deferral runs a lane turn later, after this call has
-            // returned, so it carries the window's weak handle rather than a
-            // borrow of it.
-            || {
-                defer_redraw(
-                    crate::owner::apple::macos::owner_queue(),
-                    Arc::clone(handle),
-                    0,
-                );
-            },
-            || self.set_needs_display(false),
-        );
-    }
-}
-
-/// Defer a redraw request to the next turn of the owner lane, delivering it
-/// there if that turn lands outside AppKit's display pass.
-///
-/// The caller is inside AppKit's display pass of this window's view, where
-/// `setNeedsDisplay:` is discarded; this hands the same call to the lane so
-/// it lands after the pass has unwound instead of during it. This is
-/// ADR-0039 §4(c) realised on AppKit: the frame transaction is a region the
-/// drain gate is closed for, and a wake arriving while it is closed defers
-/// rather than draining. Hence asynchronous, and never blocking: a display
-/// pass runs on the owner thread, so a synchronous hop would run the body
-/// inline, during the pass — the exact call AppKit discards.
-///
-/// The turn reaches the window through its weak handle, which upgrades on the
-/// owner thread alone and keeps no window alive: a window dropped before the
-/// turn runs is not found, and one that closed meanwhile is found but not
-/// messaged — the request has nothing left to redraw.
-///
-/// `hop` counts the turns this request has already taken; see the re-check
-/// below for why it exists and [`MAX_DEFER_HOPS`] for why it is bounded.
-fn defer_redraw(owner: &'static dispatch2::DispatchQueue, window: Arc<MainWeakWindow>, hop: u8) {
-    exec_async_on_owner(owner, move || {
-        // This turn is supposed to run after the pass has unwound, and that is
-        // what a lane turn normally is: the run loop services the lane at its
-        // top level, after AppKit's display pass has returned. The premise is
-        // only as strong as the drain, though. A display pass that opens a
-        // nested run loop — a modal panel, a drag session, a menu track —
-        // services this same lane from *inside* itself, so a turn can land in
-        // a pass after all, and messaging AppKit from there would discard the
-        // request again, silently: a discarded deferral leaves the same trace
-        // as a working one. So the turn re-checks and re-defers rather than
-        // trusting the timing.
-        if display_pass::in_display_pass() {
-            if hop < MAX_DEFER_HOPS {
-                tracing::trace!(
-                    hop,
-                    "request_redraw: the deferred turn landed inside another display \
-                     pass (a nested run loop is draining the owner lane); deferring again"
-                );
-                defer_redraw(owner, window, hop + 1);
-            } else {
-                // Dropped rather than sent: a `setNeedsDisplay:` issued here is
-                // the call AppKit throws away, so sending it would only produce
-                // a misleading "sent" trace. The pump stays stalled until the
-                // nested loop returns and something requests a redraw again,
-                // which is the residual this backend has anyway — the warning
-                // names the situation instead of leaving it to look like a
-                // healthy request.
-                tracing::warn!(
-                    hop = MAX_DEFER_HOPS,
-                    "request_redraw: a redraw re-arm is still inside a display pass \
-                     after the deferral budget; dropping it. A nested run loop is \
-                     draining the owner lane from inside a display pass, so no turn of \
-                     that lane can land outside one; frames stay stalled until that \
-                     loop returns and something requests a redraw again."
-                );
-            }
-            return;
-        }
-        match window.upgrade() {
-            // The handle upgraded, so this turn runs on the window's owner
-            // thread (the only one it upgrades on), under the lane guard
-            // `exec_async_on_owner` installed.
-            Some(window) if !window.closed.load(Ordering::SeqCst) => {
-                window.set_needs_display(true);
-            }
-            _ => tracing::trace!(
-                "request_redraw: window closed before the deferred request ran; request dropped"
-            ),
-        }
-    });
-}
-
-/// Run `window`'s armed `tick` for the timed frame it was asked for, on its
-/// owner lane after `delay`: the live tick, served, asks the window for a
-/// frame, and early, runs again for the rest; a superseded one does nothing
-/// ([`TimedFrame::tick`]). A window closed or gone by then has nothing to
-/// draw.
-fn schedule_timed_frame(
-    owner: &'static dispatch2::DispatchQueue,
-    window: Arc<MainWeakWindow>,
-    tick: ArmedTick,
-    delay: std::time::Duration,
-) {
-    crate::owner::apple::macos::exec_after_on_owner(owner, delay, move || {
-        let Some(owned) = window.upgrade() else {
-            return;
-        };
-        if owned.closed.load(Ordering::SeqCst) {
-            return;
-        }
-        let ran = owned
-            .timed_frame
-            .borrow_mut()
-            .tick(tick, flui_platform::EventTime::now());
-        match ran {
-            TimedTick::Serve => PlatformWindow::request_redraw(&*owned),
-            TimedTick::Wait(rest) => schedule_timed_frame(owner, window, tick, rest),
-            TimedTick::Stale => {}
-        }
-    });
-}
-
-/// A macOS window's redraw requester (ADR-0254 §5): what asks the window for a
-/// frame from any thread.
-///
-/// It holds the window's weak handle, which upgrades on the owner thread
-/// alone, so it keeps no window alive and reaches nothing once the window is
-/// gone. A request first arms the platform's wake pump, from whichever thread
-/// asks: a frame arms its fallback deadline while it runs, and the pump is what
-/// looks back at that deadline once the frame has gone (see
-/// `owner::apple::macos::wake_pump`). Then, on the owner thread, it asks AppKit
-/// for the frame at once; from any other thread it queues that on the owner
-/// lane and returns without waiting, since AppKit's views are the main
-/// thread's alone.
-struct MacOSRedraw {
-    /// The window, on its owner thread while it lives.
-    window: Arc<MainWeakWindow>,
-    /// The window's owner lane.
-    owner: &'static dispatch2::DispatchQueue,
-    /// Whether `owner` is the main queue.
-    owner_is_main: bool,
-    /// The platform's wake pump. `Weak`, and a `OnceLock`: the pump is
-    /// platform-owned and outlives every window, so a requester must not keep
-    /// it alive — and the slot is filled once, by the window position's
-    /// `open` right after construction. A window constructed without a
-    /// platform leaves it empty and never arms one.
-    wake_pump: OnceLock<WeakWakePump>,
-}
-
-impl RedrawRequester for MacOSRedraw {
-    fn request_redraw(&self) {
-        // A frame is coming, so the wake pump should look at the deadline that
-        // frame is about to arm. Before the frame is asked for, not after: a
-        // deferred request is a lane turn away, and the pump needs to be
-        // scheduled no later than the frame itself.
-        if let Some(pump) = self.wake_pump.get().and_then(std::sync::Weak::upgrade) {
-            pump.arm();
-        }
-        if on_owner_thread(self.owner, self.owner_is_main) {
-            if let Some(window) = self.window.upgrade() {
-                window.redraw_on_owner(&self.window);
-            }
-            return;
-        }
-        let window = Arc::clone(&self.window);
-        exec_async_on_owner(self.owner, move || {
-            if let Some(owned) = window.upgrade() {
-                owned.redraw_on_owner(&window);
-            }
-        });
-    }
-}
-
 /// A macOS window's surface target (ADR-0254 §5): the window's content view,
 /// as an `AppKitWindowHandle`, on the main thread, until the window closes.
 ///
@@ -1218,6 +958,8 @@ struct MacOSSurface {
     closed: Arc<AtomicBool>,
     /// Whether the window's native retirement has started.
     retirement: Retirement,
+    /// The window's frames, which the renderer presents.
+    frames: Arc<LayerFrames>,
 }
 
 impl MacOSSurface {
@@ -1267,31 +1009,31 @@ impl HasDisplayHandle for MacOSSurface {
 }
 
 impl SurfaceTarget for MacOSSurface {
-    /// AppKit has no frame callback to arm before a present: the display pass
-    /// paces this window's frames. The frame goes to the slot of the drawable
-    /// the view's layer handed out last, which this present presents, so the
-    /// drawable's presented handler reports that frame; the frames render on
-    /// the main thread (the raster lane is inline on macOS), and a present
-    /// made off it, or after the window is gone, names no frame and is not
-    /// reported. It returns at once.
+    /// AppKit has no frame callback to arm before a present, and this returns
+    /// at once. The frame goes to the slot of the drawable the view's layer
+    /// handed out last, which this present presents, so the drawable's
+    /// presented handler reports that frame; the frames render on the main
+    /// thread (the raster lane is inline on macOS), and a present made off it,
+    /// or after the window is gone, names no frame and is not reported.
     fn pre_present_notify(
         &self,
         frame: Option<flui_foundation::FrameStamp>,
         _: flui_platform::SwapChainStatistics,
     ) {
-        let Some(main) = MainThreadMarker::new() else {
-            return;
-        };
-        if self.is_gone() {
-            return;
+        if MainThreadMarker::new().is_some() && !self.is_gone() {
+            self.frames.presenting(frame);
         }
-        if let Some(view) = self
-            .view
-            .object(main)
-            .and_then(|view| view.downcast_ref::<content_view::FluiContentView>())
-        {
-            content_view::layer_presenting(view, frame);
-        }
+    }
+
+    /// The window's next frame starts once Metal showed enough of what the layer holds
+    /// ([`LayerFrames`]).
+    fn swap_chain_notify(&self, chain: Option<flui_platform::NewSwapChain>) {
+        self.frames.configured(chain.map(|chain| chain.latency));
+    }
+
+    /// What the window's next frame needs is guessed by what this one took.
+    fn frame_gpu_time_notify(&self, time: flui_foundation::GpuFrameTime) {
+        self.frames.gpu(time);
     }
 
     /// Records the keep and changes nothing else: a window still open keeps
@@ -1305,18 +1047,6 @@ impl SurfaceTarget for MacOSSurface {
         let _first = self.retirement.keep_past_close();
     }
 }
-
-/// How many owner-lane turns a deferred redraw request may take before it is
-/// dropped ([`defer_redraw`]).
-///
-/// One turn is the point of the deferral, so a value above 1 only exists for
-/// the nested-run-loop case: each retry re-queues onto a lane that is being
-/// drained from inside a display pass, and a lane drained that way hands every
-/// retry straight back into a pass. The budget therefore has to be small — it
-/// trades a bounded number of discarded turns for the log line that says the
-/// nest exists, where an unbounded retry would spin at the lane's full rate for
-/// as long as the nested loop runs.
-const MAX_DEFER_HOPS: u8 = 4;
 
 impl crate::host_window::CoreHostWindow for MacOSWindow {
     fn window_delivery(&self) -> &WindowDelivery {
@@ -1641,7 +1371,7 @@ impl PlatformWindow for MacOSWindow {
             .request(at, flui_platform::EventTime::now());
         if let Some((tick, delay)) = armed {
             let redraw = self.redraw();
-            schedule_timed_frame(redraw.owner, Arc::clone(&redraw.window), tick, delay);
+            schedule_timed_frame(redraw.owner(), redraw.window(), tick, delay);
         }
     }
 
@@ -1656,6 +1386,7 @@ impl PlatformWindow for MacOSWindow {
             view: unsafe { super::MainRetainedView::retain(self.view_ptr()) },
             closed: Arc::clone(&self.closed),
             retirement: self.delivery.retirement(),
+            frames: Arc::clone(content_view::frames(&self.view)),
         })
     }
 
@@ -2246,7 +1977,7 @@ impl MacOSWindow {
         let (Some(end), Some(delay)) = (end, delay) else {
             return;
         };
-        let window = Arc::clone(&self.redraw().window);
+        let window = self.redraw().window();
         crate::owner::apple::macos::exec_after_on_owner(
             crate::owner::apple::macos::owner_queue(),
             delay,
@@ -2723,7 +2454,7 @@ impl MacOSWindow {
     /// capability that depended on it moves with the published revision and
     /// a command admitted under the old one is superseded, not failed.
     fn read_again_when_the_step_gives_up(&self) {
-        let window = Arc::clone(&self.redraw().window);
+        let window = self.redraw().window();
         crate::owner::apple::macos::exec_after_on_owner(
             crate::owner::apple::macos::owner_queue(),
             ANIMATION_LIMIT,
@@ -2841,41 +2572,5 @@ mod tests {
         ] {
             assert_eq!(level_of(level), expected, "{level}");
         }
-    }
-
-    /// Always-run, AppKit-free pin on the display-pass decision: a redraw
-    /// request issued while this thread is inside a display pass must take the
-    /// deferral arm and must NOT send inline. The inline `setNeedsDisplay:` is
-    /// precisely the call AppKit discards mid-pass, and the reason the pump used
-    /// to stop after one frame — so this is the branch that carries the fix, and
-    /// deleting it must fail here.
-    ///
-    /// Both arms arrive as closures, so both are observable without an NSWindow
-    /// (a bare test process cannot construct one). The `DisplayPassGuard` is the
-    /// real marker the production decision reads, entered on this thread the way
-    /// `view.rs`'s `draw_rect` enters it around a dispatched frame.
-    #[test]
-    fn a_redraw_request_inside_a_display_pass_defers_and_never_sends_inline() {
-        let deferred = Arc::new(AtomicBool::new(false));
-        let inline = Arc::new(AtomicBool::new(false));
-        let (deferred_flag, inline_flag) = (Arc::clone(&deferred), Arc::clone(&inline));
-
-        {
-            let _pass = display_pass::DisplayPassGuard::enter();
-            dispatch_redraw_request(
-                || deferred_flag.store(true, Ordering::SeqCst),
-                move || inline_flag.store(true, Ordering::SeqCst),
-            );
-        }
-
-        assert!(
-            deferred.load(Ordering::SeqCst),
-            "a request from inside a display pass must defer: the inline call is the one AppKit \
-             discards during the pass, and the frame it belonged to has already gone"
-        );
-        assert!(
-            !inline.load(Ordering::SeqCst),
-            "the inline arm must not run inside a display pass — it is the stalled-pump bug"
-        );
     }
 }

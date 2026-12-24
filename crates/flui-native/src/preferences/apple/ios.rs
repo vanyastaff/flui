@@ -26,7 +26,7 @@ use flui_platform::{MotionPreference, SystemPreferences, TextWeightPreference};
 use objc2::{MainThreadMarker, rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::{
     NSCurrentLocaleDidChangeNotification, NSLocale, NSNotification, NSNotificationCenter,
-    NSObjectProtocol,
+    NSObjectProtocol, NSProcessInfo, NSProcessInfoPowerStateDidChangeNotification,
 };
 use objc2_ui_kit::{
     UIAccessibilityBoldTextStatusDidChangeNotification, UIAccessibilityDarkerSystemColorsEnabled,
@@ -80,6 +80,7 @@ impl SystemPreferenceSource for IOSPreferences {
             })
             .with_motion(motion)
             .with_high_contrast(high_contrast)
+            .with_energy_saver(Some(NSProcessInfo::processInfo().isLowPowerModeEnabled()))
             .with_regional(regional::sample(
                 locales.as_ref().and_then(|locales| locales.first()),
             ));
@@ -153,7 +154,7 @@ impl IOSPreferences {
         // token instead of leaving a partially installed observation set.
         let preferences = Self {
             center,
-            observers: RefCell::new(Vec::with_capacity(5)),
+            observers: RefCell::new(Vec::with_capacity(6)),
             active,
         };
         // SAFETY: UIKit and Foundation own these immutable notification-name
@@ -165,6 +166,7 @@ impl IOSPreferences {
                 UIAccessibilityDarkerSystemColorsStatusDidChangeNotification,
                 UIContentSizeCategoryDidChangeNotification,
                 NSCurrentLocaleDidChangeNotification,
+                NSProcessInfoPowerStateDidChangeNotification,
             ]
         };
         for name in names {
