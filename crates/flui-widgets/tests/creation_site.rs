@@ -352,10 +352,8 @@ fn every_backdrop_filter_constructor_records_its_caller() {
     if !CreationSite::KEPT {
         return;
     }
-    assert_caller(
-        line!(),
-        &BackdropFilter::new(ImageFilter::blur(FilterLength::new(1.0))),
-    );
+    let blur = ImageFilter::blur(FilterLength::new(1.0));
+    assert_caller(line!(), &BackdropFilter::new(blur));
 }
 
 #[test]
