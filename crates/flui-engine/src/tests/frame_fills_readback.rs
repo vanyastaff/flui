@@ -187,6 +187,27 @@ fn shapes_drawn_again_come_from_the_gpu() {
     assert!(third == second, "a warm frame draws what the last one did");
 }
 
+/// Triangles that are on the GPU already are drawn whatever the budget has
+/// become since: the frame asks for no memory.
+#[test]
+fn kept_triangles_are_drawn_past_the_limit() {
+    let Some(mut bench) = Bench::new("kept triangles past the limit") else {
+        return;
+    };
+    let warm = |painter: &mut FramePainter| {
+        painter.follow_fills(Some(FillRoute::Triangles));
+        draw(painter, MANY, false);
+    };
+    let _ = bench.frame(warm);
+    let (_, before) = bench.frame(warm);
+    let (work, after) = bench.frame(|painter| {
+        warm(painter);
+        painter.memory_mut().set_explicit_budget(Some(1024));
+    });
+    assert_eq!(work.multisample_passes, 1, "{work:?}");
+    assert!(after == before, "the image is the one before");
+}
+
 /// A shape of fewer than 16 vertices, all its copies counted, joins the draw of
 /// its neighbours in every frame; one of 16 is kept on the GPU once it is drawn
 /// again.

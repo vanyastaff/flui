@@ -100,6 +100,12 @@ pub(crate) struct TileHit {
     pub(crate) anchor: [f64; 2],
 }
 
+/// Whether pages of `bytes` more may be made. What needs none has room in a
+/// ledger that is past its limit already.
+fn has_room_for(ledger: &MemoryLedger, bytes: u64) -> bool {
+    bytes == 0 || ledger.has_room(bytes)
+}
+
 /// What [`PathCache::cut_tile_mesh`] answers for a fill.
 pub(crate) struct CutMesh {
     pub(crate) vertices: usize,
@@ -843,7 +849,7 @@ impl<S: BuildHasher> PathCache<S> {
             .map(|entry| (size_of_val(&*entry.vertices) + size_of_val(&*entry.indices)) as u64)
             .sum();
         let past_the_pages = bytes.saturating_sub(self.mesh_pages.free_bytes());
-        if !uploads.ledger.has_room(past_the_pages) {
+        if !has_room_for(uploads.ledger, past_the_pages) {
             return None;
         }
         // The fills are placed before the meshes that waited: a refusal takes
@@ -920,7 +926,7 @@ impl<S: BuildHasher> PathCache<S> {
             entry.gpu = self
                 .mesh_pages
                 .place(&entry.vertices, &entry.indices, &mut self.dropped);
-            if entry.gpu.is_none() || !ledger.has_room(self.mesh_pages.to_make()) {
+            if entry.gpu.is_none() || !has_room_for(ledger, self.mesh_pages.to_make()) {
                 self.take_mesh_back(place);
             }
         }
