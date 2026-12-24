@@ -617,6 +617,9 @@ app's trees, frames and input, and this crate composes that with what only the O
   refuse any part, or close the window under it: the look is then of what is left, or names the window alone,
   and the command goes on. A tree is redacted before the hash that names it is taken, and a look before an
   act that found what the last one did is not said again (`Step::before` finds it).
+- **What a step came to is judged here, once.** `rows::unmet` says whether an answer is a check that did not
+  pass, `trace::Step::failure` whether a step did what it was sent for, and `trace::Difference` what it
+  changed of its window. `flui drive`, `trace show` and the inspector's player say what these say.
 - **The app records only while a trace holds its recording.** `start_trace` makes the trace's
   files before it sends `recording.start`, and every way out after it (a recording file that cannot
   be made, a panic) sends `recording.stop` and removes what it made, never what was there: each

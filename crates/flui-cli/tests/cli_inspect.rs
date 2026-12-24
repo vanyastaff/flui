@@ -163,3 +163,59 @@ fn a_flui_without_its_sources_has_no_inspector() {
         "{said}"
     );
 }
+
+/// A trace with no rows but the first one, in the directory `name` beside the project.
+fn write_trace(app: &Path, name: &str) -> PathBuf {
+    let dir = app.join(name);
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let first = serde_json::json!({
+        "flui_trace": 2, "protocol": "0.1", "isolation": "in_process", "started_unix_ms": 0,
+        "target": { "kind": "headless", "os": "any", "app": "shop" }, "privacy": "keep_text",
+        "window": null, "fidelity": { "positions": "exact" },
+    });
+    std::fs::write(dir.join("trace.jsonl"), format!("{first}\n")).expect("a trace");
+    dir
+}
+
+/// A trace needs no app, neither one that runs nor one the environment names.
+#[test]
+fn a_trace_is_shown_with_no_app_running() {
+    let (_root, app) = project(true);
+    let trace = write_trace(&app, "buy.flui-trace");
+    let (output, said) = run(inspect(&app)
+        .env("FLUI_AGENT_ENDPOINT", "env-app")
+        .env("FLUI_AGENT_TOKEN", "s".repeat(32))
+        .args(["--trace", "buy.flui-trace"]));
+    assert!(output.status.success(), "{said}");
+    let told = said
+        .split_once("started with --trace ")
+        .and_then(|(_, rest)| rest.split_once(", told \"\", serves an agent: false"))
+        .map_or_else(|| panic!("{said}"), |(dir, _)| Path::new(dir));
+    assert!(told.is_absolute(), "{said}");
+    assert_eq!(
+        told.canonicalize().expect("the directory it was told"),
+        trace.canonicalize().expect("the trace"),
+        "{said}"
+    );
+}
+
+#[test]
+fn what_is_no_trace_is_said_before_anything_is_built() {
+    let (_root, app) = project(true);
+    let (output, said) = run(inspect(&app).args(["--trace", "src"]));
+    assert!(!output.status.success());
+    assert!(said.contains("no trace reads from src"), "{said}");
+    assert!(!app.join("target").exists(), "it built something: {said}");
+}
+
+/// The window shows an app or a trace, and not the one while the other was asked for.
+#[test]
+fn an_app_and_a_trace_are_not_asked_for_together() {
+    let (_root, app) = project(true);
+    write_trace(&app, "buy.flui-trace");
+    write_session(&app.join("app.json"));
+    let both = ["--trace", "buy.flui-trace", "--session", "app.json"];
+    let (output, said) = run(inspect(&app).args(both));
+    assert_eq!(output.status.code(), Some(2), "{said}");
+    assert!(said.contains("cannot be used with"), "{said}");
+}

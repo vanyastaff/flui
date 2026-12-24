@@ -11,8 +11,9 @@ use flui::view::background::Background;
 use flui::view::{SignalError, SignalWriteExt, WriterSource};
 use tokio::sync::watch;
 
-use crate::desk::{Chosen, Desk, Said, Status};
+use crate::desk::{Desk, Said, Status};
 use crate::facts::Facts;
+use crate::look::Chosen;
 use crate::subject::{Code, ReadError, Reading, Seen, Sight, Subject};
 use crate::timeline::{ChosenFrame, Strip, Timeline};
 use crate::tree::{Cure, Refusal};
@@ -118,7 +119,7 @@ impl Reader {
             if !reads_window && is_described {
                 tokio::select! {
                     biased;
-                    () = self.desk.asked.notified() => {}
+                    () = self.desk.look.asked.notified() => {}
                     told = news.changed() => {
                         if told.is_err() {
                             return Err(match subject.ended() {
@@ -200,9 +201,9 @@ impl Reader {
             Ok(Choice {
                 sight: Sight {
                     window: self.desk.window.peek(ctx, |window| *window)?,
-                    tree: self.desk.tree.peek(ctx, |tree| *tree)?,
+                    tree: self.desk.look.tree.peek(ctx, |tree| *tree)?,
                 },
-                chosen: self.desk.chosen.peek(ctx, Clone::clone)?,
+                chosen: self.desk.look.chosen.peek(ctx, Clone::clone)?,
                 live: self.desk.live.peek(ctx, |live| *live)?,
             })
         })
@@ -246,13 +247,13 @@ impl Reader {
             }
             desk.strip.set(ctx, Some(strip))?;
             // A frame of another window or run is none of this strip.
-            let is_gone = desk.chosen.peek(ctx, |chosen| match chosen {
+            let is_gone = desk.look.chosen.peek(ctx, |chosen| match chosen {
                 Some(Chosen::Frame(chosen)) => chosen.stage != stage,
                 Some(Chosen::Node(_)) | None => false,
             })?;
             if is_gone {
-                desk.chosen.set(ctx, None)?;
-                desk.asked.notify_one();
+                desk.look.chosen.set(ctx, None)?;
+                desk.look.asked.notify_one();
             }
             Ok(true)
         })
@@ -264,7 +265,7 @@ impl Reader {
         self.writer.write(|ctx| {
             if let Some(reading) = reading {
                 if let Some(scene) = reading.scene {
-                    self.desk.scene.set(ctx, Some(Rc::new(scene)))?;
+                    self.desk.look.scene.set(ctx, Some(Rc::new(scene)))?;
                 }
                 self.desk.status.set_if_changed(ctx, Status::Reading)?;
             }

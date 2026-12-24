@@ -3,11 +3,13 @@
 
 use flui::painting::typography::{FontWeight, TextSpan, TextStyle};
 use flui::prelude::*;
+use flui::view::EventOutcome;
 use flui::widgets::{ExcludeSemantics, SelectionArea};
 
 use super::Notice;
-use crate::desk::{Chosen, Desk, Said};
+use crate::desk::{Desk, Said};
 use crate::facts::{Facts, Property, frame};
+use crate::look::{Chosen, Look};
 use crate::timeline::ChosenFrame;
 
 /// The pane of the properties.
@@ -35,7 +37,7 @@ impl ViewState<FactsPane> for FactsPaneState {
     fn build(&self, view: &FactsPane, ctx: &dyn BuildContext) -> impl IntoView {
         let desk = &view.desk;
         let said = desk.said.get(ctx);
-        let parts = match desk.chosen.get(ctx) {
+        let parts = match desk.look.chosen.get(ctx) {
             Some(Chosen::Frame(chosen)) => Self::of_frame(desk, &chosen, &said, ctx),
             Some(Chosen::Node(_)) | None => match said {
                 Said::OfNode(facts) if !facts.is_empty() => self.of_node(desk, &facts, ctx),
@@ -78,7 +80,7 @@ impl FactsPaneState {
         for facts in facts {
             parts.push(
                 Heading {
-                    desk: desk.clone(),
+                    look: desk.look.clone(),
                     facts: facts.clone(),
                 }
                 .boxed(),
@@ -144,7 +146,7 @@ impl FactsPaneState {
 
 /// What the pane tells of.
 #[derive(Clone, PartialEq, StatelessView)]
-struct Title(String);
+pub(super) struct Title(pub(super) String);
 
 impl StatelessView for Title {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
@@ -158,7 +160,7 @@ impl StatelessView for Title {
 
 /// What the properties under it are of.
 #[derive(Clone, PartialEq, StatelessView)]
-struct Section(String);
+pub(super) struct Section(pub(super) String);
 
 impl StatelessView for Section {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
@@ -173,44 +175,55 @@ impl StatelessView for Section {
 /// A node's tree, type and name, which look at it there.
 #[derive(Clone, PartialEq, StatelessView)]
 struct Heading {
-    desk: Desk,
+    look: Look,
     facts: Facts,
 }
 
 impl StatelessView for Heading {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let theme = Theme::of(ctx);
-        let colors = &theme.color_scheme;
-        let Facts {
-            tree, node, kind, ..
-        } = self.facts.clone();
-        let small = |color| TextStyle::new().with_font_size(12.0).with_color(color);
-        let name = TextSpan::styled(
-            kind,
-            TextStyle::new()
-                .with_font_size(14.0)
-                .with_font_weight(FontWeight::BOLD)
-                .with_color(colors.primary),
-        )
-        .with_child(TextSpan::styled(
-            format!("  {} {}", tree.name(), node.handle()),
-            small(colors.on_surface_variant).with_font_weight(FontWeight::NORMAL),
-        ));
-        let desk = self.desk.clone();
-        Padding::only(0.0, 12.0, 0.0, 2.0).child(
+        let Self { look, facts } = self.clone();
+        heading(&self.facts, ctx, move |ctx| {
+            look.list(ctx, facts.tree)?;
+            look.choose(ctx, Some(Chosen::Node(facts.node.clone())))
+        })
+    }
+}
+
+/// The tree, the type and the name of the node that `facts` are of; a press does `on_pressed`.
+pub(super) fn heading<R: EventOutcome + 'static>(
+    facts: &Facts,
+    ctx: &dyn BuildContext,
+    on_pressed: impl Fn(&mut EventContext<'_>) -> R + 'static,
+) -> BoxedView {
+    let theme = Theme::of(ctx);
+    let colors = &theme.color_scheme;
+    let Facts {
+        tree, node, kind, ..
+    } = facts;
+    let small = |color| TextStyle::new().with_font_size(12.0).with_color(color);
+    let name = TextSpan::styled(
+        kind.as_str(),
+        TextStyle::new()
+            .with_font_size(14.0)
+            .with_font_weight(FontWeight::BOLD)
+            .with_color(colors.primary),
+    )
+    .with_child(TextSpan::styled(
+        format!("  {} {}", tree.name(), node.handle()),
+        small(colors.on_surface_variant).with_font_weight(FontWeight::NORMAL),
+    ));
+    Padding::only(0.0, 12.0, 0.0, 2.0)
+        .child(
             RawButton::new(Text::rich(name))
                 .identifier(format!("facts-{}", tree.name()))
-                .on_pressed(move |ctx| {
-                    desk.look_at(ctx, tree)?;
-                    desk.choose(ctx, Some(Chosen::Node(node.clone())))
-                }),
+                .on_pressed(on_pressed),
         )
-    }
+        .boxed()
 }
 
 /// One property.
 #[derive(Clone, PartialEq, StatelessView)]
-struct PropertyRow(Property);
+pub(super) struct PropertyRow(pub(super) Property);
 
 impl StatelessView for PropertyRow {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {

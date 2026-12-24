@@ -19,7 +19,7 @@ use flui::view::SignalError;
 use flui_driver::protocol::geometry::{LogicalPoint, LogicalRect, LogicalSize};
 
 use super::{Notice, POINTED};
-use crate::desk::{Chosen, Desk};
+use crate::look::{Chosen, Look};
 use crate::subject::Scene;
 use crate::tree::{Pick, Tree};
 
@@ -29,18 +29,18 @@ const SAME_PLACE: f64 = 4.0;
 /// The pane of the picture.
 #[derive(Clone, PartialEq, StatelessView)]
 pub(super) struct PicturePane {
-    pub(super) desk: Desk,
+    pub(super) look: Look,
 }
 
 impl StatelessView for PicturePane {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let Some(scene) = self.desk.scene.get(ctx) else {
-            return Notice::new("The app's window appears here once it answers.").boxed();
+        let Some(scene) = self.look.scene.get(ctx) else {
+            return Notice::new(self.look.absent).boxed();
         };
-        let desk = self.desk.clone();
+        let look = self.look.clone();
         Padding::all(12.0)
             .child(LayoutBuilder::new(move |_ctx, room| Picture {
-                desk: desk.clone(),
+                look: look.clone(),
                 scene: Rc::clone(&scene),
                 fit: Fit::new(scene.size, room),
             }))
@@ -90,14 +90,14 @@ impl Fit {
 /// The window, drawn as `fit` says.
 #[derive(Debug, Clone, StatefulView)]
 struct Picture {
-    desk: Desk,
+    look: Look,
     scene: Rc<Scene>,
     fit: Fit,
 }
 
 impl PartialEq for Picture {
     fn eq(&self, other: &Self) -> bool {
-        self.desk == other.desk && Rc::ptr_eq(&self.scene, &other.scene) && self.fit == other.fit
+        self.look == other.look && Rc::ptr_eq(&self.scene, &other.scene) && self.fit == other.fit
     }
 }
 
@@ -141,12 +141,12 @@ impl ViewState<Picture> for PictureState {
                     Some(at) => view.nodes_at(ctx, at)?,
                     None => Vec::new(),
                 };
-                view.desk.point_at(ctx, under.into_iter().next())
+                view.look.point_at(ctx, under.into_iter().next())
             }
         };
         let leave = {
-            let desk = view.desk.clone();
-            move |ctx: &mut EventContext<'_>, _, _| desk.point_at(ctx, None)
+            let look = view.look.clone();
+            move |ctx: &mut EventContext<'_>, _, _| look.point_at(ctx, None)
         };
         let pick = {
             let (view, clicked) = (view.clone(), Rc::clone(&self.clicked));
@@ -167,7 +167,7 @@ impl ViewState<Picture> for PictureState {
                 .child(window),
             ),
             Positioned::fill(Marks {
-                desk: view.desk.clone(),
+                look: view.look.clone(),
                 scene: Rc::clone(&view.scene),
                 fit: view.fit,
             }),
@@ -188,8 +188,8 @@ impl ViewState<Picture> for PictureState {
 impl Picture {
     /// The listed nodes shown at `at`, the front one first.
     fn nodes_at(&self, ctx: &EventContext<'_>, at: Offset) -> Result<Vec<Pick>, SignalError> {
-        let kind = self.desk.tree.peek(ctx, |kind| *kind)?;
-        let widgets = self.desk.widgets.peek(ctx, |widgets| *widgets)?;
+        let kind = self.look.tree.peek(ctx, |kind| *kind)?;
+        let widgets = self.look.widgets.peek(ctx, |widgets| *widgets)?;
         let point = self.fit.to_window(at);
         Ok(self.scene.forest.listed_at(point, kind, widgets))
     }
@@ -203,7 +203,7 @@ impl Picture {
         is_again: bool,
     ) -> Result<(), SignalError> {
         let found = self.nodes_at(ctx, at)?;
-        let chosen = self.desk.chosen.peek(ctx, Clone::clone)?;
+        let chosen = self.look.chosen.peek(ctx, Clone::clone)?;
         let selected = chosen.and_then(|chosen| match chosen {
             Chosen::Node(node) => Some(node),
             Chosen::Frame(_) => None,
@@ -212,7 +212,7 @@ impl Picture {
             .filter(|_| is_again)
             .and_then(|selected| found.iter().position(|node| node.is_same_node(&selected)))
             .map_or(0, |at| (at + 1) % found.len());
-        self.desk
+        self.look
             .choose(ctx, found.get(next).cloned().map(Chosen::Node))
     }
 }
@@ -274,14 +274,14 @@ impl CustomPainter for Boxes {
 /// The outlines of the selected node and of the one pointed at, over the picture.
 #[derive(Clone, StatelessView)]
 struct Marks {
-    desk: Desk,
+    look: Look,
     scene: Rc<Scene>,
     fit: Fit,
 }
 
 impl PartialEq for Marks {
     fn eq(&self, other: &Self) -> bool {
-        self.desk == other.desk && Rc::ptr_eq(&self.scene, &other.scene) && self.fit == other.fit
+        self.look == other.look && Rc::ptr_eq(&self.scene, &other.scene) && self.fit == other.fit
     }
 }
 
@@ -301,8 +301,8 @@ impl StatelessView for Marks {
             })
         };
         CustomPaint::new().painter(Outlines {
-            selected: mark(self.desk.chosen_node(ctx)),
-            pointed: mark(self.desk.pointed.get(ctx)),
+            selected: mark(self.look.chosen_node(ctx)),
+            pointed: mark(self.look.pointed.get(ctx)),
             color: colors.primary,
             ink: colors.on_primary,
         })

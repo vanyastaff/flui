@@ -152,7 +152,8 @@ pub(super) fn execute(task: TraceTask, session: Option<&Path>) -> CliResult<()> 
     }
 }
 
-fn open(dir: &Path) -> CliResult<Trace> {
+/// The trace in the directory `dir`.
+pub(in crate::commands) fn open(dir: &Path) -> CliResult<Trace> {
     Trace::open(dir).map_err(|error| {
         let why = printable(&error);
         CliError::Usage(format!("no trace reads from {}: {why}", dir.display()))

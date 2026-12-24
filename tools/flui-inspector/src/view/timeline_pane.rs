@@ -21,8 +21,9 @@ use flui::widgets::{DragSlot, ExcludeSemantics, Focus, FocusRing};
 use flui_driver::protocol::events::FrameWork;
 
 use super::Notice;
-use crate::desk::{Chosen, Desk};
+use crate::desk::Desk;
 use crate::facts::frame::{ms, rest_us, summary};
+use crate::look::{Chosen, Way};
 use crate::timeline::{ChosenFrame, Frame, KEPT, Strip};
 
 /// How high the bars are, with the marks over and under them.
@@ -122,7 +123,7 @@ impl TimelinePaneState {
                 ))
                 .boxed();
         };
-        let chosen = desk.chosen.with(ctx, |chosen| match chosen {
+        let chosen = desk.look.chosen.with(ctx, |chosen| match chosen {
             Some(Chosen::Frame(chosen)) if chosen.stage == strip.stage => Some(chosen.clone()),
             _ => None,
         });
@@ -192,7 +193,7 @@ impl Frames {
 
     fn choose(&self, ctx: &mut EventContext<'_>, place: usize) -> Result<(), SignalError> {
         let chosen = self.strip.choose(place.min(self.last()));
-        self.desk.choose(ctx, chosen.map(Chosen::Frame))
+        self.desk.look.choose(ctx, chosen.map(Chosen::Frame))
     }
 
     /// The place of the frame next to the one that is told of, if there is one.
@@ -281,13 +282,6 @@ impl Frames {
             ),
         )
     }
-}
-
-/// Which way the late frames are gone through.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Way {
-    Back,
-    On,
 }
 
 impl StatelessView for Frames {

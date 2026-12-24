@@ -135,7 +135,7 @@ impl Image {
     }
 
     /// The pixels, given up: a lane cuts its capture in this buffer rather than copy it.
-    pub(crate) fn into_rgba(self) -> Vec<u8> {
+    pub fn into_rgba(self) -> Vec<u8> {
         self.rgba
     }
 

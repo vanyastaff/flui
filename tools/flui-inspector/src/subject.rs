@@ -57,6 +57,23 @@ pub(crate) struct Scene {
 }
 
 impl Scene {
+    /// The scene of a window that a trace holds: its `elements`, and its `picture` or why there is
+    /// none.
+    pub(crate) fn recorded(
+        size: LogicalSize,
+        elements: Tree,
+        picture: Result<PixelImage, Refusal>,
+    ) -> Self {
+        let forest = Forest::recorded(elements);
+        Self {
+            windows: vec![forest.stage().window],
+            size,
+            forest,
+            layers: Arc::default(),
+            picture,
+        }
+    }
+
     /// The window that was read.
     pub(crate) fn window(&self) -> WindowId {
         self.forest.stage().window
@@ -360,7 +377,7 @@ impl Subject {
         let Some(span) = chosen.frame.trail else {
             return Ok(Ok(Code::default()));
         };
-        if chosen.stage.run != self.driver.hello().epoch {
+        if chosen.stage.run != Some(self.driver.hello().epoch) {
             return Ok(Err(Refusal {
                 why: "another run of the app showed this frame".into(),
                 cure: None,
@@ -408,7 +425,7 @@ impl Subject {
 
     /// The window `sight` names; `None` while the app has none.
     fn read_window(&mut self, sight: Sight) -> flui_driver::Result<Option<(Scene, Seen)>> {
-        let run = self.driver.hello().epoch;
+        let run = Some(self.driver.hello().epoch);
         let windows = self.driver.windows()?;
         let window = sight
             .window

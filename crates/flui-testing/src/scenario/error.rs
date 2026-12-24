@@ -285,7 +285,7 @@ impl TestError {
                  `.all().first()`, `.nth(..)` or `.last()`"
             ),
             Self::Declined { find, .. } => {
-                write!(f, "{find:?} offers it and did not do it when asked")
+                write!(f, "{find} offers it and did not do it when asked")
             }
             Self::NotActionable {
                 find,
@@ -314,7 +314,7 @@ impl TestError {
                 };
                 write!(
                     f,
-                    "expected {condition:?}: {ended}; {} element(s) matched",
+                    "expected {condition}: {ended}; {} element(s) matched",
                     observation.count
                 )
             }

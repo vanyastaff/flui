@@ -3,7 +3,12 @@
 
 mod bar;
 mod facts_pane;
+mod film_pane;
 mod picture_pane;
+mod player;
+mod scrolling;
+mod step_pane;
+mod steps_pane;
 mod timeline_pane;
 mod tree_pane;
 
@@ -16,6 +21,7 @@ use flui::scheduler::TaskToken;
 use self::bar::Bar;
 use self::facts_pane::FactsPane;
 use self::picture_pane::PicturePane;
+pub use self::player::{Player, PlayerState};
 use self::timeline_pane::TimelinePane;
 use self::tree_pane::TreePane;
 use crate::desk::Desk;
@@ -69,13 +75,18 @@ impl StatefulView for Inspector {
 
 impl ViewState<Inspector> for InspectorState {
     fn build(&self, _view: &Inspector, _ctx: &dyn BuildContext) -> impl IntoView {
-        MaterialApp::new(Panes {
+        themed(Panes {
             desk: self.desk.clone(),
         })
+    }
+}
+
+/// `panes` as an application that is as light or as dark as the display.
+fn themed(panes: impl IntoView) -> impl IntoView {
+    MaterialApp::new(panes)
         .theme(ThemeData::light())
         .dark_theme(ThemeData::dark())
         .theme_mode(ThemeMode::System)
-    }
 }
 
 /// How wide the properties are.
@@ -93,15 +104,16 @@ struct Panes {
 impl StatelessView for Panes {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         let desk = || self.desk.clone();
+        let look = || self.desk.look.clone();
         Scaffold::new().body(
             Column::new((
                 Bar { desk: desk() },
                 Divider::new().height(1.0),
                 Expanded::new(
                     Row::new((
-                        Expanded::new(TreePane { desk: desk() }).flex(2),
+                        Expanded::new(TreePane { look: look() }).flex(2),
                         VerticalDivider::new().width(1.0),
-                        Expanded::new(PicturePane { desk: desk() }).flex(3),
+                        Expanded::new(PicturePane { look: look() }).flex(3),
                         VerticalDivider::new().width(1.0),
                         SizedBox::width(FACTS_WIDTH).child(FactsPane { desk: desk() }),
                     ))

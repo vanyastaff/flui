@@ -17,8 +17,9 @@ use flui::widgets::{
 
 use rustc_hash::FxHashMap;
 
+use super::scrolling::{reveal, scroll_to};
 use super::{Notice, POINTED};
-use crate::desk::{Chosen, Desk};
+use crate::look::{Chosen, Look};
 use crate::outline::{Chain, Outline};
 use crate::tree::{Answer, Handle, Item, Listed, Pick, Stage, Tree, TreeKind, is_same_answer};
 
@@ -31,24 +32,24 @@ const MARKER: f64 = 18.0;
 /// The pane of the tree.
 #[derive(Clone, PartialEq, StatelessView)]
 pub(super) struct TreePane {
-    pub(super) desk: Desk,
+    pub(super) look: Look,
 }
 
 impl StatelessView for TreePane {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let desk = &self.desk;
-        let kind = desk.tree.get(ctx);
-        let Some(scene) = desk.scene.get(ctx) else {
-            return Notice::new("The app's trees appear here once it answers.").boxed();
+        let look = &self.look;
+        let kind = look.tree.get(ctx);
+        let Some(scene) = look.scene.get(ctx) else {
+            return Notice::new(look.absent).boxed();
         };
         let forest = &scene.forest;
-        let widgets = desk.widgets.get(ctx);
-        let shown = desk.chosen_node(ctx).and_then(|selected| {
+        let widgets = look.widgets.get(ctx);
+        let shown = look.chosen_node(ctx).and_then(|selected| {
             let row = forest.listed(&selected, kind, widgets)?;
             Some(row.handle.clone())
         });
         TreeList {
-            desk: desk.clone(),
+            look: look.clone(),
             kind,
             stage: ValueKey::new(forest.stage()),
             tree: match forest.answer(kind) {
@@ -66,7 +67,7 @@ impl StatelessView for TreePane {
 /// each are open and scrolled then as a person left them.
 #[derive(Debug, Clone, StatefulView)]
 struct TreeList {
-    desk: Desk,
+    look: Look,
     /// Another window or run is listed anew: its nodes may have the names of this one's.
     #[view(key)]
     stage: ValueKey<Stage>,
@@ -80,7 +81,7 @@ struct TreeList {
 
 impl PartialEq for TreeList {
     fn eq(&self, other: &Self) -> bool {
-        self.desk == other.desk
+        self.look == other.look
             && self.kind == other.kind
             && self.stage == other.stage
             && self.lists_the_same(other)
@@ -159,7 +160,7 @@ impl ViewState<TreeList> for TreeListState {
                 }
             }),
         };
-        let desk = view.desk.clone();
+        let look = view.look.clone();
         let shown = view.shown.clone();
         let outline = Rc::clone(&self.outline);
         let rows = TreeSliver::new(
@@ -170,7 +171,7 @@ impl ViewState<TreeList> for TreeListState {
                     return SizedBox::shrink().boxed();
                 };
                 NodeRow {
-                    desk: desk.clone(),
+                    look: look.clone(),
                     node: outline.tree().pick(item),
                     name: Name::of(item),
                     chain: outline.chain(&row.node),
@@ -234,12 +235,6 @@ impl TreeListState {
     }
 }
 
-/// Scrolls the rows down to `at`, or as far as they go.
-fn scroll_to(scroll: &ScrollController, at: f64) {
-    // Refused only while the tree is being built, and this runs after the frame.
-    let _ = scroll.jump_to(at.clamp(0.0, scroll.max_scroll_extent().max(0.0)));
-}
-
 /// Scrolls the rows of `outline` until the one of `node` is in the middle, unless it is in view.
 fn bring_into_view(
     outline: &Outline,
@@ -251,15 +246,7 @@ fn bring_into_view(
     let Some(row) = outline.row_of(node, is_open) else {
         return;
     };
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a tree is read to a few thousand nodes"
-    )]
-    let top = row as f64 * ROW;
-    let (at, height) = (scroll.pixels(), scroll.viewport_dimension_pixels());
-    if top < at || top + ROW > at + height {
-        scroll_to(scroll, top - (height - ROW) / 2.0);
-    }
+    reveal(scroll, row, ROW);
 }
 
 /// What a row says of its node.
@@ -287,7 +274,7 @@ impl Name {
 /// One row: a marker that opens it, and the node's name, which selects it.
 #[derive(Clone, PartialEq, StatelessView)]
 struct NodeRow {
-    desk: Desk,
+    look: Look,
     node: Pick,
     name: Name,
     chain: Chain,
@@ -303,7 +290,7 @@ impl StatelessView for NodeRow {
         let colors = &theme.color_scheme;
         let (ground, ink) = if self.is_shown {
             (colors.secondary_container, colors.on_secondary_container)
-        } else if self.name.is_own || self.desk.tree.get(ctx) != TreeKind::Widgets {
+        } else if self.name.is_own || self.look.tree.get(ctx) != TreeKind::Widgets {
             (Color::TRANSPARENT, colors.on_surface)
         } else {
             (Color::TRANSPARENT, colors.on_surface_variant)
@@ -340,7 +327,7 @@ impl StatelessView for NodeRow {
             line: colors.outline_variant,
         });
         // As the picture shows it, whichever of the two the pointer is at.
-        let is_pointed = self.desk.pointed.with(ctx, |pointed| {
+        let is_pointed = self.look.pointed.with(ctx, |pointed| {
             pointed
                 .as_ref()
                 .is_some_and(|node| node.is_same_node(&self.node))
@@ -363,16 +350,16 @@ impl StatelessView for NodeRow {
             }
         });
         let select = {
-            let (desk, node) = (self.desk.clone(), self.node.clone());
-            move |ctx: &mut EventContext<'_>| desk.choose(ctx, Some(Chosen::Node(node.clone())))
+            let (look, node) = (self.look.clone(), self.node.clone());
+            move |ctx: &mut EventContext<'_>| look.choose(ctx, Some(Chosen::Node(node.clone())))
         };
         let enter = {
-            let (desk, node) = (self.desk.clone(), self.node.clone());
-            move |ctx: &mut EventContext<'_>, _, _| desk.point_at(ctx, Some(node.clone()))
+            let (look, node) = (self.look.clone(), self.node.clone());
+            move |ctx: &mut EventContext<'_>, _, _| look.point_at(ctx, Some(node.clone()))
         };
         let leave = {
-            let (desk, node) = (self.desk.clone(), self.node.clone());
-            move |ctx: &mut EventContext<'_>, _, _| desk.leave(ctx, &node)
+            let (look, node) = (self.look.clone(), self.node.clone());
+            move |ctx: &mut EventContext<'_>, _, _| look.leave(ctx, &node)
         };
         MouseRegion::new().on_enter(enter).on_exit(leave).child(
             ColoredBox::new(ground).child(

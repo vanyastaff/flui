@@ -127,7 +127,7 @@ fn make(call: Call, session: Option<&Path>) -> CliResult<()> {
                 refused(row, &error, why)
             })?;
         }
-        let unmet = answer::unmet(row.name, &answer);
+        let unmet = flui_driver::rows::unmet(row.name, &answer);
         answer::print(row, answer, run, output.as_deref())?;
         unmet.map_or(Ok(()), |why| Err(CliError::Refused(why)))
     });

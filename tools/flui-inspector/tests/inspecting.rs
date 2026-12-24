@@ -1,21 +1,20 @@
 //! A person looks into an app: finds a node in the tree or on the picture, reads what it says
 //! about itself, and follows it into the other trees and through the app's changes.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui::geometry::Rect;
 use flui::painting::DrawOp;
-use flui::painting::paint::PaintStyle;
-use flui::testing::scenario::find::Quantity;
 use flui::testing::scenario::gesture::{Gesture, Pointer, tap_at};
-use flui::testing::scenario::matcher::{Matcher, exists, gone};
+use flui::testing::scenario::matcher::{exists, gone};
 use flui::testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
-use flui::testing::{LogicalPoint, LogicalRect, Role};
+use flui::testing::{LogicalPoint, Role};
 use flui::view::CloseReason;
 use flui_inspector::Inspector;
 use flui_runtime::snapshot::WindowSnapshotRefusal;
 
 use crate::app::LookedInto;
+use crate::window::{eventually, filled, line};
 
 /// The app, and the inspector's window once it has read it.
 fn inspecting() -> (LookedInto, Tester) {
@@ -47,21 +46,6 @@ fn click_marker(t: &mut Tester, name: &str) {
     let row = t.rect(&row(name));
     t.perform(&tap_at(LogicalPoint::new(row.x + 9.0, row.y + 12.0)));
     t.settle();
-}
-
-/// Waits, in real time, until `find` is as `matcher` says: the app is a thread of its own, and
-/// what it tells takes a moment to come. The window need not settle: while there is no app it asks
-/// for one again and again.
-fn eventually<Q: Quantity>(t: &mut Tester, find: &Find<Q>, matcher: fn() -> Matcher) {
-    let began = Instant::now();
-    while began.elapsed() < Duration::from_secs(10) {
-        t.pump_for(Duration::from_millis(50));
-        if t.try_expect(find, matcher()).is_ok() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    t.expect(find, matcher());
 }
 
 /// Lets what the app told by now come, where a test expects that nothing comes of it.
@@ -417,29 +401,6 @@ fn a_node_pointed_at_in_the_tree_or_on_the_picture_is_tinted_in_both() {
     t.finish();
 }
 
-/// The boxes that something is filled with inside `room`, one that covers more left out.
-fn filled(t: &mut Tester, room: LogicalRect) -> Vec<Rect> {
-    let commands = t.frame().draw_list();
-    commands
-        .into_iter()
-        .filter_map(|command| match command.op {
-            DrawOp::Rect { rect, paint }
-                if paint.style == PaintStyle::Fill && paint.color.opacity() > 0.0 =>
-            {
-                Some(command.transform.transform_rect(&rect))
-            }
-            _ => None,
-        })
-        .filter(|rect| {
-            rect.left() >= room.x - 0.5
-                && rect.right() <= room.x + room.width + 0.5
-                && rect.top() >= room.y - 0.5
-                && rect.bottom() <= room.y + room.height + 0.5
-                && rect.height() * rect.width() < room.height * room.width * 1.01
-        })
-        .collect()
-}
-
 #[test]
 fn a_property_that_has_its_default_is_listed_when_asked_for() {
     let (_app, mut t) = inspecting();
@@ -488,11 +449,6 @@ fn a_chain_of_only_children_is_joined_and_siblings_are_not() {
 /// chosen, or of the last one.
 fn frames() -> Find {
     find::id("frames")
-}
-
-/// A line of the pane at the right, `name: value`, that says `told`.
-fn line(told: &str) -> Find {
-    find::text_containing(told).all().first()
 }
 
 /// Points the mouse at the last frame, and clicks there if it `clicks`.
