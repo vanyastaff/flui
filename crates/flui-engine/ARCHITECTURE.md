@@ -920,7 +920,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   and the quarters between them, 257 at most (`points_follow_their_ramp`). The encoding in the gradient's flags, 3 for points, tells the
   fragment to mix two of them (`mixGradientPoints`). A hard edge, a stop off every even step, a draw of
   fewer than 32 pixels a step (`a_gradient_takes_points_for_the_pixels_it_covers`) and one past half of
-  the recording's budget (`a_frame_is_not_refused_for_its_points`) keep their stops, which the fragment
+  the recording's budget (`points_fill_no_more_than_half_of_a_recording`) keep their stops, which the fragment
   searches and decodes. Points of the ramps drawn lately are kept by their content: 256 KiB and the
   ramp that filled each of two generations.
 - **A gradient blends as its ramp says.** Where it keeps its stops, a stop is stored in two texels: as `ColorRamp::encoded`

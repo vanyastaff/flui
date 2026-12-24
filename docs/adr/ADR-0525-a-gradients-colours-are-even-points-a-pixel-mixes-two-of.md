@@ -71,12 +71,14 @@ of 256 or fewer meets, and between saturated colours that leave sRGB on the way 
 
 A draw takes points only while it covers 32 pixels or more for each step: the area of its box, or of
 the text's, under the transform it is drawn with. A point costs its copy into the recording, the
-frame's table and the texture, and saves a pixel about a quarter of a nanosecond on the slowest GPU
+frame's table and the texture, and saves a pixel about 0.4 ns on the slowest GPU
 measured.
 
-Points take up to 129 of the elements a recording is allowed where two stops take two. They fill no
-more than half of that allowance: a gradient recorded past it keeps its stops, so no frame is refused
-for its points (`RecordingBudget::has_half_left_after`).
+Points take up to 129 of the elements a recording is allowed where two stops take two. They are taken
+only while the recording is within half of that allowance, and a gradient past it keeps its stops
+(`RecordingBudget::has_half_left_after`), so gradients alone never use up a frame. A frame of thousands
+of large gradients and of half a million other things may still be refused where it was not before, and
+a kept recording made past the half stays as it is: what shows differs by a rounding of eight bits.
 
 The points of the ramps drawn lately are kept, 256 KiB of them in two generations and the ramp that
 filled each, found by the ramp's content, so an animation of the opacity or the geometry lays out none. The critical memory
@@ -97,14 +99,14 @@ its rounding error averages to at most 1/16 of a step.
 - Bad, because there are two ways to read a gradient, and a pixel that searches its stops costs what it
   did but for the dither.
 - Bad, because a gradient whose colours change each frame is laid out in each, by the processor.
-  @@@
+  CPUCOST
 
 ### Confirmation
 
 - `record::ramps::tests`: `points_follow_their_ramp` compares the mixes with `ColorRamp::color_at` at
   4001 places of thirteen ramps and holds the counts of §2;
   `a_ramp_no_even_steps_follow_keeps_its_stops`, `a_draw_takes_the_points_its_pixels_pay_for` (§3),
-  `a_known_ramp_is_drawn_as_a_new_one`, `a_frame_is_not_refused_for_its_points` and
+  `a_known_ramp_is_drawn_as_a_new_one`, `points_fill_no_more_than_half_of_a_recording` and
   `the_ramps_drawn_lately_are_known` (the bound of what is kept).
 - `a_gradient_takes_points_for_the_pixels_it_covers` (`src/painter/tests/gradient_points.rs`): a box, a
   path and a text, upright and turned.
@@ -141,7 +143,7 @@ whole frames of 1920 by 1080 show what it costs. GPU µs before and after, from 
 ### 1. Even points in the table of stops
 
 - Good, because it needs nothing new to bind, and the count follows the colours.
-- Bad, because a mix of two loads costs 10 to 25 % more than one filtered sample.
+- Bad, because a mix of two loads costs 10 to 31 % more than one filtered sample.
 
 ### 2. A sampled ramp
 

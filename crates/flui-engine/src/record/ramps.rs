@@ -230,8 +230,8 @@ impl Ramps {
     /// the paint's alpha. A solid shader supplies its whole colour, its alpha included, so
     /// `opacity` leaves it. `None` for a shader that is no gradient.
     ///
-    /// Points take no more than half of what `budget` lets a frame record: a gradient recorded
-    /// past that keeps its few stops, so no frame is refused for its points.
+    /// Points are taken only within half of what `budget` lets a frame record: a gradient past that
+    /// keeps its few stops, so gradients alone never use a frame up.
     pub(crate) fn pack(
         &mut self,
         shader: &Shader,
@@ -697,10 +697,10 @@ mod tests {
         }
     }
 
-    /// Points fill no more than half of what a frame may record: the gradients past it keep their
-    /// stops, and so many of them fit as did before there were points.
+    /// Points fill no more than half of what a frame may record, and the gradients past it keep
+    /// their stops, so thousands more of them fit.
     #[test]
-    fn a_frame_is_not_refused_for_its_points() {
+    fn points_fill_no_more_than_half_of_a_recording() {
         let shader = linear(ColorRamp::from([Color::RED, Color::BLUE]));
         let mut ramps = Ramps::default();
         let mut budget = RecordingBudget::new(1 << 20, 1000);
