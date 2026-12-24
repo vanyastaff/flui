@@ -11,7 +11,7 @@
   [ADR-0238](ADR-0238-flui-driver-protocol.md),
   [ADR-0288](ADR-0288-the-development-agent-is-one-sans-io-service.md) (§11: the recording a
   trace holds, its input layer and its native streams)
-- **Revised:** 2026-12-23 (§5: a reader refuses every version but its own; §2: the header names the main window, a command's row holds the locators of what it is aimed at by handle, and a failure says whether another run refused the command; §1: the recordings are of the UI runtime that hosts that window, and there are none where the app has no window; §7: the reading of the tree an act was asked for with is no part of the test)
+- **Revised:** 2026-12-23 (§5: a reader refuses every version but its own; §2: the header names the main window, a command's row holds the locators of what it is aimed at by handle, and a failure says whether another run refused the command; §1: the recordings are of the UI runtime that hosts that window, and there are none where the app has no window; §7: the reading of the tree an act was asked for with is no part of the test), 2026-12-24 (§2, §6: a trace names no seed, which nothing wrote)
 - **Spec:** [flui-driver](../plans/specs/flui-driver/design.md), "Trace"
 
 ## Context
@@ -36,7 +36,7 @@ versioned header (ADR-0215 §3).
 
    `flui drive trace pack` zips it for transport; readers accept both.
 2. `trace.jsonl` opens with a header:
-   `{"flui_trace": 2, "protocol", "target": {kind, backend, os, app, profile}, "window": {id, width, height, scale}, "isolation", "fidelity": {positions: "exact" | "order"}, "seed"?, "started_unix_ms", "privacy"}`.
+   `{"flui_trace": 2, "protocol", "target": {kind, backend, os, app, profile}, "window": {id, width, height, scale}, "isolation", "fidelity": {positions: "exact" | "order"}, "started_unix_ms", "privacy"}`.
    Rows are tagged objects:
    - `command{seq, t_ms, method, params, locators?}`, with params as the caller wrote them, locators
      included, and `locators` the ones the app wrote for the elements the params aim at by handle, by their
@@ -105,7 +105,6 @@ versioned header (ADR-0215 §3).
      the redacted texts it could not compare, and the difference it reports is redacted as the
      trace is.
 
-   An exploration trace carries its `seed`.
 7. Codegen emits a Rust test that claims what the trace shows and nothing more.
    - A command that succeeded and a check that held become statements. A check is asserted: a wait
      by the `expect` that sends it or by its recorded condition and its end, a wait for the app to

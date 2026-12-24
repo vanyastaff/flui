@@ -205,7 +205,7 @@ fn an_accepted_action_times_out(app: App) {
         matches!(
             error,
             Error::Timeout {
-                awaited: Awaited::Agent,
+                awaited: Awaited::App,
                 ..
             }
         ),

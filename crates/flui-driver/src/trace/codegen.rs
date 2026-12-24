@@ -3,8 +3,9 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::time::Duration;
 
-use flui_protocol::input::{InputPath, InputPolicy, TypeMode};
+use flui_protocol::input::{Direction, InputPath, InputPolicy, TypeMode};
 use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 use flui_protocol::method::{self, Leaves, Method as _};
 use flui_protocol::tree::WindowId;
@@ -88,13 +89,7 @@ impl CodegenOptions {
 /// [`Error::InvalidArgument`] for a test name that is not a Rust identifier, or is `expect` or
 /// `Ok`, which the test calls.
 pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
-    let name = &options.test_name;
-    if !is_identifier(name) || SHADOWED.contains(&name.as_str()) {
-        return Err(Error::invalid_argument(format!(
-            "a test's name is a Rust identifier other than `expect` and `Ok`, which the test \
-             calls, not `{name}`"
-        )));
-    }
+    checked_name(&options.test_name)?;
     let steps = trace.steps();
     let first_listed = || steps.iter().find_map(listed_main_window);
     let mut run = Run {
@@ -111,11 +106,7 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     // The starts whose answer no variable holds yet, each with its line: one gets a variable when
     // a stop names it, so the test holds no answer it does not use.
     let mut unnamed: BTreeMap<HeldAs, usize> = BTreeMap::new();
-    let mut uses = Uses::default();
-    uses.name("Driver");
-    if options.launch.contains("Launch::") {
-        uses.name("Launch");
-    }
+    let mut uses = Uses::of_a_test(options);
     let (mut drives, mut not_generated) = (false, 0);
     let (mut through_os, mut need_lane, mut prefer_os) = (0, 0, 0);
     for step in &steps {
@@ -218,26 +209,117 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
              before.\n",
         );
     }
-    out.push('\n');
-    let names: Vec<&str> = uses.names.into_iter().collect();
-    if let [only] = names.as_slice() {
-        let _ = writeln!(out, "use flui_driver::{only};");
-    } else {
-        let _ = writeln!(out, "use flui_driver::{{{}}};", names.join(", "));
+    write_test(&mut out, options, uses, drives, &body, DONE);
+    Ok(out)
+}
+
+/// Refuse a test name no function of the test's file can have.
+fn checked_name(name: &str) -> Result<()> {
+    if is_identifier(name) && !SHADOWED.contains(&name) {
+        return Ok(());
     }
-    out.push_str("\n#[test]\n");
-    let _ = writeln!(out, "fn {name}() -> flui_driver::Result<()> {{");
+    Err(Error::invalid_argument(format!(
+        "a test's name is a Rust identifier other than `expect` and `Ok`, which the test calls, not \
+         `{name}`"
+    )))
+}
+
+/// Write what the test `options` names imports, and the test: its app launched, then `body`. The
+/// session is mutable when the body `drives` it. The test answers `end`.
+fn write_test(
+    out: &mut String,
+    options: &CodegenOptions,
+    uses: Uses,
+    drives: bool,
+    body: &[String],
+    end: &str,
+) {
+    let names: Vec<&str> = uses.names.into_iter().collect();
+    let _ = match names.as_slice() {
+        [only] => writeln!(out, "\nuse flui_driver::{only};"),
+        names => writeln!(out, "\nuse flui_driver::{{{}}};", names.join(", ")),
+    };
     let driver = if drives { "mut driver" } else { "_driver" };
-    let _ = writeln!(
+    let _ = write!(
         out,
-        "    let {driver} = Driver::launch({})?;",
-        options.launch
+        "\n#[test]\nfn {}() -> flui_driver::Result<()> {{\n    let {driver} = Driver::launch({})?;\n",
+        options.test_name, options.launch
     );
-    for line in &body {
+    for line in body {
         let _ = writeln!(out, "    {line}");
     }
-    out.push_str("    Ok(())\n}\n");
+    let _ = writeln!(out, "    {end}\n}}");
+}
+
+/// The window a generated test does its gestures in, by the session's method that answers it.
+const MAIN: &str = "main_window";
+const TOP: &str = "top_window";
+
+/// What a generated test that came to its end answers.
+const DONE: &str = "Ok(())";
+
+/// A line of a test that [`test_of_lines`] writes.
+pub(crate) enum TestLine {
+    /// A gesture: its method, and its parameters with a locator for its target.
+    Gesture(&'static str, Value),
+    /// As [`Self::Gesture`], of one that may find nothing to be done on: it is given this long, and what it
+    /// comes to is passed over.
+    Attempt(&'static str, Value, Duration),
+    /// As [`Self::Gesture`], and what it comes to is kept under this name.
+    Kept(&'static str, &'static str, Value),
+    /// Rust, as it stands.
+    Statement(String),
+}
+
+/// The Rust test of `lines`, each gesture in the window opened last; `about`, in a comment at its head,
+/// says what it is of. A gesture the driver's API has no call for is sent as the protocol writes it. The
+/// test answers `end`.
+///
+/// # Errors
+///
+/// As [`codegen`].
+pub(crate) fn test_of_lines(
+    about: &str,
+    lines: impl IntoIterator<Item = TestLine>,
+    end: &str,
+    options: &CodegenOptions,
+) -> Result<String> {
+    checked_name(&options.test_name)?;
+    let mut uses = Uses::of_a_test(options);
+    let mut depth = 0;
+    let mut body = Vec::new();
+    for line in lines {
+        let line = match line {
+            TestLine::Statement(statement) => statement,
+            TestLine::Gesture(method, params) => sent(method, &params, None, &mut uses),
+            TestLine::Kept(name, method, params) => {
+                let line = sent(method, &params, None, &mut uses);
+                format!("let {name} = {};", line.trim_end_matches("?;"))
+            }
+            TestLine::Attempt(method, params, within) => {
+                let line = sent(method, &params, Some(within), &mut uses);
+                format!("let _ = {};", line.trim_end_matches("?;"))
+            }
+        };
+        if line.starts_with('}') {
+            depth -= 1;
+        }
+        body.push(format!("{}{line}", "    ".repeat(depth)));
+        if line.ends_with('{') {
+            depth += 1;
+        }
+    }
+    let mut out = format!("//! {}\n", in_comment(about));
+    write_test(&mut out, options, uses, true, &body, end);
     Ok(out)
+}
+
+/// The gesture of a test's line, its element waited for as long as `within` says.
+fn sent(method: &str, params: &Value, within: Option<Duration>, uses: &mut Uses) -> String {
+    gesture(method, params, TOP, within, uses).unwrap_or_else(|| {
+        let params = json_code(params, String::new(), &BTreeMap::new());
+        format!("driver.call_value({method:?}, serde_json::json!({params}))?;")
+    })
 }
 
 /// The functions the test calls by their bare names, which a test of the name would hide.
@@ -314,6 +396,16 @@ struct Uses {
 }
 
 impl Uses {
+    /// What every test uses: the session and what `options` launch its app with.
+    fn of_a_test(options: &CodegenOptions) -> Self {
+        let mut uses = Self::default();
+        uses.name("Driver");
+        if options.launch.contains("Launch::") {
+            uses.name("Launch");
+        }
+        uses
+    }
+
     fn name(&mut self, name: &'static str) {
         self.names.insert(name);
     }
@@ -424,7 +516,7 @@ impl Run {
             );
         }
         let mut code = Code::default();
-        if let Some(line) = gesture(method, params, &mut code.uses) {
+        if let Some(line) = gesture(method, params, MAIN, None, &mut code.uses) {
             code.lines.push(line);
             return Ok(code);
         }
@@ -651,11 +743,21 @@ fn json_code(value: &Value, at: String, names: &BTreeMap<String, String>) -> Str
     }
 }
 
-/// A gesture on a locator, as the API writes it.
-fn gesture(method: &str, params: &Value, uses: &mut Uses) -> Option<String> {
+/// The call that gives what is awaited `ms` milliseconds.
+fn timeout_code(ms: u64) -> String {
+    format!(".timeout(std::time::Duration::from_millis({ms}))")
+}
+
+/// A gesture on a locator, as the API writes it: its element is waited for as long as `within` says, or
+/// else as the session does.
+fn gesture(
+    method: &str,
+    params: &Value,
+    window: &str,
+    within: Option<Duration>,
+    uses: &mut Uses,
+) -> Option<String> {
     let fields = params.as_object()?;
-    let locator = fields.get("target")?.get("locator")?;
-    let locator = locator_code(locator, uses)?;
     // One that asks for nothing is what the test's session does anyway.
     let via = fields.get("via").cloned().map(serde_json::from_value);
     let asks_for_a_path =
@@ -666,9 +768,35 @@ fn gesture(method: &str, params: &Value, uses: &mut Uses) -> Option<String> {
             .filter(|key| asks_for_a_path || *key != "via")
             .all(|key| key == "target" || allowed.contains(&key.as_str()))
     };
+    let keys = || -> Option<String> {
+        let keys = fields.get("keys")?.as_array()?;
+        let keys: Option<Vec<String>> = keys
+            .iter()
+            .map(|key| key.as_str().map(|key| format!("{key:?}")))
+            .collect();
+        Some(format!("press_keys(&[{}])", keys?.join(", ")))
+    };
+    let Some(target) = fields.get("target") else {
+        // To whatever holds the focus of the window, which the caller knows for `window`.
+        return (method == method::ElementPressKeys::NAME && only(&["keys", "window"]))
+            .then(keys)?
+            .map(|call| format!("driver.{window}()?.{call}?;"));
+    };
+    let locator = locator_code(target.get("locator")?, uses)?;
     let call = match method {
         _ if method == method::ElementTap::NAME && only(&[]) => "tap()".to_owned(),
         _ if method == method::ElementDoubleTap::NAME && only(&[]) => "double_tap()".to_owned(),
+        _ if method == method::ElementLongPress::NAME && only(&[]) => "long_press(None)".to_owned(),
+        _ if method == method::ElementSwipe::NAME && only(&["direction"]) => {
+            format!("swipe({})", direction(fields, uses)?)
+        }
+        _ if method == method::ElementFling::NAME && only(&["direction"]) => {
+            format!("fling({})", direction(fields, uses)?)
+        }
+        _ if method == method::ElementDragTo::NAME && only(&["to"]) => {
+            let to = locator_code(fields.get("to")?.get("locator")?, uses)?;
+            format!("drag_to({to})")
+        }
         _ if method == method::ElementScrollIntoView::NAME && only(&[]) => {
             "scroll_into_view()".to_owned()
         }
@@ -684,18 +812,22 @@ fn gesture(method: &str, params: &Value, uses: &mut Uses) -> Option<String> {
                 _ => return None,
             }
         }
-        _ if method == method::ElementPressKeys::NAME && only(&["keys"]) => {
-            let keys: Vec<String> = fields
-                .get("keys")?
-                .as_array()?
-                .iter()
-                .map(|key| key.as_str().map(|key| format!("{key:?}")))
-                .collect::<Option<_>>()?;
-            format!("press_keys(&[{}])", keys.join(", "))
-        }
+        _ if method == method::ElementPressKeys::NAME && only(&["keys"]) => keys()?,
         _ => return None,
     };
-    Some(format!("driver.main_window()?.locate({locator}).{call}?;"))
+    let timeout = within.map_or_default(|within| {
+        timeout_code(u64::try_from(within.as_millis()).unwrap_or(u64::MAX))
+    });
+    Some(format!(
+        "driver.{window}()?.locate({locator}){timeout}.{call}?;"
+    ))
+}
+
+/// The direction of a stroke as its variant.
+fn direction(fields: &serde_json::Map<String, Value>, uses: &mut Uses) -> Option<String> {
+    let direction: Direction = serde_json::from_value(fields.get("direction")?.clone()).ok()?;
+    uses.name("Direction");
+    Some(format!("Direction::{direction:?}"))
 }
 
 /// A wait as the `expect` assertion that sends it; none when no assertion does.
@@ -709,7 +841,7 @@ fn expectation(params: &Value, uses: &mut Uses) -> Option<String> {
     let timeout = fields
         .get("timeout_ms")
         .and_then(Value::as_u64)
-        .map_or_default(|ms| format!(".timeout(std::time::Duration::from_millis({ms}))"));
+        .map_or_default(timeout_code);
     let (locator, assertion) = match serde_json::from_value(condition.clone()).ok()? {
         Condition::Appears(_) => (condition.get("appears")?, "to_appear()".to_owned()),
         Condition::Gone(_) => (condition.get("gone")?, "to_be_gone()".to_owned()),

@@ -33,6 +33,8 @@
 //!   the path taken. The default is synthetic everywhere; OS input is asked for, announced,
 //!   guarded against the user's own input, isolated where it can be, and one session at a time on
 //!   a host ([`os_input`]).
+//! - **[`Explore`]** takes steps nobody wrote until something goes wrong, and answers the shortest
+//!   list of them found that makes it go wrong again.
 //! - **Failures** are typed ([`Error`]), one variant per wire code, and a check that could not be
 //!   made is `cannot_verify` in the [`Report`](protocol::report::Report), never a pass.
 
@@ -43,6 +45,7 @@ pub mod coordinates;
 mod driver;
 mod error;
 mod expect;
+pub mod explore;
 mod interrupt;
 pub mod lane;
 mod launch;
@@ -66,7 +69,8 @@ pub use connection::socket::{Endpoint, local_name};
 pub use driver::Driver;
 pub use error::{Awaited, Error, Result};
 pub use expect::{Expect, SoftExpect, expect, expect_soft};
-pub use flui_protocol::input::{InputPath, InputPolicy, TypeMode};
+pub use explore::Explore;
+pub use flui_protocol::input::{Direction, InputPath, InputPolicy, TypeMode};
 pub use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 pub use flui_protocol::session::Isolation;
 pub use flui_protocol::wire::Role;

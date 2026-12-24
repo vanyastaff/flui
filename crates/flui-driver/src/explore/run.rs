@@ -1,0 +1,469 @@
+//! One run of the app under an exploration: it takes a step, waits for the window to settle, and says
+//! what must hold and does not.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use flui_protocol::error::Retry;
+use flui_protocol::geometry::{LogicalPoint, LogicalRect};
+use flui_protocol::locator::Locator;
+use flui_protocol::method::{self, Method as _};
+use flui_protocol::session::Empty;
+use flui_protocol::trail::{TrailEntry, TrailEntryId, TrailKind, TrailParams};
+use flui_protocol::tree::{ElementRef, Node, Tree, WindowId};
+
+use super::screen::{self, LeftAlone, Mix, Shown};
+use super::step::{Act, Gesture, Named, Step};
+use super::violation::{self, Refused, Violation};
+use super::{Condition, Conditions, Takes};
+use crate::compose;
+use crate::driver::Driver;
+use crate::error::{Error, Result};
+use crate::window::Window;
+
+/// The most entries of the trail read after one step, several alike as one.
+const TRAIL_ENTRIES: u32 = 1000;
+
+/// How often what a step came to is read again where the app was busy, or a window came or went
+/// meanwhile.
+const READS: u32 = 5;
+
+/// A place of the application's code a step can reach: a handler, a write to a signal, a view built
+/// again, a mark.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Place(pub(super) String);
+
+/// The app running, as the last step left it.
+pub(super) struct Run<'r, 'a> {
+    driver: Driver,
+    /// The window steps are taken in: the one opened last.
+    window: WindowId,
+    pub(super) tree: Tree,
+    /// The last entry read of each window's log.
+    logged: BTreeMap<WindowId, u64>,
+    /// The last entry read of the app's trail.
+    trail: Option<TrailEntryId>,
+    /// The places of the application's code that ran since they were last taken.
+    places: BTreeSet<Place>,
+    /// What ran since the last step was taken.
+    ran: Ran,
+    /// How long a step waits for its element, and for the window to settle after it.
+    patience: Duration,
+    conditions: &'r Conditions<'a>,
+    /// The test's own conditions, made for this run, by their names.
+    held: Vec<(&'r str, Box<Condition<'a>>)>,
+}
+
+/// What came of starting the app.
+pub(super) enum Opened<'r, 'a> {
+    Run(Box<Run<'r, 'a>>),
+    /// Something is wrong before anything is done.
+    Wrong(Violation),
+}
+
+/// What came of a step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Came {
+    /// It would have reached what is left alone, and was not tried.
+    Barred,
+    /// It could not be taken on this screen, and something may have gone wrong while it was tried.
+    Missed(Option<Violation>),
+    /// The app ended as an app does, or left what the exploration stays within.
+    Left,
+    /// Something is wrong.
+    Wrong(Violation),
+    /// It was taken, and all that must hold does.
+    Taken {
+        /// Whether nothing at all came of it: no code ran, the application's or the framework's, and
+        /// the tree is as it was. Never when the app does not say what code ran.
+        is_silent: bool,
+    },
+}
+
+/// What the app's trail says ran in the time of a step.
+#[derive(Debug, Default)]
+struct Ran {
+    /// Where the application's last handler was given.
+    handler: Option<String>,
+    /// Whether any code did, the application's or the framework's; so it is taken where the app does
+    /// not say.
+    any: bool,
+}
+
+impl<'r, 'a> Run<'r, 'a> {
+    /// See that all is well in the app of `driver` before the first step.
+    pub(super) fn open(
+        driver: Driver,
+        patience: Duration,
+        conditions: &'r Conditions<'a>,
+    ) -> Result<Opened<'r, 'a>> {
+        let held = conditions.held.iter();
+        let mut run = Self {
+            driver,
+            window: WindowId::nth(1).ok_or_else(|| Error::not_found("the app has no window"))?,
+            tree: Tree::new(flui_protocol::tree::Preorder::new(), false),
+            logged: BTreeMap::new(),
+            trail: None,
+            places: BTreeSet::new(),
+            ran: Ran::default(),
+            patience,
+            conditions,
+            held: held.map(|(name, start)| (&**name, start())).collect(),
+        };
+        run.window = run.driver.top_window()?.id();
+        match run.look()? {
+            Came::Wrong(violation) => Ok(Opened::Wrong(violation)),
+            Came::Left => Err(Error::not_found(
+                "the app left before the exploration took a step",
+            )),
+            Came::Barred | Came::Missed(_) | Came::Taken { .. } => Ok(Opened::Run(Box::new(run))),
+        }
+    }
+
+    /// What the window shows, and what it offers in `mix`.
+    pub(super) fn shown(&self, mix: &Mix) -> Shown {
+        screen::read(&self.tree, mix, self.left_alone().as_ref())
+    }
+
+    /// What is left alone of the tree last read; none where the exploration leaves nothing alone.
+    fn left_alone(&self) -> Option<LeftAlone> {
+        let avoid = self.conditions.avoid.as_deref()?;
+        Some(LeftAlone::of(&self.tree, avoid))
+    }
+
+    pub(super) const fn window(&self) -> WindowId {
+        self.window
+    }
+
+    pub(super) const fn driver(&mut self) -> &mut Driver {
+        &mut self.driver
+    }
+
+    /// The places of the application's code that ran since the last call.
+    pub(super) fn take_places(&mut self) -> BTreeSet<Place> {
+        std::mem::take(&mut self.places)
+    }
+
+    /// Take `step`. One that is `hurried` is not waited for, unless it is the last: what its handler came to
+    /// is seen, and the step after it answers for the rest.
+    pub(super) fn take(&mut self, step: &Step, is_last: bool) -> Result<Came> {
+        let conditions = self.conditions;
+        if let Some(avoid) = conditions.avoid.as_deref() {
+            return self.take_guarded(step, avoid);
+        }
+        let taken = step.take(&mut self.driver.window(self.window), self.patience);
+        match taken {
+            Err(error) => self.refuse(error, step),
+            Ok(_) if step.hurried && !is_last => Ok(self.glance()),
+            Ok(_) => self.look(),
+        }
+    }
+
+    /// Take `step` where something is left alone, unless it would reach that. It is held against what the
+    /// window shows at each frame it waits for its element, which may come up as what is left alone, and it is
+    /// waited for whatever its haste, since the next one is held against what it came to.
+    fn take_guarded(&mut self, step: &Step, avoid: &Takes<'a, Node>) -> Result<Came> {
+        let (window, tree) = (self.window, &mut self.tree);
+        let deadline = self.driver.clock().saturating_add(self.patience);
+        let taken = compose::until(&mut self.driver, window, deadline, |driver| {
+            let mut window = driver.window(window);
+            *tree = window.read()?;
+            let left_alone = LeftAlone::of(tree, avoid);
+            let reach = reach(&mut window, tree, step, &left_alone)?;
+            // The app goes on between two questions: what was seen counts where nothing came up meanwhile that is
+            // left alone.
+            *tree = window.read()?;
+            match reach {
+                Reach::LeftAlone => return Ok(Ok(false)),
+                // Not tried, for it may come up as what is left alone in the meantime.
+                Reach::Nothing => return Ok(Err(Error::not_found("its element does not show"))),
+                Reach::Clear if LeftAlone::of(tree, avoid) != left_alone => {
+                    return Ok(Err(Error::not_found("what is left alone changed")));
+                }
+                Reach::Clear => {}
+            }
+            match step.take(&mut window, Duration::ZERO) {
+                Ok(_) => Ok(Ok(true)),
+                // Again only where none of it was done, as the tap is that gives a field the focus to type.
+                Err(not_yet @ (Error::NotFound { .. } | Error::NotActionable { .. }))
+                    if !not_yet.may_have_run() =>
+                {
+                    Ok(Err(not_yet))
+                }
+                Err(error) => Err(error),
+            }
+        });
+        match taken.flatten() {
+            Ok(true) => self.look(),
+            Ok(false) => Ok(Came::Barred),
+            Err(error) => self.refuse(error, step),
+        }
+    }
+
+    /// What `error`, answered to `step` or to what was asked before it, comes to.
+    fn refuse(&mut self, error: Error, step: &Step) -> Result<Came> {
+        match self.read_refusal(error, step)? {
+            // What it did before it was refused may have gone wrong all the same.
+            None => self.rest(),
+            Some(came) => Ok(came),
+        }
+    }
+
+    /// Take no step, and see what the ones before it came to.
+    pub(super) fn rest(&mut self) -> Result<Came> {
+        Ok(match self.look()? {
+            Came::Taken { .. } => Came::Missed(None),
+            Came::Wrong(violation) => Came::Missed(Some(violation)),
+            came => came,
+        })
+    }
+
+    /// What `error`, answered to `step`, comes to; none when the step was only not possible.
+    fn read_refusal(&mut self, error: Error, step: &Step) -> Result<Option<Came>> {
+        Ok(match violation::refused(error, &mut self.driver) {
+            Refused::Missed | Refused::Busy(_) | Refused::Late(_) => None,
+            Refused::Left => Some(Came::Left),
+            Refused::Wrong(violation) => Some(Came::Wrong(violation)),
+            Refused::Broke(error) => return Err(error),
+            Refused::FellThrough => {
+                let Some(on) = step.element() else {
+                    return Ok(None);
+                };
+                let mut window = self.driver.window(self.window);
+                let offers_a_press = window.locate(on.clone()).matches().is_ok_and(|found| {
+                    found
+                        .matches
+                        .first()
+                        .is_some_and(|found| screen::is_pressed(&found.node))
+                });
+                offers_a_press.then(|| {
+                    Came::Wrong(Violation::OutOfReach {
+                        element: Named(on).to_string(),
+                    })
+                })
+            }
+        })
+    }
+
+    /// See whether the step just taken failed at once, and wait for nothing: a failure of its handler is told
+    /// of that one, and not of the handler of the next step.
+    fn glance(&mut self) -> Came {
+        self.ran = Ran::default();
+        let failed = self.read_trail().and_then(|()| {
+            let windows = self.driver.windows()?;
+            self.read_logs(windows)
+        });
+        match failed {
+            Ok(Some(failed)) => Came::Wrong(failed),
+            // What cannot be read now is met by the next step.
+            Ok(None) | Err(_) => Came::Taken { is_silent: false },
+        }
+    }
+
+    /// Wait for the window to settle and read what it came to.
+    fn look(&mut self) -> Result<Came> {
+        self.ran = Ran::default();
+        let mut reads = 1;
+        loop {
+            let error = match self.read() {
+                Ok(came) => return Ok(came),
+                Err(error) => error,
+            };
+            match violation::refused(error, &mut self.driver) {
+                Refused::Left => return Ok(Came::Left),
+                Refused::Wrong(violation) => return Ok(Came::Wrong(violation)),
+                Refused::Late(message) => {
+                    return Ok(Came::Wrong(Violation::Unresponsive { message }));
+                }
+                // No step was refused this: a window came or went between two of the reads.
+                Refused::Missed | Refused::FellThrough if reads == READS => return Ok(Came::Left),
+                Refused::Busy(error) if reads == READS => return Err(error),
+                Refused::Missed | Refused::FellThrough | Refused::Busy(_) => reads += 1,
+                Refused::Broke(error) => return Err(error),
+            }
+        }
+    }
+
+    fn read(&mut self) -> Result<Came> {
+        let Some(windows) = self.settle()? else {
+            return Ok(Came::Left);
+        };
+        self.read_trail()?;
+        if let Some(failed) = self.read_logs(windows)? {
+            return Ok(Came::Wrong(failed));
+        }
+        if self.driver.serves(method::SessionHolds::NAME) {
+            let holds = self.driver.call::<method::SessionHolds>(Empty {})?;
+            if let Some(held) = violation::still_held(holds) {
+                return Ok(Came::Wrong(held));
+            }
+        }
+        let tree = self.driver.window(self.window).read()?;
+        let before = std::mem::replace(&mut self.tree, tree);
+        if let Some(contradiction) = violation::contradiction(&self.tree) {
+            return Ok(Came::Wrong(contradiction));
+        }
+        if let Some(within) = &self.conditions.within
+            && !within(&self.tree)
+        {
+            return Ok(Came::Left);
+        }
+        for (name, holds) in &mut self.held {
+            if let Err(message) = holds(&mut self.driver.window(self.window)) {
+                let broken = Came::Wrong(Violation::Broken {
+                    name: (*name).to_owned(),
+                    message,
+                });
+                // Broken it is where the window is there to say so: an app that ended or hangs under the
+                // condition's questions broke nothing, and a window that closed under them has left the one
+                // below to be asked. Where it is only busy the condition is not asked again, for it may
+                // remember what it saw.
+                let Err(error) = self.driver.window(self.window).read() else {
+                    return Ok(broken);
+                };
+                // An answer that did not come is no word of being busy.
+                let is_busy =
+                    error.retry() == Retry::Soon && !matches!(error, Error::Timeout { .. });
+                return if is_busy { Ok(broken) } else { Err(error) };
+            }
+        }
+        Ok(Came::Taken {
+            is_silent: !self.ran.any && before.nodes == self.tree.nodes,
+        })
+    }
+
+    /// The first failure the logs of `windows` tell of since they were last read.
+    fn read_logs(&mut self, windows: Vec<WindowId>) -> Result<Option<Violation>> {
+        for window in windows {
+            let since = self.logged.get(&window).copied();
+            let log = self.driver.window(window).log(since)?;
+            if let Some(last) = log.entries.last() {
+                self.logged.insert(window, last.seq);
+            }
+            if let Some(failed) = violation::failure(log.entries, self.ran.handler.clone()) {
+                return Ok(Some(failed));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Wait for the window on top to settle, whichever that is by then. The app's windows, that one last;
+    /// none when it has none left.
+    fn settle(&mut self) -> Result<Option<Vec<WindowId>>> {
+        let windows = self.driver.settle_from(self.window, self.patience)?;
+        let Some(top) = windows.last().copied() else {
+            return Ok(None);
+        };
+        self.window = top;
+        Ok(Some(windows))
+    }
+
+    /// Read what code ran since the last look, and keep the application's own places.
+    fn read_trail(&mut self) -> Result<()> {
+        if !self.driver.serves(method::AppTrail::NAME) {
+            self.ran.any = true;
+            return Ok(());
+        }
+        let mut unread = TrailParams::new();
+        unread.max_entries = Some(TRAIL_ENTRIES);
+        // Read past, so that the framework's code of this step is not counted for the next.
+        unread.include_framework = true;
+        for _ in 0..READS {
+            unread.since = self.trail;
+            let trail = self.driver.call::<method::AppTrail>(unread)?;
+            let is_read = trail.omitted == 0 || trail.entries.is_empty();
+            self.ran.any |= !trail.is_unhandled()
+                || trail
+                    .entries
+                    .iter()
+                    .any(|entry| entry.kind != TrailKind::Key);
+            for entry in trail.entries {
+                self.trail = Some(entry.id);
+                self.note(entry);
+            }
+            if is_read {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Keep the place `entry` names, when it is the application's.
+    fn note(&mut self, entry: TrailEntry) {
+        if entry.framework || entry.kind == TrailKind::Key {
+            return;
+        }
+        let at = match (entry.at, entry.name) {
+            (Some(at), _) => format!("{}:{}:{}", at.file, at.line, at.column),
+            (None, Some(name)) => name,
+            (None, None) => return,
+        };
+        self.places
+            .insert(Place(format!("{} {at}", entry.kind.name())));
+        if entry.kind == TrailKind::Handler {
+            self.ran.handler = Some(at);
+        }
+    }
+}
+
+fn holds(at: LogicalRect, point: LogicalPoint) -> bool {
+    (at.x..at.x + at.width).contains(&point.x) && (at.y..at.y + at.height).contains(&point.y)
+}
+
+/// What a step would reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reach {
+    /// Nothing that is left alone.
+    Clear,
+    /// Nothing at all: its element does not show.
+    Nothing,
+    LeftAlone,
+}
+
+/// Whether `step`, taken on `window` that shows `tree`, would press what is `left_alone` of it: by a key, as
+/// the second half of a double tap, which falls on whatever the first brings up, or by a pointer that lands
+/// on it, aimed at it or at what holds it.
+fn reach(
+    window: &mut Window<'_>,
+    tree: &Tree,
+    step: &Step,
+    left_alone: &LeftAlone,
+) -> Result<Reach> {
+    let mut lands = |on: &Locator| lands(window, tree, on, left_alone);
+    match &step.act {
+        Act::Press(chord) if left_alone.lets_press(chord) => Ok(Reach::Clear),
+        Act::Press(_) | Act::On(_, Gesture::DoubleTap) => Ok(Reach::LeftAlone),
+        Act::On(from, Gesture::DragTo(to)) => Ok(lands(from)?.max(lands(to)?)),
+        Act::On(on, _) => lands(on),
+    }
+}
+
+/// What a pointer aimed at `on` would land on.
+fn lands(
+    window: &mut Window<'_>,
+    tree: &Tree,
+    on: &Locator,
+    left_alone: &LeftAlone,
+) -> Result<Reach> {
+    let mut reach = Reach::Nothing;
+    for found in window.locate(on.clone()).matches()?.matches {
+        let holder = found.element;
+        if left_alone.takes(holder.element) {
+            return Ok(Reach::LeftAlone);
+        }
+        // Asked of every element: whether one holds still is known from its second read on, and the act that
+        // comes next waits for nothing.
+        let Some(at) = window.element(holder).actionability()?.point else {
+            continue;
+        };
+        for element in left_alone.within(tree, holder.element) {
+            let element = ElementRef { element, ..holder };
+            let bounds = window.element(element).actionability()?.rect;
+            if bounds.is_some_and(|bounds| holds(bounds, at)) {
+                return Ok(Reach::LeftAlone);
+            }
+        }
+        reach = Reach::Clear;
+    }
+    Ok(reach)
+}

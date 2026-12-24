@@ -166,6 +166,8 @@ pub struct ScriptedLane {
     /// The API it reads the OS tree through, and how it answers each read; it reads none
     /// without one.
     tree: Option<(AccessibilityApi, TreeRead)>,
+    /// How often it still finds no window when it looks for one.
+    misses: usize,
 }
 
 /// How a [`ScriptedLane`] answers a read of the OS tree, from the app's tree it is handed.
@@ -222,6 +224,7 @@ impl ScriptedLane {
                 focus_taken_by: None,
                 screen: None,
                 tree: None,
+                misses: 0,
             },
             log,
         )
@@ -301,6 +304,15 @@ impl ScriptedLane {
         self
     }
 
+    /// Which finds no window the first `looks` times it is asked where the window is
+    /// ([`Lane::locate_window`]), nor reads or captures one until then: an app that answers before
+    /// its first frame puts the window on the screen.
+    #[must_use]
+    pub fn finding_no_window_for(mut self, looks: usize) -> Self {
+        self.misses = looks;
+        self
+    }
+
     /// With a guard that reports no foreign input.
     #[must_use]
     pub fn guarded(mut self) -> Self {
@@ -330,6 +342,19 @@ impl ScriptedLane {
             });
         }
         Ok(())
+    }
+
+    /// Refuses while the window is not on the scripted screen.
+    fn shows_window(&self) -> Result<()> {
+        if self.misses == 0 {
+            return Ok(());
+        }
+        Err(Error::NotFound {
+            message: "the scripted screen shows no window".into(),
+            candidates: Vec::new(),
+            effect: None,
+            retry: Retry::WhenAppears,
+        })
     }
 
     /// Log `event` as sent whole.
@@ -368,6 +393,7 @@ impl Lane for ScriptedLane {
 
     fn read_tree(&mut self, placement: &Placement, app: &Tree) -> Result<Tree> {
         let _ = placement;
+        self.shows_window()?;
         match self.tree.as_mut() {
             Some((_, read)) => read(app),
             None => Err(Error::not_supported(
@@ -385,6 +411,9 @@ impl Lane for ScriptedLane {
 
     /// The window at the screen's origin: the scripted screen is the window.
     fn locate_window(&mut self, placement: &Placement) -> Result<WindowGeometry> {
+        let shown = self.shows_window();
+        self.misses = self.misses.saturating_sub(1);
+        shown?;
         Ok(WindowGeometry::new(
             flui_protocol::geometry::LogicalPoint::new(0.0, 0.0),
             placement.size,
@@ -447,6 +476,7 @@ impl Lane for ScriptedLane {
     }
 
     fn capture_window(&mut self, placement: &Placement) -> Result<Image> {
+        self.shows_window()?;
         match self.screen.as_mut() {
             Some(screen) => screen(placement),
             None => Err(Error::not_supported(

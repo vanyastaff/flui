@@ -36,9 +36,6 @@ pub struct Header {
     pub isolation: Isolation,
     /// What a replay compares of the input's positions.
     pub fidelity: Fidelity,
-    /// The seed of an exploration run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seed: Option<u64>,
     /// When the trace began, in milliseconds since the Unix epoch.
     pub started_unix_ms: u64,
     /// Whether text was kept.

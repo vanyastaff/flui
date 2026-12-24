@@ -157,6 +157,24 @@ pub struct SettledParams {
     pub timeout_ms: Option<u64>,
 }
 
+impl SettledParams {
+    /// Until `window` settles, at most the default 5 s.
+    #[must_use]
+    pub const fn new(window: WindowId) -> Self {
+        Self {
+            window,
+            timeout_ms: None,
+        }
+    }
+
+    /// Wait at most `timeout_ms`.
+    #[must_use]
+    pub const fn timeout_ms(mut self, timeout_ms: u64) -> Self {
+        self.timeout_ms = Some(timeout_ms);
+        self
+    }
+}
+
 /// `wait.frames`: hold out until a window has presented `frames` more frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

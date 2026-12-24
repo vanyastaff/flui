@@ -393,12 +393,15 @@ What a form of them that runs unattended would be is in
 
 ### The AppKit cases that need the front
 
-On macOS, `appkit_window`'s `an_activation_from_behind_asks_for_attention_and_takes_no_keyboard`
-needs a second regular application to take the front from the run's: the binary started again as
-one, on macOS 14 or later. Where none can, the case prints `CANNOT_VERIFY` and returns, which
-nextest reports as a pass; `FLUI_REQUIRE_APPKIT_FRONT=1` makes it fail instead, and the nightly
-macOS runner runs it so ("AppKit cases that need the front" in `nightly-platforms.yml`). Every
-`appkit_window` case orders windows on the desktop the person works on.
+On macOS, `appkit_window`'s `an_activation_from_behind_follows_the_systems_answer` needs a second
+regular application to take the front from the run's: the binary started again as one, on macOS 14
+or later. Where none can, the case prints `CANNOT_VERIFY` with the application in front and returns,
+which nextest reports as a pass; `FLUI_REQUIRE_APPKIT_FRONT=1` makes it fail instead, and the nightly
+macOS runner runs it so ("AppKit cases that need the front" in `nightly-platforms.yml`). Whether an
+application asked to come forward from behind does so is the system's choice, which changes from run
+to run, so the case checks what goes with either answer and prints the answer it got; the nightly
+step keeps that output. Every `appkit_window` case orders windows on the desktop the person works
+on.
 
 ### What the `test` job runs
 
@@ -1423,6 +1426,32 @@ A variant added to the recorded vocabulary fails the `recording_vocabulary_table
 regenerates the variant table, and then `every_vocabulary_variant_round_trips_through_the_recording_dto` until the
 wire form mirrors it.
 
+### A run nobody wrote
+
+`flui_driver::Explore` taps, types, swipes and presses keys on what it finds in an application until
+something goes wrong: a panic the application contained, a process that ended or stopped answering, input
+left held, a control that offers a press and takes none, or a condition the test names. It answers the
+fewest steps it found that make it go wrong again, taken from a fresh start:
+
+```rust,ignore
+let explored = Explore::new(|| Driver::launch(Launch::headless(app)))
+    .steps(500)
+    .holds("the total is the sum of the rows", |window| total_is_the_sum(window))
+    .run()?;
+explored.assert_clean();
+```
+
+`Explore::holds_throughout` takes a condition on how the application changes in a run, made anew for each
+start: a total that never goes down.
+`Explore::avoid` names what no step may reach, a button that signs out or a link out of the application, and
+`Explore::stay_within` the screens it stays on.
+
+`Exploration::places` is the application's code that ran. What is not in it no step reached, but for what
+ran in the step the application ended with, which tells nothing any more.
+`Exploration::silent` lists the controls that did nothing at all. A failure becomes a test of its own by
+`Found::to_test`, or by its steps kept as JSON and given to `Explore::replay`. The steps are what
+reproduces it: the same seed takes the same steps only while the application stays as it is.
+
 ### Accessibility
 
 `laid.enable_semantics()` then `laid.a11y_tree()` (`HeadlessHost::enable_semantics` then
@@ -1454,7 +1483,9 @@ of its own for is in its `Words`.
   uses the counter `flui create` makes on an Android emulator: TalkBack is found to say the count
   and the button, presses it, and says the new count. The keys come from a keyboard the test plugs
   in through `uinput`, since TalkBack never sees one that `adb shell input` sends, and what is said
-  is read from TalkBack's own log. It writes TalkBack's settings as root, so
+  is read from TalkBack's own log. It allows TalkBack to send notifications, which a first start
+  otherwise asks for over the app, and brings the app back in front before each key. It writes
+  TalkBack's settings as root, so
   `FLUI_CLI_TALKBACK_EMULATOR` names an emulator nobody uses, of an image with TalkBack
   (`google_apis`). The nightly `android` job runs it.
 
