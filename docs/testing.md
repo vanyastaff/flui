@@ -452,7 +452,8 @@ The nested tests dominate the suite's wall-clock: tests that run a `cargo` or
 output does not depend on the host; and `nested-cargo`, the `flui-cli`
 template tests (`cli_create::generated_*`) and every `facade_consumer::` test of `flui::facade_it`,
 which build a project with its own feature graph on the host, and the scenarios of
-`flui test --coverage` that count (`cli_test_coverage::counted_*`), which need the pinned
+`flui test --coverage` that count (`cli_test_coverage::counted_*`) and of `flui build --pgo` that
+build (`cli_build_pgo::trained_*`), which need the pinned
 toolchain's `llvm-tools` component (`rustup component add llvm-tools`). Locally,
 with their build caches cold, most take one to five minutes; the rest are
 quick. `.config/nextest.toml` names each group with one filter;

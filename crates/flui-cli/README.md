@@ -97,7 +97,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf views` | Name the views that build while you use an app started with `flui run --agent`, how often and why. See [What rebuilds, and why](#what-rebuilds-and-why). |
-| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build android --aab` also makes the app bundle Google Play takes, `flui build windows --msix` an MSIX package, and `flui build linux` an AppImage with `--appimage` and a Flatpak bundle with `--flatpak`. |
+| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `--pgo` has a desktop build [learn from the tests](#a-build-that-learns-from-the-tests). `flui build android --aab` also makes the app bundle Google Play takes, `flui build windows --msix` an MSIX package, and `flui build linux` an AppImage with `--appimage` and a Flatpak bundle with `--flatpak`. |
 | `flui upload ios` | Hands an `.ipa` to App Store Connect from any host and waits for its verdict. See [Uploading to App Store Connect](#uploading-to-app-store-connect). |
 | `flui test` | Runs each test in a process of its own, those that failed last time first: one that hangs is stopped alone, one that aborts is named. `--watch` runs what each save reaches, `--coverage` tells the lines no test ran. `--failed`, `--timeout`, `--retries`, `--shard`, `--fail-fast`, `-j`, `--unit`, `--integration`, `--release`, `--junit`, and harness args after `--`. See [Testing](#testing). |
 | `flui analyze` | Lints the workspace's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills` at the workspace root; a link to a directory is not followed, and a link target must stay inside its skill), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <PATH>…` lints only the skills under those paths, and fails on a path that holds none. |
@@ -731,6 +731,7 @@ filter and the other options hold for each run.
 
 ```bash
 flui build desktop --release                # this machine's binary
+flui build desktop --release --pgo          # the same, optimized for the way its tests use it
 flui build macos --release                  # .app bundle on a Mac, signed with [signing.apple]
 flui build macos --release --notarize       # the same, notarised by Apple, so a downloaded copy opens
 flui build macos --universal                # arm64 + x86_64 binary fused with lipo (not bundled or signed)
@@ -1021,6 +1022,27 @@ flatpak_permissions = ["--share=network"]        # as `flatpak build-finish` tak
 
 Flathub builds its packages from a manifest of its own and asks for AppStream metadata, which
 `flui build` does not write.
+
+### A build that learns from the tests
+
+`flui build desktop --release --pgo` builds the application's tests first, counting which way the code
+goes, runs them, and then builds the application with the compiler optimizing for that way: what runs
+often is inlined and laid out together, in FLUI's own code as in yours (profile-guided optimization).
+How much it gives and on what is in
+[`ARCHITECTURE.md`](ARCHITECTURE.md#a-build-learns-from-the-tests).
+
+- It needs the toolchain's own LLVM tools: `rustup component add llvm-tools`. `LLVM_PROFDATA` names
+  another `llvm-profdata`.
+- The tests are those of the package that is built, documentation examples left out. The best teacher
+  is a test that opens the screens and uses them; a flow no test comes near is built as it is
+  without `--pgo`, not worse. A test that fails stops the build, and so does a package without tests.
+- It takes about twice as long as `--release` alone, since everything is compiled twice, FLUI
+  included. Both builds are in `flui-pgo` in cargo's directory, and an ordinary build stays as it was.
+- It is for the desktops, on a machine of the target, because the tests run there. It goes with the
+  packages (`--msix`, `--appimage`, `--flatpak`, `--notarize`) and not with `--universal`.
+- A profile with `panic = "abort"` learns less: tests are always built to unwind, and a function that
+  cleans up on the way is another function there.
+- `--json` tells `build.phase` with the name `train`, then the events of `flui test`.
 
 ## Checking the environment
 
