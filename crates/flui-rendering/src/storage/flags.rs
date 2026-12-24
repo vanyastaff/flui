@@ -1,7 +1,7 @@
 //! A render object's dirty and boundary flags.
 //!
 //! Each render object tracks, in one `u32` bitset:
-//! - what it needs: layout, paint, compositing bits, semantics;
+//! - what it needs: layout, paint, an update of its own layers;
 //! - what it is: a relayout boundary, a repaint boundary;
 //! - what the pipeline propagates and remembers between passes.
 //!
@@ -36,7 +36,6 @@ bitflags! {
     /// ## Dirty Flags (require processing)
     /// - `NEEDS_LAYOUT` - Layout recomputation required
     /// - `NEEDS_PAINT` - Painting pass required
-    /// - `NEEDS_COMPOSITING` - Compositing bits update required
     ///
     /// ## Boundary Flags (optimization)
     /// - `IS_RELAYOUT_BOUNDARY` - Layout change isolation boundary
@@ -48,14 +47,12 @@ bitflags! {
     /// ```text
     /// Bit 0: NEEDS_LAYOUT
     /// Bit 1: NEEDS_PAINT
-    /// Bit 2: NEEDS_COMPOSITING
+    /// Bit 2: unused
     /// Bit 3: IS_RELAYOUT_BOUNDARY
     /// Bit 4: IS_REPAINT_BOUNDARY
-    /// Bits 5-7: unused
-    /// Bit 8: NEEDS_LAYOUT_PROPAGATION
-    /// Bit 9: NEEDS_PAINT_PROPAGATION
+    /// Bits 5-9: unused
     /// Bit 10: WAS_REPAINT_BOUNDARY
-    /// Bit 11: NEEDS_COMPOSITING_BITS_UPDATE
+    /// Bit 11: unused
     /// Bit 12: GEOMETRY_DEGRADED
     /// Bit 13: NEEDS_COMPOSITED_LAYER_UPDATE
     /// Bit 14: LAID_OUT_SINCE_PAINT
@@ -85,14 +82,6 @@ bitflags! {
         /// - Decoration changes
         const NEEDS_PAINT = 1 << 1;
 
-        /// Compositing bits update required.
-        ///
-        /// Set when:
-        /// - Repaint boundary status changes
-        /// - Opacity changes
-        /// - Transform changes requiring new layer
-        const NEEDS_COMPOSITING = 1 << 2;
-
 
         // ===== Boundary Flags (Optimization) =====
 
@@ -110,51 +99,18 @@ bitflags! {
         /// don't require repainting ancestors.
         const IS_REPAINT_BOUNDARY = 1 << 4;
 
-        // ===== Propagation Flags (Internal) =====
-
-        /// Layout needs to propagate to parent.
-        ///
-        /// Internal flag used during layout phase to track
-        /// which nodes need to notify their parents.
-        const NEEDS_LAYOUT_PROPAGATION = 1 << 8;
-
-        /// Paint needs to propagate to parent.
-        ///
-        /// Internal flag used during paint phase to track
-        /// which nodes need to notify their parents.
-        const NEEDS_PAINT_PROPAGATION = 1 << 9;
 
         /// Previous frame's `IS_REPAINT_BOUNDARY` value.
         ///
         /// Written by the paint phase (`PipelineOwner::enter_node`)
-        /// when a node is painted. Read by compositing-bits propagation to
-        /// detect a transition into or out of repaint-boundary status.
+        /// when a node is painted. With `IS_REPAINT_BOUNDARY` it says that the
+        /// node holds output of its own to repaint or patch, which a boundary
+        /// not painted yet does not.
         ///
         /// It lives here rather than on the `RenderObject<P>` trait surface so
         /// the paint phase can flip it through `&self` without borrowing the
         /// render object mutably.
         const WAS_REPAINT_BOUNDARY = 1 << 10;
-
-        /// Marks a node whose compositing-bits subtree walk must be
-        /// re-run on the next `run_compositing` invocation.
-        ///
-        /// Distinct from `NEEDS_COMPOSITING` (bit 2): this flag is the
-        /// *scheduling* signal (the node is queued in
-        /// `dirty.needs_compositing` and the walk has work to do here),
-        /// whereas `NEEDS_COMPOSITING` is the *computed result* (the
-        /// node — or some descendant — needs a compositing layer for
-        /// the upcoming paint).
-        ///
-        /// Set through
-        /// [`PipelineOwner::mark_needs_compositing_bits_update`](crate::pipeline::PipelineOwner::mark_needs_compositing_bits_update),
-        /// which performs the ancestor walk before it
-        /// queues the responsible root. Setting this flag and pushing a raw
-        /// queue entry separately is insufficient because it can skip that
-        /// walk.
-        ///
-        /// Cleared by `run_compositing` after the subtree walk finishes
-        /// (analogous to how `NEEDS_LAYOUT` clears post-layout).
-        const NEEDS_COMPOSITING_BITS_UPDATE = 1 << 11;
 
         /// The geometry this node last committed came from a pass that read a
         /// stand-in: a descendant's layout failed and its caller continued on
@@ -257,9 +213,7 @@ impl RenderFlags {
     /// ```
     #[must_use]
     pub const fn dirty_flags() -> Self {
-        Self::NEEDS_LAYOUT
-            .union(Self::NEEDS_PAINT)
-            .union(Self::NEEDS_COMPOSITING)
+        Self::NEEDS_LAYOUT.union(Self::NEEDS_PAINT)
     }
 
     /// Returns all boundary flags (optimization flags).
@@ -316,9 +270,6 @@ impl fmt::Display for RenderFlags {
         }
         if self.contains(Self::NEEDS_PAINT) {
             flags.push("NEEDS_PAINT");
-        }
-        if self.contains(Self::NEEDS_COMPOSITING) {
-            flags.push("NEEDS_COMPOSITING");
         }
         if self.contains(Self::IS_RELAYOUT_BOUNDARY) {
             flags.push("IS_RELAYOUT_BOUNDARY");
@@ -692,52 +643,6 @@ impl RenderFlagsCell {
         self.take(RenderFlags::PAINT_CHANGED)
     }
 
-    /// Marks the render object as needing compositing update.
-    #[inline]
-    pub fn mark_needs_compositing(&self) {
-        self.set(RenderFlags::NEEDS_COMPOSITING);
-    }
-
-    /// Clears the needs-compositing flag.
-    #[inline]
-    pub fn clear_needs_compositing(&self) {
-        self.remove(RenderFlags::NEEDS_COMPOSITING);
-    }
-
-    /// Checks if the render object needs compositing update.
-    #[inline]
-    pub fn needs_compositing(&self) -> bool {
-        self.contains(RenderFlags::NEEDS_COMPOSITING)
-    }
-
-    /// Marks the render object as needing a compositing-bits subtree walk
-    /// on the next `run_compositing` invocation.
-    ///
-    /// Distinct from `mark_needs_compositing` — this is the *scheduling*
-    /// signal used by
-    /// [`PipelineOwner::mark_needs_compositing_bits_update`](crate::pipeline::PipelineOwner::mark_needs_compositing_bits_update),
-    /// whereas `NEEDS_COMPOSITING` is the *computed result* of the
-    /// walk.
-    #[inline]
-    pub fn mark_needs_compositing_bits_update(&self) {
-        self.set(RenderFlags::NEEDS_COMPOSITING_BITS_UPDATE);
-    }
-
-    /// Clears the needs-compositing-bits-update flag.
-    ///
-    /// Called by `run_compositing` after the subtree walk visits this
-    /// node and updates its `NEEDS_COMPOSITING` result bit.
-    #[inline]
-    pub fn clear_needs_compositing_bits_update(&self) {
-        self.remove(RenderFlags::NEEDS_COMPOSITING_BITS_UPDATE);
-    }
-
-    /// Checks if the render object's compositing-bits walk is queued.
-    #[inline]
-    pub fn needs_compositing_bits_update(&self) -> bool {
-        self.contains(RenderFlags::NEEDS_COMPOSITING_BITS_UPDATE)
-    }
-
     /// Sets whether this is a relayout boundary.
     ///
     /// Relayout boundaries prevent layout changes from propagating upward.
@@ -796,9 +701,8 @@ impl RenderFlagsCell {
 
     /// Sets the previous-frame repaint-boundary value.
     ///
-    /// Written by the paint phase after a node is painted. Reads happen
-    /// in compositing-bits propagation to detect repaint-boundary state
-    /// transitions.
+    /// Written by the paint phase before a node paints; the paint marks read
+    /// it to tell a boundary that holds output of its own from a new one.
     #[inline]
     pub fn set_was_repaint_boundary(&self, was_boundary: bool) {
         if was_boundary {

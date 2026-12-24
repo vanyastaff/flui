@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-11-24)
 - **Date:** 2026-11-24
+- **Superseded-by:** [ADR-0528](ADR-0528-a-frame-has-no-compositing-phase.md) for §1 only, the `Compositing`
+  pass: `FramePass<Layout>::into_paint` hands the borrow to paint
 - **Related:** [ADR-0048](ADR-0048-frame-transaction-boundary.md) (a frame that unwinds leaves the
   presentation's owner in its `PipelineCell`, which this decision holds by a borrow instead of a
   catch); [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (the layout pass the
@@ -123,8 +125,7 @@ in `crates/flui-rendering/ARCHITECTURE.md`):
   which clears the scheduler's debug flag and drains the marks routed to its side queue back into
   the dirty lists, and paint also ends its local paint window;
 - the work the phase did not finish stays queued: layout puts the unfinished entries of its batch
-  back and commits the paint the interrupted entry owes, compositing keeps its queue and writes a
-  node's bits only after its hook answered, paint keeps its queue;
+  back and commits the paint the interrupted entry owes, paint keeps its queue;
 - the frame is not counted: `frames_produced` grows only after semantics returns, and nothing
   marks the owner as inside a frame, so there is no flag for an unwind to leave set.
 
@@ -162,7 +163,7 @@ is the one call each pass makes.
 - `PipelineOwner` has no type parameter and no method that takes `self` by value to change phase,
   so no frame path can move it: the shape in §1 is the check.
 - `tests/frame_unwind.rs`: every row of `a_frame_that_unwinds_leaves_the_pipeline_its_owner` panics
-  in the middle of a phase (a paint span, a layout or paint report, a wake, a compositing hook) and
+  in the middle of a phase (a paint span, a layout or paint report, a wake) and
   ends by checking that no phase is left open, that the unwound frame is not counted, and that the
   retry and the frame after it paint (§2);
   `a_pass_ended_early_leaves_the_next_frame_whole` drops a pass after layout and checks that the

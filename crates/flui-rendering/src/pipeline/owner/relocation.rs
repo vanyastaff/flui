@@ -460,11 +460,9 @@ impl PipelineOwner {
             self.render_tree.rederive_subtree_depth(root_id);
             if let Some(root) = self.render_tree.get(root_id) {
                 root.clear_needs_layout();
-                root.clear_needs_compositing_bits_update();
                 root.clear_needs_paint();
             }
             self.mark_needs_layout(root_id);
-            self.mark_needs_compositing_bits_update(root_id);
             self.mark_needs_paint(root_id);
             self.mark_needs_semantics(root_id);
         }

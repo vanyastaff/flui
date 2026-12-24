@@ -76,12 +76,6 @@ impl RenderBox for RenderAnnotatedRegion {
 
     flui_rendering::forward_single_child_box_hit_test!();
 
-    // The region is a layer, so it needs compositing whenever it has a child
-    // to annotate.
-    fn always_needs_compositing(&self) -> bool {
-        self.has_child
-    }
-
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
         if ctx.child_count() == 0 {
             return;

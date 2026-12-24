@@ -2,9 +2,8 @@
 //!
 //! The pipeline coordinates the rendering phases:
 //! 1. Layout - compute sizes and positions
-//! 2. Compositing bits - determine layer requirements
-//! 3. Paint - generate display lists
-//! 4. Semantics - build accessibility tree
+//! 2. Paint - generate display lists
+//! 3. Semantics - build accessibility tree
 
 mod dirty;
 pub(crate) mod handle;
@@ -32,7 +31,7 @@ pub use owner::{
     PresentedPlacement, ReleaseDetachedRenderSubtreesError, ReleaseDetachedRenderSubtreesFailure,
     RenderChildrenEdit, TakenPaintPanics, WeakPipelineCell,
 };
-pub use phase::{Compositing, Layout, PaintPhase, PipelinePhase, Semantics};
+pub use phase::{Layout, PaintPhase, PipelinePhase, Semantics};
 pub(crate) use text_context::lend as lend_text;
 pub(crate) use text_context::{RatioLender, TextLender, read_ratio};
 pub use text_context::{TextContextHandle, TextContextMut, TextSource};

@@ -10,14 +10,14 @@ use flui_layer::SceneWriter;
 use crate::constraints::BoxConstraints;
 use crate::error::RenderResult;
 use crate::pipeline::handle::DirtyKind;
-use crate::pipeline::phase::{Compositing, Layout, PaintPhase, PipelinePhase, Semantics};
+use crate::pipeline::phase::{Layout, PaintPhase, PipelinePhase, Semantics};
 
 use super::PipelineOwner;
 
 /// The pipeline owner lent to phase `P` of a frame.
 ///
 /// [`PipelineOwner::layout_pass`] lends it to layout, and each pass hands
-/// the same borrow to the next phase: layout, compositing, paint, semantics.
+/// the same borrow to the next phase: layout, paint, semantics.
 /// Each phase's `run_*` is a method of its own pass only, so a phase run out
 /// of order does not compile, and while any pass is alive the owner's own
 /// `&mut self` operations (a frame, relocation, a root change) are a second
@@ -104,20 +104,6 @@ impl<'o> FramePass<'o, Layout> {
         constraints: BoxConstraints,
     ) -> RenderResult<Size> {
         self.owner.layout_dirty_root(id, constraints)
-    }
-
-    /// Hands the owner on to the compositing phase.
-    pub fn into_compositing(self) -> FramePass<'o, Compositing> {
-        self.next()
-    }
-}
-
-impl<'o> FramePass<'o, Compositing> {
-    /// Recomputes the compositing bits of every node that asked for it. The
-    /// walk cannot fail: a hook that panics leaves its node's old bits and
-    /// unwinds out of the pass.
-    pub fn run_compositing(&mut self) {
-        self.owner.flush_compositing_bits();
     }
 
     /// Hands the owner on to the paint phase.

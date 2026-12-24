@@ -35,18 +35,13 @@ use flui_rendering::{
 
 use crate::common::BoxedRenderObject;
 
-/// Runs layout → compositing → paint and returns the produced layer
+/// Runs layout → paint and returns the produced layer
 /// tree.
 fn paint_frame(mut owner: PipelineOwner) -> (LayerTree, flui_rendering::pipeline::PipelineOwner) {
     owner.layout_pass().run_layout().expect("layout succeeds");
-    owner.layout_pass().into_compositing().run_compositing();
     let mut scene = SceneHost::new();
     let (painted, tree) = scene.drive(&mut owner, |owner, writer| {
-        owner
-            .layout_pass()
-            .into_compositing()
-            .into_paint()
-            .run_paint(writer)
+        owner.layout_pass().into_paint().run_paint(writer)
     });
     painted.expect("paint succeeds");
     let tree = tree.expect("run_paint must produce a layer tree");

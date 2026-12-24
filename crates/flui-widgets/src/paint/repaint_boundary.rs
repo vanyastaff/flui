@@ -9,7 +9,7 @@ use flui_view::{Child, IntoView, RenderView, View};
 /// child (or its siblings) don't force each other to re-paint.
 ///
 /// Layout is a pass-through (the child's size); the
-/// boundary only affects paint/compositing.
+/// boundary only affects paint.
 #[derive(Clone, Debug)]
 pub struct RepaintBoundary {
     child: Child,

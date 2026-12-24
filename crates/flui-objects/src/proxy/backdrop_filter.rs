@@ -54,8 +54,8 @@ pub struct RenderBackdropFilter {
     blend_mode: BlendMode,
     /// Gate 1 — bypasses the filter entirely when `false`. Default `true`.
     enabled: bool,
-    /// Whether a child is attached (tracked for hit testing / paint /
-    /// `always_needs_compositing`, mirroring `RenderClip`'s `has_child`).
+    /// Whether a child is attached (tracked for hit testing and paint,
+    /// mirroring `RenderClip`'s `has_child`).
     has_child: bool,
     /// The shared backdrop this filter samples, if it belongs to a group.
     group: Option<BackdropGroupKey>,
@@ -157,7 +157,6 @@ impl RenderBackdropFilter {
         }
         self.enabled = enabled;
         flui_rendering::RenderUpdateImpact::PAINT
-            | flui_rendering::RenderUpdateImpact::COMPOSITING_BITS
     }
 }
 
@@ -189,14 +188,6 @@ impl RenderBox for RenderBackdropFilter {
     flui_rendering::forward_single_child_box_layout!();
 
     flui_rendering::forward_single_child_box_queries!();
-
-    // Compositing is needed iff the filter is enabled and there is a child: data-dependent (not an
-    // unconditional `true`). This trait default
-    // (`false`) is live, consumed infrastructure in this pipeline (see
-    // design research plan §2.7), so the override matters.
-    fn always_needs_compositing(&self) -> bool {
-        self.enabled && self.has_child
-    }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
         // Gate 1 — bypasses the filter machinery
@@ -248,21 +239,18 @@ impl RenderBox for RenderBackdropFilter {
 // ===========================================================================
 
 #[cfg(test)]
-mod enabled_compositing_tests {
+mod tests {
     use super::*;
 
     #[test]
-    fn set_enabled_reports_compositing_bits_and_gates_always_needs_compositing() {
+    fn set_enabled_asks_for_a_paint_only_when_it_changes() {
         let mut filter = RenderBackdropFilter::new(ImageFilter::blur(4.0));
         filter.has_child = true;
-        assert!(filter.always_needs_compositing());
 
         assert_eq!(
             filter.set_enabled(false),
             flui_rendering::RenderUpdateImpact::PAINT
-                | flui_rendering::RenderUpdateImpact::COMPOSITING_BITS
         );
-        assert!(!filter.always_needs_compositing());
         assert_eq!(
             filter.set_enabled(false),
             flui_rendering::RenderUpdateImpact::NONE
@@ -270,8 +258,6 @@ mod enabled_compositing_tests {
         assert_eq!(
             filter.set_enabled(true),
             flui_rendering::RenderUpdateImpact::PAINT
-                | flui_rendering::RenderUpdateImpact::COMPOSITING_BITS
         );
-        assert!(filter.always_needs_compositing());
     }
 }

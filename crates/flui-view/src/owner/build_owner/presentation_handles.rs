@@ -29,8 +29,8 @@ impl BuildOwner {
     ///
     /// Acquire the manager from `ViewState::init_state` or
     /// `did_change_dependencies` and retain the returned `Rc` for later focus
-    /// transitions. Imperative focus changes do not belong in `build`, layout,
-    /// paint, or compositing, which is why `LifecycleContext`, not
+    /// transitions. Imperative focus changes do not belong in `build`, layout
+    /// or paint, which is why `LifecycleContext`, not
     /// `BuildContext`, hands it out.
     #[must_use]
     pub fn focus_manager(&self) -> Rc<FocusManager> {

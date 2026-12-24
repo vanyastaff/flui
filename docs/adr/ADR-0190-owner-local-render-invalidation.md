@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-11)
 - **Date:** 2026-10-10
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0528](ADR-0528-a-frame-has-no-compositing-phase.md))
 - **Supersedes:** [ADR-0013](ADR-0013-render-object-attach-self-dirty-handle.md) in full: its attach handle type, bounded-channel delivery for UI subscriptions and single public invalidation capability are replaced by the Decision, and the lifecycle rules that remain true are restated under "Attachment lifecycle".
 - **Superseded-by:** [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
   for "Attachment lifecycle" only, the `attach` and `detach` pair on a render object
@@ -17,7 +18,7 @@ sample once the controller becomes idle. Publishing the sample alone also leaves
 a retained repaint boundary showing its previous effect layer.
 
 A sample may require several phases. Calling the frame wake between two marks
-allows a panic to leave paint admitted while semantics or compositing is missing.
+allows a panic to leave paint admitted while semantics is missing.
 The subscription must publish the sample and admit its complete update first.
 
 ## Decision

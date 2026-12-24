@@ -149,8 +149,8 @@ impl BuildOwner {
     /// see that method's doc for why a mid-frame re-entrant caller (the
     /// lazy-sliver service pass) must reach this directly instead.
     pub(super) fn build_scope_impl(&mut self, tree: &mut ElementTree) {
-        // The build phase's span, matching the `layout`/`paint`/`compositing`
-        // spans the pipeline already emits. Together the four are what a
+        // The build phase's span, matching the `layout` and `paint`
+        // spans the pipeline already emits. Together the three are what a
         // profiler subscribes to: `flui-devtools` is layer 9 and nothing in
         // the framework may consume it, so tracing is the only seam by which
         // frame timings can reach it. `absorbed_mid_drain` is recorded by

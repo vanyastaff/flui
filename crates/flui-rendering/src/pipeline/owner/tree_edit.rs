@@ -22,11 +22,10 @@ use super::{PipelineOwner, removed_nodes::RemovedNodes};
 /// takes away, not a page of thousands, which leaves once.
 pub(super) const KEPT_REMOVED: usize = 1024;
 
-/// The work a change of child membership invalidates on the parent: its
-/// layout, which children need compositing, and its semantics children.
-const MEMBERSHIP_IMPACT: RenderUpdateImpact = RenderUpdateImpact::LAYOUT
-    .union(RenderUpdateImpact::COMPOSITING_BITS)
-    .union(RenderUpdateImpact::SEMANTICS);
+/// The work a change of child membership invalidates on the parent: its layout
+/// and its semantics children.
+const MEMBERSHIP_IMPACT: RenderUpdateImpact =
+    RenderUpdateImpact::LAYOUT.union(RenderUpdateImpact::SEMANTICS);
 
 impl PipelineOwner {
     /// Makes `children`, in that order, the whole child list of `parent`, and
@@ -35,7 +34,7 @@ impl PipelineOwner {
     /// A listed child held by another parent moves here; a current child left
     /// out becomes a root (see `RenderTree::set_children` for the edge rules).
     /// On a change, `parent` and every parent a child left are marked for
-    /// layout, compositing bits and semantics, whether the change was of order
+    /// layout and semantics, whether the change was of order
     /// or of membership. [`Self::edit_render_children`] is the batch form,
     /// which marks a pure reorder for layout alone.
     pub fn set_render_children(&mut self, parent: RenderId, children: &[RenderId]) -> bool {
@@ -52,7 +51,7 @@ impl PipelineOwner {
     /// the batch changed, once.
     ///
     /// A parent whose membership changed (a child arrived, left, or was
-    /// detached) is marked for layout, compositing bits and semantics; one whose
+    /// detached) is marked for layout and semantics; one whose
     /// children were only reordered is marked for layout. Marks are made after
     /// `edit` returns, against the committed tree, and a parent removed by then
     /// is skipped. An `edit` that panics leaves its edits made and unmarked.

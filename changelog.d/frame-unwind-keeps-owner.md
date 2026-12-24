@@ -4,5 +4,4 @@
 
 ### Fixed
 
-- A panic out of a frame phase (a `tracing` subscriber, a visual-update callback, a render object's `always_needs_compositing`) no longer replaces a presentation's render tree with an empty pipeline. The owner stays in its `PipelineCell` with the layout, compositing and paint work the frame had not finished, so the automatic retry repaints at unchanged constraints and invalidation handles keep reaching it.
-- A render object whose `always_needs_compositing` panics keeps its previous compositing answer, so the retry still repaints for a compositing change.
+- A panic out of a frame phase (a `tracing` subscriber, a visual-update callback) no longer replaces a presentation's render tree with an empty pipeline. The owner stays in its `PipelineCell` with the layout and paint work the frame had not finished, so the automatic retry repaints at unchanged constraints and invalidation handles keep reaching it.

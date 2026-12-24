@@ -126,7 +126,6 @@ fn settled_owner(branches: usize) -> (PipelineOwner, RenderId) {
 fn pass(owner: &mut PipelineOwner) {
     owner
         .layout_pass()
-        .into_compositing()
         .into_paint()
         .into_semantics()
         .run_semantics()

@@ -8,7 +8,7 @@
 //! - composes other widgets (a [`StatelessView`]), or
 //! - configures parent-layout data on its single child (a [`ParentDataView`]).
 //!
-//! The render *machine* (layout/paint/compositing) lives in [`flui_rendering`] and
+//! The render *machine* (layout/paint) lives in [`flui_rendering`] and
 //! [`flui_objects`]; this crate is the declarative surface over it.
 //!
 //! ## Architecture

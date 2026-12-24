@@ -1,7 +1,7 @@
 //! The phases of a frame, as type markers of [`FramePass`].
 //!
 //! A frame lends its [`PipelineOwner`] to one phase at a time: layout,
-//! compositing, paint, semantics (ADR-0399). Each phase's `run_*` method is a
+//! paint, semantics (ADR-0399). Each phase's `run_*` method is a
 //! method of its own pass only, so running a phase out of order is a compile
 //! error, not a runtime assert, and while any pass is alive the owner's own
 //! `&mut self` operations are a second borrow the compiler refuses.
@@ -30,8 +30,8 @@
 //! `tests/compile_fail/custom_pipeline_phase.rs` pins the diagnostic (`tests/compile_fail.rs`).
 //!
 //! The legitimate sequence type-checks and runs. `run_layout`, `run_paint` and
-//! `run_semantics` return [`crate::error::RenderResult<()>`] (compositing
-//! cannot fail); `?` or `expect` propagates panics-turned-errors from
+//! `run_semantics` return [`crate::error::RenderResult<()>`]; `?` or `expect`
+//! propagates panics-turned-errors from
 //! third-party render objects:
 //!
 //! ```
@@ -41,9 +41,7 @@
 //! let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
 //! let mut layout = owner.layout_pass();
 //! layout.run_layout().unwrap();
-//! let mut compositing = layout.into_compositing();
-//! compositing.run_compositing();
-//! let mut paint = compositing.into_paint();
+//! let mut paint = layout.into_paint();
 //! paint.run_paint(&mut scene.writer()).unwrap();
 //! let mut semantics = paint.into_semantics();
 //! semantics.run_semantics().unwrap();
@@ -65,11 +63,8 @@
 //!
 //! ```text
 //!   PipelineOwner ─layout_pass()──▶ Layout
-//!     ▲                               │ into_compositing()
+//!     ▲                               │ into_paint()
 //!     │ the last pass is dropped      ▼
-//!     │                             Compositing
-//!     │                               │ into_paint()
-//!     │                               ▼
 //!     │                             Paint
 //!     │                               │ into_semantics()
 //!     │                               ▼
@@ -88,7 +83,7 @@ mod sealed {
 }
 
 /// Phase marker trait, sealed so only this crate can name phases.
-/// Implementors are zero-sized marker structs ([`Layout`], [`Compositing`],
+/// Implementors are zero-sized marker structs ([`Layout`],
 /// [`PaintPhase`], [`Semantics`]). They never appear in runtime values: they
 /// live only as the `PhantomData` of a [`FramePass`](crate::pipeline::FramePass).
 pub trait PipelinePhase: sealed::Sealed + 'static {
@@ -103,10 +98,6 @@ pub trait PipelinePhase: sealed::Sealed + 'static {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Layout;
 
-/// Compositing-bits phase: `run_compositing` may execute.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Compositing;
-
 /// Paint phase: `run_paint` may execute.
 ///
 /// Named with a `Phase` suffix to avoid a collision with
@@ -120,15 +111,11 @@ pub struct PaintPhase;
 pub struct Semantics;
 
 impl sealed::Sealed for Layout {}
-impl sealed::Sealed for Compositing {}
 impl sealed::Sealed for PaintPhase {}
 impl sealed::Sealed for Semantics {}
 
 impl PipelinePhase for Layout {
     const NAME: &'static str = "Layout";
-}
-impl PipelinePhase for Compositing {
-    const NAME: &'static str = "Compositing";
 }
 impl PipelinePhase for PaintPhase {
     const NAME: &'static str = "Paint";

@@ -8,7 +8,7 @@
 //! via a listener registered in `attach` (and once more, unconditionally,
 //! right after registering — in case it changed while nothing was
 //! listening). A partial-alpha change updates the retained layer; crossing
-//! the layered threshold also updates compositing bits, and crossing zero
+//! the layered threshold also asks for a paint, and crossing zero
 //! requests paint and semantics.
 //!
 //! # Composited-layer updates
@@ -26,7 +26,7 @@
 //! has no impact-returning setter at all: an animation tick runs through the
 //! listener, and `recompute_alpha` pokes a [`LocalRenderInvalidationHandle`]
 //! directly. A plain alpha move updates the composited layer; crossing the
-//! layered threshold also updates compositing bits; crossing alpha zero
+//! layered threshold also asks for a paint; crossing alpha zero
 //! requests paint and semantics. The sample is published before all required phases are
 //! admitted together through `request_update`. The owner retains those marks
 //! even if its wake callback fails, without requiring another animation tick.
@@ -232,31 +232,6 @@ impl RenderBox for RenderAnimatedOpacity {
 
     fn visits_child_for_semantics(&self, _child_slot: usize, _size: Size) -> bool {
         self.always_include_semantics || self.opacity() > 0.0
-    }
-
-    // Compositing-layer requirement: the pipeline's compositing-bits walk
-    // (`PipelineOwner::update_subtree_compositing_bits`) reads
-    // `always_needs_compositing` through `dyn RenderObject<BoxProtocol>`,
-    // exactly as it does for slivers (see
-    // `RenderSliverAnimatedOpacity::always_needs_compositing`'s comment for
-    // the walk's mechanics). Without this override, `recompute_alpha`'s
-    // `mark_needs_compositing_bits_update()` calls would be inert: the
-    // dirty bit fires a re-walk, but the walk would still read the
-    // `RenderBox` trait's default `false` (`render_box.rs`'s
-    // `always_needs_compositing` default) and never allocate the layer.
-    //
-    // The threshold is `OpacitySample::is_layered` (`0 < alpha < 1`),
-    // the SAME predicate `paint_effects`/`skip_paint` above already use, and
-    // the one `RenderOpacity`/`RenderSliverOpacity` establish for this crate:
-    // at `alpha == 1` no layer is ever allocated (`paint_effects` returns no
-    // opacity effect), so requiring compositing there would be pure
-    // overhead with no visual effect: fully opaque does not count as
-    // needing its own layer.
-    //
-    // The static box and sliver variants expose the same requirement through
-    // their protocol hooks, including their explicit force-layer setting.
-    fn always_needs_compositing(&self) -> bool {
-        OpacitySample::is_layered(self.opacity())
     }
 
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {

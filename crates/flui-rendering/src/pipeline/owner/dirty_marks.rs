@@ -1,4 +1,4 @@
-//! Scheduling of layout, paint, compositing and semantics work for nodes, and reads of what is
+//! Scheduling of layout, paint and semantics work for nodes, and reads of what is
 //! still dirty.
 
 use flui_foundation::RenderId;
@@ -94,15 +94,6 @@ impl PipelineOwner {
             .commit_needs_composited_layer_update(&self.render_tree, id)
     }
 
-    /// Marks compositing bits dirty using the repaint-boundary walk.
-    ///
-    /// A stale ID is a no-op. The walk marks the necessary ancestor chain and
-    /// queues exactly the node responsible for recomputing the affected bits.
-    pub fn mark_needs_compositing_bits_update(&mut self, node_id: RenderId) {
-        self.scheduler
-            .mark_needs_compositing_bits_update(&self.render_tree, node_id);
-    }
-
     /// Marks a live node as needing semantics when semantics are enabled.
     ///
     /// The queue is the one record of what semantics owes. Disabled semantics and
@@ -128,7 +119,7 @@ impl PipelineOwner {
 
     /// Applies the pipeline work returned by a render-object update.
     ///
-    /// Work is scheduled in layout, compositing, paint, then semantics order.
+    /// Work is scheduled in layout, paint, then semantics order.
     /// Layout owns its eventual paint, so an impact containing layout never
     /// adds a redundant immediate paint mark.
     ///
@@ -163,11 +154,6 @@ impl PipelineOwner {
         let mut wakes = false;
         if impact.needs_layout() {
             wakes |= self.commit_needs_layout(node_id);
-        }
-        if impact.needs_compositing_bits_update() {
-            wakes |= self
-                .scheduler
-                .commit_needs_compositing_bits_update(&self.render_tree, node_id);
         }
         if impact.needs_paint() && !impact.needs_layout() {
             wakes |= self

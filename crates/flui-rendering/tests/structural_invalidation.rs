@@ -36,7 +36,6 @@ pub(crate) fn pure_reorder_marks_layout_only() {
 
     assert_eq!(owner.queued_for_layout().len(), 1);
     assert_eq!(owner.queued_for_layout()[0], parent);
-    assert_eq!(owner.queued_for_compositing_bits(), []);
     assert_eq!(owner.queued_for_semantics(), []);
     assert_eq!(owner.queued_for_paint(), []);
 }
@@ -74,7 +73,6 @@ fn a_subtree_built_under_a_parent_queues_the_parent_alone() {
 
     assert_eq!(owner.queued_for_layout(), [viewport]);
     assert_eq!(owner.queued_for_paint(), []);
-    assert_eq!(owner.queued_for_compositing_bits(), [viewport]);
     let before = owner.counters();
     scene.run_frame(&mut owner).expect("the built subtree");
     let work = owner.counters().since(before);
@@ -123,7 +121,6 @@ fn an_insertion_whose_wake_panics_leaves_no_node() {
         assert_eq!(owner.render_tree().children(root), []);
         let queued = if under_parent { vec![root] } else { vec![] };
         assert_eq!(owner.queued_for_layout(), queued);
-        assert_eq!(owner.queued_for_compositing_bits(), queued);
         assert_eq!(owner.queued_for_paint(), []);
         owner.set_on_need_visual_update(|| {});
         scene.run_frame(&mut owner).expect("the root alone");
@@ -201,7 +198,6 @@ fn an_insertion_wakes_the_host_for_any_new_mark_of_its_parent() {
 
     let (mut owner, root) = new_owner();
     owner.mark_needs_layout(root);
-    owner.mark_needs_compositing_bits_update(root);
     assert_eq!(insert(&mut owner, root), 1, "the layout mark stood");
 }
 
@@ -377,18 +373,22 @@ fn laid_out(
     flagged(owner, ids, RenderNode::needs_layout)
 }
 
-/// Which of `ids` need their compositing bits updated: the parents that
+/// Which of `ids` need their semantics assembled: the parents that
 /// gained or lost a child.
-fn rebits(
+fn reassembled(
     owner: &PipelineOwner,
     ids: &[flui_foundation::RenderId],
 ) -> Vec<flui_foundation::RenderId> {
-    flagged(owner, ids, RenderNode::needs_compositing_bits_update)
+    let queued = owner.queued_for_semantics();
+    ids.iter()
+        .copied()
+        .filter(|id| queued.contains(id))
+        .collect()
 }
 
 /// A batch marks a parent whose children were only reordered for layout, and
-/// a parent that gained a child, and the one that lost it, for layout,
-/// compositing bits and semantics. An edit that changes nothing answers so
+/// a parent that gained a child, and the one that lost it, for layout
+/// and semantics. An edit that changes nothing answers so
 /// and marks nothing.
 #[test]
 fn a_batch_marks_each_parent_it_changed_by_what_changed() {
@@ -412,7 +412,7 @@ fn a_batch_marks_each_parent_it_changed_by_what_changed() {
         "the second edit leaves the list as it was"
     );
     assert_eq!(laid_out(&owner, &[left, right]), [left, right]);
-    assert_eq!(rebits(&owner, &[left, right]), [left, right]);
+    assert_eq!(reassembled(&owner, &[left, right]), [left, right]);
 
     let Holders {
         mut owner,
@@ -423,7 +423,7 @@ fn a_batch_marks_each_parent_it_changed_by_what_changed() {
     } = holders();
     owner.edit_render_children(|edit| edit.set_children(left, &[second, first]));
     assert_eq!(laid_out(&owner, &[left, right]), [left]);
-    assert_eq!(rebits(&owner, &[left, right]), []);
+    assert_eq!(reassembled(&owner, &[left, right]), []);
 }
 
 /// A batch that detaches a child marks the parent it left as having lost a
@@ -441,7 +441,7 @@ fn a_batch_that_detaches_a_child_marks_the_parent_it_left() {
     assert_eq!(owner.render_tree().parent(first), None);
     assert_eq!(owner.render_tree().children(left), [second]);
     assert_eq!(laid_out(&owner, &[left, right]), [left]);
-    assert_eq!(rebits(&owner, &[left, right]), [left]);
+    assert_eq!(reassembled(&owner, &[left, right]), [left]);
 }
 
 /// A batch marks only the parents it changed: the parents an earlier batch
@@ -463,7 +463,7 @@ fn a_batch_does_not_mark_the_parents_of_the_batch_before_it() {
     }
     owner.edit_render_children(|edit| edit.set_children(right, &[right_child, first]));
     assert_eq!(laid_out(&owner, &[left, right]), [right]);
-    assert_eq!(rebits(&owner, &[left, right]), [right]);
+    assert_eq!(reassembled(&owner, &[left, right]), [right]);
 }
 
 /// Appending a child to the parent that already holds it moves nothing.

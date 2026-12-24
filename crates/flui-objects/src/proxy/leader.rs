@@ -19,11 +19,9 @@
 //!
 //! # Difference from ShaderMask/BackdropFilter
 //!
-//! This object pushes the `LeaderLayer` and reports
-//! `always_needs_compositing` **unconditionally**, regardless of child
-//! presence — unlike `RenderShaderMask`/`RenderBackdropFilter`, which gate
-//! both on having a child. A childless leader is a coordinate anchor,
-//! not a visual effect, so it still needs its own compositor layer.
+//! This object pushes the `LeaderLayer` whether or not it has a child, where
+//! `RenderShaderMask` and `RenderBackdropFilter` push theirs only around one:
+//! a childless leader is a coordinate anchor, not a visual effect.
 
 use flui_foundation::Single;
 use flui_foundation::geometry::Offset;
@@ -45,8 +43,8 @@ use flui_rendering::{
 pub struct RenderLeaderLayer {
     link: LayerLink,
     /// Whether a child is attached (tracked for hit testing / layout,
-    /// mirroring `RenderClip`'s `has_child`). Does **not** gate paint or
-    /// `always_needs_compositing` — see the module doc's divergence note.
+    /// mirroring `RenderClip`'s `has_child`). Does **not** gate paint: see the
+    /// module doc's divergence note.
     has_child: bool,
 }
 
@@ -99,14 +97,6 @@ impl RenderBox for RenderLeaderLayer {
     flui_rendering::forward_single_child_box_layout!();
 
     flui_rendering::forward_single_child_box_queries!();
-
-    // UNCONDITIONAL, unlike ShaderMask/BackdropFilter's
-    // `self.has_child`-gated version: a leader with no child still needs
-    // its own compositor layer (it's a coordinate anchor, not a visual
-    // effect).
-    fn always_needs_compositing(&self) -> bool {
-        true
-    }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
         // Pushes the LeaderLayer regardless of child presence; the children

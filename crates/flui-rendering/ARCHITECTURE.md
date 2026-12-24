@@ -16,7 +16,7 @@ residency; offsets expose no unused implicit-scrolling policy flag
 | Area | FLUI module | Notes |
 |---|---|---|
 | Render object storage and state | [`src/storage/entry.rs`](src/storage/entry.rs), [`src/storage/state.rs`](src/storage/state.rs), [`src/storage/flags.rs`](src/storage/flags.rs), [`src/traits/render_object.rs`](src/traits/render_object.rs) | The render-object base is split: trait surface in `traits/render_object.rs`, owned storage in `storage/entry.rs`, mutable per-frame state in `storage/state.rs`, `Cell<RenderFlags>` flags in `storage/flags.rs`. Parent linkage is in [`src/storage/links.rs`](src/storage/links.rs). |
-| Pipeline | [`src/pipeline/owner.rs`](src/pipeline/owner.rs) | `PipelineOwner` holds the root node and dirty lists. Single-threaded phase serialisation: `run_layout` / `run_compositing` / `run_paint` / `run_semantics`, each a method of the matching `FramePass<Phase>` only, a pass that borrows the owner for one phase (ADR-0399). `PipelineOwner::is_laying_out` / `is_painting` are a debug-build cross-check; the type system is the load-bearing enforcement. |
+| Pipeline | [`src/pipeline/owner.rs`](src/pipeline/owner.rs) | `PipelineOwner` holds the root node and dirty lists. Single-threaded phase serialisation: `run_layout` / `run_paint` / `run_semantics`, each a method of the matching `FramePass<Phase>` only, a pass that borrows the owner for one phase (ADR-0399). `PipelineOwner::is_laying_out` / `is_painting` are a debug-build cross-check; the type system is the load-bearing enforcement. |
 | Box protocol | [`src/protocol/box_protocol.rs`](src/protocol/box_protocol.rs), [`src/parent_data/box_parent_data.rs`](src/parent_data/box_parent_data.rs) | `BoxConstraints`, `BoxParentData`, `Size`-based geometry. |
 | Sliver protocol | [`src/protocol/sliver_protocol.rs`](src/protocol/sliver_protocol.rs), [`src/parent_data/sliver_parent_data.rs`](src/parent_data/sliver_parent_data.rs) | Sliver protocol for scrollable layout. |
 | Child storage | [`src/storage/links.rs`](src/storage/links.rs) | Single-child + variable-children storage; the parent stores `Vec<RenderId>`. |
@@ -668,8 +668,8 @@ outside a failed pass: **Unasserted:** no test pins this.
 **The static sliver opacity.** An alpha change is served as a layer update
 on every opacity node: `RenderOpacity`, the animated opacity nodes on BOTH
 protocols (`animated_opacity.rs` and `sliver_animated_opacity.rs` already mark
-layer updates) and the static `RenderSliverOpacity`. The static sliver node
-declares `alwaysNeedsCompositing` but is never a repaint boundary, so a setter
+layer updates) and the static `RenderSliverOpacity`. The static sliver node is
+never a repaint boundary, so a setter
 that only marks paint would cost a full subtree repaint on every alpha tick.
 
 `RenderSliverOpacity::set_opacity` reports `COMPOSITED_LAYER_UPDATE` instead.
@@ -677,9 +677,9 @@ Promoting the node to a boundary is unnecessary: a flat content makes any node's
 addressable inside the ENCLOSING
 boundary, so the sliver needs no boundary of its own to be served.
 
-The structural transitions still repaint (`skip_paint` crossings and
-compositing-threshold crossings), so those edge cases are handled by
-repainting deliberately. **Unasserted:** no test pins this.
+A step to or from an alpha of 0 (the subtree is not painted) or 1 (it is painted
+without a layer) still repaints, since one side of it has no layer to patch.
+Pinned by `harness_static_opacity_setters_report_their_exact_impact`.
 
 A test over the Sliver protocol would be the first coverage of the update-only
 path there at all. What that buys is narrower than "the machinery is
@@ -705,7 +705,7 @@ is from sight unless the widget keeps it (`Opacity`, `SliverOpacity` and
 `FadeTransition` expose the flag; `AnimatedOpacity` leaves it off). The static rows are
 `harness_static_opacity_visibility_controls_semantics_and_actions` and the
 widget table `transparent_opacity_hides_semantics_unless_always_included`.
-A zero crossing publishes the sample and admits all required paint, compositing and
+A zero crossing publishes the sample and admits all required paint and
 semantics work together before waking the owner. The public harness row
 `harness_animated_opacity_semantics_follow_accepted_visibility` covers both
 protocols, both flag values and repeated visibility changes. The opacity
@@ -741,7 +741,7 @@ Two things this costs, both deliberate:
    and a moving translation keeps its layer, because patching it on every frame
    is cheaper than repainting the moved subtree; `flui-objects`'
    `transform_owns_layer` owns the fork. This is what keeps a static
-   `Transform.translate` from paying for a compositing layer.
+   `Transform.translate` from paying for a layer.
 
 **Tests:** pixel equivalence against a forced repaint,
 `the_transform_update_path_and_a_repaint_produce_the_same_pixels`
@@ -1318,7 +1318,7 @@ first and forget the second.
 `RenderTree` and `RenderNode` mutator is crate-private. Code above it edits through the owner
 ([`src/pipeline/owner/tree_edit.rs`](src/pipeline/owner/tree_edit.rs)):
 `set_render_children` and the batch `edit_render_children` mark each parent whose list changed
-(membership for layout, compositing bits and semantics; a pure reorder in a batch for layout),
+(membership for layout and semantics; a pure reorder in a batch for layout),
 `update_render_object` applies the `RenderUpdateImpact` its closure returns to the node, and
 `update_parent_data` applies it to the node's render parent, the reader of parent data;
 `render_object` reads a typed render object. A test that needs a state no owner operation
@@ -1410,7 +1410,7 @@ object never aborts the process. Specifically:
 - `PipelineOwner::<PaintPhase>::layer_patches_for` ([`src/pipeline/owner/paint.rs`](src/pipeline/owner/paint.rs)), the composited-layer-update patch arm, runs the same `own_effect_layers(node.paint_effects(), slots.origin)` rebuild, once per target being patched into a published boundary's content, under its own catch. A panic records the target in the caught set at the `LayerUpdate` site and answers `None`, as a structural shape mismatch does: the boundary repaints, and the repaint finds the target caught and fills its box without asking its paint again.
 - `PipelineOwner::reassemble` ([`src/pipeline/owner/reassemble.rs`](src/pipeline/owner/reassemble.rs)) runs what it does not own under one `FirstPanic`: the host's wake each mark delivers, each object's `reassemble` hook, which runs after every node has its marks, its cleared layout cache and its lifted poisons, and the subscriber of its event. One that panics keeps no node from its marks and no later hook from running, and the first panic is raised when the last of them has returned: a reload has no frame to discard and no `RenderResult` to return, so the panic is not turned into `Poisoned` (`a_panicking_reassemble_hook_leaves_every_node_reassembled`, `a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics`, `a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics`). That holds for one owner's tree: the runtime's loop over its presentations stops at the first that raises.
 
-The phase entry points (`run_layout` / `run_paint` / `run_semantics`) return `RenderResult<()>`; `run_compositing` cannot fail, since a hook that panics unwinds and an answer is all it gives, and `run_paint`'s error is a pipeline error (paint before layout), never a render object's panic. `PipelineOwner::run_frame(&mut self, writer)` runs every pass on the owner in place and answers whether it painted, or the first phase's error with its path in the tree; `PipelineCell::run_frame` and `PipelineCell::run_layout` do the same for an owner in a cell. The owner never leaves its slot, so it is the same owner on every exit, a panic included; see the next rule.
+The phase entry points (`run_layout` / `run_paint` / `run_semantics`) return `RenderResult<()>`; `run_paint`'s error is a pipeline error (paint before layout), never a render object's panic. `PipelineOwner::run_frame(&mut self, writer)` runs every pass on the owner in place and answers whether it painted, or the first phase's error with its path in the tree; `PipelineCell::run_frame` and `PipelineCell::run_layout` do the same for an owner in a cell. The owner never leaves its slot, so it is the same owner on every exit, a panic included; see the next rule.
 
 A paint panic poisons the node in the owner's `PaintPoison` table ([`src/pipeline/owner/paint_poison.rs`](src/pipeline/owner/paint_poison.rs)), which only the paint pass writes, when the pass commits its caught set. A poisoned node is painted again only on its own invalidation: its paint mark (`PAINT_CHANGED`), a layout this pass, or a composited-layer update of its own; a descendant's mark, which sets `NEEDS_PAINT` on every node up to the boundary, and a sibling's repaint of the shared boundary replay its hole. A paint that succeeds lifts the poison, and so do eviction and `PipelineOwner::reassemble`. The node's flags are taken before the skip, so its next mark is not refused as already pending; a measure of a subtree out of view stops before it enters a poisoned node, so the paint after it finds them (`a_poisoned_row_is_painted_not_measured`, `tests/measured_children.rs`). A node is reported once per streak of panics, entering the table, into a queue of at most `PAINT_PANIC_REPORT_BOUND` reports the owner keeps until `take_paint_panics`; the rest are counted as `unreported`. Pinned by `tests/paint_panic.rs` (`a_poisoned_node_retries_on_each_own_invalidation`, `a_descendants_mark_does_not_retry_a_poisoned_node`, `a_node_marked_every_frame_reports_its_panic_once`, `paint_panic_reports_are_bounded_per_take` and their neighbours).
 
@@ -1469,15 +1469,14 @@ changes.
 
 ### A frame that unwinds keeps its owner
 
-**Rule:** some user code runs outside every per-node wrapper: a `tracing` subscriber (the phase spans and events), the visual-update wake, a render object's `always_needs_compositing`. A panic there unwinds out of the phase. The frame does not catch it: each pass borrows the owner where it lies (`FramePass`, ADR-0399), so the unwind leaves the same owner in its slot, and a pass holds nothing of its own to restore. A pass has no `Drop` (`pass.rs` asserts `needs_drop` is false), so a pass forgotten instead of dropped leaves the owner the same way. Before the unwind leaves a phase, the phase settles its own state:
+**Rule:** some user code runs outside every per-node wrapper: a `tracing` subscriber (the phase spans and events) and the visual-update wake. A panic there unwinds out of the phase. The frame does not catch it: each pass borrows the owner where it lies (`FramePass`, ADR-0399), so the unwind leaves the same owner in its slot, and a pass holds nothing of its own to restore. A pass has no `Drop` (`pass.rs` asserts `needs_drop` is false), so a pass forgotten instead of dropped leaves the owner the same way. Before the unwind leaves a phase, the phase settles its own state:
 
 - layout leaves the phase and puts the unfinished entries of its batch back in the queue; the entry it interrupted gets the paint its new geometry owes; a walk that unwinds past the arena commits what it laid out (paint marks, poison records, child requests, retain bands) before the panic goes on. A panic below the dirty root is caught by its parent's wrapper, so one that leaves the arena came from the root's own frame, which may not have placed its children: the root keeps `NEEDS_LAYOUT` even when a child's first poison would clear it;
-- compositing writes a node's `NEEDS_COMPOSITING` only after its children and its hook answered, applies the paint marks the visited nodes staged, and keeps its queue;
 - paint leaves the phase and the local paint window. A panic out of the walk, or out of the report of its staged patch, commits nothing and keeps its queue; one after the pass committed (a `tracing` event of the residue scan, a repaint mark's wake) leaves the paint-poison table, its reports and their semantics marks committed together (ADR-0478 §3). A render object's own paint panic does not unwind: the walk catches it at the node and fills the node's box;
 - semantics leaves the phase, as each of its returns does;
 - the frame is not counted (`frames_produced` grows only after semantics returns), and nothing marks the owner as inside a frame, so the next `run_frame` redoes what the failed one owed.
 
-The phases commit before they call out (ADR-0287, by hand on the frame path): a relayout batch and the compositing walk commit their paint and semantics marks with `commit_needs_paint` / `commit_node_needing_semantics` and announce them with one wake at the end. The wake goes out on every exit, an error or a panic included; when the pass already failed, that failure is the first one and a wake that panics after it is discarded (ADR-0281 §2). The poison reports of a walk run under `FirstPanic`, so a first transition is never left unreported, and a report's panic goes on only after the dirty root's own success is recorded and its paint committed. Pinned by `a_frame_that_unwinds_leaves_the_pipeline_its_owner`, `a_layout_pass_announces_its_paint_on_every_exit`, `a_poison_report_that_panics_comes_after_the_dirty_roots_success` (each row fails with its part of the containment reverted) and `a_pass_ended_early_leaves_the_next_frame_whole` (`tests/frame_unwind.rs`) and `a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry` (`flui-runtime`'s `frame_failure_containment_matrix`).
+The phases commit before they call out (ADR-0287, by hand on the frame path): a relayout batch commits its paint and semantics marks with `commit_needs_paint` / `commit_node_needing_semantics` and announces them with one wake at the end. The wake goes out on every exit, an error or a panic included; when the pass already failed, that failure is the first one and a wake that panics after it is discarded (ADR-0281 §2). The poison reports of a walk run under `FirstPanic`, so a first transition is never left unreported, and a report's panic goes on only after the dirty root's own success is recorded and its paint committed. Pinned by `a_frame_that_unwinds_leaves_the_pipeline_its_owner`, `a_layout_pass_announces_its_paint_on_every_exit`, `a_poison_report_that_panics_comes_after_the_dirty_roots_success` (each row fails with its part of the containment reverted) and `a_pass_ended_early_leaves_the_next_frame_whole` (`tests/frame_unwind.rs`) and `a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry` (`flui-runtime`'s `frame_failure_containment_matrix`).
 
 **Alternatives:** moving the owner out of its slot for the frame and writing it back under `catch_unwind`, a by-value typestate per phase, copies a 4 KB owner about a dozen times a frame and needs a placeholder in the slot while it is out; a `Drop` on the pass that marks the frame aborted and restores the queues would make correctness depend on a destructor that `mem::forget` skips, so the phases settle their state themselves and no frame-in-progress flag exists to leave set.
 
@@ -1487,15 +1486,15 @@ Hit testing runs outside the frame pipeline and isolates per node instead: `Pipe
 
 **Rule:** phase discipline enforced only by runtime debug asserts and driver convention would let a driver call the paint flush with layout work still queued; the invariant belongs in types.
 
-**Choice:** FLUI lifts ORDERING into the type system entirely. A frame lends its owner to one phase at a time through a `FramePass<'_, Phase>` (ADR-0399): `owner.layout_pass()` starts a frame, `into_compositing`, `into_paint` and `into_semantics` hand the same borrow on, and each `run_*` is a method of its own pass only (`FramePass<Layout>::run_layout`, `FramePass<PaintPhase>::run_paint`, …), so `run_paint` cannot even be named before a pass has come through layout — an out-of-order call is error[E0599], not a runtime condition. While a pass is alive, every `&mut self` operation of the owner (`run_frame`, relocation, a root change) is a second borrow the compiler refuses (error[E0499]). The owner moves nowhere: a pass is a reference and a marker. `PipelineOwner::run_frame` is the only sequencing authority in-tree.
+**Choice:** FLUI lifts ORDERING into the type system entirely. A frame lends its owner to one phase at a time through a `FramePass<'_, Phase>` (ADR-0399): `owner.layout_pass()` starts a frame, `into_paint` and `into_semantics` hand the same borrow on, and each `run_*` is a method of its own pass only (`FramePass<Layout>::run_layout`, `FramePass<PaintPhase>::run_paint`, …), so `run_paint` cannot even be named before a pass has come through layout. An out-of-order call is error[E0599], not a runtime condition. While a pass is alive, every `&mut self` operation of the owner (`run_frame`, relocation, a root change) is a second borrow the compiler refuses (error[E0499]). The owner moves nowhere: a pass is a reference and a marker. `PipelineOwner::run_frame` is the only sequencing authority in-tree.
 
-What the type system cannot express is frame COMPLETENESS. A caller may legally drive the passes by hand — `layout_pass().into_compositing().into_paint()` — and skip `run_layout`; the manual phase chain with empty queues is designed behavior (the benches drive the transitions this way; the paint-only frame-2 tests and `tests/paint_before_layout.rs` drive the chain all the way to `run_paint`). So `run_paint` keeps ONE runtime gate: on entry, before any paint work is served, `scheduler.has_layout_work()` returns `Err(RenderError::PaintBeforeLayout)`. The gate reads the scheduler's `needs_layout` QUEUE, not the per-node `NEEDS_LAYOUT` flag — a flag-only mark without an owner-side enqueue is the stale-geometry signal the paint walk's own needs-layout skip handles per node (see the catch-unwind entry above), not a frame-level contract breach. The variant is frame-level by design: a paint `Err` aborts the whole frame, and per-node needs-layout gating is the walk's skip rule, not an error.
+What the type system cannot express is frame COMPLETENESS. A caller may legally drive the passes by hand (`layout_pass().into_paint()`) and skip `run_layout`; the manual phase chain with empty queues is designed behavior (the benches drive the transitions this way; the paint-only frame-2 tests and `tests/paint_before_layout.rs` drive the chain all the way to `run_paint`). So `run_paint` keeps ONE runtime gate: on entry, before any paint work is served, `scheduler.has_layout_work()` returns `Err(RenderError::PaintBeforeLayout)`. The gate reads the scheduler's `needs_layout` QUEUE, not the per-node `NEEDS_LAYOUT` flag: a flag-only mark without an owner-side enqueue is the stale-geometry signal the paint walk's own needs-layout skip handles per node (see the catch-unwind entry above), not a frame-level contract breach. The variant is frame-level by design: a paint `Err` aborts the whole frame, and per-node needs-layout gating is the walk's skip rule, not an error.
 
 No other phase-misuse variant exists. The passes leave no site that could construct one (a layout pass cannot reach paint-phase code; detached subtrees are evicted from the dirty queues at relocation, and a stale id is a walk no-op or `NodeNotFound` downstream), and a variant no path constructs reads as a guard that guards nothing. A future runtime seam (a paint-triggered relayout, a mid-pass detach) adds its own variant; the enum is `#[non_exhaustive]`, so that is not a breaking change.
 
 **Alternatives considered:**
 
-- **Hardening `into_compositing` to prove layout ran** (draining or asserting the queue in the transition) — rejected: it refuses the legitimate empty-queue chain the benches rely on, and the transition only hands the borrow on by design; completeness is the phase entry's obligation, not the transition's.
+- **Hardening `into_paint` to prove layout ran** (draining or asserting the queue in the transition), rejected: it refuses the legitimate empty-queue chain the benches rely on, and the transition only hands the borrow on by design; completeness is the phase entry's obligation, not the transition's.
 - **A per-node `PaintBeforeLayout` carrying the node's `RenderId`** — rejected: the paint walk already skips needs-layout nodes (stale-geometry gate) and the residue scan reports unreached nodes; a paint `Err` aborts the whole frame, so a per-node variant shape would suggest recovery granularity the pipeline does not have.
 
 **Accepted trade-off:** the variant name reads per-node ("paint performed before layout") but its semantics is frame-level, as the variant's Display string ("paint phase began with layout work still pending") and doc state.

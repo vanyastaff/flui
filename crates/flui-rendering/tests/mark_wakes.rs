@@ -30,7 +30,6 @@ fn a_change_wakes_the_host_once_for_all_its_marks() {
         (RenderUpdateImpact::NONE, 0),
         (RenderUpdateImpact::PAINT, 1),
         (RenderUpdateImpact::LAYOUT, 1),
-        (RenderUpdateImpact::COMPOSITING_BITS, 1),
         (RenderUpdateImpact::SEMANTICS, 1),
         (
             RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS,
@@ -38,9 +37,7 @@ fn a_change_wakes_the_host_once_for_all_its_marks() {
         ),
         (RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS, 1),
         (
-            RenderUpdateImpact::LAYOUT
-                | RenderUpdateImpact::COMPOSITING_BITS
-                | RenderUpdateImpact::SEMANTICS,
+            RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS,
             1,
         ),
     ] {

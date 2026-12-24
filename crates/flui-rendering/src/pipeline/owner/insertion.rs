@@ -27,8 +27,8 @@ pub struct InsertedRenderObject {
 }
 
 impl PipelineOwner {
-    /// Inserts a render object with no parent and queues it for layout, for
-    /// compositing bits and for its first paint: with no parent whose layout
+    /// Inserts a render object with no parent and queues it for layout and
+    /// for its first paint: with no parent whose layout
     /// and paint reach it, it is the root of that work itself.
     ///
     /// A node that has a parent enters through
@@ -52,12 +52,12 @@ impl PipelineOwner {
 
     /// Inserts a render object of either protocol as the last child of
     /// `parent_id` and marks the parent for what its child membership decides:
-    /// layout, compositing bits and, while semantics is on, semantics.
+    /// layout and, while semantics is on, semantics.
     ///
     /// The layout mark climbs to the nearest relayout boundary and queues that
-    /// one, as any layout mark does, and the compositing mark climbs likewise;
+    /// one, as any layout mark does;
     /// a parent already marked queues nothing more. The child gets no entry of
-    /// its own in the layout, compositing or paint queue. Its constraints come
+    /// its own in the layout or paint queue. Its constraints come
     /// from the parent's layout, so an entry of a node never laid out is one
     /// the layout pass drops; and a new node starts in need of both, so the
     /// pass that serves the parent reaches it. Building a subtree of `n` nodes
@@ -134,14 +134,11 @@ impl PipelineOwner {
         self.finish_insertion(id, woke)
     }
 
-    /// Queues the parentless node `id` for layout, for compositing bits and
+    /// Queues the parentless node `id` for layout and
     /// for its first paint. Returns whether the host is owed a wake.
     fn queue_parentless(&mut self, id: RenderId) -> bool {
         let depth = self.render_tree.depth(id).unwrap_or(0) as usize;
         let mut woke = self.scheduler.commit_node_needing_layout(id, depth);
-        woke |= self
-            .scheduler
-            .commit_needs_compositing_bits_update(&self.render_tree, id);
         woke |= self.scheduler.commit_initial_paint(id, depth);
         woke
     }
@@ -176,12 +173,6 @@ impl PipelineOwner {
                 .commit_needs_layout(&mut self.render_tree, parent_id, &mut |visited| {
                     self.layout_poison.unpoison(visited);
                 });
-        // The parent first: under a marked parent the child's own mark adds no entry.
-        for id in [parent_id, child_id] {
-            woke |= self
-                .scheduler
-                .commit_needs_compositing_bits_update(&self.render_tree, id);
-        }
         if self.semantics_enabled()
             && let Some(parent) = self.render_tree.get(parent_id)
         {
@@ -250,22 +241,8 @@ impl PipelineOwner {
     /// ([`Self::insert`], [`Self::insert_child_render_object`],
     /// [`Self::insert_render_node`]; [`Self::set_root_render_object`]
     /// inherits via `insert`) calls this immediately after the tree
-    /// `insert` so the compositing-bits walk has accurate
-    /// boundary info via the storage flag from frame 1.
-    ///
-    /// **Current consumer scope:** the compositing-bits walk consults
-    /// `RenderNode::is_repaint_boundary_flag()`. The paint walk
-    /// (`enter_node`) still reads `render_object.is_repaint_boundary()`
-    /// directly — equivalent to the storage flag's answer; the bootstrap
-    /// flag is the optimization target for a later sweep that swaps the
-    /// paint check too.
-    ///
-    /// Before this bootstrap existed, the storage flag was effectively
-    /// `false` for every node from the moment it entered the tree,
-    /// which forced the compositing walk to fall through to the trait
-    /// answer (`render_object().is_repaint_boundary()`) at every check
-    /// site — a virtual dispatch and a divergence risk if a future
-    /// caller flipped the flag dynamically.
+    /// `insert`, so that the paint and layer-update marks, which read the
+    /// flag, stop at the node from frame 1.
     ///
     /// No-op if `id` is not present (defensive — every call site holds
     /// a freshly-inserted id, but a stale id passes through silently
@@ -496,11 +473,10 @@ mod tests {
             assert_eq!(
                 (
                     parent_node.needs_layout(),
-                    parent_node.needs_compositing_bits_update(),
                     owner.scheduler.has_layout_queued(parent),
                     wakes.load(std::sync::atomic::Ordering::Relaxed),
                 ),
-                (has_parent, has_parent, has_parent, 1),
+                (has_parent, has_parent, 1),
                 "{name}: the parent's marks, its queue entry and the wake"
             );
             if !has_parent {

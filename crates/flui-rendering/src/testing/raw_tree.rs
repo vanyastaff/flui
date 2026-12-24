@@ -149,14 +149,13 @@ pub fn replace_tree(owner: &mut PipelineOwner, tree: RenderTree) -> RenderTree {
     std::mem::replace(owner.render_tree_mut(), tree)
 }
 
-/// Clears the layout, paint and compositing-bits flags of the node at `id`,
+/// Clears the layout and paint flags of the node at `id`,
 /// leaving the owner's queues as they are, so a test sees which flags the
 /// next operation sets. A stale `id` is a no-op.
 pub fn clear_dirty_flags(tree: &mut impl RawTree, id: RenderId) {
     if let Some(node) = tree.raw_tree().get(id) {
         node.clear_needs_layout();
         node.clear_needs_paint();
-        node.clear_needs_compositing_bits_update();
     }
 }
 

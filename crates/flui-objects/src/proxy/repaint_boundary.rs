@@ -32,10 +32,8 @@ use flui_rendering::{
 ///
 /// # Implementation Note
 ///
-/// This type implements `RenderBox` and overrides `is_repaint_boundary` and
-/// `always_needs_compositing` — hooks added to `RenderBox` so the blanket
-/// `impl RenderObject<BoxProtocol> for T where T: RenderBox` forwards them
-/// to the concrete type without requiring direct protocol-trait access.
+/// The blanket `impl RenderObject<BoxProtocol> for T where T: RenderBox` forwards the
+/// `is_repaint_boundary` hook of `RenderBox` to the pipeline.
 #[derive(Debug, Clone, Default)]
 pub struct RenderRepaintBoundary {
     /// Debug metric: number of times this subtree was repainted.
@@ -119,10 +117,6 @@ impl RenderBox for RenderRepaintBoundary {
     // === Optimization boundaries (the KEY overrides) ========================
 
     fn is_repaint_boundary(&self) -> bool {
-        true
-    }
-
-    fn always_needs_compositing(&self) -> bool {
         true
     }
 

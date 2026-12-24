@@ -10,7 +10,6 @@ mod subtree_arena;
 mod actions;
 mod buffer_pool;
 mod cell;
-mod compositing;
 mod construction;
 mod counters;
 mod dirty_marks;
@@ -121,12 +120,9 @@ const DEFAULT_DIRTY_CHANNEL_CAPACITY: usize = 256;
 /// [`run_frame`](Self::run_frame) runs every pass in order:
 ///
 /// ```text
-/// layout_pass() ─▶ Layout ─run_layout()─▶ into_compositing()
+/// layout_pass() ─▶ Layout ─run_layout()─▶ into_paint()
 ///                                           │
 ///                                           ▼
-///                  Compositing ─run_compositing()─▶ into_paint()
-///                                                     │
-///                                                     ▼
 ///                  Paint ─run_paint()─▶ into_semantics()
 ///                                         │
 ///                                         ▼
@@ -783,7 +779,6 @@ mod tests {
         owner.layout_pass().run_layout().expect("initial layout");
         owner
             .layout_pass()
-            .into_compositing()
             .into_paint()
             .into_semantics()
             .run_semantics()
@@ -799,7 +794,6 @@ mod tests {
         owner.mark_needs_semantics(root_id);
         owner
             .layout_pass()
-            .into_compositing()
             .into_paint()
             .into_semantics()
             .run_semantics()
@@ -846,7 +840,6 @@ mod tests {
         owner.layout_pass().run_layout().expect("initial layout");
         owner
             .layout_pass()
-            .into_compositing()
             .into_paint()
             .into_semantics()
             .run_semantics()
@@ -867,7 +860,6 @@ mod tests {
 
         owner
             .layout_pass()
-            .into_compositing()
             .into_paint()
             .into_semantics()
             .run_semantics()
@@ -941,7 +933,6 @@ mod tests {
         owner.layout_pass().run_layout().expect("initial layout");
         owner
             .layout_pass()
-            .into_compositing()
             .into_paint()
             .into_semantics()
             .run_semantics()
@@ -952,7 +943,6 @@ mod tests {
 
         owner
             .layout_pass()
-            .into_compositing()
             .into_paint()
             .into_semantics()
             .run_semantics()

@@ -6,13 +6,11 @@
 //!
 //! It uses the SAME alpha-caching/dirty-marking rule the box variant uses.
 //! See [`RenderAnimatedOpacity`](crate::RenderAnimatedOpacity)'s module docs
-//! for the full mechanism (alpha caching, the
-//! paint/compositing-bits marking rule, the `is_layered` predicate both
-//! variants use for `always_needs_compositing`, and the *Retargeting*
-//! section explaining why no re-subscription is needed here — the
-//! proxy absorbs it on the widget side) — this module only restates the
-//! sliver-specific contract surface (`RenderSliverOpacity`'s layout/hit-test
-//! passthrough).
+//! for the full mechanism (alpha caching, the marking rule, the `is_layered`
+//! predicate, and the *Retargeting* section explaining why no
+//! re-subscription is needed here: the proxy absorbs it on the widget
+//! side). This module only restates the sliver-specific contract surface
+//! (`RenderSliverOpacity`'s layout/hit-test passthrough).
 //!
 //! `flui-widgets`' `SliverFadeTransition` owns a stable proxy and retargets its
 //! parent when the supplied animation changes. The render subscription ends on
@@ -148,17 +146,6 @@ impl RenderSliver for RenderSliverAnimatedOpacity {
     ) -> bool {
         // Same as `RenderSliverOpacity` — hit-tests regardless of alpha.
         pass_through::hit_test_child(ctx)
-    }
-
-    // Mirrors `RenderSliverOpacity::always_needs_compositing`: the sliver
-    // compositing-bits walk reads this through
-    // `dyn RenderObject<SliverProtocol>` (see `sliver/sliver_opacity.rs`'s
-    // comment on that override for the walk's mechanics). The box variant,
-    // `RenderAnimatedOpacity`, carries the analogous override for the same
-    // reason — see its own comment for the predicate used
-    // (`is_layered`, `0 < alpha < 1`) and why.
-    fn always_needs_compositing(&self) -> bool {
-        OpacitySample::is_layered(self.opacity())
     }
 
     // The whole point of this object: the pipeline reads paint_effects

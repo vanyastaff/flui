@@ -54,8 +54,8 @@ pub struct RenderShaderMask {
     /// Default `BlendMode::Modulate`, **not** `SrcOver` (contrast [`super::backdrop_filter::RenderBackdropFilter`]'s
     /// default).
     blend_mode: BlendMode,
-    /// Whether a child is attached (tracked for hit testing / paint /
-    /// `always_needs_compositing`, mirroring `RenderClip`'s `has_child`).
+    /// Whether a child is attached (tracked for hit testing and paint,
+    /// mirroring `RenderClip`'s `has_child`).
     has_child: bool,
 }
 
@@ -199,13 +199,6 @@ impl RenderBox for RenderShaderMask {
     flui_rendering::forward_single_child_box_layout!();
 
     flui_rendering::forward_single_child_box_queries!();
-
-    // Compositing is needed iff there is a child: data-dependent, not an
-    // unconditional `true`. The trait default is `false`, so the override
-    // matters.
-    fn always_needs_compositing(&self) -> bool {
-        self.has_child
-    }
 
     // Closure is load-bearing: `PaintContext::paint_child` is ambiguous as a method path
     // (Single's zero-arg overload vs the indexed variant on other arities), so the

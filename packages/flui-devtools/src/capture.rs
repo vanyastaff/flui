@@ -495,7 +495,7 @@ impl Capture {
     /// |------|-----------|---------|
     /// | `frame` (target `flui.frame`) | `UpdateScheduler::drive_frame` (`flui-scheduler`) | the frame; its `runtime` field names the runtime that drove it, its `period_us` field the display period the jank line follows |
     /// | `presentation` (target `flui.frame`) | the UI runtime, around one presentation's segment | the [`Partition`] of the spans inside it, from its `presentation` field |
-    /// | `build`, `layout`, `compositing`, `paint`, `semantics`, `commit`, `submit` (target `flui.frame`) | the build owner, the pipeline owner and the runtime | [`Phase::Build`] … [`Phase::Submit`] |
+    /// | `build`, `layout`, `paint`, `semantics`, `commit`, `submit` (target `flui.frame`) | the build owner, the pipeline owner and the runtime | [`Phase::Build`] … [`Phase::Submit`] |
     /// | `animation_tick`, `animation_sampling`, `animation_listeners` (target `flui.animation`) | `flui-animation`, when the `profiling` feature turns its instrumentation on (ADR-0202) | [`Phase::AnimationTick`], [`Phase::AnimationSampling`], [`Phase::AnimationListeners`] |
     ///
     /// And these `TRACE` events:

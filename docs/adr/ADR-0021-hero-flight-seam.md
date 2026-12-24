@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-07-09)
 - **Date:** 2026-07-09
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0528](ADR-0528-a-frame-has-no-compositing-phase.md))
 - **Superseded-by:** [ADR-0368](ADR-0368-a-frame-polls-its-tasks-runs-its-pipeline-then-its-post-frame-callbacks.md) for §3 the phase list only: a frame polls its tasks, runs its pipeline, then its post-frame callbacks.
 - **Superseded in part by:** ADR-0078 (capability acquisition)
 - **Amended:** 2026-11-03 — gesture-driven flights (edge swipe-back) and flights across nested navigators are implemented and stated as §9; the "not carried" entries for them are removed. §1 to §7 are unchanged, and §8's public surface lists `Hero::transition_on_user_gestures`.
@@ -62,7 +63,7 @@ compose explicitly as `*transform = *transform * step`.
 Scheduler::drive_frame(vsync_time, pipeline):
     handle_begin_frame  transient callbacks, microtasks, one async-driver poll (ADR-0018)
     handle_draw_frame   persistent callbacks + task queue
-    pipeline()          build, layout, compositing, paint
+    pipeline()          build, layout, paint
     end_frame           post-frame callbacks, timing, → Idle
 ```
 

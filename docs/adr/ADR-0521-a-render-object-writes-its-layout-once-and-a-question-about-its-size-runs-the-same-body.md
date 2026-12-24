@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-24)
 - **Date:** 2026-12-24
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0528](ADR-0528-a-frame-has-no-compositing-phase.md))
 - **Supersedes:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §1 and §5 for how a layout
   hands its constraints to a builder (the cell it publishes to);
   [ADR-0046](ADR-0046-render-update-impact-contract.md) §2 for what computes an impact (setters);
@@ -303,7 +304,7 @@ delegates cannot be compared. Only the derive implements the trait: its method i
 | `hit` | `hit_test`, `hit_test_children`, `hit_test_self`, `hit_test_behavior`, `joins_hits_below`, `blocks_hit_slop`, `hit_slop_area` |
 | `targets` | `pointer_target`, `scroll_target`, `pan_zoom_target`, `smart_zoom_target`, `mouse_cursor`, `mouse_tracker_annotation`, `metadata` |
 | `regions` | `describe_input_regions`, `REPORTS_INPUT_REGIONS` |
-| `effects` | `paint_effects`, `always_needs_compositing` |
+| `effects` | `paint_effects` |
 | `clip` | `describe_approximate_paint_clip`, `describe_semantics_clip` |
 | `boundary` | `is_repaint_boundary`, `is_paint_anchor` |
 | `present` | `drawn_transform`, `apply_paint_transform`, `hit_test_transform` |
@@ -362,9 +363,9 @@ question and the end of a layout.
 7. **Any other error, or a panic,** poisons the node as today. Its last committed size stands in, its
    `Out`, placements, memory and draft stay, and `Laid::is_sound` is false at it and above it. An answer
    that rests on a stand-in is not kept.
-8. **Drafts are handed over once a frame, at the end of its last layout,** before compositing. The
+8. **Drafts are handed over once a frame, at the end of its last layout,** before paint. The
    layout pass ends in a value that holds the due drafts and no borrow, and only that value, once heard,
-   opens the compositing pass. `PipelineCell::run_frame` is the one public way through a frame:
+   opens the paint pass. `PipelineCell::run_frame` is the one public way through a frame:
    `PipelineOwner::run_frame` becomes private to the crate and its callers move. The owner is back in
    the cell around each call below, and the cell refuses a layout or a frame started from one.
    - Which drafts are due is decided before the first call: those of nodes that are attached, shown and
@@ -465,7 +466,7 @@ The families, each with its sliver twins and its users outside the catalog, move
   child placed twice, laid out twice, asked after layout, measured before layout; an answer placed; a
   `Limit` used as a number; a field of the configuration or the memory assigned in a body; a token kept
   in the output or past its pass; the kinds `Lazy` in a box and `Repeated` in a sliver; a correction
-  leaving a box by `?`; a field without `#[affects]`; a compositing pass from an unsettled layout. A
+  leaving a box by `?`; a field without `#[affects]`; a paint pass from an unsettled layout. A
   child of the wrong protocol is a run-time error at its insertion, as today.
 - **The laws,** public functions of `flui_rendering::testing` in place of `check_predictions`, so that
   the author of a package runs them over a tree and a set of rooms: a question and a layout of one room

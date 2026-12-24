@@ -4600,54 +4600,48 @@ fn harness_opacity_paints_with_alpha_layer() {
 }
 
 fn exercise_static_opacity_updates(sliver: bool) {
-    for always_layered in [false, true] {
-        let opacity = if sliver {
-            let mut render = RenderSliverOpacity::transparent();
-            let _ = render.set_always_needs_compositing(always_layered); // Not mounted yet.
-            viewport(
-                sliver_node(render)
-                    .label("opacity")
-                    .child(fixed_extent_list(
-                        30.0,
-                        vec![box_node(RenderColoredBox::red(300.0, 1000.0))],
-                    )),
-            )
+    let opacity = if sliver {
+        let render = RenderSliverOpacity::transparent();
+        viewport(
+            sliver_node(render)
+                .label("opacity")
+                .child(fixed_extent_list(
+                    30.0,
+                    vec![box_node(RenderColoredBox::red(300.0, 1000.0))],
+                )),
+        )
+    } else {
+        let render = RenderOpacity::transparent();
+        box_node(RenderFlex::row()).child(
+            box_node(render)
+                .label("opacity")
+                .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+        )
+    };
+    let mut run = RenderTester::mount(opacity)
+        .with_size(Size::new(300.0, 100.0))
+        .run_frame();
+    let id = run.id("opacity");
+    for value in [1e-17, 0.0025, 0.005, 1.0, 0.0, 0.005, 0.0025] {
+        if sliver {
+            flui_rendering::testing::update_render_object::<RenderSliverOpacity>(
+                run.owner_mut(),
+                id,
+                |render| render.set_opacity(value),
+            );
         } else {
-            let mut render = RenderOpacity::transparent();
-            let _ = render.set_always_needs_compositing(always_layered); // Not mounted yet.
-            box_node(RenderFlex::row()).child(
-                box_node(render)
-                    .label("opacity")
-                    .child(box_node(RenderColoredBox::red(40.0, 40.0))),
-            )
-        };
-        let mut run = RenderTester::mount(opacity)
-            .with_size(Size::new(300.0, 100.0))
-            .run_frame();
-        let id = run.id("opacity");
-        for value in [1e-17, 0.0025, 0.005, 1.0, 0.0, 0.005, 0.0025] {
-            if sliver {
-                flui_rendering::testing::update_render_object::<RenderSliverOpacity>(
-                    run.owner_mut(),
-                    id,
-                    |render| render.set_opacity(value),
-                );
-            } else {
-                flui_rendering::testing::update_render_object::<RenderOpacity>(
-                    run.owner_mut(),
-                    id,
-                    |render| render.set_opacity(value),
-                );
-            }
-            run.pump();
-            assert_eq!(
-                run.paint().opacities(),
-                (always_layered || (value > 0.0 && value < 1.0))
-                    .then_some(value)
-                    .as_slice(),
-                "accepted opacity update: sliver={sliver}, stable_layer={always_layered}, value={value}"
+            flui_rendering::testing::update_render_object::<RenderOpacity>(
+                run.owner_mut(),
+                id,
+                |render| render.set_opacity(value),
             );
         }
+        run.pump();
+        assert_eq!(
+            run.paint().opacities(),
+            (value > 0.0 && value < 1.0).then_some(value).as_slice(),
+            "accepted opacity update: sliver={sliver}, value={value}"
+        );
     }
 }
 
@@ -4782,29 +4776,24 @@ fn harness_animated_opacity_semantics_follow_accepted_visibility() {
 }
 
 /// Each static opacity setter reports what its change needs: the flag
-/// republishes semantics only when it changes what is visited, and repaints
-/// too when the node still paints at alpha 0 (a forced layer), because the
-/// same visit gates the input regions a painted frame restages.
+/// republishes semantics only when it changes what is visited, and an alpha
+/// asks for a paint only when it adds or removes the layer or the subtree.
 fn harness_static_opacity_setters_report_their_exact_impact() {
     use flui_rendering::RenderUpdateImpact as Impact;
-    // (forced layer, alpha, flag before, flag after, impact of the flag change)
+    // (alpha, flag before, flag after, impact of the flag change)
     let flag_cases = [
-        (false, 0.0, false, true, Impact::SEMANTICS),
-        (false, 0.0, true, false, Impact::SEMANTICS),
-        (true, 0.0, false, true, Impact::SEMANTICS | Impact::PAINT),
-        (true, 0.0, true, false, Impact::SEMANTICS | Impact::PAINT),
-        (false, 0.5, false, true, Impact::NONE),
-        (true, 1.0, true, false, Impact::NONE),
-        (false, 0.0, true, true, Impact::NONE),
+        (0.0, false, true, Impact::SEMANTICS),
+        (0.0, true, false, Impact::SEMANTICS),
+        (0.5, false, true, Impact::NONE),
+        (1.0, true, false, Impact::NONE),
+        (0.0, true, true, Impact::NONE),
     ];
-    for (force_layer, alpha, before, after, expected) in flag_cases {
+    for (alpha, before, after, expected) in flag_cases {
         let mut boxed = RenderOpacity::new(alpha);
-        let _ = boxed.set_always_needs_compositing(force_layer);
         let _ = boxed.set_always_include_semantics(before);
         let mut sliver = RenderSliverOpacity::new(alpha);
-        let _ = sliver.set_always_needs_compositing(force_layer);
         let _ = sliver.set_always_include_semantics(before);
-        let case = format!("layer={force_layer}, alpha={alpha}, flag {before}->{after}");
+        let case = format!("alpha={alpha}, flag {before}->{after}");
         assert_eq!(
             boxed.set_always_include_semantics(after),
             expected,
@@ -4817,6 +4806,29 @@ fn harness_static_opacity_setters_report_their_exact_impact() {
         );
         assert_eq!(boxed.always_include_semantics(), after, "box {case}");
         assert_eq!(sliver.always_include_semantics(), after, "sliver {case}");
+    }
+    // Between the ends only the layer changes; at 0 there is no subtree and at 1 no layer.
+    let layer = Impact::COMPOSITED_LAYER_UPDATE;
+    for (from, to, expected) in [
+        (0.5, 0.5, Impact::NONE),
+        (0.25, 0.5, layer),
+        (0.5, 1.0, layer | Impact::PAINT),
+        (1.0, 0.5, layer | Impact::PAINT),
+        (0.5, 0.0, layer | Impact::PAINT | Impact::SEMANTICS),
+        (0.0, 0.5, layer | Impact::PAINT | Impact::SEMANTICS),
+        (0.0, 1.0, layer | Impact::PAINT | Impact::SEMANTICS),
+        (1.0, 0.0, layer | Impact::PAINT | Impact::SEMANTICS),
+    ] {
+        assert_eq!(
+            RenderOpacity::new(from).set_opacity(to),
+            expected,
+            "box {from}->{to}"
+        );
+        assert_eq!(
+            RenderSliverOpacity::new(from).set_opacity(to),
+            expected,
+            "sliver {from}->{to}"
+        );
     }
     // An opacity crossing zero republishes semantics only without the flag.
     for always in [false, true] {
@@ -4843,7 +4855,7 @@ fn harness_static_opacity_visibility_controls_semantics_and_actions() {
     };
     let mut failures = Vec::new();
     for sliver in [false, true] {
-        for (force_layer, always) in [(false, false), (true, false), (false, true), (true, true)] {
+        for always in [false, true] {
             let mut config = labelled("Static fade content");
             config.set_role(SemanticsRole::Button);
             config.add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
@@ -4854,7 +4866,6 @@ fn harness_static_opacity_visibility_controls_semantics_and_actions() {
             .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("leaf"));
             let spec = if sliver {
                 let mut opacity = RenderSliverOpacity::new(0.0);
-                let _ = opacity.set_always_needs_compositing(force_layer);
                 let _ = opacity.set_always_include_semantics(always);
                 viewport(
                     sliver_node(opacity)
@@ -4863,7 +4874,6 @@ fn harness_static_opacity_visibility_controls_semantics_and_actions() {
                 )
             } else {
                 let mut opacity = RenderOpacity::new(0.0);
-                let _ = opacity.set_always_needs_compositing(force_layer);
                 let _ = opacity.set_always_include_semantics(always);
                 box_node(opacity).label("opacity").child(child)
             };
@@ -4898,7 +4908,7 @@ fn harness_static_opacity_visibility_controls_semantics_and_actions() {
                     .is_ok();
                 let expected = always || alpha > 0.0;
                 if included != expected || actionable != expected {
-                    failures.push((sliver, force_layer, always, alpha, included, actionable));
+                    failures.push((sliver, always, alpha, included, actionable));
                 }
                 if !sliver {
                     assert_eq!(
@@ -4912,7 +4922,7 @@ fn harness_static_opacity_visibility_controls_semantics_and_actions() {
     }
     assert!(
         failures.is_empty(),
-        "static opacity semantics (sliver, force layer, always include, alpha, included, actionable): {failures:?}"
+        "static opacity semantics (sliver, always include, alpha, included, actionable): {failures:?}"
     );
 }
 
@@ -11983,20 +11993,6 @@ fn harness_sliver_opacity_alpha_zero_emits_no_opacity_layer() {
     }
     exercise_static_opacity_updates(true);
 }
-
-// Compositing-hooks forwarding: RED→GREEN pipeline test.
-//
-// The `RenderSliver` blanket impl must forward `always_needs_compositing` from
-// `dyn RenderObject<SliverProtocol>` to the concrete override — matching what
-// the `RenderBox` blanket impl already does (render_box.rs:630).
-//
-// The pipeline compositing-bits walk (`PipelineOwner::update_subtree_compositing_bits`,
-// `pipeline/owner/compositing.rs`) calls `node.always_needs_compositing()`, which dispatches
-// through `RenderNode` → `dyn RenderObject<SliverProtocol>::always_needs_compositing()`.
-// Without the forward the vtable returns the default `false`, so a
-// `RenderSliverOpacity` with partial alpha never gets its own compositing layer
-// (silent correctness gap — tests still pass but the frame tree is wrong).
-//
 
 // ── RenderSliverAnimatedOpacity ──────────────────────────────────────────
 
