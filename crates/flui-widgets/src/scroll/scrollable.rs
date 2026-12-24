@@ -69,7 +69,7 @@ use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, AnimationStatus, DrivenController, Vsync};
 use flui_foundation::Listenable;
-use flui_foundation::geometry::{Axis, Point, Rect, Vec2};
+use flui_foundation::geometry::{Axis, DevicePixelRatio, Point, Rect, Vec2};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::pipeline::WeakPipelineCell;
@@ -90,7 +90,7 @@ use crate::scroll::drag_autoscroll::{DragAutoscroll, DragAutoscrollAnchor};
 use crate::scroll::nested::{
     NestedScrollScope, ScrollCause, ScrollDevice, presentation_device_pixel_ratio,
 };
-use crate::scroll::scroll_owner::{MoveOutcome, OwnerConfig, OwnerEnv, ScrollOwner};
+use crate::scroll::scroll_owner::{AT_TARGET, MoveOutcome, OwnerConfig, OwnerEnv, ScrollOwner};
 use crate::scroll::{
     DefaultScrollBehavior, ScrollBehavior, ScrollBehaviorDetails, ScrollConfiguration,
     ScrollController, ScrollMetrics, ScrollView, ScrollViewConfig, ScrollableDetails,
@@ -115,7 +115,7 @@ use flui_platform::{
     input::keyboard::Modifiers,
     input::pointer::{ScrollEvent, ScrollPhase, ScrollPrecision, ScrollUnit},
 };
-use flui_semantics::{Reveal, ScrollUnit as SemanticsScrollUnit};
+use flui_semantics::{ActionOutcome, Reveal, ScrollUnit as SemanticsScrollUnit};
 use flui_view::environment::GestureArenaScope;
 use flui_view::environment::VsyncScope;
 
@@ -477,7 +477,7 @@ struct Applied {
     devices: PointerKindSet,
     axis_direction: AxisDirection,
     owner: Rc<ScrollOwner>,
-    move_to: Option<Rc<dyn Fn(f64, ScrollCause)>>,
+    move_to: Option<SemanticMove>,
     position_label: &'static str,
     /// The behavior asked, `None` for [`DefaultScrollBehavior`], and the
     /// platform convention it was asked under.
@@ -1571,6 +1571,22 @@ const A11Y_SCROLL_STEP: f64 = 0.8;
 /// policy for the next target: a flick, faster than any policy's tolerance.
 const SNAP_KEY_FLICK: f64 = 1000.0;
 
+/// Where a semantics action takes a scroll view.
+#[derive(Clone, Copy)]
+enum SemanticTarget {
+    /// This offset, or the end that it lies past.
+    Offset(f64),
+    /// This far on, or back where it is negative, for an element to show: at an end that still hides it there
+    /// is nothing to do.
+    Reveal(f64),
+    /// This far on, or back where it is negative. A step too short to leave the target a snapping view
+    /// stands on, or settles to, takes the next one, as a key does.
+    Step(f64),
+}
+
+/// Moves the scroll view for a semantics action, and answers whether it did or stood there.
+type SemanticMove = Rc<dyn Fn(SemanticTarget, ScrollCause) -> ActionOutcome>;
+
 /// The one movement every semantic scroll goes through: an assistive scroll
 /// action (`UserInput` from the assistive device) or a reveal
 /// (`Programmatic`) dispatched through the owner's chain, clamped to the
@@ -1579,21 +1595,46 @@ const SNAP_KEY_FLICK: f64 = 1000.0;
 fn semantic_scroll_mover(
     owner: Rc<ScrollOwner>,
     pipeline: Option<WeakPipelineCell>,
-) -> Rc<dyn Fn(f64, ScrollCause)> {
+) -> SemanticMove {
     Rc::new(move |target, cause| {
-        let _: MoveOutcome = owner.move_to(
-            target,
-            cause,
-            presentation_device_pixel_ratio(pipeline.as_ref()),
-        );
+        let device_pixel_ratio = presentation_device_pixel_ratio(pipeline.as_ref());
+        let target = match target {
+            SemanticTarget::Offset(offset) if !offset.is_finite() => {
+                return ActionOutcome::NotPerformed;
+            }
+            SemanticTarget::Offset(offset) => {
+                let position = owner.controller().position();
+                offset.clamp(position.min_scroll_extent(), position.max_scroll_extent())
+            }
+            SemanticTarget::Reveal(distance) => owner.controller().pixels() + distance,
+            SemanticTarget::Step(distance) => step_target(&owner, distance, device_pixel_ratio),
+        };
+        owner.move_to(target, cause, device_pixel_ratio)
     })
+}
+
+/// Where a step of `distance` takes the leaf of `owner`: as far as it says, or to the next target of a snap policy
+/// that would leave it on the one it stands on or settles to.
+fn step_target(owner: &ScrollOwner, distance: f64, device_pixel_ratio: DevicePixelRatio) -> f64 {
+    let there = owner.controller().pixels() + distance;
+    let Some(snap) = owner.snap() else {
+        return there;
+    };
+    let rest = owner.comes_to_rest_at(device_pixel_ratio);
+    let leaves = |to: f64| (to - rest) * distance.signum() > AT_TARGET;
+    if leaves(owner.rests_at(there, device_pixel_ratio)) {
+        return there;
+    }
+    let metrics = ScrollMetrics::from(&owner.controller().position());
+    let next = snap_target_beyond(rest, metrics, &*snap, distance > 0.0);
+    if leaves(next) { next } else { there }
 }
 
 /// How a scroll view moves to reveal: the semantic mover and the
 /// orientation it moves in, from the current configuration.
 #[derive(Clone)]
 struct RevealMove {
-    move_to: Rc<dyn Fn(f64, ScrollCause)>,
+    move_to: SemanticMove,
     controller: ScrollController,
     pipeline: Option<WeakPipelineCell>,
     axis: Axis,
@@ -1780,8 +1821,8 @@ impl RevealTarget for ScrollReveal {
             let distance = reveal_distance(start, end, effective_start, effective_end);
             if distance != 0.0 && distance.is_finite() {
                 let before = motion.controller.pixels();
-                (motion.move_to)(
-                    before + if motion.reversed { -distance } else { distance },
+                let _ = (motion.move_to)(
+                    SemanticTarget::Reveal(if motion.reversed { -distance } else { distance }),
                     ScrollCause::Programmatic,
                 );
                 // What actually moved, clamped to the extents: the content
@@ -1869,8 +1910,19 @@ fn key_target(
 /// the offset grows (`forward`) or back: from where a release would rest, so
 /// a scrollable that came to rest a hair off its page still turns a whole one.
 fn next_snap_target(position: &ScrollPosition, snap: &dyn SnapPolicy, forward: bool) -> f64 {
-    let mut metrics = ScrollMetrics::from(position);
-    metrics.pixels = snap.target(&metrics, 0.0);
+    let metrics = ScrollMetrics::from(position);
+    let rest = snap.target(&metrics, 0.0);
+    snap_target_beyond(rest, metrics, snap, forward)
+}
+
+/// The target after `rest`, one of those `snap` rests on, the way the offset grows (`forward`) or back.
+fn snap_target_beyond(
+    rest: f64,
+    mut metrics: ScrollMetrics,
+    snap: &dyn SnapPolicy,
+    forward: bool,
+) -> f64 {
+    metrics.pixels = rest;
     let flick = if forward {
         SNAP_KEY_FLICK
     } else {
@@ -1929,7 +1981,7 @@ fn scroll_semantics(
     controller: ScrollController,
     pipeline: Option<WeakPipelineCell>,
     direction: AxisDirection,
-    move_to: Rc<dyn Fn(f64, ScrollCause)>,
+    move_to: SemanticMove,
     label: Option<String>,
     position_label: &'static str,
     item_step: f64,
@@ -1955,7 +2007,7 @@ fn scroll_semantics(
         .scroll_source(controller.position(), direction);
     let reveal_controller = controller.clone();
     let offset_controller = controller.clone();
-    let step: Rc<dyn Fn(bool, SemanticsScrollUnit)> = {
+    let step: Rc<dyn Fn(bool, SemanticsScrollUnit) -> ActionOutcome> = {
         let move_to = Rc::clone(&move_to);
         Rc::new(move |increase, unit| {
             let page = controller.position().viewport_dimension() * A11Y_SCROLL_STEP;
@@ -1964,9 +2016,9 @@ fn scroll_semantics(
                 _ => page,
             };
             move_to(
-                controller.pixels() + if increase { delta } else { -delta },
+                SemanticTarget::Step(if increase { delta } else { -delta }),
                 ScrollCause::UserInput,
-            );
+            )
         })
     };
     let reveal = Rc::clone(&move_to);
@@ -1978,12 +2030,12 @@ fn scroll_semantics(
             target_render_object,
         }) = request
         else {
-            return;
+            return ActionOutcome::NotPerformed;
         };
         let current_pixels = reveal_controller.pixels();
         let difference = current_pixels - sampled_pixels;
         if !sampled_pixels.is_finite() || !current_pixels.is_finite() || !difference.is_finite() {
-            return;
+            return ActionOutcome::NotPerformed;
         }
         let (start, end, viewport_start, viewport_end) = match axis {
             Axis::Vertical => (
@@ -2005,7 +2057,7 @@ fn scroll_semantics(
         let start = start - displacement;
         let end = end - displacement;
         if !start.is_finite() || !end.is_finite() {
-            return;
+            return ActionOutcome::NotPerformed;
         }
         let (obstruction, reverse_half) = target_render_object.map_or((0.0, false), |id| {
             obstruction_before_target(pipeline.as_ref(), &reveal_controller, id)
@@ -2020,9 +2072,9 @@ fn scroll_semantics(
         // edges stays put; otherwise move the nearest obscured edge into view.
         let delta = reveal_distance(start, end, effective_start, effective_end);
         reveal(
-            reveal_controller.pixels() + if reversed { -delta } else { delta },
+            SemanticTarget::Reveal(if reversed { -delta } else { delta }),
             ScrollCause::Programmatic,
-        );
+        )
     });
     let set = move_to;
     // A platform's offset runs from the top or left edge, the order the
@@ -2040,14 +2092,17 @@ fn scroll_semantics(
         } else {
             visual
         };
-        if pixels.is_finite() {
-            to_offset(pixels, ScrollCause::UserInput);
+        if !pixels.is_finite() {
+            return ActionOutcome::NotPerformed;
         }
+        to_offset(SemanticTarget::Offset(pixels), ScrollCause::UserInput)
     });
     let increase = Rc::clone(&step);
     let decrease = Rc::clone(&step);
     let adjustment = adjustment
-        .on_set_numeric_value(move |_ctx, value| set(value, ScrollCause::UserInput))
+        .on_set_numeric_value(move |_ctx, value| {
+            set(SemanticTarget::Offset(value), ScrollCause::UserInput)
+        })
         .on_increment(move |_ctx| increase(true, SemanticsScrollUnit::Page))
         .on_decrement(move |_ctx| decrease(false, SemanticsScrollUnit::Page));
     let forward = Rc::clone(&step);

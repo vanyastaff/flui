@@ -275,7 +275,7 @@ use flui_rendering::{
     traits::{RenderBox, TextBaseline},
     view::{OffsetWriteCause, ScrollDirection, ScrollPosition, ViewportOffset},
 };
-use flui_semantics::{SemanticsConfiguration, SemanticsRole, Toggled};
+use flui_semantics::{SemanticsActionHandler, SemanticsConfiguration, SemanticsRole, Toggled};
 use live_paint::{
     ELEVATION, FILL, OneValue, SHADOW, SurfacePaint, SurfaceSource, Written, live, one_value, set,
 };
@@ -4846,7 +4846,7 @@ fn harness_static_opacity_visibility_controls_semantics_and_actions() {
         for (force_layer, always) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut config = labelled("Static fade content");
             config.set_role(SemanticsRole::Button);
-            config.add_action(SemanticsAction::Click, std::rc::Rc::new(|_| {}));
+            config.add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
             let child = box_node(
                 RenderSemanticsAnnotations::from_configuration(config).with_container(true),
             )
@@ -4922,7 +4922,7 @@ fn harness_sliver_offstage_removes_hidden_semantics_and_stale_actions() {
     };
     let mut config = labelled("Offstage sliver content");
     config.set_role(SemanticsRole::Button);
-    config.add_action(SemanticsAction::Click, std::rc::Rc::new(|_| {}));
+    config.add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
     let mut run = RenderTester::mount(viewport(
         sliver_node(RenderSliverOffstage::hidden())
             .label("offstage")
@@ -7078,7 +7078,7 @@ fn harness_custom_paint_repaint_refreshes_region_geometry_identity_and_actions()
             region.config.set_role(SemanticsRole::Button);
             region.config.add_action(
                 SemanticsAction::Click,
-                std::rc::Rc::new(move |_| {
+                SemanticsActionHandler::new(move |_| {
                     calls.fetch_add(1, Ordering::Relaxed);
                 }),
             );
@@ -7290,7 +7290,7 @@ impl CustomPainter for CapturingRegionPainter {
                 };
                 let key = if self.duplicate { 1 } else { index as u64 + 1 };
                 let mut region = semantic_region(key, "Draft region", index as f64);
-                let handler: flui_semantics::SemanticsActionHandler = std::rc::Rc::new(move |_| {
+                let handler = SemanticsActionHandler::new(move |_| {
                     std::hint::black_box(&capture);
                 });
                 if self.custom {
@@ -7335,7 +7335,7 @@ impl RenderBox for CapturingSemanticsMerge {
             };
             config.add_action(
                 flui_semantics::SemanticsAction::Click,
-                std::rc::Rc::new(move |_| {
+                SemanticsActionHandler::new(move |_| {
                     std::hint::black_box(&capture);
                 }),
             );
@@ -7557,7 +7557,7 @@ fn harness_custom_paint_semantic_regions_keep_order_geometry_identity_and_action
     first.config.set_role(SemanticsRole::Button);
     first.config.add_action(
         SemanticsAction::Click,
-        std::rc::Rc::new(move |_| {
+        SemanticsActionHandler::new(move |_| {
             count.fetch_add(1, Ordering::Relaxed);
         }),
     );
@@ -7692,7 +7692,7 @@ fn harness_custom_paint_regions_obey_merge_exclude_and_action_blocking() {
         region.config.set_role(SemanticsRole::Button);
         region
             .config
-            .add_action(SemanticsAction::Click, std::rc::Rc::new(|_| {}));
+            .add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
         let painter = Rc::new(RegionPainter {
             regions: Rc::new(std::cell::RefCell::new(vec![region])),
             size: Rc::new(Cell::new(Size::ZERO)),
@@ -10207,10 +10207,10 @@ fn harness_ignore_pointer_lets_hits_pass_to_sibling_below() {
 /// A subtree the pointer cannot reach is announced and offers no action to an assistive
 /// technology either; it offers them again once the pointer reaches it.
 fn harness_pointer_blockers_withhold_the_actions_of_their_subtree() {
-    use flui_semantics::SemanticsAction;
+    use flui_semantics::{SemanticsAction, SemanticsActionHandler};
     let button = || {
         let mut config = labelled("Button");
-        config.add_action(SemanticsAction::Click, std::rc::Rc::new(|_| {}));
+        config.add_action(SemanticsAction::Click, SemanticsActionHandler::new(|_| {}));
         box_node(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
             .child(box_node(RenderColoredBox::red(40.0, 20.0)))
     };
@@ -10662,7 +10662,6 @@ fn harness_input_regions_give_back_presses_no_press_taker_receives() {
 fn harness_input_regions_cut_routed_links_out_of_a_move_area() {
     use flui_objects::{SemanticsActionRoute, TextLinkKey, TextLinkRoute};
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
-    use flui_semantics::SemanticsActionHandler;
     let lane = flui_interaction::pointer::InteractionLane::try_new().expect("interaction lane");
     let route = lane.enter(|| {
         let handle = lane.dispatch_handle();
@@ -10672,7 +10671,7 @@ fn harness_input_regions_cut_routed_links_out_of_a_move_area() {
         let actions = handle
             .register_local_payload(std::rc::Rc::new(()))
             .expect("register no-op action table");
-        let handler: SemanticsActionHandler = std::rc::Rc::new(|_call| {});
+        let handler = SemanticsActionHandler::new(|_call| {});
         TextLinkRoute::new(
             TextLinkKey(1),
             pointer,
@@ -11338,7 +11337,7 @@ fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
                 let mut revealing = SemanticsConfiguration::new();
                 revealing.add_action(
                     flui_semantics::SemanticsAction::ScrollIntoView,
-                    Rc::new(|_| {}),
+                    SemanticsActionHandler::new(|_| {}),
                 );
                 let scrollable =
                     box_node(RenderSemanticsAnnotations::from_configuration(revealing))
@@ -11418,7 +11417,7 @@ fn harness_lazy_slivers_keep_a_pinned_child_once_scrolled_fully_past() {
         let mut revealing = SemanticsConfiguration::new();
         revealing.add_action(
             flui_semantics::SemanticsAction::ScrollIntoView,
-            Rc::new(|_| {}),
+            flui_semantics::SemanticsActionHandler::new(|_| {}),
         );
         let slivers = [sliver.mount(count, &BTreeSet::from([0])), filler_sliver()];
         let mut run = RenderTester::mount(
@@ -13496,7 +13495,7 @@ fn semantic_flow(delegate: SemanticFlowDelegate) -> FrameRun {
         config.set_role(SemanticsRole::Button);
         config.add_action(
             flui_semantics::SemanticsAction::Click,
-            std::rc::Rc::new(|_| {}),
+            SemanticsActionHandler::new(|_| {}),
         );
         box_node(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)))

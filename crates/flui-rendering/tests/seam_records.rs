@@ -2,7 +2,6 @@
 //! `Paint` and `Semantics`, as `flui_rendering::testing::seam` prints them.
 
 use std::num::NonZeroU32;
-use std::rc::Rc;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
@@ -909,11 +908,20 @@ fn the_semantics_record_says_what_a_node_announces() {
     announced.set_position_in_set(3);
     announced.set_level(NonZeroU32::new(2).expect("2 is nonzero"));
     announced.set_multiselectable(true);
-    announced.add_action(SemanticsAction::Click, Rc::new(|_| {}));
-    announced.add_custom_action("Archive", Rc::new(|_| {}));
+    announced.add_action(
+        SemanticsAction::Click,
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
+    announced.add_custom_action(
+        "Archive",
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
     let mut blocked = SemanticsConfiguration::new();
     blocked.set_label("Blocked");
-    blocked.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+    blocked.add_action(
+        SemanticsAction::Click,
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
     let annotated = || {
         let node = |config: &SemanticsConfiguration, blocks: bool| {
             box_node(

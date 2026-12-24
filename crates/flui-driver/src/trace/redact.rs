@@ -259,6 +259,12 @@ impl Walk {
             all_but_field_names(value, place);
             return;
         }
+        // The caller's own text match, in full or as the bare string that is the whole text.
+        let field = if self.selectors && place.is_some_and(Place::is_text_match) {
+            Field::Selector
+        } else {
+            field
+        };
         match value {
             Value::Object(fields) => {
                 // The wire's one `cursor` is a composition's, which counts the characters of its text.
@@ -268,9 +274,8 @@ impl Walk {
                     // view's number is what the app shows.
                     redact_numbers(inspected);
                 }
-                let selector = self.selectors && place.is_some_and(Place::is_text_match);
                 each_known_field(fields, place, |name, child, place| {
-                    let field = if selector || field == Field::Selector {
+                    let field = if field == Field::Selector {
                         Field::Selector
                     } else if field == Field::Text || TEXT_FIELDS.contains(&name) {
                         Field::Text

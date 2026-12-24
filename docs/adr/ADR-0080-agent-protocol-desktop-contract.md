@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (2026-09-24)
 - **Date:** 2026-09-24
-- **Revised:** 2026-12-24 (Vocabulary: what an app offers as custom actions is `commands`, done by `command`)
+- **Revised:** 2026-12-24 (Vocabulary: what an app offers as custom actions is `commands`, done by `command`;
+  Errors: an act the element was asked for and did not do is `declined`)
 - **Amended by:** [ADR-0095](ADR-0095-agent-protocol-schema-crate.md) §3 (the in-process
   transport this ADR left open: a local endpoint `flui mcp` will proxy)
 - **Superseded in part by (Proposed):** [ADR-0238](ADR-0238-flui-driver-protocol.md): the
@@ -100,7 +101,11 @@ A failed call is a tool error (`isError`) whose structured content is
 reached the OS or the application: an object `{kind, detail, sent?, total?, unit?}` whose
 `kind` is `partial` (with `sent`, `total`, `unit`), `may_have_run`, `ran` or `incidental`,
 and whose `detail` says what went out. A count outranks an inner effect: `partial` then
-carries the next unit's own kind in its detail. Windows named in an error are data (`foreground`,
+carries the next unit's own kind in its detail. An act that succeeds says in the same words what
+it came to: `ran`, or `declined` when the element was asked and did not do it, because what it
+offers was off, had nowhere left to go or was gone by then. On the wire that is no error: the call was a right
+one, and its answer still shows the tree. A driver's own acts on an element fail with it, so that a
+test does not go on past it. Windows named in an error are data (`foreground`,
 `covered_by`: `{window, pid, title}`). An action that ran but whose element could not be
 read back afterwards is a success with `readback_failed`, not an error.
 

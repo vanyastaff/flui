@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::RenderId;
-use flui_semantics::{SemanticsNode, SemanticsOwner, TreeUpdate};
-use std::cell::RefCell;
+use flui_semantics::{ActionOutcome, SemanticsNode, SemanticsOwner, TreeUpdate};
+use std::cell::{Cell, RefCell};
 
 /// A render-backed node: production assembly always attaches a source
 /// render id, and it is what makes a node publishable at all. Generation 7
@@ -416,7 +416,7 @@ impl NumericControl {
             .set_numeric_range(NumericRange::try_new(0.0, 0.0, 10.0, 1.0).expect("finite fixture"));
         control.config_mut().add_action(
             SemanticsAction::SetNumericValue,
-            Rc::new(move |call| {
+            flui_semantics::SemanticsActionHandler::new(move |call| {
                 let ActionCall::SetNumericValue(value) = call else {
                     panic!("the numeric handler received {call:?}");
                 };
@@ -561,6 +561,8 @@ struct RevealFixture {
     calls: Rc<RefCell<Vec<&'static str>>>,
     failures: [Arc<AtomicBool>; 2],
     retired: Arc<std::sync::atomic::AtomicUsize>,
+    /// What the inner scrollable answers, and the outer.
+    answers: Rc<Cell<[ActionOutcome; 2]>>,
 }
 
 struct RevealCapture {
@@ -593,10 +595,12 @@ impl RevealFixture {
             Arc::new(AtomicBool::new(false)),
         ];
         let retired = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let answers = Rc::new(Cell::new([ActionOutcome::Performed; 2]));
         let mut make_owner = |index, name, failure: &Arc<AtomicBool>, panic_on_drop| {
             let mut ancestor = node(index, name);
             ancestor.set_reveal_rect(Rect::new(0.0, 0.0, 200.0, 200.0));
             let sink = Rc::clone(&calls);
+            let answers = Rc::clone(&answers);
             let failure = Arc::clone(failure);
             let capture = RevealCapture {
                 retired: Arc::clone(&retired),
@@ -609,11 +613,12 @@ impl RevealFixture {
             };
             ancestor.config_mut().add_action(
                 SemanticsAction::ScrollIntoView,
-                Rc::new(move |call| {
+                flui_semantics::SemanticsActionHandler::new(move |call| {
                     let _capture = &capture;
                     assert!(matches!(call, ActionCall::ScrollIntoView(Some(_))));
                     sink.borrow_mut().push(name);
                     assert!(!failure.load(Ordering::SeqCst), "{name} reveal failure");
+                    answers.get()[usize::from(name == "outer")]
                 }),
             );
             owner.insert(ancestor)
@@ -639,6 +644,7 @@ impl RevealFixture {
             calls,
             failures,
             retired,
+            answers,
         }
     }
 
@@ -731,6 +737,27 @@ fn reveal_removed_and_reparented_paths_do_not_deliver_old_geometry() {
     }
 }
 
+/// An element is shown where every scrollable on the way shows it: one that does not hides it.
+#[test]
+fn a_reveal_is_performed_where_every_scrollable_on_the_way_shows_the_element() {
+    use ActionOutcome::{NotPerformed, Performed};
+    for (answers, expected) in [
+        ([Performed, Performed], Performed),
+        ([Performed, NotPerformed], NotPerformed),
+        ([NotPerformed, Performed], NotPerformed),
+        ([NotPerformed, NotPerformed], NotPerformed),
+    ] {
+        let fixture = RevealFixture::new(false);
+        fixture.answers.set(answers);
+        assert_eq!(fixture.resolve().invoke(), expected, "{answers:?}");
+        assert_eq!(*fixture.calls.borrow(), ["inner", "outer"]);
+    }
+    let mut fixture = RevealFixture::new(false);
+    let held = fixture.resolve();
+    fixture.owner.remove(fixture.target);
+    assert_eq!(held.invoke(), NotPerformed, "it is gone");
+}
+
 fn reveal_first_body_failure_keeps_live_outer_progress_and_recovery() {
     for competing in [false, true] {
         let fixture = RevealFixture::new(false);
@@ -801,7 +828,7 @@ fn configuration_capture_retirement_preserves_first_failure_and_healthy_destruct
                 panic_on_drop,
                 failure,
             };
-            Rc::new(move |_| {
+            SemanticsActionHandler::new(move |_| {
                 let _capture = &capture;
             })
         };
@@ -922,7 +949,7 @@ fn a_reveal_measures_a_node_by_its_rect_until_a_reveal_rect_is_set() {
         scroller.set_rect(Rect::new(0.0, 0.0, 200.0, 100.0));
         scroller.config_mut().add_action(
             SemanticsAction::ScrollIntoView,
-            Rc::new(move |call| {
+            flui_semantics::SemanticsActionHandler::new(move |call| {
                 if let ActionCall::ScrollIntoView(Some(reveal)) = call {
                     sink.borrow_mut().push(reveal);
                 }
@@ -1424,7 +1451,7 @@ fn an_action_under_an_unaddressable_node_is_not_found() {
     let counter = Rc::clone(&calls);
     button.config_mut().add_action(
         SemanticsAction::Click,
-        Rc::new(move |_| *counter.borrow_mut() += 1),
+        flui_semantics::SemanticsActionHandler::new(move |_| *counter.borrow_mut() += 1),
     );
     let button = owner.insert(button);
     owner.add_child(root, button);
@@ -1601,16 +1628,20 @@ fn an_unattached_alias_does_not_replace_published_custom_actions() {
     let target = item.accessibility_id().expect("render-backed identity");
     let calls = Rc::new(RefCell::new(Vec::new()));
     let ran = Rc::clone(&calls);
-    let archive = item
-        .config_mut()
-        .add_custom_action("Archive", Rc::new(move |_| ran.borrow_mut().push("item")));
+    let archive = item.config_mut().add_custom_action(
+        "Archive",
+        flui_semantics::SemanticsActionHandler::new(move |_| ran.borrow_mut().push("item")),
+    );
     let item = owner.insert(item);
     owner.add_child(root, item);
     owner.set_root(Some(root));
     let mut orphan = node(1, "orphan");
-    orphan
-        .config_mut()
-        .add_custom_action("Delete", Rc::new(|_| panic!("the orphan is never run")));
+    orphan.config_mut().add_custom_action(
+        "Delete",
+        flui_semantics::SemanticsActionHandler::new(|_| -> () {
+            panic!("the orphan is never run")
+        }),
+    );
     let _orphan = owner.insert(orphan);
     owner.flush();
 
@@ -1857,7 +1888,7 @@ fn a_disclosure_admits_the_transition_both_states_allow() {
         let clicks = Arc::clone(&clicks);
         node.config_mut().add_action(
             SemanticsAction::Click,
-            Rc::new(move |_| {
+            flui_semantics::SemanticsActionHandler::new(move |_| {
                 clicks.fetch_add(1, Ordering::SeqCst);
             }),
         );
@@ -1900,8 +1931,10 @@ fn a_role_change_admits_only_the_actions_both_nodes_offer() {
         let mut node = node(1, label);
         node.config_mut().set_role(role);
         node.config_mut().set_expanded(false);
-        node.config_mut()
-            .add_action(SemanticsAction::Click, Rc::new(|_| {}));
+        node.config_mut().add_action(
+            SemanticsAction::Click,
+            flui_semantics::SemanticsActionHandler::new(|_| {}),
+        );
         node
     };
     let button = with_click(SemanticsRole::Button, "More");
@@ -1910,9 +1943,10 @@ fn a_role_change_admits_only_the_actions_both_nodes_offer() {
     let id = adapter.root(button);
 
     let mut paragraph = with_click(SemanticsRole::Paragraph, "More");
-    paragraph
-        .config_mut()
-        .add_action(SemanticsAction::ShowContextMenu, Rc::new(|_| {}));
+    paragraph.config_mut().add_action(
+        SemanticsAction::ShowContextMenu,
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
     adapter.owner.tree_mut().replace_node(id, paragraph);
     adapter.reject();
     assert_eq!(
@@ -1949,7 +1983,7 @@ fn a_numeric_write_is_admitted_inside_both_ranges() {
         let sink = Rc::clone(&received);
         node.config_mut().add_action(
             SemanticsAction::SetNumericValue,
-            Rc::new(move |call| {
+            flui_semantics::SemanticsActionHandler::new(move |call| {
                 let ActionCall::SetNumericValue(value) = call else {
                     panic!("the numeric handler received {call:?}");
                 };
@@ -2006,9 +2040,10 @@ fn a_text_write_is_read_as_a_number_only_where_a_range_was_delivered() {
     let mut field = node(1, "Amount");
     field.config_mut().set_role(SemanticsRole::TextInput);
     field.config_mut().set_value("draft");
-    field
-        .config_mut()
-        .add_action(SemanticsAction::SetValue, Rc::new(|_| {}));
+    field.config_mut().add_action(
+        SemanticsAction::SetValue,
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
     let target = field.accessibility_id().expect("render-backed identity");
     let mut adapter = RejectingAdapter::new();
     let id = adapter.root(field);
@@ -2021,7 +2056,7 @@ fn a_text_write_is_read_as_a_number_only_where_a_range_was_delivered() {
     let sink = Rc::clone(&received);
     range.config_mut().add_action(
         SemanticsAction::SetNumericValue,
-        Rc::new(move |call| {
+        flui_semantics::SemanticsActionHandler::new(move |call| {
             let ActionCall::SetNumericValue(value) = call else {
                 panic!("the numeric handler received {call:?}");
             };
@@ -2053,9 +2088,10 @@ fn a_node_the_adapter_was_not_given_is_not_found() {
     let root = adapter.root(node(0, "root"));
 
     let mut button = node(1, "Send");
-    button
-        .config_mut()
-        .add_action(SemanticsAction::Click, Rc::new(|_| {}));
+    button.config_mut().add_action(
+        SemanticsAction::Click,
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
     let target = button.accessibility_id().expect("render-backed identity");
     let button = adapter.owner.insert(button);
     adapter.owner.add_child(root, button);
@@ -2088,16 +2124,19 @@ fn a_reveal_is_admitted_only_while_both_nodes_are_visible() {
             node.config_mut().set_has_reveal_ancestor(true);
             node.config_mut().set_hidden(hidden);
             if own_handler {
-                node.config_mut()
-                    .add_action(SemanticsAction::ScrollIntoView, Rc::new(|_| {}));
+                node.config_mut().add_action(
+                    SemanticsAction::ScrollIntoView,
+                    flui_semantics::SemanticsActionHandler::new(|_| {}),
+                );
             }
             node
         };
         let mut scroller = node(0, "List");
         scroller.set_reveal_rect(Rect::new(0.0, 0.0, 200.0, 200.0));
-        scroller
-            .config_mut()
-            .add_action(SemanticsAction::ScrollIntoView, Rc::new(|_| {}));
+        scroller.config_mut().add_action(
+            SemanticsAction::ScrollIntoView,
+            flui_semantics::SemanticsActionHandler::new(|_| {}),
+        );
         let mut adapter = RejectingAdapter::new();
         let scroller = adapter.owner.insert(scroller);
         let delivered = target_node(delivered_hidden);
@@ -2140,9 +2179,10 @@ fn a_removal_the_adapter_rejected_leaves_the_child_it_holds() {
     use flui_semantics::{ActionCall, SemanticsAction};
     let button = || {
         let mut button = node(1, "Send");
-        button
-            .config_mut()
-            .add_action(SemanticsAction::Click, Rc::new(|_| {}));
+        button.config_mut().add_action(
+            SemanticsAction::Click,
+            flui_semantics::SemanticsActionHandler::new(|_| {}),
+        );
         button
     };
     let mut adapter = RejectingAdapter::new();
@@ -2193,7 +2233,9 @@ fn a_text_write_follows_the_delivered_value_handler() {
                 } else {
                     SemanticsAction::SetValue
                 },
-                Rc::new(move |call| sink.borrow_mut().push(call)),
+                flui_semantics::SemanticsActionHandler::new(move |call| {
+                    sink.borrow_mut().push(call);
+                }),
             );
             node
         };
@@ -2238,13 +2280,15 @@ fn a_rejected_callback_replacement_keeps_the_delivered_tree() {
     use flui_semantics::{ActionCall, SemanticsAction};
     let button = |menu: bool| {
         let mut button = node(1, "Send");
-        button
-            .config_mut()
-            .add_action(SemanticsAction::Click, Rc::new(|_| {}));
+        button.config_mut().add_action(
+            SemanticsAction::Click,
+            flui_semantics::SemanticsActionHandler::new(|_| {}),
+        );
         if menu {
-            button
-                .config_mut()
-                .add_action(SemanticsAction::ShowContextMenu, Rc::new(|_| {}));
+            button.config_mut().add_action(
+                SemanticsAction::ShowContextMenu,
+                flui_semantics::SemanticsActionHandler::new(|_| {}),
+            );
         }
         button
     };
@@ -2352,11 +2396,11 @@ fn a_disabled_node_takes_no_user_action_from_the_platform() {
     button.config_mut().set_enabled(Some(false));
     button.config_mut().add_action(
         SemanticsAction::Click,
-        Rc::new(move |_| *click_counter.borrow_mut() += 1),
+        flui_semantics::SemanticsActionHandler::new(move |_| *click_counter.borrow_mut() += 1),
     );
     button.config_mut().add_action(
         SemanticsAction::Focus,
-        Rc::new(move |_| *focus_counter.borrow_mut() += 1),
+        flui_semantics::SemanticsActionHandler::new(move |_| *focus_counter.borrow_mut() += 1),
     );
     let button = owner.insert(button);
     owner.add_child(root, button);
@@ -2398,9 +2442,10 @@ fn a_child_listed_without_a_parent_link_still_resolves() {
     let root = owner.insert(node(0, "root"));
     let mut button = node(1, "button");
     let target = button.accessibility_id().expect("render-backed identity");
-    button
-        .config_mut()
-        .add_action(SemanticsAction::Click, Rc::new(|_| {}));
+    button.config_mut().add_action(
+        SemanticsAction::Click,
+        flui_semantics::SemanticsActionHandler::new(|_| {}),
+    );
     let button = owner.insert(button);
     owner
         .get_mut(root)

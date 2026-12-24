@@ -333,9 +333,10 @@ pub(crate) fn show_menu_action(
     let host = Rc::downgrade(host);
     semantics.on_show_context_menu(move |ctx| {
         focus(ctx);
-        if let Some(host) = host.upgrade() {
-            host.open(ctx, MenuCause::Assistive, None);
-        }
+        let opened = host
+            .upgrade()
+            .is_some_and(|host| host.open(ctx, MenuCause::Assistive, None));
+        ActionOutcome::performed_if(opened)
     })
 }
 
@@ -377,11 +378,7 @@ impl Action<ShowContextMenuIntent> for ShowSelectionMenu {
 
     fn invoke(&self, ctx: &mut EventContext<'_>, intent: &ShowContextMenuIntent) -> ActionOutcome {
         if let Some(host) = self.owner_opens() {
-            return if host.open(ctx, MenuCause::Key, None) {
-                ActionOutcome::Performed
-            } else {
-                ActionOutcome::NotPerformed
-            };
+            return ActionOutcome::performed_if(host.open(ctx, MenuCause::Key, None));
         }
         match &self.enclosing {
             Some(enclosing) if enclosing.is_enabled(intent) => enclosing.invoke(ctx, intent),

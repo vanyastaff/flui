@@ -4,6 +4,7 @@
 - **Date:** 2026-07-11
 - **Amended:** 2026-10-11 — removed the self-referential absorption label; Focus widget and traversal rules remain in this record.
 - **Absorbs:** [retired ADR-0022](https://github.com/vanyastaff/flui/blob/aaecd27847a6338538f70e230a1aa01a018b0fd6/docs/adr/ADR-0022-focus-widget-seam.md), the Focus widget seam consolidated here.
+- **Revised:** 2026-12-24 (§4: a key whose action did nothing goes to the platform, not to an outer handler)
 - **Superseded in part by:** ADR-0079 (§4's `Actions(Shortcuts(child))` nesting rule)
 - **Superseded-by:** [ADR-0160](ADR-0160-focus-reading-order.md) (§2's required
   traversal-policy signature only; its sorted-list resolver remains in force)
@@ -86,7 +87,8 @@ unfocuses and reports the key unconsumed; the embedder handoff has no channel ye
 `NextFocusIntent`/`PreviousFocusIntent` are handled by `NextFocusAction`/`PreviousFocusAction`.
 `Action::invoke` returns `ActionOutcome` (`Performed`/`NotPerformed`), and `Action` has a
 defaulted `to_key_event_result(intent, outcome)`, so a Tab that moves nothing leaves the key
-unconsumed for an outer handler. `Actions` must wrap `Shortcuts`, because `Shortcuts` resolves
+unconsumed for the platform; no handler further out hears it
+(`KeyEventResult::SkipRemainingHandlers`). `Actions` must wrap `Shortcuts`, because `Shortcuts` resolves
 its action chain from its own position (ADR-0023); the reverse nesting silently dead-keys Tab.
 `DefaultFocusTraversal` packages the Tab/Shift+Tab bindings in that order. The UI runtime
 installs no key bindings: `flui_widgets::app_root(view)` wraps a root in

@@ -39,7 +39,9 @@ use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_scheduler::PostFrameHandle;
-use flui_semantics::{DocumentPosition, DocumentSelection, SemanticsAnchor, SemanticsRole};
+use flui_semantics::{
+    ActionOutcome, DocumentPosition, DocumentSelection, SemanticsAnchor, SemanticsRole,
+};
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{
@@ -482,7 +484,9 @@ impl ViewState<SelectionArea> for SelectionAreaState {
             .text_direction(direction)
             .document_selection(self.model.selection.borrow().clone())
             .on_set_document_selection(move |ctx, selection| {
-                model.select(ctx, Some(&selection), SelectionInput::AssistiveTechnology);
+                let taken =
+                    model.select(ctx, Some(&selection), SelectionInput::AssistiveTechnology);
+                ActionOutcome::performed_if(taken)
             });
         // Assistive technology's menu acts on the area once it holds the
         // focus, as a secondary click gives it.
@@ -571,19 +575,19 @@ impl SelectionModel {
     /// selection is committed and no borrow is held, since it may rebuild
     /// the area or select again. A wake or focus listener that panics still
     /// lets the listener hear of the committed selection; the first failure
-    /// is resumed afterwards.
+    /// is resumed afterwards. Answers whether the request was taken.
     fn select(
         &self,
         ctx: &mut EventContext<'_>,
         selection: Option<&DocumentSelection>,
         input: SelectionInput,
-    ) {
+    ) -> bool {
         self.commit(
             ctx,
             selection,
             SelectionChangeCause::User(input),
             CaretMemory::default(),
-        );
+        )
     }
 
     /// [`select`](Self::select) for any `cause`: only the user's selection
@@ -598,11 +602,11 @@ impl SelectionModel {
         selection: Option<&DocumentSelection>,
         cause: SelectionChangeCause,
         caret: CaretMemory,
-    ) {
+    ) -> bool {
         let selection = match selection {
             Some(selection) => match self.registry.snap(selection) {
                 Some(snapped) => Some(snapped),
-                None => return,
+                None => return false,
             },
             None => None,
         };
@@ -617,7 +621,7 @@ impl SelectionModel {
                 self.hide_handles(&mut failure);
                 failure.resume();
             }
-            return;
+            return true;
         }
         let coverage = selection
             .as_ref()
@@ -679,6 +683,7 @@ impl SelectionModel {
             controller.notify(&mut failure);
         }
         failure.resume();
+        true
     }
 
     /// Shows the handles under the selection's ends, when an overlay can

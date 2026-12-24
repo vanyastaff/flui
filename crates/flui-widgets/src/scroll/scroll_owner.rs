@@ -34,6 +34,7 @@ use flui_platform::input::keyboard::Code;
 use flui_platform::input::pointer::{DeviceId, PointerKind};
 use flui_rendering::view::{OffsetWriteCause, ScrollOffsetWriter, ScrollPosition};
 use flui_scheduler::PostFrameHandle;
+use flui_semantics::ActionOutcome;
 
 use super::nested::presentation_device_pixel_ratio;
 use super::nested::{
@@ -387,7 +388,7 @@ impl ScrollOwner {
         drop(outgoing);
     }
 
-    fn snap(&self) -> Option<SharedSnapPolicy> {
+    pub(crate) fn snap(&self) -> Option<SharedSnapPolicy> {
         self.snap.borrow().clone()
     }
 
@@ -2009,26 +2010,53 @@ impl ScrollOwner {
     /// release from rest would. A reveal asked while a pass through this
     /// owner runs is a request like a controller jump: it waits in the
     /// command slot and lands when the pass returns.
+    ///
+    /// Performed where the leaf leaves for another resting place, however far of the asked way that is, where
+    /// it stands at `target` or stops there, and where the request waits. Not performed where it is refused,
+    /// for a step further than the end it stands at, and for one a snap policy would take back.
     pub(crate) fn move_to(
         self: &Rc<Self>,
         target: f64,
         cause: ScrollCause,
         device_pixel_ratio: DevicePixelRatio,
-    ) -> MoveOutcome {
+    ) -> ActionOutcome {
         if !self.alive.get() || !target.is_finite() {
-            return MoveOutcome::Unmoved;
+            return ActionOutcome::NotPerformed;
         }
         if cause == ScrollCause::Programmatic && self.in_pass() {
-            let _ = self.controller.jump_to(target);
-            return MoveOutcome::Unmoved;
+            return ActionOutcome::performed_if(self.controller.jump_to(target).is_ok());
         }
         if self.refused() {
-            return MoveOutcome::Unmoved;
+            return ActionOutcome::NotPerformed;
         }
         let mut failure = FirstPanic::new();
-        let outcome = self.move_to_with(target, cause, device_pixel_ratio, &mut failure);
+        let did = self.move_to_with(target, cause, device_pixel_ratio, &mut failure);
         failure.resume();
-        outcome
+        did
+    }
+
+    /// Where this leaf comes to rest if nothing else moves it: on the target it settles to, or where a release
+    /// from the offset it is at leaves it.
+    pub(crate) fn comes_to_rest_at(&self, device_pixel_ratio: DevicePixelRatio) -> f64 {
+        let settling = self.driving.borrow().as_ref().and_then(|driving| {
+            match driving.run.as_ref()?.release.as_ref()?.mode {
+                ReleaseMode::Snap(target) => Some(target),
+                ReleaseMode::Physics(_) => None,
+            }
+        });
+        settling.unwrap_or_else(|| self.rests_at(self.controller.pixels(), device_pixel_ratio))
+    }
+
+    /// Where a release from rest at `offset` leaves this leaf.
+    pub(crate) fn rests_at(&self, offset: f64, device_pixel_ratio: DevicePixelRatio) -> f64 {
+        let position = self.controller.position();
+        let offset = offset.clamp(position.min_scroll_extent(), position.max_scroll_extent());
+        self.snap().map_or(offset, |snap| {
+            let mut metrics =
+                ScrollMetrics::from(&position).with_device_pixel_ratio(device_pixel_ratio);
+            metrics.pixels = offset;
+            snap_target(&*snap, &metrics, 0.0, offset)
+        })
     }
 
     fn move_to_with(
@@ -2037,27 +2065,38 @@ impl ScrollOwner {
         cause: ScrollCause,
         device_pixel_ratio: DevicePixelRatio,
         failure: &mut FirstPanic,
-    ) -> MoveOutcome {
+    ) -> ActionOutcome {
+        let in_motion = self.runs_motion() || self.fling.status().is_directional();
         if cause == ScrollCause::Programmatic {
             // A reveal stops the motion even where the target already shows.
             self.stop_motion(failure);
         }
         let position = self.controller.position();
+        let asked = target;
         let target = target.clamp(position.min_scroll_extent(), position.max_scroll_extent());
         let old = self.controller.pixels();
-        if target == old {
-            return MoveOutcome::Unmoved;
+        let Some(rest) = failure.contain(|| self.rests_at(target, device_pixel_ratio)) else {
+            return ActionOutcome::NotPerformed;
+        };
+        let stays = (rest - old).abs() < AT_TARGET;
+        // One stopped between two targets settles, below, on the one a release there would.
+        if stays || target == old && !in_motion {
+            let there = (asked - old).abs() < AT_TARGET;
+            if there && in_motion && cause != ScrollCause::Programmatic {
+                self.stop_motion(failure);
+            }
+            return ActionOutcome::performed_if(there);
         }
         // A reveal is its own sequence even inside a pointer dispatch; an
         // assistive action names the one its runtime began.
         let sequence = if cause == ScrollCause::Programmatic {
             let Some(id) = self.mint() else {
-                return MoveOutcome::Unmoved;
+                return ActionOutcome::NotPerformed;
             };
             self.begin_programmatic(id, failure)
         } else {
             let Some(id) = self.dispatched_or_mint() else {
-                return MoveOutcome::Unmoved;
+                return ActionOutcome::NotPerformed;
             };
             self.preempt_handoff(Some(id), failure);
             self.begin_contactless(id, ScrollDevice::Assistive, failure)
@@ -2068,13 +2107,11 @@ impl ScrollOwner {
             .activity
             .step(&self.controller, target - old, failure);
         self.step_to(&sequence, cause, target, failure);
-        if self.start_run(&sequence, 0, 0.0, device_pixel_ratio, failure) == RunStart::Running {
-            MoveOutcome::Settling
-        } else {
+        if self.start_run(&sequence, 0, 0.0, device_pixel_ratio, failure) != RunStart::Running {
             Self::settle(&sequence, ScrollEndReason::Released, failure);
             self.end_pulse_at_rest(failure);
-            MoveOutcome::Moved
         }
+        ActionOutcome::Performed
     }
 
     // -- Keyboard -----------------------------------------------------------
@@ -2261,6 +2298,10 @@ impl ScrollOwner {
         failure.resume();
     }
 }
+
+/// How near an offset, in logical pixels, a leaf stands to be there already: one a platform sends back has been
+/// through its own units.
+pub(crate) const AT_TARGET: f64 = 1e-3;
 
 /// What an assistive move or a reveal did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

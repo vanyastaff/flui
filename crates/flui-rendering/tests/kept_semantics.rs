@@ -1239,7 +1239,10 @@ fn a_control_its_annotation_can_name_now_takes_the_name() {
     let annotation = || {
         let mut config = labelled("Send");
         config.set_identifier("send");
-        config.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+        config.add_action(
+            SemanticsAction::Click,
+            flui_semantics::SemanticsActionHandler::new(|_| {}),
+        );
         config
     };
     let button = || {

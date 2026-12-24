@@ -145,7 +145,9 @@ impl TextFormFieldInput {
     #[track_caller]
     pub fn on_changed(&self) -> impl Fn(&mut EventContext<'_>, &str) + 'static {
         let field = self.field.clone();
-        callback_ref(move |ctx, text: &str| field.did_change(ctx, text.to_owned()).report())
+        callback_ref(move |ctx, text: &str| {
+            field.did_change(ctx, text.to_owned()).report();
+        })
     }
 }
 

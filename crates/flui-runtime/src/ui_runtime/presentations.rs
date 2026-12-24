@@ -360,7 +360,7 @@ impl UiRuntime {
         &self,
         id: PresentationId,
         request: flui_semantics::SemanticsActionRequest,
-    ) -> Result<(), flui_semantics::SemanticsActionError> {
+    ) -> Result<flui_semantics::ActionOutcome, flui_semantics::SemanticsActionError> {
         self.presentations.get(id).map_or(
             Err(flui_semantics::SemanticsActionError::PresentationClosed),
             |presentation| presentation.dispatch_semantics_action(request),

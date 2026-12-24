@@ -760,14 +760,20 @@ mod cases {
                 c.set_role(SemanticsRole::CheckBox);
                 c.set_label("Subscribe");
                 c.set_toggled(Some(Toggled::On));
-                c.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+                c.add_action(
+                    SemanticsAction::Click,
+                    flui_semantics::SemanticsActionHandler::new(|_| {}),
+                );
             })
             .add(Some(1), 4, (10.0, 90.0, 100.0, 30.0), |c| {
                 c.set_role(SemanticsRole::Button);
                 c.set_label("Delete");
                 c.set_hint("Removes the account");
                 c.set_enabled(Some(false));
-                c.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+                c.add_action(
+                    SemanticsAction::Click,
+                    flui_semantics::SemanticsActionHandler::new(|_| {}),
+                );
             })
             .add(Some(1), 5, (10.0, 130.0, 200.0, 30.0), |c| {
                 c.set_label("Volume");
@@ -870,7 +876,10 @@ mod cases {
             c.set_role(SemanticsRole::Button);
             c.set_label("Save");
             c.set_hint("Writes the file");
-            c.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+            c.add_action(
+                SemanticsAction::Click,
+                flui_semantics::SemanticsActionHandler::new(|_| {}),
+            );
         });
         fixture.owner.flush();
 
@@ -1290,7 +1299,10 @@ mod cases {
             fixture.add(Some(1), index, (10.0, top, 100.0, 30.0), |c| {
                 c.set_role(SemanticsRole::Button);
                 c.set_label(label);
-                c.add_action(SemanticsAction::Focus, Rc::new(|_| {}));
+                c.add_action(
+                    SemanticsAction::Focus,
+                    flui_semantics::SemanticsActionHandler::new(|_| {}),
+                );
                 c.set_focused(index == 2);
             });
         }

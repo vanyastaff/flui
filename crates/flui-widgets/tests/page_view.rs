@@ -723,7 +723,7 @@ fn labels(offered: &[(String, i32, flui_testing::a11y::NodeId)]) -> Vec<&str> {
 fn request_turn(
     laid: &LaidOut,
     (_, id, node): &(String, i32, flui_testing::a11y::NodeId),
-) -> Result<(), flui_testing::a11y::InvokeActionError> {
+) -> Result<flui_widgets::ActionOutcome, flui_testing::a11y::InvokeActionError> {
     laid.invoke_semantics_action(flui_testing::a11y::ActionRequest {
         action: flui_testing::a11y::Action::CustomAction,
         target_tree: flui_testing::a11y::TreeId::ROOT,
