@@ -220,6 +220,10 @@ pub(crate) enum TileRefusal {
 /// 20 (letters of 10 to 14 pixels) tiles took 2.5 to 4.4 times the GPU time
 /// of the four-sample mesh, at 7 (a 24-pixel icon) as much or less.
 const CROWDED: f64 = 8.0;
+/// Throwaway: the bound a bench run sets.
+static CROWDED_NOW: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| {
+    std::env::var("FLUI_CROWDED").ok().and_then(|at| at.parse().ok()).unwrap_or(CROWDED)
+});
 
 /// The tiles of one path at one scale octave.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -251,7 +255,8 @@ impl PathTiles {
     fn most_pieces(&self) -> usize {
         let [left, top, right, bottom] = self.bounds.map(f64::from);
         let tiles = (right - left) * (bottom - top) / (TILE * TILE);
-        ((CROWDED * tiles) as usize).min(pages::LARGEST_SHEET)
+        let crowded = *CROWDED_NOW;
+        ((crowded * tiles) as usize).min(pages::LARGEST_SHEET)
     }
 }
 
