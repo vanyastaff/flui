@@ -34,10 +34,10 @@ pub(in crate::pipeline::owner) struct BoundaryRecord {
     pub(super) followers: SmallVec<[(RenderId, EntryIndex, Offset); 1]>,
     /// The boundaries the content slots.
     pub(super) children: SmallVec<[(RenderId, SceneNodeId); 4]>,
-    /// How far what the content holds reaches, in its own space: what a parent's clips are
-    /// held against to leave the boundary out (ADR-0490 §6). What the content's own clips
-    /// left out of it is not counted. A composited-layer update keeps it:
-    /// the walk reads no effect of a node's own as a bound.
+    /// How far what the content holds reaches, in its own space: what a parent's clips are held
+    /// against to leave the boundary out (ADR-0490 §6). What the content's own clips left out of
+    /// it is not counted. A composited-layer update keeps it: one that would change what a node's
+    /// own effects do with the reach is a paint instead ([`OwnReach`](super::own_reach::OwnReach)).
     pub(super) reach: Reach,
     /// Whether `reach` may no longer hold: a boundary the content slots, or one slotted
     /// below it, reaches elsewhere since this content was painted. The next paint that

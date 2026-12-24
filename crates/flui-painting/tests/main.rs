@@ -169,6 +169,8 @@ mod blur_kernel;
 mod bounded_drawing;
 #[path = "device_kernel.rs"]
 mod device_kernel;
+#[path = "filter_identity.rs"]
+mod filter_identity;
 #[path = "filter_parameters.rs"]
 mod filter_parameters;
 #[path = "fragment_program.rs"]
@@ -1460,6 +1462,24 @@ fn recording_contract() {
     );
 }
 
+/// A filter that changes no pixel is known by its value (ADR-0447 §1).
+#[test]
+fn filter_identity_contract() {
+    run_cases(
+        "filter_identity",
+        &[
+            (
+                "a_colour_filter_is_an_identity_at_one_value_of_its_kind",
+                filter_identity::a_colour_filter_is_an_identity_at_one_value_of_its_kind,
+            ),
+            (
+                "an_image_filter_is_an_identity_at_one_value_of_its_kind",
+                filter_identity::an_image_filter_is_an_identity_at_one_value_of_its_kind,
+            ),
+        ],
+    );
+}
+
 /// The numbers a filter holds are finite, however they reach it (ADR-0447 §8).
 #[test]
 fn filter_parameters_contract() {
@@ -1535,6 +1555,10 @@ fn local_reach_contract() {
             (
                 "a_filter_no_length_bounds_has_no_reach",
                 local_reach::a_filter_no_length_bounds_has_no_reach,
+            ),
+            (
+                "the_margin_covers_the_drawn_kernel_under_any_turn",
+                local_reach::the_margin_covers_the_drawn_kernel_under_any_turn,
             ),
         ],
     );

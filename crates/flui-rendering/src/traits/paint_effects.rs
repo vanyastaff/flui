@@ -16,25 +16,26 @@ use flui_painting::paint::{Clip, Path};
 
 use flui_interaction::pointer::PathClipTarget;
 
+use super::PaintFilter;
+
 /// A node's own paint effects, in the order they wrap the node's content.
 ///
-/// # Nesting is fixed on the type, outermost first: `opacity`, `clip`,
+/// # Nesting is fixed on the type, outermost first: `opacity`, `clip`, `filter`,
 /// then `transform`
 ///
-/// Transform is innermost by necessity: [`Self::opacity`] and
-/// [`Self::clip`] are both stated in the node's own coordinate space, and
+/// Transform is innermost by necessity: [`Self::opacity`], [`Self::clip`]
+/// and [`Self::filter`] are stated in the node's own coordinate space, and
 /// the transform maps a child's space into that space — anything placed
 /// inside the transform would be read in the child's (possibly scaled)
-/// coordinates instead. Opacity is outermost because it is a
-/// coordinate-free group alpha over everything the node contributes: it
-/// commutes with both a clip and a transform, so putting it outside
-/// matches every producer that combines opacity with either.
+/// coordinates instead. The filter is inside the clip, so that a blur does
+/// not spill past the node's clip and a tint of transparent pixels fills the
+/// clip and no more. Opacity is outermost because it is a group alpha over
+/// everything the node contributes: it commutes with a clip and a transform,
+/// and it fades the picture the filter finished (ADR-0447 §2).
 ///
-/// A node that needs opacity *inside* a future filter or mask (once those
-/// fields exist) expresses that by introducing a child node for the
-/// filtered content, exactly as it would with any other layer ordering —
-/// never by reordering the fields on this type. A node that genuinely
-/// needs a different nesting keeps that scope in `paint` instead of
+/// A node that needs opacity *inside* a filter, or a blur that spills past
+/// its clip, says so with another node and never by reordering the fields
+/// on this type. A node that genuinely needs a different nesting keeps that scope in `paint` instead of
 /// reaching for this value, and forgoes the update-only path for it.
 ///
 /// # `Clip::None` is still a layer
@@ -69,7 +70,7 @@ use flui_interaction::pointer::PathClipTarget;
 ///
 /// # Size
 ///
-/// Small enough to return by value (≈128 bytes): built once per node per
+/// Small enough to return by value (344 bytes at most): built once per node per
 /// read and consumed by move, never stored.
 ///
 /// # Examples
@@ -90,7 +91,7 @@ use flui_interaction::pointer::PathClipTarget;
 #[non_exhaustive]
 pub struct PaintEffects {
     /// Coordinate-free group opacity applied over everything this node
-    /// paints, including its clip and transform. `None` means the node
+    /// paints, including its clip, filter and transform. `None` means the node
     /// contributes no opacity layer.
     pub opacity: Option<PaintOpacity>,
 
@@ -98,6 +99,12 @@ pub struct PaintEffects {
     /// own (pre-transform) coordinate space. `None` means the node opens
     /// no clip layer.
     pub clip: Option<PaintClip>,
+
+    /// The filter over everything this node paints, in the node's own space, inside its clip.
+    /// `None` means the node opens no filter layer. A filter that changes no pixel keeps its
+    /// layer, so an animation through it changes no structure, and the engine opens no group for
+    /// it.
+    pub filter: Option<PaintFilter>,
 
     /// The transform this node applies to its content, mapping the
     /// node's children into the node's own space. `None` means the node
@@ -113,12 +120,15 @@ pub struct PaintEffects {
     pub track: Option<std::sync::Arc<flui_layer::TransformTrack>>,
 }
 
+const _: () = assert!(size_of::<PaintEffects>() <= 344);
+
 impl PaintEffects {
-    /// No effects: the node contributes no opacity, clip, or transform
+    /// No effects: the node contributes no opacity, clip, filter, or transform
     /// layer of its own.
     pub const NONE: Self = Self {
         opacity: None,
         clip: None,
+        filter: None,
         transform: None,
         track: None,
     };
@@ -141,6 +151,13 @@ impl PaintEffects {
     #[must_use]
     pub fn with_clip(mut self, clip: PaintClip) -> Self {
         self.clip = Some(clip);
+        self
+    }
+
+    /// Returns `self` with [`Self::filter`] set.
+    #[must_use]
+    pub fn with_filter(mut self, filter: PaintFilter) -> Self {
+        self.filter = Some(filter);
         self
     }
 

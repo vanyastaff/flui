@@ -718,8 +718,7 @@ No recorded defect was found for `invertColors` or `filterQuality` alone.
 
 ### R11. A widget filters the colours or the pixels of its subtree
 
-Widgets `ColorFiltered` and `ImageFiltered`. Closes the gap "No widget filters its subtree's
-colours or pixels" ([gaps.md](../../../gaps.md)).
+Widgets `ColorFiltered` and `ImageFiltered`.
 
 - A filter built from the box (a matrix about its centre) is a function of the box's size,
   evaluated again when the size changes, never of its offset.
