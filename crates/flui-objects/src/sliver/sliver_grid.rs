@@ -143,6 +143,27 @@ fn classify_cache_window(constraints: &SliverConstraints) -> CacheWindow {
     }
 }
 
+/// Where the pinned tile `index` goes: its own cell, row and column.
+fn pinned_place(
+    index: usize,
+    tile_layout: &SliverGridLayout,
+    constraints: &SliverConstraints,
+    geometry: &SliverGeometry,
+) -> PinnedPlace {
+    let extent = tile_layout.child_main_axis_extent;
+    let layout_offset = tile_layout.scroll_offset_of_child(index);
+    let cross = tile_layout.cross_axis_offset_of_child(index);
+    PinnedPlace {
+        constraints: constraints.as_box_constraints(
+            extent,
+            extent,
+            Some(tile_layout.child_cross_axis_extent),
+        ),
+        layout_offset,
+        paint_offset: grid_child_paint_offset(constraints, geometry, layout_offset, extent, cross),
+    }
+}
+
 /// Geometry returned on a poisonous window: extent from the declared count,
 /// matching `max_paint_extent`, zero paint otherwise.
 fn poison_window_geometry(tile_layout: &SliverGridLayout, item_count: usize) -> SliverGeometry {
@@ -482,10 +503,15 @@ impl RenderSliverGrid {
             let scroll_extent = tile_layout.compute_max_scroll_offset(effective_item_count);
             // Empty retain band tells the element tree to evict all off-window children.
             ctx.emit_retain_band(first_in_window, first_in_window);
-            return Ok((
-                SliverGeometry::new(scroll_extent, 0.0, 0.0).with_max_paint_extent(scroll_extent),
-                pass,
-            ));
+            let geometry =
+                SliverGeometry::new(scroll_extent, 0.0, 0.0).with_max_paint_extent(scroll_extent);
+            // A pinned tile stays laid out in its own cell, however far the grid is behind.
+            self.pinned
+                .lay_out(first_in_window..first_in_window, ctx, &mut pass, |index| {
+                    (index < effective_item_count)
+                        .then(|| pinned_place(index, &tile_layout, &constraints, &geometry))
+                })?;
+            return Ok((geometry, pass));
         }
 
         // ── 4. Reconcile logical-index → dense-slot from parent data ──────────
@@ -625,21 +651,8 @@ impl RenderSliverGrid {
             ctx,
             &mut pass,
             |index| {
-                (index < effective_item_count).then(|| {
-                    let layout_offset = tile_layout.scroll_offset_of_child(index);
-                    let cross = tile_layout.cross_axis_offset_of_child(index);
-                    PinnedPlace {
-                        constraints: tile_constraints,
-                        layout_offset,
-                        paint_offset: grid_child_paint_offset(
-                            &constraints,
-                            &geometry,
-                            layout_offset,
-                            tile_layout.child_main_axis_extent,
-                            cross,
-                        ),
-                    }
-                })
+                (index < effective_item_count)
+                    .then(|| pinned_place(index, &tile_layout, &constraints, &geometry))
             },
         )?;
 

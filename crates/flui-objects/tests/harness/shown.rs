@@ -1581,21 +1581,13 @@ pub(super) fn harness_a_carousel_paints_its_largest_mask_last() {
     );
 }
 
-/// A grid delegate whose layout has no column: `SliverGridLayout`'s offsets
-/// divide by the column count, so the grid's own layout panics.
+/// A grid delegate that panics, so the grid's own layout does.
 #[derive(Debug)]
-struct NoColumns;
+struct PanickingDelegate;
 
-impl SliverGridDelegate for NoColumns {
+impl SliverGridDelegate for PanickingDelegate {
     fn layout(&self, _constraints: SliverConstraints) -> SliverGridLayout {
-        SliverGridLayout {
-            cross_axis_count: 0,
-            main_axis_stride: 50.0,
-            cross_axis_stride: 50.0,
-            child_main_axis_extent: 50.0,
-            child_cross_axis_extent: 50.0,
-            reverse_cross_axis: false,
-        }
+        panic!("deliberate test failure in the grid delegate")
     }
 
     fn should_relayout(&self, _old_delegate: &dyn SliverGridDelegate) -> bool {
@@ -1608,7 +1600,7 @@ impl SliverGridDelegate for NoColumns {
 /// succeeds, and the frame that contains a panic publishes nothing. The
 /// failing child is laid out after `target`, which the last good layout
 /// showed and the failed one laid out again. Only the grid's own layout can
-/// panic through its public API, by a delegate with no column; a child whose
+/// panic through its public API, by a delegate that panics; a child whose
 /// layout panics is contained by the walk, which hands the sliver a stand-in.
 /// A later pass that skips the poisoned grid serves the viewport the grid's
 /// last committed geometry: the sliver after it keeps its place, and the band
@@ -1709,7 +1701,7 @@ pub(super) fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
             let after = run.id("after");
             let after_at = rect_in_root(&run, "after");
             run.update::<RenderSliverGrid>(id, |grid| {
-                let _impact = grid.set_grid_delegate(Rc::new(NoColumns));
+                let _impact = grid.set_grid_delegate(Rc::new(PanickingDelegate));
             });
             let _frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
             shows_nothing(&run, "after a layout that panics");
