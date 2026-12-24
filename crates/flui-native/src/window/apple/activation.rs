@@ -4,15 +4,16 @@
 //! application owes until it comes forward.
 //!
 //! AppKit answers an activation request with no result. From macOS 14 the
-//! system grants `activate` only when the application in front yields to this
-//! one or none is in front, and `activateIgnoringOtherApps:` with `NO`, the
-//! call before it, refuses while another application is active. So a window
-//! asked to come forward from behind leaves the application owing a request
-//! for attention, which it makes once the system had time to answer, unless
-//! the application came forward meanwhile or every window that asked was put
-//! away. The Dock icon the request bounces is the application's, so the
-//! application owes at most one, answered by the newest `Activate`'s
-//! follow-up. The AppKit calls are `window::apple::macos::attention`'s.
+//! system decides whether to grant `activate` from the context, of which a
+//! yield by the application in front is a part, and promises no rule;
+//! `activateIgnoringOtherApps:` with `NO`, the call before it, refuses while
+//! another application is active. So a window asked to come forward from
+//! behind leaves the application owing a request for attention, which it
+//! makes once the system had time to answer, unless the application came
+//! forward meanwhile or every window that asked was put away. The Dock icon
+//! the request bounces is the application's, so the application owes at most
+//! one, answered by the newest `Activate`'s follow-up. The AppKit calls are
+//! `window::apple::macos::attention`'s.
 
 use std::num::NonZeroU64;
 
@@ -22,8 +23,8 @@ use flui_platform::WindowId;
 use crate::version::gate::apple::MacOSVersion;
 use crate::version::gate::{Gate, Since};
 
-/// `NSApplication.activate` (macOS 14), the request the system grants only
-/// when the application in front yields to this one. Before it, and for a
+/// `NSApplication.activate` (macOS 14), the request the system answers from
+/// the context, the front application's yield included. Before it, and for a
 /// window that knows no version yet (not bound to the displays), the request
 /// is `activateIgnoringOtherApps:` with `NO`, which the system grants only
 /// while no other application is active.

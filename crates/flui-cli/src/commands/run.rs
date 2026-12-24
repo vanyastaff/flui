@@ -2395,14 +2395,17 @@ struct BuildManifest<'a> {
 }
 
 /// Write the build manifest `manifest`, naming the staged file `load_path` and the version
-/// minted for it. Written whole and renamed into place, so the app never reads half of it.
+/// minted for it. Written whole beside its place and renamed into it, so the app never reads
+/// half of it.
+///
+/// The rename is `std::fs::rename`: on Windows it replaces a file another process has open, as
+/// the app has this one while it reads or stamps it. `tempfile`'s `persist` stops at
+/// `MoveFileExW`, which refuses that with "Access is denied".
 fn write_build_manifest(
     manifest: &Path,
     load_path: &Path,
     version: placement::Version,
 ) -> CliResult<()> {
-    use std::io::Write as _;
-
     let dir = manifest.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir).context("failed to create the build manifest's directory")?;
     let json = serde_json::to_vec(&BuildManifest {
@@ -2411,15 +2414,10 @@ fn write_build_manifest(
         revision: version.revision,
     })
     .context("the staged build's path is not UTF-8")?;
-    let mut temporary =
-        tempfile::NamedTempFile::new_in(dir).context("failed to create the build manifest")?;
-    temporary
-        .write_all(&json)
-        .context("failed to write the build manifest")?;
-    temporary
-        .persist(manifest)
-        .map_err(|failure| failure.error)
-        .with_context(|| format!("failed to write {}", manifest.display()))?;
+    let written = manifest.with_added_extension("next");
+    std::fs::write(&written, json).context("failed to write the build manifest")?;
+    std::fs::rename(&written, manifest)
+        .with_context(|| format!("failed to replace {}", manifest.display()))?;
     Ok(())
 }
 
@@ -3065,6 +3063,39 @@ mod tests {
                 (1, revision)
             );
         }
+    }
+
+    /// The app reads and stamps the manifest while the CLI writes the next one. On Windows a
+    /// plain `MoveFileExW` refuses to replace a file that is open, so the nightly Windows job
+    /// runs this test.
+    #[test]
+    fn a_manifest_an_app_is_reading_is_replaced() {
+        use std::io::Read as _;
+
+        let temp = tempfile::tempdir().expect("fixture dir");
+        let manifest_path = temp.path().join("image.json");
+        let staged = temp.path().join("libapp-image-1.so");
+        let mut placer = super::placement::Placer::new(super::placement::Shapes::default());
+        let mut write = || {
+            let version = placer
+                .stage(placer.place(super::placement::Shapes::default(), &[], None))
+                .expect("a version");
+            super::write_build_manifest(&manifest_path, &staged, version)
+        };
+        write().expect("the first manifest is written");
+        let first = std::fs::read(&manifest_path).expect("the first manifest");
+
+        let mut reading = std::fs::File::open(&manifest_path).expect("the app opens it");
+        write().expect("the manifest is replaced while it is open");
+
+        let mut read = Vec::new();
+        reading.read_to_end(&mut read).expect("the app reads on");
+        assert_eq!(read, first, "the open file is still the first manifest");
+        let manifest = flui_hot_reload::BuildManifest::read_file(&manifest_path)
+            .expect("the manifest is readable")
+            .expect("the manifest is where the CLI wrote it");
+        let version = manifest.version().expect("the CLI mints no zero");
+        assert_eq!(version.revision.get(), 2, "the next read is the second one");
     }
 
     /// Each thing a run asks of the application is a variable in its environment, and what it was
