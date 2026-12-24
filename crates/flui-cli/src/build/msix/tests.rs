@@ -48,7 +48,31 @@ fn manifest(identity: &Identity, shown_name: &str, declarations: &Declarations) 
         executable: "notes.exe",
         oldest_build: oldest_build(0),
         extensions: &Extensions::try_new(declarations).expect("the extensions"),
+        languages: None,
     })
+}
+
+/// The package states each language the application declares, its fallback
+/// first, which Windows takes for the package's default.
+#[test]
+fn the_manifest_states_the_declared_languages() {
+    let languages = crate::languages::Languages::try_from(vec!["fr".to_owned(), "ar".to_owned()])
+        .expect("languages");
+    let text = appx_manifest(&ManifestFacts {
+        identity: &identity(None),
+        shown_name: "Notes",
+        executable: "notes.exe",
+        oldest_build: oldest_build(0),
+        extensions: &Extensions::try_new(&Declarations::default()).expect("the extensions"),
+        languages: Some(&languages),
+    });
+    assert!(
+        text.contains(
+            "  <Resources>\n    <Resource Language=\"fr\"/>\n    <Resource Language=\"ar\"/>\n  \
+             </Resources>\n"
+        ),
+        "{text}"
+    );
 }
 
 /// The whole manifest of a signed package of an application that opens a
@@ -479,6 +503,7 @@ fn a_protocol_name_is_at_most_2048_characters() {
         executable: "notes.exe",
         oldest_build: oldest_build(0),
         extensions: &longest,
+        languages: None,
     });
     assert!(
         text.contains(&format!("<uap:Protocol Name=\"{}\"/>", "a".repeat(2048))),

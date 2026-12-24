@@ -185,6 +185,7 @@ pub(crate) fn scaffold_platform_plan(
                         application_id: crate::build::android_manifest::ApplicationId::Written(
                             params.package,
                         ),
+                        names_languages: false,
                     },
                     &crate::declarations::Declarations::default(),
                 ),

@@ -129,6 +129,13 @@ fn write_bundle(linked: &Path, spec: &PackageSpec<'_>, output: &Path) -> BuildRe
         &format!("{MODULE}/resources.pb"),
         &linked.join("resources.pb"),
     )?;
+    if let Some(locales) = spec.locales.and_then(Path::file_name) {
+        let entry = Path::new("res/xml").join(locales);
+        bundle.file(
+            &format!("{MODULE}/res/xml/{}", locales.display()),
+            &linked.join(entry),
+        )?;
+    }
     bundle.message(
         &format!("{MODULE}/native.pb"),
         &native_libraries(spec.native_libs.iter().map(|(abi, _)| abi.as_str()))?,
@@ -380,6 +387,7 @@ mod tests {
         native_libs: Vec<(String, PathBuf)>,
         dex: Vec<PathBuf>,
         assets: Vec<PackagedAsset>,
+        locales: PathBuf,
         manifest: PathBuf,
         signing: SigningKey,
     }
@@ -404,6 +412,7 @@ mod tests {
                     key: "assets/data/hello.txt".to_owned(),
                     source: file("hello.txt", "hello"),
                 }],
+                locales: file("flui_locales.xml", "languages"),
                 manifest: file(
                     "AndroidManifest.xml",
                     include_str!("../../templates/android/AndroidManifest.xml"),
@@ -426,6 +435,7 @@ mod tests {
                 version_name: "1.2.3",
                 signing: &self.signing,
                 assets: &self.assets,
+                locales: Some(&self.locales),
             }
         }
     }
@@ -441,6 +451,8 @@ mod tests {
         std::fs::create_dir_all(&linked).expect("linked");
         std::fs::write(linked.join("AndroidManifest.xml"), "proto manifest").expect("manifest");
         std::fs::write(linked.join("resources.pb"), "proto table").expect("table");
+        std::fs::create_dir_all(linked.join("res/xml")).expect("resources");
+        std::fs::write(linked.join("res/xml/flui_locales.xml"), "proto locales").expect("locales");
         let bundle = dir.path().join("notes.aab");
         write_bundle(&linked, &parts.spec(), &bundle).expect("written");
 
@@ -461,6 +473,7 @@ mod tests {
                 ("BundleConfig.pb".to_owned(), bundle_config().0),
                 text("base/manifest/AndroidManifest.xml", "proto manifest"),
                 text("base/resources.pb", "proto table"),
+                text("base/res/xml/flui_locales.xml", "proto locales"),
                 (
                     "base/native.pb".to_owned(),
                     native_libraries(["arm64-v8a", "x86_64"].into_iter())
@@ -494,13 +507,17 @@ mod tests {
             path
         };
         let target = crate::build::platform_floor::ANDROID_TARGET_SDK;
-        // `aapt2 link … -o <dir> --proto-format --output-to-dir`, in a
+        // `aapt2 compile <resource> -o <zip>`, then
+        // `aapt2 link … -o <dir> --proto-format --output-to-dir <zip>`, in a
         // directory that is there and empty.
         tool(
             "sdk/build-tools/36.0.0/aapt2",
-            "case \"$*\" in *' --proto-format --output-to-dir') ;; *) exit 3 ;; esac\n\
+            "if [ \"$1\" = compile ]; then cp \"$2\" \"$4\"; exit; fi\n\
+             case \"$*\" in *' --proto-format --output-to-dir '*/resources.zip) ;; *) exit 3 ;; esac\n\
+             for compiled; do :; done\n\
              while [ \"$1\" != -o ]; do shift; done\n\
-             rmdir \"$2\"\nmkdir \"$2\"\n\
+             rmdir \"$2\"\nmkdir -p \"$2/res/xml\"\n\
+             cp \"$compiled\" \"$2/res/xml/flui_locales.xml\"\n\
              echo manifest > \"$2/AndroidManifest.xml\"; echo table > \"$2/resources.pb\"",
         );
         tool("sdk/build-tools/36.0.0/zipalign", "exit 1");

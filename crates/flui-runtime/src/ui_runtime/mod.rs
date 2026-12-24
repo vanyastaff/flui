@@ -22,6 +22,7 @@
 //! still gets a fresh generational [`UiRuntimeId`], so results stamped for a
 //! dead runtime are droppable by identity, not by convention.
 
+mod application_locales;
 mod display;
 pub use display::DEFAULT_REFRESH_PERIOD;
 pub(crate) mod preferences;
@@ -203,6 +204,9 @@ pub struct UiRuntime {
     id: UiRuntimeId,
     preferences: RefCell<Option<crate::owner::SystemPreferencesSnapshot>>,
     motion_override: Cell<flui_animation::MotionOverride>,
+    /// The languages the application's package declares, which every
+    /// presentation's media query repeats.
+    application_locales: RefCell<Option<std::sync::Arc<[flui_platform::Locale]>>>,
     /// The factory that renders a recovered failure in every presentation of
     /// this UI runtime, `None` for the default `ErrorView`. Applied to a
     /// presentation's `BuildOwner` when it is installed, and to every

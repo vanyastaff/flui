@@ -57,6 +57,113 @@ fn captured_value<T: Clone>(cell: &Rc<RefCell<Option<T>>>) -> Option<T> {
     cell.borrow().clone()
 }
 
+/// Without a list of its own the application supports what its package
+/// declares, and US English where that declares nothing; its own list wins.
+/// The layout runs in the direction of the language, no delegate named.
+#[test]
+fn the_declared_languages_are_the_supported_ones() {
+    use flui_foundation::TextDirection;
+    use flui_platform::Locale;
+    use flui_view::environment::{MediaQuery, MediaQueryData};
+    use flui_widgets::{Directionality, Localizations};
+
+    /// Declared by the package, the application's own, and the one in use.
+    type Case = (
+        Option<&'static [&'static str]>,
+        Option<&'static str>,
+        &'static str,
+    );
+
+    let locale = |tag: &str| tag.parse::<Locale>().expect("a tag");
+    let (probe, captured) = capture(|ctx| (Localizations::locale_of(ctx), Directionality::of(ctx)));
+    let cases: [Case; 5] = [
+        (None, None, "en-US"),
+        (Some(&[]), None, "en-US"),
+        (Some(&["fr", "ar"]), None, "ar"),
+        (Some(&["fr", "de"]), None, "fr"),
+        (Some(&["fr", "ar"]), Some("de"), "de"),
+    ];
+    for (declared, own, expected) in cases {
+        let app = WidgetsApp::new(probe.clone());
+        let app = match own {
+            Some(own) => app.supported_locales(vec![locale(own)]),
+            None => app,
+        };
+        let data = MediaQueryData {
+            preferred_locales: Some(vec![locale("ar-EG")].into()),
+            application_locales: declared.map(|tags| tags.iter().map(|tag| locale(tag)).collect()),
+            ..MediaQueryData::default()
+        };
+        let _mounted = mount(MediaQuery::new(data, app));
+        let direction = if expected == "ar" {
+            TextDirection::Rtl
+        } else {
+            TextDirection::Ltr
+        };
+        assert_eq!(
+            captured_value(&captured),
+            Some((locale(expected), direction)),
+            "{declared:?}, {own:?}"
+        );
+    }
+}
+
+/// The application is built again for the languages it reads: the ones the user
+/// prefers unless it forces one, the declared ones unless it lists its own.
+#[test]
+fn an_application_is_rebuilt_for_the_languages_it_reads() {
+    use std::cell::Cell;
+
+    use flui_platform::Locale;
+    use flui_view::environment::{MediaQuery, MediaQueryData};
+
+    use crate::media_query_fields::StaticChild;
+
+    let locale = |tag: &str| tag.parse::<Locale>().expect("a tag");
+    for (forced, lists_its_own) in [(false, false), (true, false), (false, true), (true, true)] {
+        let builds = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&builds);
+        let app = WidgetsApp::new(SizedBox::shrink()).builder(move |_, page| {
+            counted.set(counted.get() + 1);
+            page.expect("the home page")
+        });
+        let app = if forced {
+            app.locale(locale("fr"))
+        } else {
+            app
+        };
+        let app = if lists_its_own {
+            app.supported_locales(vec![locale("fr"), locale("de")])
+        } else {
+            app
+        };
+        let under = |preferred: &str, declared: &str| {
+            MediaQuery::new(
+                MediaQueryData {
+                    preferred_locales: Some([locale(preferred)].into()),
+                    application_locales: Some([locale(declared)].into()),
+                    ..MediaQueryData::default()
+                },
+                StaticChild {
+                    inner: app.clone().boxed(),
+                },
+            )
+        };
+        let mut harness = mount(under("fr", "fr"));
+        let mut rebuilt_by = |preferred: &str, declared: &str| {
+            let before = builds.get();
+            harness.swap_root(under(preferred, declared));
+            builds.get() > before
+        };
+        assert_eq!(rebuilt_by("de", "fr"), !forced, "{forced} {lists_its_own}");
+        assert_eq!(
+            rebuilt_by("de", "de"),
+            !lists_its_own,
+            "{forced} {lists_its_own}"
+        );
+    }
+}
+
 pub(crate) fn locale_override_removal_uses_the_nearest_current_preferences() {
     use flui_platform::Locale;
     use flui_view::environment::{MediaQuery, MediaQueryData};

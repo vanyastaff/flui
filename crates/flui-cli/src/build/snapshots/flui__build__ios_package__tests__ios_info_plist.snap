@@ -8,6 +8,8 @@ expression: "crate::build::apple_opening::plist_xml_document(keys)"
 <dict>
     <key>CADisableMinimumFrameDurationOnPhone</key>
     <true/>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en-US</string>
     <key>CFBundleDisplayName</key>
     <string>My Notes</string>
     <key>CFBundleDocumentTypes</key>
@@ -29,6 +31,11 @@ expression: "crate::build::apple_opening::plist_xml_document(keys)"
     <string>flui_app</string>
     <key>CFBundleIdentifier</key>
     <string>com.example.notes</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en-US</string>
+        <string>ar</string>
+    </array>
     <key>CFBundleName</key>
     <string>Notes</string>
     <key>CFBundlePackageType</key>

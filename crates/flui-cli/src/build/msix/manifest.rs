@@ -7,6 +7,7 @@ use super::identity::{Identity, PackagePublisher};
 use super::logo::Logo;
 use crate::build::util::xml::xml_escape;
 use crate::declarations::Declarations;
+use crate::languages::{Language, Languages};
 
 /// The build of the oldest Windows an MSIX package installs on by itself:
 /// Windows 10 1809. FLUI's own floor (`platform-support.toml`) stays lower,
@@ -105,6 +106,9 @@ pub(crate) struct ManifestFacts<'a> {
     pub(crate) oldest_build: u32,
     /// What the application opens.
     pub(crate) extensions: &'a Extensions,
+    /// The languages the application speaks, which the Store lists; one that
+    /// declares none states US English, since a package names a language.
+    pub(crate) languages: Option<&'a Languages>,
 }
 
 /// `AppxManifest.xml` of a desktop application: one full-trust
@@ -118,6 +122,17 @@ pub(crate) fn appx_manifest(facts: &ManifestFacts<'_>) -> String {
         PackagePublisher::Test => facts.shown_name,
     };
     let shown = xml_escape(facts.shown_name);
+    let mut resources = String::new();
+    let mut resource = |language: &str| {
+        resources.push_str("    <Resource Language=\"");
+        resources.push_str(language);
+        resources.push_str("\"/>\n");
+    };
+    match facts.languages {
+        // The first is the package's default.
+        Some(languages) => languages.iter().map(Language::as_str).for_each(resource),
+        None => resource("en-us"),
+    }
     let mut manifest = format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
          <Package\n  \
@@ -137,8 +152,8 @@ pub(crate) fn appx_manifest(facts: &ManifestFacts<'_>) -> String {
          <TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.{oldest_build}.0\" \
          MaxVersionTested=\"10.0.{tested_build}.0\"/>\n  \
          </Dependencies>\n  \
-         <Resources>\n    \
-         <Resource Language=\"en-us\"/>\n  \
+         <Resources>\n\
+         {resources}  \
          </Resources>\n  \
          <Applications>\n    \
          <Application Id=\"App\" Executable=\"{executable}\" \

@@ -57,7 +57,7 @@ impl BuiltApp {
             BuildUnit::DefaultBinary => &here,
             _ => selected.directory(),
         };
-        crate::config::sync_app_id_env_of_project_at(root)?;
+        crate::config::sync_app_env_of_project_at(root)?;
         crate::config::project_floors(root)?;
         let build = desktop_build(&selected, false, None);
         let host = DesktopBuilder::detect_host_target(root)?;
