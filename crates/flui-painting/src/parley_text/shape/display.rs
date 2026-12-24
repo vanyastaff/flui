@@ -15,10 +15,9 @@ use crate::display_list::{
     INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS, SpanDescription,
 };
 use crate::glyphs::{FaceKey, Synthesis};
-use crate::parley_text::glyph_colors::GlyphColors;
+use crate::parley_text::glyph_fills::{GlyphFills, PlacedFills, SpanFill};
 use crate::parley_text::line_ends::ROUNDED;
 use crate::parley_text::shape_cache::Shaping;
-use crate::styling::Color;
 use flui_foundation::geometry::{Rect, Size};
 
 impl ParagraphLayout {
@@ -124,38 +123,38 @@ impl ParagraphLayout {
         )))
     }
 
-    /// The paragraph with its spans' glyphs in `colors`; with `casts`, only
+    /// The paragraph with its spans' glyphs painted as `fills` says; with `casts`, only
     /// the glyphs whose cluster starts in a paragraph span it names, and the ellipsis where it
-    /// names the span after the last. The ellipsis takes the paragraph's colour.
+    /// names the span after the last. The ellipsis takes the paragraph's fill.
     pub(super) fn shaped_with(
         &self,
-        colors: &GlyphColors,
+        fills: &GlyphFills,
         casts: Option<&dyn Fn(usize) -> bool>,
     ) -> ShapedParagraph {
         let ends =
-            (casts.is_some() || !colors.is_uniform()).then(|| SpanEnds::of(&self.shaping.spans));
+            (casts.is_some() || !fills.is_uniform()).then(|| SpanEnds::of(&self.shaping.spans));
         // Where a glyph is drawn whose cluster starts at a byte, and what in.
         let place = |byte: usize, across: f32| {
             let Some(ends) = &ends else {
-                return Some(Placed {
-                    across,
-                    color: None,
-                });
+                return Some(Placed { across, fill: None });
             };
             let span = ends.at(byte);
             casts
                 .is_none_or(|casts| span.is_some_and(casts))
                 .then(|| Placed {
                     across,
-                    color: span.and_then(|span| colors.at(span)),
+                    fill: span.and_then(|span| fills.at(span)),
                 })
         };
-        let mut painting = Painting::default();
+        let mut painting = Painting {
+            placed: fills.placed(self),
+            ..Painting::default()
+        };
         let hiding = self.cutting.as_deref().filter(|cutting| cutting.hides());
         if hiding.is_none() {
             // A paragraph that casts every glyph fills each list once and boxes it without
             // reallocating.
-            painting.reserve(self.layout().lines().take(self.kept()), colors.changes());
+            painting.reserve(self.layout().lines().take(self.kept()), fills.changes());
         }
         // What becomes of each glyph of a line, in the order its runs come in.
         let mut placed: SmallVec<[Option<Placed>; LABEL_GLYPHS]> = SmallVec::new();
@@ -198,7 +197,9 @@ impl ParagraphLayout {
             .spans
             .iter()
             .enumerate()
-            .map(|(index, span)| span.description(colors.at(index)))
+            .map(|(index, span)| {
+                span.description(fills.at(index).map(|fill| painting.placed.of(fill)))
+            })
             .collect::<SmallVec<[SpanDescription; INLINE_SPANS]>>();
         let ink = painting.ink.finish();
         if casts.is_none() && self.counted.is_none() && self.cutting.is_none() {
@@ -225,8 +226,8 @@ impl ParagraphLayout {
 pub(super) struct Placed {
     /// How far it is moved from where its line has it.
     pub(super) across: f32,
-    /// Its span's colour; `None` for the paragraph's.
-    pub(super) color: Option<Color>,
+    /// Its span's fill; `None` for the paragraph's.
+    pub(super) fill: Option<SpanFill>,
 }
 
 /// How many glyphs of a line are worked out off the heap: a label's.
@@ -259,10 +260,12 @@ struct Painting {
     glyphs: SmallVec<[ShapedGlyph; INLINE_GLYPHS]>,
     coords: SmallVec<[i16; INLINE_COORDS]>,
     ink: InkBounds,
+    /// The gradients of the spans.
+    placed: PlacedFills,
 }
 
 impl Painting {
-    /// Makes room for every glyph of `lines`, whose spans change colour `changes` times.
+    /// Makes room for every glyph of `lines`, whose spans change fill `changes` times.
     fn reserve<'l>(&mut self, lines: impl Iterator<Item = Line<'l, Unpainted>>, changes: usize) {
         let (runs, glyphs) = lines
             .flat_map(|line| glyph_runs(&line))
@@ -280,14 +283,14 @@ impl Painting {
         self.glyphs.reserve(kept + of_ellipsis);
     }
 
-    /// Adds `glyph_run` in the paragraph's colour, moved `across` and `down`.
+    /// Adds `glyph_run` in the paragraph's fill, moved `across` and `down`.
     fn add(&mut self, glyph_run: &GlyphRun<'_, Unpainted>, down: f32, across: f32) {
         let glyphs = glyph_run.positioned_glyphs().map(|glyph| (glyph, across));
         self.collect(glyph_run, down, None, glyphs);
     }
 
-    /// [`add`](Self::add) of the glyphs `placed` says are drawn, each where and in the colour it
-    /// says: a run for each stretch of one colour. Answers how many of `placed` are the run's.
+    /// [`add`](Self::add) of the glyphs `placed` says are drawn, each where and with the fill it
+    /// says: a run for each stretch of one. Answers how many of `placed` are the run's.
     fn add_some(
         &mut self,
         glyph_run: &GlyphRun<'_, Unpainted>,
@@ -300,12 +303,12 @@ impl Painting {
             .zip(placed)
             .filter_map(|(glyph, placed)| Some((glyph, (*placed)?)))
             .peekable();
-        while let Some(&(_, Placed { color, .. })) = glyphs.peek() {
+        while let Some(&(_, Placed { fill, .. })) = glyphs.peek() {
             let stretch = std::iter::from_fn(|| {
-                let (glyph, placed) = glyphs.next_if(|(_, placed)| placed.color == color)?;
+                let (glyph, placed) = glyphs.next_if(|(_, placed)| placed.fill == fill)?;
                 Some((glyph, placed.across))
             });
-            self.collect(glyph_run, down, color, stretch);
+            self.collect(glyph_run, down, fill, stretch);
         }
         count
     }
@@ -314,7 +317,7 @@ impl Painting {
         &mut self,
         glyph_run: &GlyphRun<'_, Unpainted>,
         down: f32,
-        color: Option<Color>,
+        fill: Option<SpanFill>,
         glyphs: impl Iterator<Item = (Glyph, f32)>,
     ) {
         let run = glyph_run.run();
@@ -346,7 +349,7 @@ impl Painting {
             font_size,
             coords: range32(coords_start, self.coords.len()),
             synthesis,
-            color,
+            fill: fill.map(|fill| self.placed.of(fill)),
             baseline: glyph_run.baseline() + down,
             glyphs: range32(glyph_start, self.glyphs.len()),
         });

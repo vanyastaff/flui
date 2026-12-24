@@ -17,7 +17,7 @@
 //! wrapping or ellipsis takes a copy of the shaping alone. A layout made so is kept beside
 //! the first the second time it is asked for, and shared from then on.
 //!
-//! A colour is in no key: the shaping has none ([`GlyphColors`]), and the painting kept is
+//! A colour is in no key: the shaping has none ([`GlyphFills`]), and the painting kept is
 //! in the colours of the first painter, which the later ones in those share.
 //!
 //! A text is kept only the second time it is shaped. Text seen once (a
@@ -46,12 +46,12 @@ use lru::LruCache;
 use parley::Layout;
 use smallvec::SmallVec;
 
-use super::glyph_colors::GlyphColors;
+use super::glyph_fills::{GlyphFills, SpanFill};
 use super::line_ends::LineEnds;
 use super::shape::{InkBox, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted};
 use crate::display_list::ShapedParagraph;
-use crate::styling::Color;
-use crate::typography::{TextAlign, TextOverflow, TextStyle};
+use crate::styling::Gradient;
+use crate::typography::{TextAlign, TextFill, TextOverflow, TextStyle};
 
 /// How many laid-out paragraphs a context keeps. A table of 3000 orders of
 /// a dozen labels each keeps about 7000 distinct ones (the gui-bench
@@ -101,7 +101,7 @@ const STYLE_BYTES: usize = 128;
 
 /// What shaping a paragraph produced and nothing changes afterwards: the
 /// Parley layout, the text it holds and the span records. It names no colour
-/// ([`GlyphColors`]).
+/// ([`GlyphFills`]).
 #[derive(Clone, Default)]
 pub(super) struct Shaping {
     pub(super) layout: Layout<Unpainted>,
@@ -134,26 +134,26 @@ pub(super) struct Shaping {
 }
 
 /// What the lines of a kept paragraph were first painted as. Every layout of it that
-/// has not moved its lines paints that again, whatever colour it is drawn in, instead
+/// has not moved its lines paints that again, whatever it is drawn with, instead
 /// of collecting the glyphs once more.
 #[derive(Default)]
 pub(super) struct SharedPainting(OnceLock<Painted>);
 
 struct Painted {
-    colors: GlyphColors,
+    fills: GlyphFills,
     paragraph: Arc<ShapedParagraph>,
 }
 
 impl SharedPainting {
-    /// The painting in `colors`: the one kept where it is in those, and otherwise the one
+    /// The painting with `fills`: the one kept where it is with those, and otherwise the one
     /// `paint` builds, which is kept where none is.
-    pub(super) fn in_colors(
+    pub(super) fn with(
         &self,
-        colors: &GlyphColors,
+        fills: &GlyphFills,
         paint: impl FnOnce() -> ShapedParagraph,
     ) -> Arc<ShapedParagraph> {
         if let Some(painted) = self.0.get() {
-            if painted.colors == *colors {
+            if painted.fills == *fills {
                 return Arc::clone(&painted.paragraph);
             }
             return Arc::new(paint());
@@ -161,7 +161,7 @@ impl SharedPainting {
         let paragraph = Arc::new(paint());
         // One another holder of the lines kept meanwhile stays.
         let _ = self.0.set(Painted {
-            colors: colors.clone(),
+            fills: fills.clone(),
             paragraph: Arc::clone(&paragraph),
         });
         paragraph
@@ -429,6 +429,15 @@ fn style_heap_bytes(style: Option<&TextStyle>) -> usize {
         + style.shadows.as_ref().map_or(0, |shadows| {
             shadows.len() * size_of::<crate::styling::Shadow>()
         })
+        + match &style.fill {
+            // Once here and once in the painting kept, laid over the text.
+            Some(TextFill::Gradient(gradient)) => {
+                2 * (size_of::<Gradient>()
+                    + size_of_val(gradient.colors())
+                    + gradient.stops().map_or(0, size_of_val))
+            }
+            Some(TextFill::Color(_)) | None => 0,
+        }
 }
 
 /// The bytes the key [`ShapeKey::of`] makes from `spec` holds, counted before it is
@@ -471,7 +480,7 @@ fn hash_text_style(hasher: &mut rustc_hash::FxHasher, style: Option<&TextStyle>)
     hasher.write_u8(1);
     let TextStyle {
         // Painted: [`shapes_alike`] reads none of these either.
-        color: _,
+        fill: _,
         font_size,
         sizing,
         font_weight,
@@ -588,7 +597,7 @@ fn held_bytes(paragraph: &ParagraphLayout) -> usize {
 /// What the [`ShapedParagraph`] a kept paragraph is painted as holds: a
 /// glyph per glyph and a run record per line run of its kept lines, the
 /// text, a description per span and a face. A line run is painted in pieces
-/// where its spans differ in colour, which the paragraph does not know: at
+/// where its spans differ in fill, which the paragraph does not know: at
 /// most one more for each span after the first.
 fn painted_bytes(paragraph: &ParagraphLayout, glyphs: usize, line_runs: usize) -> usize {
     use crate::display_list::{FontFace, RunData, ShapedGlyph, SpanDescription};
@@ -599,7 +608,7 @@ fn painted_bytes(paragraph: &ParagraphLayout, glyphs: usize, line_runs: usize) -
         + glyphs * size_of::<ShapedGlyph>()
         + (line_runs + spans.saturating_sub(1)) * size_of::<RunData>()
         + paragraph.shaping.text.len()
-        + spans * (size_of::<SpanDescription>() + size_of::<Option<Color>>())
+        + spans * (size_of::<SpanDescription>() + size_of::<Option<SpanFill>>())
         + size_of::<FontFace>()
 }
 
@@ -840,6 +849,7 @@ mod tests {
     use flui_foundation::TextDirection;
 
     use super::{ParagraphSpec, ShapeCache, ShapeCacheBounds, ShapeKey, TextKey, key_bytes};
+    use crate::styling::{Color, Gradient, LinearGradient};
     use crate::typography::{FontWeight, TextAlign, TextOverflow, TextStyle};
 
     fn spec(spans: &[(String, Option<TextStyle>)]) -> ParagraphSpec<'_> {
@@ -907,6 +917,20 @@ mod tests {
         assert_eq!(
             key_bytes(&spec),
             size_of::<ShapeKey>() + "Inter".len() + "Mono".len()
+        );
+        let gradient = LinearGradient {
+            stops: Some(vec![0.0, 0.5, 1.0]),
+            ..LinearGradient::horizontal(vec![Color::RED, Color::GREEN, Color::BLUE])
+        };
+        let filled = vec![(
+            "Some words".to_owned(),
+            Some(TextStyle::new().with_gradient(gradient)),
+        )];
+        assert_eq!(
+            key_bytes(&self::spec(&filled)),
+            size_of::<ShapeKey>()
+                + 2 * (size_of::<Gradient>() + 3 * size_of::<Color>() + 3 * size_of::<f64>()),
+            "a gradient is the key's and, laid over the text, the kept painting's"
         );
     }
 

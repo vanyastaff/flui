@@ -1242,7 +1242,9 @@ fn layers(list: &DisplayList) -> Vec<String> {
         .map(|command| match &command.op {
             DrawOp::Rect { paint, .. } => format!("bar {:?}", paint.color),
             DrawOp::ParagraphShadow { color, .. } => format!("shadow {color:?}"),
-            DrawOp::Paragraph { color, .. } => format!("text {color:?}"),
+            DrawOp::Paragraph { fill, .. } => {
+                format!("text {:?}", fill.color().expect("a text of one colour"))
+            }
             other => panic!("not a text's: {other:?}"),
         })
         .collect();
@@ -1268,14 +1270,18 @@ pub(crate) fn a_colour_set_after_a_layout_is_the_one_painted() {
     let mut painted = Vec::new();
     for command in &canvas.finish() {
         if let DrawOp::Paragraph {
-            paragraph, color, ..
+            paragraph, fill, ..
         } = &command.op
         {
-            painted.extend(paragraph.runs().map(|run| run.color().unwrap_or(*color)));
+            painted.extend(paragraph.runs().map(|run| {
+                run.fill()
+                    .and_then(flui_painting::GlyphFill::color)
+                    .or(fill.color())
+            }));
         }
     }
     assert!(painted.len() > 1);
-    assert_eq!(painted, vec![next; painted.len()]);
+    assert_eq!(painted, vec![Some(next); painted.len()]);
 }
 
 /// A text in blocks lies in the layers one paragraph does, each over the whole
@@ -1402,8 +1408,8 @@ pub(crate) fn a_viewport_paints_the_blocks_it_shows() {
                 DrawOp::Paragraph {
                     paragraph,
                     offset,
-                    color,
-                } => Some((std::sync::Arc::clone(paragraph), *offset, *color)),
+                    fill,
+                } => Some((std::sync::Arc::clone(paragraph), *offset, fill.clone())),
                 _ => None,
             })
             .collect()
@@ -1434,7 +1440,7 @@ pub(crate) fn a_viewport_paints_the_blocks_it_shows() {
     assert_eq!(before.len(), after.len());
     for (before, after) in before.iter().zip(&after) {
         assert!(std::sync::Arc::ptr_eq(&before.0, &after.0), "built again");
-        assert_eq!((after.1, after.2), (before.1, red));
+        assert_eq!((after.1, &after.2), (before.1, &red.into()));
     }
 }
 

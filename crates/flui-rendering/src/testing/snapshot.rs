@@ -13,8 +13,8 @@ use flui_foundation::geometry::{Matrix4, Point, RRect, Rect};
 use flui_foundation::{LayerId, RenderId};
 use flui_layer::LayerTree;
 use flui_painting::paint::PaintStyle;
-use flui_painting::paint::{ClipOp, Paint};
-use flui_painting::{BoxShadowSide, DisplayList, DrawCommand, DrawOp};
+use flui_painting::paint::{ClipOp, Paint, Shader};
+use flui_painting::{BoxShadowSide, DisplayList, DrawCommand, DrawOp, GlyphFill};
 use flui_painting::{paint::Clip, styling::Color};
 
 /// The stable single-line text of one [`DrawCommand`].
@@ -72,6 +72,27 @@ fn fmt_rect(r: Rect<f64>) -> String {
         f(r.top()),
         f(r.width()),
         f(r.height()),
+    )
+}
+
+/// Format what a paragraph is filled with: a colour as its hex, a gradient as its kind, its
+/// colours and the box of the text it is laid over.
+fn fmt_fill(fill: &GlyphFill) -> String {
+    let placed = match fill {
+        GlyphFill::Color(color) => return hex_color(*color),
+        GlyphFill::Gradient(placed) => placed,
+    };
+    let (kind, colors) = match placed.shader() {
+        Shader::LinearGradient { colors, .. } => ("linear", colors.as_slice()),
+        Shader::RadialGradient { colors, .. } => ("radial", colors.as_slice()),
+        Shader::SweepGradient { colors, .. } => ("sweep", colors.as_slice()),
+        _ => ("gradient", &[][..]),
+    };
+    let colors: Vec<String> = colors.iter().copied().map(hex_color).collect();
+    format!(
+        "{kind}[{}] over {}",
+        colors.join(" "),
+        fmt_rect(placed.bounds())
     )
 }
 
@@ -361,9 +382,9 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
         DrawOp::Paragraph {
             paragraph,
             offset,
-            color,
+            fill,
         } => {
-            // The text, the root colour, and what reached the shaper per span.
+            // The text, what it is filled with, and what reached the shaper per span.
             // Glyph geometry is deliberately absent, but the shaped styles are
             // NOT optional detail: a regression that recolours, re-weights, or
             // resizes a span moves no other field in this summary, so
@@ -375,7 +396,7 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
                     f(offset.dx),
                     f(offset.dy),
                     paragraph.text(),
-                    hex_color(*color),
+                    fmt_fill(fill),
                     paragraph.line_count(),
                     runs.join(", "),
                 ),

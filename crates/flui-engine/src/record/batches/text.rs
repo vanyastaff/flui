@@ -10,18 +10,20 @@
 //! clip, so a rounded clip rounds text exactly as it rounds the rect behind
 //! it.
 
+mod fill;
 mod route;
 
 use flui_foundation::geometry::Point;
 use flui_painting::glyphs::{ColorImage, GlyphContent, GlyphKey, SubpixelBin, Synthesis};
 use flui_painting::styling::Color;
-use flui_painting::{GridPlacement, ShapedGlyph, ShapedParagraph};
+use flui_painting::{GlyphFill, GridPlacement, ShapedGlyph, ShapedParagraph};
 
+use self::fill::{ParagraphGradients, RunFill};
 pub(crate) use self::route::field_quad_bounds;
 use self::route::{GlyphRoute, ParagraphRoute};
 use super::{DrawBatcher, RecordTarget};
 use crate::{
-    record::command_ir::{DrawRun, DrawSegment},
+    record::command_ir::{DrawRun, DrawSegment, ScissorRect},
     record::instancing::{GlyphInstance, GlyphPage, GlyphPageKind},
     record::state_stack::GpuStateStack,
     resources::glyph_atlas::{GlyphSlotKind, TextAtlas},
@@ -49,12 +51,19 @@ impl DrawBatcher {
     /// draws its field image and, once that is recorded, is counted
     /// (`RasterCounters::color_glyphs_unplaced`).
     ///
-    /// `color` paints every glyph whose run carries no span colour; a span
-    /// colour wins, and the same colour is the foreground of a colour glyph
-    /// whose `COLR` paint or `SVG ` glyph reads one, on either route
-    /// (`ink_key`). A
-    /// [`GlyphInk::Silhouette`] paints every glyph in `color`, a colour
+    /// `fill` paints every glyph whose run carries no fill of its own; a
+    /// span's fill wins. Its colour, or [`PlacedGradient::flat`] of a
+    /// gradient, is the foreground of a colour glyph whose `COLR` paint or
+    /// `SVG ` glyph reads one, on either route (`ink_key`); a colour glyph
+    /// keeps its own colours under a gradient (ADR-0509). A
+    /// [`GlyphInk::Silhouette`] paints every glyph in `fill`, a colour
     /// glyph's coverage included, as a text shadow does (ADR-0309 §3).
+    ///
+    /// The stops of the gradients its runs are drawn in stand in the segment
+    /// its glyphs are recorded in: a run whose gradient the segment has no
+    /// room for begins the next one.
+    ///
+    /// [`PlacedGradient::flat`]: flui_painting::PlacedGradient::flat
     ///
     /// A run whose face the rasterizer cannot register (its blob holds no
     /// face at the run's index) is not drawn; the rest of the paragraph is.
@@ -68,7 +77,7 @@ impl DrawBatcher {
     #[expect(
         clippy::too_many_arguments,
         reason = "the record target, the state and the atlas are disjoint FramePainter borrows; \
-                  the paragraph, its position, colour, ink and cull each shape the draw"
+                  the paragraph, its position, fill, ink and cull each shape the draw"
     )]
     pub(crate) fn draw_paragraph(
         target: &mut RecordTarget<'_>,
@@ -76,7 +85,7 @@ impl DrawBatcher {
         atlas: &mut TextAtlas,
         paragraph: &ShapedParagraph,
         position: Point<f64>,
-        color: Color,
+        fill: &GlyphFill,
         ink: GlyphInk,
         cull: GlyphCull,
     ) {
@@ -107,9 +116,9 @@ impl DrawBatcher {
         // same bits (ADR-0304 §9, ADR-0425 §3).
         let route = ParagraphRoute::of(state, position);
 
-        let default_rgba = color.to_rgba_f32_array();
-        let clip_id = Self::intern_state_clip(target, state);
-        let run_start = target.segment.glyph_batch.len();
+        let mut clip_id = Self::intern_state_clip(target, state);
+        let mut recorded = RecordedGlyphs::from(target);
+        let mut gradients = ParagraphGradients::default();
 
         for run in paragraph.runs() {
             // The face first, in a statement of its own: the placement below
@@ -121,11 +130,34 @@ impl DrawBatcher {
                     continue;
                 }
             };
-            match route.for_run(run.font_size()) {
+            let font_size = run.font_size();
+            let run_route = route.for_run(font_size);
+            if matches!(run_route, GlyphRoute::Field { .. })
+                && (!font_size.is_finite() || font_size <= 0.0)
+            {
+                continue;
+            }
+            let run_fill = match ink {
+                GlyphInk::Text => run.fill().unwrap_or(fill),
+                GlyphInk::Silhouette => fill,
+            };
+            let run_fill = loop {
+                let segment = &mut *target.segment;
+                if let Some(taken) = gradients.run_fill(segment, run_fill, &run_route, font_size) {
+                    break taken;
+                }
+                // The next segment's stops start over.
+                recorded.close(target, state, scissor);
+                target.seal();
+                clip_id = Self::intern_state_clip(target, state);
+                recorded = RecordedGlyphs::from(target);
+                gradients = ParagraphGradients::default();
+            };
+            recorded.in_gradient |= run_fill.is_gradient();
+            match run_route {
                 GlyphRoute::Grid(grid) => {
                     for glyph in run.placed_glyphs(key, grid.whole, grid.offset, grid.scale) {
-                        let glyph_key =
-                            ink_key(atlas, ink, glyph.key, glyph.color.unwrap_or(color));
+                        let glyph_key = ink_key(atlas, ink, glyph.key, run_fill.foreground);
                         let Some(slot) = atlas.slot(glyph_key) else {
                             continue;
                         };
@@ -144,30 +176,22 @@ impl DrawBatcher {
                             continue;
                         }
 
-                        let fill_rgba = resolve_fill_rgba(ink, glyph.color, default_rgba);
                         let instance = GlyphInstance::with_rgba(
                             [x as f32, y as f32, w as f32, h as f32],
                             slot.texel,
                             slot_page(slot.kind),
-                            fill_rgba,
+                            run_fill.rgba,
                         );
-                        record_glyph(target, instance, ink, clip_id);
+                        record_glyph(target, run_fill.fill(instance), ink, clip_id);
                     }
                 }
                 GlyphRoute::Field { linear, origin } => {
-                    let font_size = run.font_size();
-                    if !font_size.is_finite() || font_size <= 0.0 {
-                        continue;
-                    }
                     let msdf_size = GlyphContent::MSDF_CANONICAL_SIZE;
-                    let ratio = font_size / msdf_size;
                     let inv_ratio = msdf_size / font_size;
-                    let affine_linear = linear.map(|v| v * ratio);
-                    let run_color = run.color();
+                    let affine_linear = linear.map(|v| v * field_ratio(font_size));
                     let synthesis = run.synthesis();
                     let edge_bias = field_edge_bias(synthesis, font_size, linear);
                     let baseline = run.baseline();
-                    let fill_rgba = resolve_fill_rgba(ink, run_color, default_rgba);
                     // On the device grid a colour glyph draws at its device
                     // size (ADR-0471 §2); off it, it keeps its field image.
                     let resting = route
@@ -188,12 +212,8 @@ impl DrawBatcher {
                                 .fonts_mut()
                                 .is_color_glyph(key.face(), glyph.id)
                         {
-                            let fill = RestingFill {
-                                ink,
-                                key_color: run_color.unwrap_or(color),
-                                rgba: fill_rgba,
-                            };
-                            match resting_color_glyph(atlas, placement, glyph, fill, cull) {
+                            match resting_color_glyph(atlas, placement, glyph, ink, run_fill, cull)
+                            {
                                 RestingColor::Drawn(instance) => {
                                     record_glyph(target, instance, ink, clip_id);
                                     continue;
@@ -210,7 +230,7 @@ impl DrawBatcher {
                                 .with_variation(key.variation())
                                 .with_synthesis(synthesis)
                                 .with_msdf(true),
-                            run_color.unwrap_or(color),
+                            run_fill.foreground,
                         );
                         let Some(slot) = atlas.slot(msdf_key) else {
                             continue;
@@ -222,9 +242,10 @@ impl DrawBatcher {
                         let local_x = glyph.x.mul_add(inv_ratio, slot.left as f32);
                         let local_y = (baseline + glyph.dy).mul_add(inv_ratio, -(slot.top as f32));
                         let dst_rect = [local_x, local_y, slot.size[0] as f32, slot.size[1] as f32];
+                        let rgba = run_fill.rgba;
                         let instance = match slot.kind {
                             GlyphSlotKind::Msdf => {
-                                GlyphInstance::with_msdf(dst_rect, slot.texel, edge_bias, fill_rgba)
+                                GlyphInstance::with_msdf(dst_rect, slot.texel, edge_bias, rgba)
                             }
                             // A field quad lands at any fraction of a pixel
                             // and nothing in the shader covers its edge, so
@@ -236,7 +257,7 @@ impl DrawBatcher {
                                 gutter_quad(dst_rect, slot.pad),
                                 slot.texel.map(|texel| texel.saturating_sub(slot.pad)),
                                 slot_page(slot.kind),
-                                fill_rgba,
+                                rgba,
                             ),
                         };
                         // The device box of the instance's mapped quad: a
@@ -250,7 +271,7 @@ impl DrawBatcher {
                         }
                         record_glyph(
                             target,
-                            instance.with_affine(affine_linear, origin),
+                            run_fill.fill(instance).with_affine(affine_linear, origin),
                             ink,
                             clip_id,
                         );
@@ -264,19 +285,49 @@ impl DrawBatcher {
                 }
             }
         }
-        let run_end = target.segment.glyph_batch.len();
-        if run_end > run_start {
-            target
-                .segment
-                .record_run(DrawRun::Glyph(run_start..run_end), state.clip_chain_ref());
-            DrawSegment::push_scissor_span(
-                &mut target.segment.budget,
-                &mut target.segment.glyph_scissors,
-                scissor,
-                (run_end - run_start) as u32,
-            );
+        recorded.close(target, state, scissor);
+    }
+}
+
+/// The glyphs of a paragraph recorded into one segment, drawn as one run.
+struct RecordedGlyphs {
+    start: usize,
+    /// Whether some of them are drawn in a gradient: the rest then draw through its pipeline.
+    in_gradient: bool,
+}
+
+impl RecordedGlyphs {
+    fn from(target: &RecordTarget<'_>) -> Self {
+        Self {
+            start: target.segment.glyph_batch.len(),
+            in_gradient: false,
         }
     }
+
+    fn close(&self, target: &mut RecordTarget<'_>, state: &GpuStateStack, scissor: ScissorRect) {
+        let glyphs = self.start..target.segment.glyph_batch.len();
+        if glyphs.is_empty() {
+            return;
+        }
+        let count = glyphs.len() as u32;
+        let run = if self.in_gradient {
+            DrawRun::GradientGlyph(glyphs)
+        } else {
+            DrawRun::Glyph(glyphs)
+        };
+        target.segment.record_run(run, state.clip_chain_ref());
+        DrawSegment::push_scissor_span(
+            &mut target.segment.budget,
+            &mut target.segment.glyph_scissors,
+            scissor,
+            count,
+        );
+    }
+}
+
+/// Logical pixels per texel of a canonical field, in a run set at `font_size`.
+fn field_ratio(font_size: f32) -> f32 {
+    font_size / GlyphContent::MSDF_CANONICAL_SIZE
 }
 
 /// How a paragraph's glyphs take colour: see [`DrawBatcher::draw_paragraph`].
@@ -344,15 +395,6 @@ pub(crate) const COLOR_MAX_DEVICE_SIZE: f32 = 256.0;
 /// does not shrink with its size.
 const OVERSIZED_ASKS: usize = 4;
 
-/// How a colour glyph at rest takes colour: the ink, the colour its `COLR`
-/// foreground is keyed with, and the instance's fill.
-#[derive(Clone, Copy)]
-struct RestingFill {
-    ink: GlyphInk,
-    key_color: Color,
-    rgba: [f32; 4],
-}
-
 /// What [`resting_color_glyph`] made of a colour glyph.
 enum RestingColor {
     /// Its quad on the grid, sampled from its colour image, in the fill's
@@ -377,8 +419,9 @@ fn resting_color_glyph(
     atlas: &mut TextAtlas,
     placement: &GridPlacement,
     glyph: &ShapedGlyph,
-    fill: RestingFill,
-    cull: crate::record::command_ir::ScissorRect,
+    ink: GlyphInk,
+    fill: RunFill,
+    cull: ScissorRect,
 ) -> RestingColor {
     let Some(placed) = placement.place(glyph) else {
         return RestingColor::Skipped;
@@ -418,7 +461,7 @@ fn resting_color_glyph(
     if !visible || width == 0 || height == 0 {
         return RestingColor::Skipped;
     }
-    let raster_key = ink_key(atlas, fill.ink, raster_key, fill.key_color);
+    let raster_key = ink_key(atlas, ink, raster_key, fill.foreground);
     let Some(slot) = atlas.slot(raster_key) else {
         return RestingColor::Unplaced;
     };
@@ -563,28 +606,8 @@ fn ink_key(atlas: &mut TextAtlas, ink: GlyphInk, key: GlyphKey, fill: Color) -> 
     }
 }
 
-fn resolve_fill_rgba(
-    ink: GlyphInk,
-    glyph_color: Option<Color>,
-    default_rgba: [f32; 4],
-) -> [f32; 4] {
-    match ink {
-        GlyphInk::Text => match glyph_color {
-            Some(c) => c.to_rgba_f32_array(),
-            None => default_rgba,
-        },
-        GlyphInk::Silhouette => default_rgba,
-    }
-}
-
 /// Whether a `w × h` quad at `(x, y)` shares no pixel with `scissor`.
-pub(crate) fn outside_scissor(
-    scissor: crate::record::command_ir::ScissorRect,
-    x: i64,
-    y: i64,
-    w: i64,
-    h: i64,
-) -> bool {
+pub(crate) fn outside_scissor(scissor: ScissorRect, x: i64, y: i64, w: i64, h: i64) -> bool {
     scissor.is_some_and(|scissor| scissor.misses(x, y, w, h))
 }
 

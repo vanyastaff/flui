@@ -28,7 +28,7 @@ const EXTERNAL: TextureId = TextureId::new(454);
 
 /// Every `DrawRun` kind, one row each. `draw_kind` matches them with no
 /// wildcard arm, so a new kind fails to compile until it has a row.
-const KINDS: [DrawRun; 13] = [
+const KINDS: [DrawRun; 14] = [
     DrawRun::Rect(0..0),
     DrawRun::EllipticalRect(0..0),
     DrawRun::Circle(0..0),
@@ -42,6 +42,7 @@ const KINDS: [DrawRun; 13] = [
     DrawRun::CachedImage(0..0),
     DrawRun::ExternalImage(0..0),
     DrawRun::Glyph(0..0),
+    DrawRun::GradientGlyph(0..0),
 ];
 
 /// How the pixels of a kind compare between its two frames.
@@ -172,6 +173,22 @@ fn draw_kind(painter: &mut FramePainter, kind: &DrawRun) -> (&'static str, Compa
             painter.draw_paragraph(&text, Point::new(12.0, 12.0), Color::BLACK);
             ("glyph", Compare::Interior)
         }
+        DrawRun::GradientGlyph(_) => {
+            let fonts = flui_painting::FontCollection::new();
+            let style = flui_painting::typography::TextStyle::new()
+                .with_font_size(24.0)
+                .with_gradient(flui_painting::styling::LinearGradient::horizontal(vec![
+                    Color::RED,
+                    Color::BLUE,
+                ]));
+            let (text, fill) = filled_paragraph(&fonts, "MW", style);
+            assert!(
+                fill.color().is_none(),
+                "the text is recorded with its gradient"
+            );
+            painter.draw_paragraph(&text, Point::new(12.0, 12.0), fill);
+            ("gradient_glyph", Compare::Interior)
+        }
     }
 }
 
@@ -244,6 +261,18 @@ fn paragraph(
     text: &str,
     style: flui_painting::typography::TextStyle,
 ) -> Arc<flui_painting::ShapedParagraph> {
+    filled_paragraph(fonts, text, style).0
+}
+
+/// [`paragraph`], with what it is painted with.
+fn filled_paragraph(
+    fonts: &flui_painting::FontCollection,
+    text: &str,
+    style: flui_painting::typography::TextStyle,
+) -> (
+    Arc<flui_painting::ShapedParagraph>,
+    flui_painting::GlyphFill,
+) {
     use flui_foundation::TextDirection;
     use flui_painting::{TextPainter, typography::TextSpan};
     let mut text = TextPainter::new()
@@ -261,7 +290,9 @@ fn paragraph(
         .finish()
         .iter()
         .find_map(|command| match &command.op {
-            flui_painting::DrawOp::Paragraph { paragraph, .. } => Some(Arc::clone(paragraph)),
+            flui_painting::DrawOp::Paragraph {
+                paragraph, fill, ..
+            } => Some((Arc::clone(paragraph), fill.clone())),
             _ => None,
         })
         .expect("laid out text records a paragraph")

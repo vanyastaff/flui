@@ -35,9 +35,9 @@ recomposing.
 
 What the code offers: `RenderPhysicalShape`'s colour, shadow colour and elevation setters are
 paint-only and normalise the elevation (`crates/flui-objects/src/proxy/physical_model.rs`);
-`TextPainter::paint` reads the root style's colour at paint and hands it to
+`TextPainter::paint` reads the root style's fill at paint and hands it to
 `Canvas::draw_paragraph` (`crates/flui-painting/src/text_painter/paint.rs`), though the shaped
-runs store span colours relative to that root (`parley_text/shape.rs`); a render object subscribes
+runs store span fills relative to that root (`parley_text/shape.rs`); a render object subscribes
 a `Listenable` to its invalidation handle through `RenderSubscription`
 (`crates/flui-objects/src/subscription.rs`); `flui_foundation::ValueListenable<T>` and
 `ValueNotifier<T>` exist.
@@ -155,7 +155,7 @@ Option 3.
    source; a setter given the same field of the same source does nothing. The elevation is
    normalised where it is read, so a live elevation that is not finite or is negative paints as
    zero whoever wrote it, and the owner normalises too.
-4. **The label's foreground.** `TextStyle` keeps its serialisable `color`. `DefaultTextStyle`
+4. **The label's foreground.** `TextStyle` keeps its `fill` as a value. `DefaultTextStyle`
    gains a live colour beside its style (`DefaultTextStyle::live_color(value)`, a
    `PaintValue<Color>` that reads the foreground from the control's source, which clears the
    style's own colour, so one of the two is set): `Text` and `RichText` whose merged style names

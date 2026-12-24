@@ -3,7 +3,7 @@
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::RenderIcon;
 use flui_painting::styling::Color;
-use flui_painting::typography::{FontVariation, OpenTypeTag, SharedSlice, TextStyle};
+use flui_painting::typography::{FontVariation, OpenTypeTag, SharedSlice, TextFill, TextStyle};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::StatelessView;
 use flui_view::{BuildContext, IntoView, RenderView, ViewExt, impl_render_view};
@@ -170,7 +170,7 @@ impl Icon {
             _ => color,
         };
         TextStyle {
-            color,
+            fill: color.map(TextFill::Color),
             font_size: Some(size),
             font_family: icon.font_family.clone(),
             font_family_fallback: icon.font_family_fallback.clone(),

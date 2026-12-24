@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use flui_foundation::TextEdit;
+use flui_foundation::geometry::Rect;
 use smallvec::SmallVec;
 
 use super::Widths;
@@ -338,5 +339,18 @@ impl Blocks {
             self.0.partition_point(|block| block.bottom() <= top),
             self.0.partition_point(|block| block.top < bottom),
         )
+    }
+
+    /// The box around the whole text, every block of which is laid out: from the left of its
+    /// leftmost line to the right of its rightmost, and as tall as all of them. `None` where it
+    /// shows nothing.
+    pub(super) fn box_of_text(&self) -> Option<Rect<f64>> {
+        let boxes = self.0.iter().filter_map(|block| {
+            let text = block.laid.as_ref()?.layout.box_of_text()?;
+            Some((text.left(), text.right()))
+        });
+        let (left, right) = boxes.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+        let bottom = self.0.last().map_or(0.0, Block::bottom);
+        Some(Rect::from_ltrb(left, 0.0, right, bottom))
     }
 }

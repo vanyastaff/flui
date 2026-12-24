@@ -6,19 +6,21 @@
 //! slot orders only its format's first set, so a test that wants a window's
 //! warm-up asks for it with `GpuContext::warm_every_key`.
 
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_layer::{
     DamageRegion, ExternalSurface, FullReason, Scene, SceneBuilder, SurfaceAccess, SurfaceFormat,
     SurfaceMemory, TextureUpdates, YuvColor, YuvMatrix, YuvRange,
 };
 use flui_painting::{
-    Canvas,
+    Canvas, FontCollection, TextContext, TextPainter,
     paint::{
         BlendMode, Clip, ClipOp, ColorFilter, FilterQuality, FragmentProgram, Image, ImageRange,
         ImageShader, Paint, Path, Shader, TextureId, TileMode,
     },
     scene3d::{Card3d, CardScene3d},
-    styling::Color,
+    styling::{Color, LinearGradient},
+    typography::{TextSpan, TextStyle},
 };
 
 use super::GpuContext;
@@ -143,12 +145,27 @@ fn gradients() -> [Shader; 3] {
     ]
 }
 
+/// A word in a gradient of its own.
+fn draw_gradient_text(canvas: &mut Canvas) {
+    let gradient = LinearGradient::horizontal(vec![Color::RED, Color::BLUE]);
+    let style = TextStyle::new()
+        .with_font_size(14.0)
+        .with_gradient(gradient);
+    let mut painter = TextPainter::new()
+        .with_text(TextSpan::styled("fill", style))
+        .with_text_direction(TextDirection::Ltr);
+    painter
+        .layout(&mut TextContext::new(&FontCollection::new()), 0.0, 100.0)
+        .expect("the fixture's text lays out");
+    painter.paint(canvas, Offset::new(8.0, 40.0));
+}
+
 /// A scene that draws through every cache a pipeline set fills on first
 /// use: under each fixed-function blend mode a mesh, an anti-aliased path,
 /// the three gradients, an image of each route plain and through a colour filter,
 /// and an image shader over a quad and over a mesh; the three kinds of clip
-/// mask; the two-plane surface [`lend_nv12_stream`] lends the slot; and
-/// `program`.
+/// mask; the two-plane surface [`lend_nv12_stream`] lends the slot; a text in a gradient at
+/// each sample count and beside a stroke with depth; and `program`.
 fn every_cache_scene(program: &FragmentProgram) -> Scene {
     let image = Image::from_rgba8(4, 4, vec![255; 4 * 4 * 4]);
     // The sampler reads the texels of the first and the shader walks the second's straight ones
@@ -180,6 +197,7 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
         FilterQuality::Low,
         1.0,
     );
+    draw_gradient_text(&mut canvas);
     // A path no analytic shadow fits takes the path shadow's mask and blur.
     canvas.draw_shadow(&path, Color::BLACK, 2.0);
     for mode in PORTER_DUFF_MODES {
@@ -335,6 +353,7 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
         FilterQuality::Low,
         1.0,
     );
+    draw_gradient_text(&mut canvas);
     // Each kind again inside a four-sample `StrokeDepth::Present` pass
     // (ADR-0481 §4), plus stroked ImageShader, FragmentProgram and isolated
     // stroke routes.
@@ -393,6 +412,7 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
         FilterQuality::Low,
         1.0,
     );
+    draw_gradient_text(&mut canvas);
     builder.add_picture(canvas.finish());
     builder.build()
 }
@@ -471,13 +491,13 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
 /// twelve of those a 3D scene draws with.
 const FIRST_SET_PIPELINES: u32 = 23;
 /// Deferred pipelines on a two-source device.
-const DEFERRED_PIPELINES: u32 = 369;
+const DEFERRED_PIPELINES: u32 = 372;
 const SCENE3D_PIPELINES: u32 = 12;
 /// Deferred pipelines on a one-source device, where no Porter-Duff modes fold into
 /// one pipeline; unclipped `Clear` and `Src` are idempotent there and clipped ones
 /// divert to `isolation_pass`, so their four-sample `SingleCoverage` shape pipelines
 /// are unreachable (ADR-0456 §2, ADR-0466, ADR-0481 §4).
-const ONE_SOURCE_DEFERRED_PIPELINES: u32 = 389;
+const ONE_SOURCE_DEFERRED_PIPELINES: u32 = 392;
 /// The background clear of a partial frame (ADR-0469): the scenes here are drawn whole.
 const PARTIAL_FRAME: u32 = 1;
 /// The shapes other than `SrcOver` at one sample: a tessellated shape draws

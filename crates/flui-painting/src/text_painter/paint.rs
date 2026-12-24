@@ -9,10 +9,12 @@ use crate::typography::{
 };
 use flui_foundation::geometry::{Offset, Rect};
 
-use super::decoration::{self, Drawn, Pass};
+use super::decoration::{self, Drawn, Fills, Pass};
 use super::footprint::Footprint;
 use super::{TextLayoutCache, TextPainter, built_once};
 use crate::canvas::Canvas;
+use crate::parley_text::PlacedFills;
+use crate::text_layout::drawn_fill;
 
 impl TextPainter {
     /// The cached layout a cursor query reads.
@@ -207,7 +209,7 @@ impl TextPainter {
     /// Paints the text as [`paint`](Self::paint) does, and draws each
     /// decoration of `ranges` along the bytes of its range as though their
     /// span were styled with it: where the font puts its lines, in the
-    /// colour of the glyphs it runs along unless it names its own, and in the
+    /// fill of the glyphs it runs along unless it names a colour, and in the
     /// same order (ADR-0310 §5). An input method's composing region is drawn
     /// this way. A range's decoration is drawn beside any its span already
     /// has, and along an ellipsis that stands for some of the range.
@@ -240,12 +242,12 @@ impl TextPainter {
             .current()
             .expect("BUG: TextPainter::layout() must be called before paint() — it reads the cached layout that layout() populates");
 
-        let color = crate::text_layout::drawn_color(text.style());
+        let fill = drawn_fill(text.style(), || cache.layout.box_of_text());
         let mut stretches = std::borrow::Cow::Borrowed(&[][..]);
         if let Some(decor) = &cache.decor {
             decor.paint_backgrounds(canvas, &cache.layout, offset);
             decor.paint_shadows(canvas, &cache.layout, offset);
-            stretches = decor.decorated(&cache.layout, &cache.colors, color);
+            stretches = decor.decorated(&cache.layout, &cache.fills, &fill);
         }
         for (range, decoration) in ranges {
             if range.is_empty() || decoration.is_none() {
@@ -254,21 +256,34 @@ impl TextPainter {
             stretches
                 .to_mut()
                 .extend(cache.layout.decorated_stretches(&|site| {
-                    let drawn = Drawn::of(*decoration, cache.colors.at(site.span), color);
+                    let drawn = Drawn::of(*decoration, cache.fills.at(site.span), &fill);
                     drawn.filter(|_| site.is_in(range))
                 }));
         }
-        decoration::draw(canvas, &stretches, offset, Pass::UnderGlyphs);
+        let spans = if stretches
+            .iter()
+            .any(|stretch| stretch.value.takes_a_spans_gradient())
+        {
+            cache.fills.placed(&cache.layout)
+        } else {
+            PlacedFills::default()
+        };
+        let fills = Fills {
+            root: &fill,
+            spans,
+            at: offset,
+        };
+        decoration::draw(canvas, &stretches, &fills, offset, Pass::UnderGlyphs);
         // The very paragraph this painter measured: what the engine
         // rasterises is, by identity, what was laid out. Its glyphs are
         // collected for a drawing alone.
         canvas.draw_or_measure(
             || Footprint::of(&cache.layout).glyphs_at(offset),
             |canvas| {
-                let painted = built_once(&cache.paragraph, || cache.layout.painted(&cache.colors));
-                canvas.draw_paragraph(painted, offset, color);
+                let painted = built_once(&cache.paragraph, || cache.layout.painted(&cache.fills));
+                canvas.draw_paragraph(painted, offset, fill.clone());
             },
         );
-        decoration::draw(canvas, &stretches, offset, Pass::OverGlyphs);
+        decoration::draw(canvas, &stretches, &fills, offset, Pass::OverGlyphs);
     }
 }

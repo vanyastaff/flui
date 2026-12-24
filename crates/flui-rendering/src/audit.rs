@@ -147,6 +147,9 @@ pub enum ContrastUnknown {
     /// The text mixes bold and regular spans at a size where only bold text is large, and its
     /// runs do not say which is which.
     MixedWeight,
+    /// The text, or some of it, is filled with a gradient: its lowest contrast may lie between
+    /// two stops that both pass.
+    GradientFill,
     /// A run's font size, as painted, is not a finite positive number.
     NonFinite,
 }
@@ -172,6 +175,7 @@ impl fmt::Display for ContrastUnknown {
             Self::MixedWeight => {
                 "the text mixes bold and regular spans at a size where only bold counts as large"
             }
+            Self::GradientFill => "the text is filled with a gradient, not one colour",
             Self::NonFinite => "the text's font size is not a finite positive number",
         })
     }
@@ -253,13 +257,14 @@ fn judge(text: &PaintedText) -> ContrastOutcome {
     }
 }
 
-/// One run's reading: `color` at `font_size` against `backdrop`.
+/// One run's reading: `color`, `None` for a gradient, at `font_size` against `backdrop`.
 fn reading(
-    color: Color,
+    color: Option<Color>,
     font_size: f64,
     bold: Boldness,
     backdrop: &Backdrop,
 ) -> Result<ContrastReading, ContrastUnknown> {
+    let color = color.ok_or(ContrastUnknown::GradientFill)?;
     if !font_size.is_finite() || font_size <= 0.0 {
         return Err(ContrastUnknown::NonFinite);
     }
@@ -340,11 +345,11 @@ mod tests {
         };
         for size in [f64::NAN, f64::INFINITY, 0.0, -16.0] {
             assert_eq!(
-                reading(Color::BLACK, size, Boldness::Regular, &white),
+                reading(Some(Color::BLACK), size, Boldness::Regular, &white),
                 Err(ContrastUnknown::NonFinite),
                 "{size}"
             );
         }
-        assert!(reading(Color::BLACK, 16.0, Boldness::Regular, &white).is_ok());
+        assert!(reading(Some(Color::BLACK), 16.0, Boldness::Regular, &white).is_ok());
     }
 }

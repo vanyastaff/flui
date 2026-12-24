@@ -11,12 +11,12 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 
 use super::caret::PlacedLine;
-use super::glyph_colors::GlyphColors;
+use super::glyph_fills::GlyphFills;
 use super::line_ends::{Lines, lines_reach};
 use super::shape_cache::{Held, HeldShaping, Shaping, SharedPainting};
 use super::stable_widths::{StableWidths, break_lines, steps_back};
-use crate::display_list::ShapedParagraph;
 use crate::display_list::{GenericFamily as Generic, ShapedFamily, SpanDescription};
+use crate::display_list::{GlyphFill, ShapedParagraph};
 
 use crate::styling::Color;
 use crate::text_boundaries::is_line_break;
@@ -39,6 +39,7 @@ use crate::text_layout::{TextContext, TextLayoutError, TextLayoutResult};
 mod cutting;
 mod display;
 mod shown;
+mod text_box;
 mod widths;
 use cutting::{CutLine, Cutting};
 pub(super) use display::InkBox;
@@ -191,9 +192,9 @@ pub(super) struct ShapedSpan {
 
 impl ShapedSpan {
     /// What [`ShapedParagraph::describe_spans`] prints for this span, with
-    /// `color` where it paints in another colour than the paragraph
+    /// `fill` where it is painted with another than the paragraph
     /// command's.
-    fn description(&self, color: Option<Color>) -> SpanDescription {
+    fn description(&self, fill: Option<GlyphFill>) -> SpanDescription {
         SpanDescription {
             len: self.len,
             family: ShapedFamily {
@@ -203,7 +204,7 @@ impl ShapedSpan {
             weight: self.weight,
             italic: self.italic,
             size: self.size,
-            color,
+            fill,
         }
     }
 }
@@ -439,22 +440,22 @@ impl ParagraphLayout {
     /// as wide unless the lines sit at the left of the box whatever its width:
     /// then it is as wide as they are ([`ShapedParagraph::size`]).
     ///
-    /// Every glyph takes the colour the paragraph is drawn in: the shaping has none.
+    /// Every glyph takes the fill the paragraph is drawn with: the shaping has none.
     ///
     /// Lines use Parley's alignment in the allocated paragraph box. These
     /// same offsets and cluster advances are used by the caret queries.
     #[must_use]
     pub fn to_shaped(&self) -> ShapedParagraph {
-        self.shaped_with(&GlyphColors::default(), None)
+        self.shaped_with(&GlyphFills::default(), None)
     }
 
-    /// [`to_shaped`](Self::to_shaped) with the spans' glyphs in `colors`, shared: a kept
-    /// paragraph is built once for the colours it is first painted in and handed to every
+    /// [`to_shaped`](Self::to_shaped) with the spans' glyphs painted as `fills` says, shared: a kept
+    /// paragraph is built once for the fills it is first painted with and handed to every
     /// layout of it that paints alike.
-    pub(crate) fn painted(&self, colors: &GlyphColors) -> Arc<ShapedParagraph> {
-        let paint = || self.shaped_with(colors, None);
+    pub(crate) fn painted(&self, fills: &GlyphFills) -> Arc<ShapedParagraph> {
+        let paint = || self.shaped_with(fills, None);
         match &self.painting {
-            Some(shared) => shared.in_colors(colors, paint),
+            Some(shared) => shared.with(fills, paint),
             None => Arc::new(paint()),
         }
     }
@@ -465,7 +466,7 @@ impl ParagraphLayout {
     /// Parley run (they differ only in paint) still cast apart. `None` when
     /// no kept glyph is cast.
     pub(crate) fn silhouette(&self, casts: &dyn Fn(usize) -> bool) -> Option<ShapedParagraph> {
-        let paragraph = self.shaped_with(&GlyphColors::default(), Some(casts));
+        let paragraph = self.shaped_with(&GlyphFills::default(), Some(casts));
         (!paragraph.glyphs.is_empty()).then_some(paragraph)
     }
 
@@ -682,6 +683,11 @@ impl SpanEnds {
     fn at(&self, byte: usize) -> Option<usize> {
         let index = self.0.partition_point(|&end| end <= byte);
         (index < self.0.len()).then_some(index)
+    }
+
+    /// Where the text of span `index` starts, one past the last included.
+    fn start_of(&self, index: usize) -> usize {
+        index.checked_sub(1).map_or(0, |before| self.0[before])
     }
 }
 
@@ -938,8 +944,8 @@ fn allocated(min_width: f32, box_width: f32, reach: f32, wraps: bool) -> f32 {
     min_width.max(if wraps { reach } else { reach.min(box_width) })
 }
 
-/// What Parley takes for the brush a span is painted with: nothing. A colour moves no
-/// glyph, so it is given to a painting (`GlyphColors`) and never to the shaper, which
+/// What Parley takes for the brush a span is painted with: nothing. A fill moves no
+/// glyph, so it is given to a painting (`GlyphFills`) and never to the shaper, which
 /// splits the runs of a line at each brush.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Unpainted;

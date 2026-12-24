@@ -21,6 +21,24 @@ pub enum Gradient {
     Sweep(SweepGradient),
 }
 
+impl From<LinearGradient> for Gradient {
+    fn from(gradient: LinearGradient) -> Self {
+        Self::Linear(gradient)
+    }
+}
+
+impl From<RadialGradient> for Gradient {
+    fn from(gradient: RadialGradient) -> Self {
+        Self::Radial(gradient)
+    }
+}
+
+impl From<SweepGradient> for Gradient {
+    fn from(gradient: SweepGradient) -> Self {
+        Self::Sweep(gradient)
+    }
+}
+
 impl Gradient {
     /// Returns the colors in this gradient.
     #[inline]
@@ -42,6 +60,28 @@ impl Gradient {
             Gradient::Radial(g) => g.stops.as_deref(),
             Gradient::Sweep(g) => g.stops.as_deref(),
         }
+    }
+
+    /// The colour of the stop with the most opacity, the first of equals.
+    pub(crate) fn most_opaque_color(&self) -> Option<Color> {
+        let more_opaque = |most: Color, color: Color| {
+            if color.opacity() > most.opacity() {
+                color
+            } else {
+                most
+            }
+        };
+        self.colors().iter().copied().reduce(more_opaque)
+    }
+
+    /// This gradient with every stop in `color`.
+    pub(crate) fn in_one_color(&self, color: Color) -> Self {
+        let mut gradient = self.clone();
+        let (Self::Linear(LinearGradient { colors, .. })
+        | Self::Radial(RadialGradient { colors, .. })
+        | Self::Sweep(SweepGradient { colors, .. })) = &mut gradient;
+        colors.fill(color);
+        gradient
     }
 
     /// Linearly interpolate between two gradients.

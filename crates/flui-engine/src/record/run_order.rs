@@ -29,7 +29,7 @@ const BLOCK: usize = 16;
 const MAX_BLOCKS: usize = 64;
 
 /// How many kinds of run there are ([`kind_index`]).
-const KINDS: usize = 13;
+const KINDS: usize = 14;
 
 /// A run already in its place.
 #[derive(Clone, Copy, Debug)]
@@ -179,6 +179,7 @@ const fn kind_index(run: &DrawRun) -> usize {
         DrawRun::CachedImage(_) => 10,
         DrawRun::ExternalImage(_) => 11,
         DrawRun::Glyph(_) => 12,
+        DrawRun::GradientGlyph(_) => 13,
     }
 }
 
@@ -207,7 +208,8 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
         | DrawRun::Arc(_)
         | DrawRun::Shadow(_)
         | DrawRun::ExternalImage(_)
-        | DrawRun::Glyph(_) => true,
+        | DrawRun::Glyph(_)
+        | DrawRun::GradientGlyph(_) => true,
     }
 }
 

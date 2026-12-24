@@ -4627,7 +4627,7 @@ fn an_image_range_is_charged_to_its_texture_entry() {
 }
 
 #[test]
-fn reclaim_critical_releases_glyph_bind_group_and_replay_scratch() {
+fn reclaim_critical_releases_glyph_bindings_and_replay_scratch() {
     use flui_foundation::memory::MemoryPressureLevel;
     use flui_painting::{paint::Paint, styling::Color};
 
@@ -4663,20 +4663,20 @@ fn reclaim_critical_releases_glyph_bind_group_and_replay_scratch() {
     painter.finish_frame();
 
     assert!(
-        painter.replay.glyph_bind_group.is_none(),
-        "finish_external_frame must release glyph_bind_group so atlas grows/resets drop old VRAM"
+        painter.replay.glyph_bindings.is_none(),
+        "finish_external_frame must release glyph_bindings so atlas grows/resets drop old VRAM"
     );
 
     // Simulate retained scratch capacity before Critical reclaim.
-    painter.replay.glyph_bind_group = Some(painter.glyph_atlas.bind_group().clone());
+    painter.replay.glyph_bindings = Some(painter.glyph_atlas.bindings().clone());
     painter.replay.reserve_scratch_for_test();
     assert!(painter.replay.retained_scratch_capacity() > 0);
 
     painter.reclaim(MemoryPressureLevel::Critical);
 
     assert!(
-        painter.replay.glyph_bind_group.is_none(),
-        "Critical reclaim must drop glyph_bind_group alongside glyph_atlas.reset()"
+        painter.replay.glyph_bindings.is_none(),
+        "Critical reclaim must drop glyph_bindings alongside glyph_atlas.reset()"
     );
     assert_eq!(painter.replay.retained_scratch_capacity(), 0);
 }

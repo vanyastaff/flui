@@ -12,7 +12,7 @@
 //!
 //! - `shape` — [`ParagraphSpec`] in, [`ParagraphLayout`] out, through
 //!   `TextContext::shape`.
-//! - `glyph_colors`: the colours of the spans' glyphs, which no shaping holds.
+//! - `glyph_fills`: what the spans' glyphs are painted with, which no shaping holds.
 //! - `shape_cache`: the laid-out paragraphs a [`TextContext`](crate::TextContext)
 //!   keeps by the text they are shaped from, for the next layout of it in any box.
 //! - `caret` — the caret, selection, hit-test, line and word queries on a
@@ -25,13 +25,13 @@
 
 mod caret;
 mod cut;
-mod glyph_colors;
+mod glyph_fills;
 mod line_ends;
 mod shape;
 mod shape_cache;
 mod stable_widths;
 
-pub(crate) use glyph_colors::GlyphColors;
+pub(crate) use glyph_fills::{GlyphFills, PlacedFills, SpanFill};
 #[cfg(test)]
 pub(crate) use shape::holds_exactly;
 pub(crate) use shape::{DecoratedStretch, LinePlacement, Moved, Unpainted};

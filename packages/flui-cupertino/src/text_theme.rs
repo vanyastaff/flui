@@ -16,7 +16,9 @@ use std::sync::LazyLock;
 
 use flui_sdk::foundation::{TextScaleProfile, TextSizingIntent};
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::typography::{FontFamilyName, FontWeight, SharedSlice, TextStyle};
+use flui_sdk::painting::typography::{
+    FontFamilyName, FontWeight, SharedSlice, TextFill, TextStyle,
+};
 
 use crate::colors::{ColorResolver, CupertinoColor, CupertinoColors};
 
@@ -191,7 +193,7 @@ impl RoleDefault {
             font_size: Some(self.font_size),
             font_weight: self.font_weight,
             letter_spacing: Some(self.letter_spacing),
-            color: Some(color),
+            fill: Some(TextFill::Color(color)),
             ..TextStyle::default()
         }
     }

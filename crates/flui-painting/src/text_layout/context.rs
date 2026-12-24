@@ -1150,9 +1150,10 @@ impl fmt::Debug for FontCollection {
 const TRIM_MAX_AGE: u64 = 4;
 
 /// A measurement's resolved spans: each one's text and its style merged
-/// over its ancestors', in order. Most paragraphs are one span.
-pub(crate) type AuthoredSpans =
-    smallvec::SmallVec<[(String, Option<crate::typography::TextStyle>); 1]>;
+/// over its ancestors', in order. They stay on the heap, one span too: a span is
+/// a few hundred bytes, a measurement hands its spans on several times, and the
+/// context keeps their room for the next one ([`TextContext::keep_spans`]).
+pub(crate) type AuthoredSpans = Vec<(String, Option<crate::typography::TextStyle>)>;
 
 /// The room of span text [`TextContext::keep_spans`] keeps between
 /// measurements: a paragraph of a few lines fits.

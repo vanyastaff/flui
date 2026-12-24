@@ -213,7 +213,7 @@ impl ArenaBases {
             DrawRun::ResidentMesh(_) => self.resident_mesh_batches,
             DrawRun::CachedImage(_) => self.cached_images,
             DrawRun::ExternalImage(_) => self.external_images,
-            DrawRun::Glyph(_) => self.glyphs,
+            DrawRun::Glyph(_) | DrawRun::GradientGlyph(_) => self.glyphs,
         }
     }
 }
@@ -636,6 +636,11 @@ impl DrawSegment {
                 Some(instance)
             },
         )?;
+        let glyphs = rebased(
+            None,
+            glyph_batch.instances.get(mark.glyphs..)?,
+            |glyph: &GlyphInstance| glyph.with_stops_from(stops_mark),
+        )?;
         let mesh_indices = rebased(
             None,
             gradient_mesh_indices.get(mark.mesh_indices..)?,
@@ -758,7 +763,7 @@ impl DrawSegment {
             linear_gradients,
             radial_gradients,
             sweep_gradients,
-            glyphs: glyph_batch.instances.get(mark.glyphs..)?.to_vec(),
+            glyphs,
             stops: current_gradient_stops.get(mark.stops..)?.to_vec(),
             mesh_vertices: gradient_mesh_vertices.get(mark.mesh_vertices..)?.to_vec(),
             mesh_indices,

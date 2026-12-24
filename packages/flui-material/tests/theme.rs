@@ -229,7 +229,7 @@ pub fn retained_theme_roles_paint_distinct_numeric_sizing_answers() {
         let mut nested_colors = [false; 4];
         for command in laid.draw_ops() {
             let DrawOp::Paragraph {
-                paragraph, color, ..
+                paragraph, fill, ..
             } = command.op
             else {
                 continue;
@@ -247,7 +247,7 @@ pub fn retained_theme_roles_paint_distinct_numeric_sizing_answers() {
                         let color_index = [Color::BLACK, Color::RED, Color::GREEN, Color::BLUE]
                             .iter()
                             .position(|expected_color| {
-                                *expected_color == glyph.color.unwrap_or(color)
+                                Some(*expected_color) == run.fill().unwrap_or(&fill).color()
                             })
                             .expect("nested span color survives shaping");
                         nested_colors[color_index] = true;

@@ -17,8 +17,10 @@ use flui_foundation::geometry::{Offset, Rect, Size};
 use smallvec::SmallVec;
 
 use crate::glyphs::{FaceKey, FontBytes, GlyphKey, PlacedGlyph, RunKey, SubpixelBin, Synthesis};
-use crate::styling::Color;
+
 use crate::typography::FontFamilyName;
+
+use super::GlyphFill;
 
 /// A font file's bytes and the id that names them in a [`FaceKey`].
 ///
@@ -111,7 +113,7 @@ pub(crate) struct RunData {
     pub(crate) font_size: f32,
     pub(crate) coords: Range<u32>,
     pub(crate) synthesis: Synthesis,
-    pub(crate) color: Option<Color>,
+    pub(crate) fill: Option<GlyphFill>,
     pub(crate) baseline: f32,
     pub(crate) glyphs: Range<u32>,
 }
@@ -127,8 +129,8 @@ pub(crate) struct SpanDescription {
     pub(crate) weight: f32,
     pub(crate) italic: bool,
     pub(crate) size: Option<f32>,
-    /// The span's colour where it is not the paragraph command's.
-    pub(crate) color: Option<Color>,
+    /// The span's fill where it is not the paragraph command's.
+    pub(crate) fill: Option<GlyphFill>,
 }
 
 /// The first of the families a span was shaped with (`resolve_families`). A paragraph
@@ -175,9 +177,15 @@ impl fmt::Display for SpanDescription {
         if let Some(size) = self.size {
             write!(out, " size={size:.2}")?;
         }
-        if let Some(color) = self.color {
-            let [r, g, b, a] = color.to_rgba8();
-            write!(out, " color=#{r:02x}{g:02x}{b:02x}{a:02x}")?;
+        match &self.fill {
+            None => {}
+            Some(GlyphFill::Color(color)) => {
+                let [r, g, b, a] = color.to_rgba8();
+                write!(out, " color=#{r:02x}{g:02x}{b:02x}{a:02x}")?;
+            }
+            Some(GlyphFill::Gradient(placed)) => {
+                write!(out, " gradient of {} stops", placed.shader().color_count())?;
+            }
         }
         Ok(())
     }
@@ -217,7 +225,7 @@ pub struct ShapedParagraph {
 
 /// Faces a paragraph keeps inline: one, unless a fallback face shaped a run.
 pub(crate) const INLINE_FACES: usize = 1;
-/// Runs a paragraph keeps inline: one line of one face, size and colour.
+/// Runs a paragraph keeps inline: one line of one face, size and fill.
 pub(crate) const INLINE_RUNS: usize = 1;
 /// Glyphs a paragraph keeps inline: a short label, 12 bytes each.
 pub(crate) const INLINE_GLYPHS: usize = 8;
@@ -263,7 +271,7 @@ impl ShapedParagraph {
     }
 
     /// One line per span naming what reached the shaper (family, weight,
-    /// style, size, and a span colour where one differs from the root's), so
+    /// style, size, and a span fill where one differs from the root's), so
     /// a snapshot that prints them moves when a span is restyled.
     #[must_use]
     pub fn describe_spans(&self) -> Vec<String> {
@@ -315,7 +323,7 @@ impl fmt::Debug for ShapedParagraph {
 }
 
 /// One run of a [`ShapedParagraph`]: glyphs of one face, size, variation
-/// instance, synthesis and colour on one line.
+/// instance, synthesis and fill on one line.
 #[derive(Clone, Copy)]
 pub struct ShapedRun<'a> {
     paragraph: &'a ShapedParagraph,
@@ -355,12 +363,11 @@ impl<'a> ShapedRun<'a> {
         self.data.synthesis
     }
 
-    /// The run's colour where it is not the paragraph command's: a span
-    /// coloured apart from the paragraph's root colour. `None` paints in the
-    /// command's colour.
+    /// What the run is painted with where that is not the paragraph command's
+    /// fill: a span with one of its own. `None` paints with the command's.
     #[must_use]
-    pub fn color(&self) -> Option<Color> {
-        self.data.color
+    pub fn fill(&self) -> Option<&'a GlyphFill> {
+        self.data.fill.as_ref()
     }
 
     /// The run's glyphs, in visual order.
@@ -442,7 +449,6 @@ impl<'a> ShapedRun<'a> {
             size: self.data.font_size * scale,
             scale,
             synthesis: self.data.synthesis,
-            color: self.data.color,
             baseline: (self.data.baseline * scale).round(),
             base: (lead.0 + inner.0, lead.1 + inner.1),
             fraction,
@@ -460,7 +466,6 @@ pub struct GridPlacement {
     size: f32,
     scale: f32,
     synthesis: Synthesis,
-    color: Option<Color>,
     /// The line's baseline in device pixels, rounded.
     baseline: f32,
     /// The whole pixels of the paragraph's top-left.
@@ -498,7 +503,6 @@ impl GridPlacement {
             key: glyph_key,
             x,
             y,
-            color: self.color,
         })
     }
 }

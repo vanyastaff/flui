@@ -24,7 +24,7 @@ use rustc_hash::FxHasher;
 use super::box_shadow::BoxShadowSide;
 use super::command::{DrawCommand, DrawOp};
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
-use super::{DisplayList, ShapedParagraph};
+use super::{DisplayList, GlyphFill, ShapedParagraph};
 use crate::paint::ColorFilter;
 use crate::paint::{DashPattern, Image, ImageContent, ImageRange, ImageShader, Paint, Shader};
 use crate::styling::Color;
@@ -592,6 +592,17 @@ impl<S: Sink> Fingerprint<S> {
         }
     }
 
+    fn glyph_fill(&mut self, fill: &GlyphFill) {
+        self.tag(fill);
+        match fill {
+            GlyphFill::Color(color) => self.color(*color),
+            GlyphFill::Gradient(placed) => {
+                self.shader(placed.shader());
+                self.rect(&placed.bounds());
+            }
+        }
+    }
+
     fn paragraph(&mut self, paragraph: &ShapedParagraph) {
         if self.0.shares(paragraph) {
             return;
@@ -616,7 +627,10 @@ impl<S: Sink> Fingerprint<S> {
             self.0.write_u32(run.coords.start);
             self.0.write_u32(run.coords.end);
             run.synthesis.hash(&mut self.0);
-            self.colors(run.color.as_ref().map(std::slice::from_ref));
+            self.tag(&run.fill);
+            if let Some(fill) = &run.fill {
+                self.glyph_fill(fill);
+            }
             self.f32(run.baseline);
             self.0.write_u32(run.glyphs.start);
             self.0.write_u32(run.glyphs.end);
@@ -948,11 +962,11 @@ impl<S: Sink> Fingerprint<S> {
             DrawOp::Paragraph {
                 paragraph,
                 offset,
-                color,
+                fill,
             } => {
                 self.paragraph(paragraph);
                 self.offset(*offset);
-                self.color(*color);
+                self.glyph_fill(fill);
             }
             DrawOp::ParagraphShadow {
                 paragraph,

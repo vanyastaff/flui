@@ -33,6 +33,7 @@ use crate::{
     },
     replay::{GpuReplay, ReplayContext},
     resources::{
+        glyph_atlas::GlyphBindings,
         memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
         uniform_pool::RingBlock,
     },
@@ -925,9 +926,10 @@ impl GpuReplay {
                     }
                 }
                 FAMILY_GLYPH => {
-                    if let (Some(glyph_buf), Some(glyph_bg)) =
-                        (&glyph_buffer, &self.glyph_bind_group)
-                    {
+                    if let (Some(glyph_buf), Some(glyph_bg)) = (
+                        &glyph_buffer,
+                        self.glyph_bindings.as_ref().map(GlyphBindings::group),
+                    ) {
                         match &clip_table_binding {
                             Some(table) => {
                                 pass.set_pipeline(&ctx.pipelines.instanced_glyph_clipped_z);

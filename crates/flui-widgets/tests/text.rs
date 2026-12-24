@@ -935,9 +935,10 @@ pub(crate) fn an_icon_theme_shadow_and_opacity_paint() {
             "theme {color:?}/{opacity:?}: one shadow under the glyph: {shadows:?}"
         );
         assert_eq!(shadows[0].1, Color::RED, "the shadow keeps its own colour");
-        let DrawOp::Paragraph { color: painted, .. } = &ops[glyph].op else {
+        let DrawOp::Paragraph { fill, .. } = &ops[glyph].op else {
             unreachable!("found by position above");
         };
+        let painted = fill.color().expect("an icon has one colour");
         assert!(
             (painted.opacity() - alpha).abs() < 0.01,
             "theme {color:?}/{opacity:?}: glyph alpha {} instead of {alpha}",

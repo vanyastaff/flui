@@ -13,7 +13,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_sdk::painting::styling::{Color, OpaqueColor};
-use flui_sdk::painting::typography::{FontWeight, TextStyle};
+use flui_sdk::painting::typography::{FontWeight, TextFill, TextStyle};
 use flui_sdk::platform::{Brightness, Locale};
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::{MediaQuery, PlatformConvention};
@@ -83,7 +83,7 @@ impl ThemeMode {
 /// [`TextStyle`] carries no decoration fields yet.
 fn error_text_style() -> TextStyle {
     TextStyle {
-        color: Some(Color::from_argb(0xD0FF_0000)),
+        fill: Some(TextFill::Color(Color::from_argb(0xD0FF_0000))),
         font_family: Some("monospace".into()),
         font_size: Some(48.0),
         font_weight: Some(FontWeight::W900),

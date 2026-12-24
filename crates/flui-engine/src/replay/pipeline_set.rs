@@ -39,7 +39,7 @@ use crate::{
         build_pool::{BuildPool, Builders},
         effects::{GradientKind, GradientPipelines},
         registered::Programs,
-        runs::{FourSamplePipelines, RunLayouts, RunPipelines},
+        runs::{FourSamplePipelines, RunLayouts, RunPipelines, glyph_gradient_pipeline},
         textures::{
             TextureBasePipelines, TextureCompositeKey, TextureCompositePipelines, TextureLayouts,
         },
@@ -87,6 +87,7 @@ pub(crate) struct PipelineSet {
     pub(crate) texture_bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) glyph_atlas_bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) gradient_bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) glyph_gradient_bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) clip_table_bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) shape_group_one: wgpu::BindGroup,
     pub(crate) image_filter_layout: wgpu::BindGroupLayout,
@@ -108,6 +109,9 @@ pub(crate) struct PipelineSet {
     /// The two-plane Y'CbCr pipeline of an external texture (ADR-0444), per
     /// pass sample count and stroke depth (`[Samples::index][StrokeDepth::index]`).
     pub(super) external_yuv: [[Option<crate::pipelines::external_yuv::ExternalYuvPipeline>; 2]; 2],
+    /// The pipeline of glyphs drawn in gradients (ADR-0509), per pass sample
+    /// count and stroke depth (`[Samples::index][StrokeDepth::index]`).
+    pub(super) glyph_gradient: [[Option<wgpu::RenderPipeline>; 2]; 2],
     pub(super) path_shadow: Option<crate::replay::path_shadow::PathShadowPipeline>,
     /// A partial frame's clear of its damage, blending off (ADR-0469 §2).
     pub(super) background_clear: Option<crate::replay::background_clear::BackgroundClearPipeline>,
@@ -340,6 +344,32 @@ impl PipelineSet {
         stroke_depth: StrokeDepth,
     ) -> Option<&crate::pipelines::external_yuv::ExternalYuvPipeline> {
         self.external_yuv[samples.index()][stroke_depth.index()].as_ref()
+    }
+
+    /// The pipeline of glyphs drawn in gradients for a pass at `samples` and
+    /// `stroke_depth`, built the first time a frame draws one the warm-up has
+    /// not reached.
+    pub(crate) fn glyph_gradient(
+        &mut self,
+        device: &wgpu::Device,
+        samples: Samples,
+        stroke_depth: StrokeDepth,
+    ) -> &wgpu::RenderPipeline {
+        let gpu = self.source.on_frame(device, &self.mid_frame_builds);
+        let (format, layouts) = (self.surface_format, &self.run_layouts);
+        self.glyph_gradient[samples.index()][stroke_depth.index()].get_or_insert_with(|| {
+            glyph_gradient_pipeline(gpu, format, layouts, samples, stroke_depth)
+        })
+    }
+
+    /// The pipeline of glyphs drawn in gradients for a pass at `samples` and
+    /// `stroke_depth` once [`Self::glyph_gradient`] has built it.
+    pub(crate) fn glyph_gradient_built(
+        &self,
+        samples: Samples,
+        stroke_depth: StrokeDepth,
+    ) -> Option<&wgpu::RenderPipeline> {
+        self.glyph_gradient[samples.index()][stroke_depth.index()].as_ref()
     }
 
     /// The path shadow's pipelines, built the first time a frame draws one
@@ -678,6 +708,7 @@ impl PipelineSet {
             entries: &[],
         });
         let glyph_atlas_bind_group_layout = create_glyph_atlas_bind_group_layout(device);
+        let glyph_gradient_bind_group_layout = create_glyph_gradient_bind_group_layout(device);
         let gradient_bind_group_layout =
             crate::pipelines::effects::create_gradient_bind_group_layout(device);
 
@@ -709,6 +740,14 @@ impl PipelineSet {
                 &[
                     viewport,
                     &glyph_atlas_bind_group_layout,
+                    &clip_table_bind_group_layout,
+                ],
+            ),
+            glyph_gradient: layout(
+                "Instanced Glyph Gradient Pipeline Layout",
+                &[
+                    viewport,
+                    &glyph_gradient_bind_group_layout,
                     &clip_table_bind_group_layout,
                 ],
             ),
@@ -910,6 +949,7 @@ impl PipelineSet {
             texture_bind_group_layout,
             glyph_atlas_bind_group_layout,
             gradient_bind_group_layout,
+            glyph_gradient_bind_group_layout,
             clip_table_bind_group_layout,
             shape_group_one,
             image_filter_layout,
@@ -920,6 +960,7 @@ impl PipelineSet {
             scene3d: None,
             portable_coverage: None,
             external_yuv: [[None, None], [None, None]],
+            glyph_gradient: [[None, None], [None, None]],
             path_shadow: None,
             background_clear: None,
             clip_mask: crate::replay::clip_mask::ClipMaskPipeline::default(),
@@ -984,40 +1025,61 @@ fn create_viewport_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLa
     })
 }
 
-fn create_glyph_atlas_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let page = |binding| wgpu::BindGroupLayoutEntry {
+/// What a glyph pipeline reads the atlas through: the two pages, their sampler
+/// and the coverage table (`resources::glyph_coverage`), read by `textureLoad`
+/// alone.
+fn glyph_atlas_entries() -> [wgpu::BindGroupLayoutEntry; 4] {
+    let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
         binding,
+        visibility,
+        ty,
+        count: None,
+    };
+    let page = texture_binding(true);
+    let vertex_fragment = wgpu::ShaderStages::VERTEX_FRAGMENT;
+    let fragment = wgpu::ShaderStages::FRAGMENT;
+    [
+        entry(0, vertex_fragment, page),
+        entry(1, vertex_fragment, page),
+        entry(
+            2,
+            fragment,
+            wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        ),
+        entry(3, fragment, texture_binding(false)),
+    ]
+}
+
+/// A two-dimensional texture of floats a sampler filters, or that is read
+/// texel by texel.
+const fn texture_binding(filterable: bool) -> wgpu::BindingType {
+    wgpu::BindingType::Texture {
+        sample_type: wgpu::TextureSampleType::Float { filterable },
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled: false,
+    }
+}
+
+fn create_glyph_atlas_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Glyph Atlas Bind Group Layout"),
+        entries: &glyph_atlas_entries(),
+    })
+}
+
+/// The glyph atlas and, at binding 4, the gradient stops: one group, since a
+/// device may bind no more than the viewport, one group more and the clip
+/// table (ADR-0509 §5). The vertex stage reads a gradient's header.
+fn create_glyph_gradient_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let [mask, color, sampler, coverage] = glyph_atlas_entries();
+    let stops = wgpu::BindGroupLayoutEntry {
+        binding: 4,
         visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
+        ty: texture_binding(false),
         count: None,
     };
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("Glyph Atlas Bind Group Layout"),
-        entries: &[
-            page(0),
-            page(1),
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-            // The coverage table (`resources::glyph_coverage`), read by
-            // `textureLoad` alone.
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-        ],
+        label: Some("Glyph Atlas And Gradient Stops Bind Group Layout"),
+        entries: &[mask, color, sampler, coverage, stops],
     })
 }

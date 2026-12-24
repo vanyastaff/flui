@@ -28,7 +28,7 @@ use crate::display_list::{
     BlendMode, ColorFilter, DrawOp, FilterQuality, ImageRegionPlacement, ImageRepeat, NestedRRects,
     Paint, PointMode, TextureId,
 };
-use crate::display_list::{BlurSigma, BoxShadowSide, ShapedParagraph};
+use crate::display_list::{BlurSigma, BoxShadowSide, GlyphFill, ShapedParagraph};
 
 impl Canvas {
     // ===== Drawing Primitives =====
@@ -97,17 +97,17 @@ impl Canvas {
     /// `paragraph` is the very paragraph the caller measured
     /// (`TextPainter::paint` hands over its cache's `Arc`), so line breaks,
     /// truncation, and the ellipsis paint exactly as they were laid out.
-    /// `color` paints every glyph without a span colour of its own.
+    /// `fill`, a colour or a gradient, paints every glyph without a span fill of its own.
     pub fn draw_paragraph(
         &mut self,
         paragraph: &Arc<ShapedParagraph>,
         offset: Offset<f64>,
-        color: Color,
+        fill: impl Into<GlyphFill>,
     ) {
         self.record(DrawOp::Paragraph {
             paragraph: Arc::clone(paragraph),
             offset,
-            color,
+            fill: fill.into(),
         });
     }
 

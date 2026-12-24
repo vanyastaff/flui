@@ -18,8 +18,7 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
 use crate::display_list::ShapedParagraph;
-use crate::parley_text::{GlyphColors, Moved, ParagraphLayout};
-use crate::text_layout::drawn_color;
+use crate::parley_text::{GlyphFills, Moved, ParagraphLayout};
 
 mod constraints;
 mod decor;
@@ -224,9 +223,9 @@ pub(super) struct TextLayoutCache {
     /// The layout that measured and painted, which carets, selection, line
     /// metrics, hit-testing and word boundaries read.
     pub(super) layout: ParagraphLayout,
-    /// The colours the current text's spans paint their glyphs in: a paint-only
+    /// What the current text's spans paint their glyphs with: a paint-only
     /// `set_text` replaces them with the layout kept.
-    pub(super) colors: GlyphColors,
+    pub(super) fills: GlyphFills,
     /// The span backgrounds and shadows `paint` records under the paragraph,
     /// for the current text: a paint-only `set_text` replaces them with the
     /// layout kept. `None` when the text paints neither.
@@ -466,11 +465,11 @@ impl TextPainter {
             let styles = authored.iter().map(Option::as_ref);
             let ellipsis = self.ellipsis_style(new.style());
             if let Some(cache) = self.layout_cache.current_mut() {
-                let colors = GlyphColors::of(styles.clone(), drawn_color(new.style()));
-                // The painting stands while its spans' colours do beside the one it is
-                // drawn in.
-                if cache.colors != colors {
-                    cache.colors = colors;
+                let fills = GlyphFills::of(new);
+                // The painting stands while its spans' fills do beside the one it is
+                // drawn with.
+                if cache.fills != fills {
+                    cache.fills = fills;
                     cache.paragraph = OnceLock::new();
                 }
                 cache.decor = decor::SpanDecor::of(styles, ellipsis);

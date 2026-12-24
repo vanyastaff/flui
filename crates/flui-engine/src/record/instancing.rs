@@ -92,6 +92,8 @@ const _: () = assert!(std::mem::size_of::<ArcInstance>() == 80);
 
 const _: () = assert!(std::mem::size_of::<CompactRoundedRectInstance>() == 68);
 
+const _: () = assert!(std::mem::size_of::<GlyphInstance>() == 80);
+
 const _: () = assert!(std::mem::size_of::<CompactGlyphInstance>() == 60);
 
 /// The widest circular corner a box takes in the instanced SDFs that carry one
@@ -820,13 +822,12 @@ impl TextureInstance {
 
 /// What a glyph quad samples and how its coverage is drawn: lane 2 of
 /// [`GlyphInstance::atlas`], which the glyph shaders read as an integer
-/// (`include/glyph_coverage.wgsl`), the [`GlyphPageKind`] in bits 0 and 1
-/// and bit 2 set for coverage drawn as the atlas holds it, without the
-/// correction for the blend of text (ADR-0471 §1).
+/// (`include/glyph_page.wgsl`), the [`GlyphPageKind`] in bits 0 and 1 and the
+/// [`GlyphPageInk`] above them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GlyphPage {
     kind: GlyphPageKind,
-    uncorrected: bool,
+    ink: GlyphPageInk,
 }
 
 /// The texels a glyph quad samples: bits 0 and 1 of its [`GlyphPage`].
@@ -842,21 +843,30 @@ pub(crate) enum GlyphPageKind {
     Msdf,
 }
 
+/// What the coverage of a mask or a distance field is drawn in: bits 2 and 3 of its
+/// [`GlyphPage`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GlyphPageInk {
+    /// The instance's colour, corrected for the blend of text (ADR-0471 §1).
+    Text,
+    /// The instance's colour, as the atlas holds the coverage: a text shadow's.
+    Shadow,
+    /// The gradient whose header the instance names where its colour stands, corrected as text
+    /// in the colour it has there (ADR-0509 §5).
+    Gradient,
+}
+
 impl GlyphPage {
     /// Every page a constructor writes, for [`Self::from_lane`].
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::new(GlyphPageKind::Mask),
         Self::new(GlyphPageKind::Color),
         Self::new(GlyphPageKind::ColorSilhouette),
         Self::new(GlyphPageKind::Msdf),
-        Self {
-            kind: GlyphPageKind::Mask,
-            uncorrected: true,
-        },
-        Self {
-            kind: GlyphPageKind::Msdf,
-            uncorrected: true,
-        },
+        Self::new(GlyphPageKind::Mask).in_ink(GlyphPageInk::Shadow),
+        Self::new(GlyphPageKind::Msdf).in_ink(GlyphPageInk::Shadow),
+        Self::new(GlyphPageKind::Mask).in_ink(GlyphPageInk::Gradient),
+        Self::new(GlyphPageKind::Msdf).in_ink(GlyphPageInk::Gradient),
     ];
 
     /// `kind`, its coverage corrected where it has coverage.
@@ -864,7 +874,15 @@ impl GlyphPage {
     pub(crate) const fn new(kind: GlyphPageKind) -> Self {
         Self {
             kind,
-            uncorrected: false,
+            ink: GlyphPageInk::Text,
+        }
+    }
+
+    /// The page with its coverage drawn in `ink`; a colour image has no coverage.
+    const fn in_ink(self, ink: GlyphPageInk) -> Self {
+        match self.kind {
+            GlyphPageKind::Color | GlyphPageKind::ColorSilhouette => self,
+            GlyphPageKind::Mask | GlyphPageKind::Msdf => Self { ink, ..self },
         }
     }
 
@@ -885,10 +903,7 @@ impl GlyphPage {
             GlyphPageKind::Color | GlyphPageKind::ColorSilhouette => {
                 Self::new(GlyphPageKind::ColorSilhouette)
             }
-            GlyphPageKind::Mask | GlyphPageKind::Msdf => Self {
-                kind: self.kind,
-                uncorrected: true,
-            },
+            GlyphPageKind::Mask | GlyphPageKind::Msdf => self.in_ink(GlyphPageInk::Shadow),
         }
     }
 
@@ -900,7 +915,12 @@ impl GlyphPage {
             GlyphPageKind::ColorSilhouette => 2,
             GlyphPageKind::Msdf => 3,
         };
-        if self.uncorrected { kind | 4 } else { kind }
+        let ink = match self.ink {
+            GlyphPageInk::Text => 0,
+            GlyphPageInk::Shadow => 4,
+            GlyphPageInk::Gradient => 8,
+        };
+        kind | ink
     }
 
     /// The page as lane 2 of [`GlyphInstance::atlas`].
@@ -941,7 +961,8 @@ pub(crate) struct GlyphInstance {
     /// size, `0.0` for every other page.
     pub atlas: [f32; 4],
     /// Straight-alpha colour `[r, g, b, a]`, opacity already folded into
-    /// `a`. A colour-page glyph uses only `a`.
+    /// `a`. A colour-page glyph uses only `a`, and one drawn in a gradient holds
+    /// `[place x, place y, header, a]` ([`Self::in_gradient`]).
     pub color: [f32; 4],
     /// 2x2 linear part `[a, b, c, d]`, column-major, applied to `dst_rect`
     /// points; identity for the uniform-CTM path.
@@ -1018,6 +1039,49 @@ impl GlyphInstance {
             self.atlas[2] = page.silhouette().lane();
         }
         self
+    }
+
+    /// The quad drawn in the gradient whose header stands at `header` of the segment's stops
+    /// (`GlyphGradient`), its corner at `place` in the gradient's box; the alpha it had is
+    /// kept, over the gradient's own. A colour image takes no gradient.
+    #[must_use]
+    pub(crate) fn in_gradient(mut self, header: u32, place: [f32; 2]) -> Self {
+        let Some(page) = self.page() else {
+            return self;
+        };
+        let page = page.in_ink(GlyphPageInk::Gradient);
+        if page.ink == GlyphPageInk::Gradient {
+            self.atlas[2] = page.lane();
+            self.color = [place[0], place[1], header as f32, self.color[3]];
+        }
+        self
+    }
+
+    /// Where the header of the gradient the quad is drawn in stands among the segment's stops;
+    /// `None` for a quad in a colour.
+    #[must_use]
+    pub(crate) fn gradient_header(&self) -> Option<u32> {
+        self.page()
+            .is_some_and(|page| page.ink == GlyphPageInk::Gradient)
+            .then_some(self.color[2] as u32)
+    }
+
+    /// The quad where the stops its header stands among come after `base` others.
+    #[must_use]
+    pub(crate) fn with_stops_after(mut self, base: u32) -> Self {
+        if let Some(header) = self.gradient_header() {
+            self.color[2] = (header + base) as f32;
+        }
+        self
+    }
+
+    /// The quad with its header counted from the stop at `base`; `None` for a header before it.
+    #[must_use]
+    pub(crate) fn with_stops_from(mut self, base: u32) -> Option<Self> {
+        if let Some(header) = self.gradient_header() {
+            self.color[2] = header.checked_sub(base)? as f32;
+        }
+        Some(self)
     }
 
     /// Places the quad through `linear` (column-major `[a, b, c, d]`) and

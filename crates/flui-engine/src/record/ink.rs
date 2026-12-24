@@ -430,7 +430,7 @@ impl DrawSegment {
                     visit(quad_corners_aabb(instance.corners())?, *scissor);
                 }
             }
-            DrawRun::Glyph(range) => {
+            DrawRun::Glyph(range) | DrawRun::GradientGlyph(range) => {
                 for (piece, region) in spans_within(&self.glyph_scissors, range.clone()) {
                     for glyph in &self.glyph_batch.instances[piece] {
                         let drawn = transform_quad_aabb(

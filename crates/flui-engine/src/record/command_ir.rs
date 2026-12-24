@@ -552,6 +552,9 @@ pub(crate) enum DrawRun {
     CachedImage(std::ops::Range<usize>),
     ExternalImage(std::ops::Range<usize>),
     Glyph(std::ops::Range<usize>),
+    /// Glyphs of the same arena as [`Self::Glyph`], some of which are drawn in a
+    /// gradient whose stops the segment holds (ADR-0509).
+    GradientGlyph(std::ops::Range<usize>),
 }
 
 impl DrawRun {
@@ -571,7 +574,8 @@ impl DrawRun {
             | Self::Tess(_)
             | Self::ResidentMesh(_)
             | Self::CachedImage(_)
-            | Self::ExternalImage(_) => false,
+            | Self::ExternalImage(_)
+            | Self::GradientGlyph(_) => false,
         }
     }
 
@@ -590,7 +594,8 @@ impl DrawRun {
             | Self::ResidentMesh(range)
             | Self::CachedImage(range)
             | Self::ExternalImage(range)
-            | Self::Glyph(range) => range.clone(),
+            | Self::Glyph(range)
+            | Self::GradientGlyph(range) => range.clone(),
         }
     }
 
@@ -610,6 +615,7 @@ impl DrawRun {
             Self::CachedImage(_) => Self::CachedImage(range),
             Self::ExternalImage(_) => Self::ExternalImage(range),
             Self::Glyph(_) => Self::Glyph(range),
+            Self::GradientGlyph(_) => Self::GradientGlyph(range),
         }
     }
 }
@@ -637,6 +643,13 @@ impl DrawSegment {
                 .all(|run| run.blend == BlendMode::SrcOver && run.mesh.is_none())
     }
 
+    /// Whether a run of the segment draws glyphs in a gradient.
+    pub(crate) fn draws_glyphs_in_gradients(&self) -> bool {
+        self.runs
+            .iter()
+            .any(|run| matches!(run.kind, DrawRun::GradientGlyph(_)))
+    }
+
     /// Whether `run` draws tessellated geometry: a `Tess` run with a batch
     /// that holds indices, or a gradient run with a span that carries a mesh.
     /// A pass that draws such a run opens at four samples (ADR-0454 §3).
@@ -659,7 +672,8 @@ impl DrawSegment {
             | DrawRun::Shadow(_)
             | DrawRun::CachedImage(_)
             | DrawRun::ExternalImage(_)
-            | DrawRun::Glyph(_) => false,
+            | DrawRun::Glyph(_)
+            | DrawRun::GradientGlyph(_) => false,
         }
     }
 
@@ -910,7 +924,9 @@ impl DrawSegment {
             DrawRun::Circle(range) => pieces(&self.circle_scissors, range, region, visit),
             DrawRun::Arc(range) => pieces(&self.arc_scissors, range, region, visit),
             DrawRun::Shadow(range) => pieces(&self.shadow_scissors, range, region, visit),
-            DrawRun::Glyph(range) => pieces(&self.glyph_scissors, range, region, visit),
+            DrawRun::Glyph(range) | DrawRun::GradientGlyph(range) => {
+                pieces(&self.glyph_scissors, range, region, visit);
+            }
             DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
                 for (_, span) in self.gradient_spans(run) {
                     visit(span.scissor);
@@ -1032,8 +1048,8 @@ impl DrawSegment {
         }
         use crate::device::samples::SingleCoverage;
         use DrawRun::{
-            Arc, CachedImage, Circle, EllipticalRect, ExternalImage, Glyph, LinearGradient,
-            RadialGradient, Rect, ResidentMesh, Shadow, SweepGradient, Tess,
+            Arc, CachedImage, Circle, EllipticalRect, ExternalImage, Glyph, GradientGlyph,
+            LinearGradient, RadialGradient, Rect, ResidentMesh, Shadow, SweepGradient, Tess,
         };
         let incoming_steps = self.run_single_coverage_steps(&run);
         let merge = if let Some(previous) = self
@@ -1057,6 +1073,7 @@ impl DrawSegment {
                 | (CachedImage(a), CachedImage(b))
                 | (ExternalImage(a), ExternalImage(b))
                 | (Glyph(a), Glyph(b))
+                | (GradientGlyph(a), GradientGlyph(b))
                     if a.end == b.start =>
                 {
                     a.end = b.end;

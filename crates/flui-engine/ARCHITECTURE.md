@@ -1131,6 +1131,14 @@ and a glyph run is a primitive family of the segment.
   glyph up in the atlas, rasterises it on first use, and pushes a `GlyphInstance` under the
   scissor, clip expression and opacity every instance gets. `DrawRun::Glyph` keeps its place
   among the other families (`glyph_colour_lands_as_recorded`).
+- **A gradient fills glyphs where they stand**
+  ([ADR-0509](../../docs/adr/ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md)
+  §5, `record/batches/text/fill.rs`). The quad of such a glyph is a `GlyphInstance` whose colour lanes
+  hold its place in the box of the text and the index of a header, which stands among the segment's
+  gradient stops after the ones it names. A paragraph with a gradient in it is one
+  `DrawRun::GradientGlyph`, its plain runs included, drawn in the order and the pass of the others through
+  a deferred pipeline that reads the atlas and the stops in one bind group (`gradient_text_reads_back`).
+  A segment with such a run takes no early depth pass, as one with a radial gradient takes none.
 - **Two routes**
   ([ADR-0430](../../docs/adr/ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md),
   `record/batches/text/route.rs`). Under a `Direct` grid with equal scales, a run of at most

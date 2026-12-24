@@ -14,8 +14,8 @@ use super::decor::SpanDecor;
 use super::{
     Dropped, LayoutMetrics, LayoutSlot, TextBaseline, TextConstraints, TextLayoutCache, TextPainter,
 };
-use crate::parley_text::GlyphColors;
-use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult, drawn_color};
+use crate::parley_text::GlyphFills;
+use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult};
 
 impl TextPainter {
     /// What a cached layout was taken against: `text_ctx`'s collection and
@@ -65,10 +65,7 @@ impl TextPainter {
         let spec = self.paragraph_spec(&resolved, shaped);
         let layout = text_ctx.relayout(&spec, before)?;
         let metrics = Self::metrics_from(&layout.metrics(), constraints.min_width);
-        let colors = GlyphColors::of(
-            resolved.spans.iter().map(|(_, style)| style.as_ref()),
-            drawn_color(resolved.default_style.as_ref()),
-        );
+        let fills = self.text.as_ref().map_or_default(GlyphFills::of);
         let decor = SpanDecor::of(
             resolved.spans.iter().map(|(_, style)| style.as_ref()),
             self.ellipsis_style(resolved.default_style.as_ref()),
@@ -82,7 +79,7 @@ impl TextPainter {
             size: metrics.size,
             paragraph: OnceLock::new(),
             layout,
-            colors,
+            fills,
             decor,
         });
         text_ctx.keep_spans(resolved.spans);
@@ -362,13 +359,8 @@ impl TextPainter {
     }
 }
 
-/// Each shaped span's text and merged style, in shaping order; one span,
-/// the common paragraph, sits inline.
+/// Each shaped span's text and merged style, in shaping order.
 pub(super) use crate::text_layout::AuthoredSpans;
-
-/// The spans [`AuthoredSpans`] takes room for when it leaves its inline
-/// span, the room a `Vec`'s first push takes.
-const FIRST_SPILL: usize = 4;
 
 /// Owned typography shared by a measurement's committed and transient shapes.
 /// It never replaces the painter's authored span tree or crosses measurements.
@@ -409,11 +401,6 @@ pub(super) fn collect_authored_spans(span: &InlineSpan, spare: AuthoredSpans) ->
             kept_text.push_str(text);
             kept_style.clone_from(style);
         } else {
-            // Leaving the inline span, take room for `FIRST_SPILL` spans, so
-            // past it the spans grow to 4, 8, 16 and on as a `Vec`'s do.
-            if out.len() == out.inline_size() {
-                out.reserve_exact(FIRST_SPILL - out.len());
-            }
             out.push((text.to_owned(), style.clone()));
         }
         collected += 1;
@@ -487,24 +474,6 @@ mod tests {
 
     fn texts(spans: &AuthoredSpans) -> Vec<&str> {
         spans.iter().map(|(text, _)| text.as_str()).collect()
-    }
-
-    /// One span sits inline; leaving it takes room for four, as a `Vec`'s
-    /// first push does, and past four the room doubles.
-    #[test]
-    fn authored_spans_keep_one_inline_and_then_grow_as_a_vec_does() {
-        for (spans, room) in [(1, 1), (2, 4), (4, 4), (5, 8)] {
-            let mut root = TextSpan::new("a");
-            for _ in 1..spans {
-                root = root.with_child(TextSpan::new(" b"));
-            }
-            let collected = collect_authored_spans(&InlineSpan::from(root), AuthoredSpans::new());
-            assert_eq!(
-                (collected.len(), collected.spilled(), collected.capacity()),
-                (spans, spans > 1, room),
-                "{spans} spans"
-            );
-        }
     }
 
     /// Spans collected into spare ones are the spans a fresh collection gives,
