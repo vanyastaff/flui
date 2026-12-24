@@ -777,13 +777,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - **No hover without `uinput`.** The pen goes only through the lane's `uinput` device; a device whose shell may not open `uinput` refuses the pen (`uinput_device`), and the touch screen and the mouse send no hover through `input`.
 - Each closes with a row of `android_lane` or `android_tree` holding it: an activation, and a read with a service on, through an instrumentation the lane installs, TalkBack's gestures, a read of the tree that holds still over a dump, a key held through a `uinput` keyboard, a touchpad gesture through the probed `uinput` touchpad and an `OsEvent` every other lane refuses before any event.
 
-### The nodes of an inspected tree do not say which run they are of
-
-> **Environments:** all · **Who it hurts:** Whoever reads a widget, render or layer tree across a restart of the app · **Parity:** none (a tool's internals)
-
-- `inspect.widget_tree`, `inspect.render_tree` and `inspect.layer_tree` name their nodes in strings (`r12`, `v3.2`, `l4.2:3@7`), so `flui mcp` and `flui drive` write no run behind one ([ADR-0502](adr/ADR-0502-a-handle-a-front-end-shows-carries-a-mark-of-its-run.md) §1). A read under one (`root`) has to name its window, whose handle says the run, but nothing ties the two: a node read before a restart and a window read after it name whatever node has that name now. A layer's name already holds an `@`, for its scene.
-- The entry closes when `InspectNode::id`, its links and `InspectParams::root` are a type of the protocol whose names hold no `@`, and the front ends write the run behind them as they do behind a window's elements.
-
 ### `flui test` writes no JUnit report, measures no coverage and watches no files
 
 > **Environments:** all · **Who it hurts:** Teams whose CI service reads JUnit's XML, and authors who run the tests after each edit · **Parity:** none (a tool)

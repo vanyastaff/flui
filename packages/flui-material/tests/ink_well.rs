@@ -22,7 +22,7 @@ use flui_material::{Checkbox, InkWell, Theme, ThemeData};
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
-use flui_protocol::tree::Node;
+use flui_protocol::tree::{ElementId, Node, Preorder, WindowId};
 use flui_protocol::wire::{ActionName, Role};
 use flui_sdk::interaction::FocusNode;
 use flui_sdk::rendering::objects::FocusRingStyle;
@@ -406,8 +406,8 @@ pub fn ink_well_a11y_tree_matches_wrappers() {
                     enabled,
                     "{made:?}: only an enabled well offers a click"
                 );
-                let mut shown = t.snapshot().roots;
-                canonical_ids(&mut shown, &mut 0);
+                let mut shown = t.snapshot().nodes;
+                canonical_ids(&mut shown);
                 t.finish();
                 shown
             };
@@ -615,20 +615,17 @@ pub fn a_disabled_ink_well_is_disabled_in_every_part() {
     t.finish();
 }
 
-/// `nodes` with each node's id replaced by the order it appears in, each node before its
+/// Replaces the id of each of `nodes` by the order it appears in, each node before its
 /// children, and each window handle by the first. An id is the handle the semantics arena gave
 /// the node, which follows the order the nodes were assembled in, not anything a platform reads
 /// of them: the node and the wrappers assemble one tree in a different order, and each test
 /// mounts its own window.
-fn canonical_ids(nodes: &mut [Node], seen: &mut u32) {
-    use flui_protocol::tree::{ElementId, WindowId};
-    for node in nodes {
-        *seen += 1;
-        node.id = ElementId::nth(*seen).expect("the count starts at one");
+fn canonical_ids(nodes: &mut Preorder<Node>) {
+    for (place, node) in (1..).zip(nodes.iter_mut()) {
+        node.id = ElementId::nth(place).expect("the count starts at one");
         node.window = node
             .window
             .map(|_| WindowId::nth(1).expect("one is a handle"));
-        canonical_ids(&mut node.children, seen);
     }
 }
 

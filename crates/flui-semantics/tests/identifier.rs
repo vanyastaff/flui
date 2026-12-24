@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{DevicePixelRatio, Rect};
-use flui_protocol::{tree::ElementId, tree::ReadQuery, tree::WindowId};
+use flui_protocol::tree::{ElementId, Place, ReadQuery, WindowId};
 use flui_semantics::{
     AccessibilityNodeId, DuplicateIdentifier, Placement, SemanticsConfiguration,
     SemanticsDiagnostic, SemanticsNode, SemanticsOwner, SemanticsRole, TreeUpdate,
@@ -79,10 +79,11 @@ fn wire_button(owner: &SemanticsOwner) -> flui_protocol::tree::Node {
     owner
         .read_wire(&ReadQuery::new().root(element), placement)
         .expect("the published tree reads")
-        .roots
-        .into_iter()
-        .next()
+        .nodes
+        .first()
         .expect("one root")
+        .node()
+        .clone()
 }
 
 /// A configuration that names its node and says `label`.
@@ -291,10 +292,11 @@ fn siblings_sharing_an_identifier_are_reported_and_published_as_written() {
         .read_wire(&ReadQuery::new(), placement)
         .expect("the published tree reads");
     assert_eq!(tree.diagnostics, clash, "the whole read");
-    let published: Vec<Option<&str>> = tree.roots[0]
-        .children
-        .iter()
-        .map(|child| child.identifier.as_deref())
+    let published: Vec<Option<&str>> = tree
+        .nodes
+        .roots()
+        .flat_map(Place::children)
+        .map(|child| child.node().identifier.as_deref())
         .collect();
     assert_eq!(
         published,
@@ -454,10 +456,11 @@ fn an_identifier_on_a_node_that_publishes_nothing_else_is_reported() {
             unpublished("save", 2),
         ]
     );
-    let shown: Vec<Option<&str>> = tree.roots[0]
-        .children
-        .iter()
-        .map(|node| node.identifier.as_deref())
+    let shown: Vec<Option<&str>> = tree
+        .nodes
+        .roots()
+        .flat_map(Place::children)
+        .map(|child| child.node().identifier.as_deref())
         .collect();
     assert_eq!(shown, [None, Some("legend")], "the button and the group");
 }

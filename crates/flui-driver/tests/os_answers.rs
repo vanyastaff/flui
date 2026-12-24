@@ -116,13 +116,15 @@ impl App {
                 return Reply::Error(ErrorObject::new(ErrorCode::Timeout, "no answer"));
             }
             "window.snapshot" => {
-                let root = |children: Vec<Value>| json!({ "id": "e9", "role": "window", "native_role": "Window", "children": children });
-                let menu =
-                    json!({ "id": "e2", "role": "menu", "native_role": "Menu", "name": "File" });
+                let window = json!({
+                    "depth": 0, "id": "e9", "role": "window", "native_role": "Window",
+                });
+                let menu = json!({
+                    "depth": 1, "id": "e2", "role": "menu", "native_role": "Menu", "name": "File",
+                });
                 json!({
                     "revision": if self.arrived { 8 } else { 7 },
-                    "roots": [root(if self.arrived { vec![menu] } else { Vec::new() })],
-                    "count": 1,
+                    "nodes": if self.arrived { vec![window, menu] } else { vec![window] },
                     "truncated": false,
                 })
             }

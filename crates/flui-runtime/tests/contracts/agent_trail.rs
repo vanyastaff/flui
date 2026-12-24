@@ -292,19 +292,18 @@ fn a_gesture_that_still_waits_is_not_called_unhandled() {
     assert!(!twice.input_waits, "{twice:?}");
 }
 
-/// A search that shows its element at once, and one that scrolls to it, answer their trail too. The
-/// second's wheel has not ended yet, and what listens for the end runs then.
+/// A search that shows its element at once, and one that scrolls to it, answer their trail too. Each step
+/// of the second is a wheel gesture that has ended, so no input of it waits.
 #[test]
 fn a_scroll_answers_its_trail() {
     let mut shown = Shown::new();
     let last = shown.tap("Add").entries.last().expect("a press runs").id;
-    for (name, waits) in [("Item 0", false), ("Item 12", true)] {
+    for name in ["Item 0", "Item 12"] {
         let search = ScrollUntilVisibleParams::new(named("Items"), Locator::named(name));
         let trail = shown.act::<method::ElementScrollUntilVisible>(search);
         assert_eq!(trail.since, Some(last), "{name}: {trail:?}");
         assert_eq!(lines(&trail), [], "{name}");
-        assert_eq!(trail.input_waits, waits, "{name}: {trail:?}");
-        assert_eq!(trail.is_unhandled(), !waits, "{name}: {trail:?}");
+        assert!(trail.is_unhandled(), "{name}: {trail:?}");
     }
 }
 

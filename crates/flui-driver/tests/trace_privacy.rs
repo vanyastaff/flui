@@ -240,8 +240,9 @@ fn a_number_an_inspected_node_reports_is_redacted() {
         Box::new(|name, _| match name {
             "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
             _ => Reply::Result(json!({
-                "roots": [{
+                "nodes": [{
                     "id": "r7",
+                    "depth": 0,
                     "kind": "RenderEditable",
                     "rect": { "x": 1.0, "y": 2.0, "width": 120.0, "height": 16.0 },
                     "fields": [
@@ -260,13 +261,14 @@ fn a_number_an_inspected_node_reports_is_redacted() {
                     ],
                 }, {
                     "id": "r8",
+                    "depth": 1,
                     "kind": "RenderBox",
                     // The protocol has no list here.
                     "rect": [4711, { "hunter2": 4711 }],
                     // Nor this field, whose name can be the text itself.
                     "hunter2": true,
                 }],
-                "count": 1,
+                "truncated": false,
             })),
         }),
     )
@@ -284,7 +286,7 @@ fn a_number_an_inspected_node_reports_is_redacted() {
         .last()
         .and_then(|step| step.result)
         .expect("an answer");
-    let node = &read.ok.as_ref().expect("the tree")["roots"][0];
+    let node = &read.ok.as_ref().expect("the tree")["nodes"][0];
     let values: Vec<&serde_json::Value> = node["fields"]
         .as_array()
         .expect("the fields")
@@ -308,7 +310,7 @@ fn a_number_an_inspected_node_reports_is_redacted() {
         "where the node is stays"
     );
     assert_eq!(
-        read.ok.as_ref().expect("the tree")["roots"][1][REDACTED],
+        read.ok.as_ref().expect("the tree")["nodes"][1][REDACTED],
         json!(REDACTED),
         "the trace says a field was left out"
     );

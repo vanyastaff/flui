@@ -24,10 +24,9 @@ static SCHEMA: LazyLock<WireSchema> = LazyLock::new(WireSchema::of_the_protocol)
 /// the text beside it.
 pub(crate) const COVERED_BY: &str = "covered_by";
 
-/// The parameters that name a place in one run of the app without saying which: an entry of a window's
-/// journal, which every run counts anew, and a node of an inspected tree. A point of a window is the
-/// third.
-pub(crate) const PLACES: [&str; 2] = ["since", "root"];
+/// The parameter that names an entry of a window's journal, a place in one run of the app, which counts
+/// its entries anew. A point of a window is the other place that does not say its run.
+pub(crate) const SINCE: &str = "since";
 
 /// The window read where a call leaves its window out, for the questions whose answer does not
 /// depend on which it is.
@@ -89,6 +88,7 @@ impl Meant {
         let look = match self.kind {
             HandleKind::Window => "list the windows",
             HandleKind::TrailEntry => "read the trail",
+            HandleKind::InspectNode => "inspect the tree",
             _ => "read the window",
         };
         let why = format!(
@@ -104,7 +104,7 @@ impl Row {
     /// Reads `params` as a caller wrote them, each handle with the mark of its run behind it, and
     /// checks them against the method's own. A window may be left out, which
     /// [`name_window`](Self::name_window) fills in, but not beside a place in one run that no handle
-    /// says the run of: an entry of a journal, a node of an inspected tree, a point.
+    /// says the run of: an entry of a journal, a point.
     ///
     /// # Errors
     ///
@@ -187,22 +187,22 @@ impl Row {
     }
 
     /// The first of `params` that names a place in one run of the app and does not say which.
-    fn place_of_a_run(&self, params: &Value) -> Option<String> {
+    fn place_of_a_run(&self, params: &Value) -> Option<&'static str> {
         let is_given = |value: Option<&Value>| value.is_some_and(|value| !value.is_null());
-        let named = PLACES.into_iter().find(|name| is_given(params.get(name)));
-        // Where no window can stand beside it, as in `app.trail`, the place is a handle itself.
-        let named = named.filter(|_| self.takes("window"));
-        let named = named.map(|name| format!("`{name}`"));
-        named.or_else(|| {
-            (!SCHEMA.points(self.name, params).is_empty()).then(|| "a point".to_owned())
-        })
+        // Where no window can stand beside it, as in `app.trail`, the entry is a handle itself.
+        if is_given(params.get(SINCE)) && self.takes("window") {
+            return Some("`since`");
+        }
+        (!SCHEMA.points(self.name, params).is_empty()).then_some("a point")
     }
 }
 
 /// Writes `run` behind each handle that `refusal` names, as the app gave it: its subject's, and
 /// those of the elements it lists. What its message says stays the app's.
 pub fn qualify_refusal(refusal: &mut ErrorObject, run: RunMark) {
-    if let Some(HandleKind::Window | HandleKind::Element | HandleKind::TrailEntry) = refusal.kind
+    if let Some(
+        HandleKind::Window | HandleKind::Element | HandleKind::TrailEntry | HandleKind::InspectNode,
+    ) = refusal.kind
         && let Some(handle) = &mut refusal.handle
     {
         *handle = Qualified::new(&*handle, run).to_string();

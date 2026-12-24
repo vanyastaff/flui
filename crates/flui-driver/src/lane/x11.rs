@@ -544,7 +544,7 @@ mod lane {
         fn read_tree(&mut self, placement: &Placement, _app: &Tree) -> Result<Tree> {
             let bus = A11yBus::connect(self.session_bus.as_deref(), safety::LANE)?;
             let mut tree = bus.read(WindowTarget::of(self.pid, placement))?;
-            if let Some(root) = tree.roots.first_mut() {
+            if let Some(root) = tree.nodes.iter_mut().next() {
                 root.window = Some(placement.window);
             }
             Ok(tree)

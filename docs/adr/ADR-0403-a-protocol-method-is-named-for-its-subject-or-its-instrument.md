@@ -39,7 +39,8 @@
   (a restart composes the application again);
   [ADR-0402](ADR-0402-a-binary-links-the-development-agent-only-where-a-hook-is-installed.md)
   (how a new read reaches the runtime)
-- **Revised:** 2026-12-23 (§4, journals: an entry of `app.trail` is named by a handle)
+- **Revised:** 2026-12-23 (§4: a tree is one list whose nodes say their depth, where its nodes held
+  their children; an entry of `app.trail` is named by a handle)
 - **Sources:** `w3c/webdriver-bidi@cce53ea8cf` `index.bs`;
   `ChromeDevTools/devtools-protocol@856c4ed751` `json/browser_protocol.json`;
   `modelcontextprotocol/modelcontextprotocol@2bbace557b` `docs/specification/2026-07-28/`;
@@ -472,6 +473,12 @@ Each `try_` twin follows.
   keeps `omitted_children`. A read is narrowed by its parameters (`root`, a locator); there is
   no cursor. The audits answer one finding for each offending node and have no bound today;
   giving them one is a change to their wire shape, tracked with the driver spec.
+- **Trees.** A tree in an answer is one list, `nodes`, in reading order: each node says its `depth`,
+  and its parent is the last node before it that is a level higher (`flui_protocol::tree::Preorder`,
+  whose reader refuses a list no tree is written as). An answer nests no deeper for a deeper
+  interface. Nodes that hold their children nest a level or two of JSON for each of their own, a
+  reader follows a bounded number (`serde_json` 128), and one past it is no refusal of a call but the
+  end of the connection.
 - **Journals.** A bounded journal is read with `since` and `max_entries` and answers `entries`,
   oldest first, each with its `seq`, and `dropped`. The last `seq` is the next `since`. The journal of
   no window, `app.trail`, names its entries by a handle (`id`, `t47`) in place of the number, since no

@@ -27,9 +27,11 @@ use flui_driver::protocol::geometry::{LogicalPoint, LogicalSize};
 use flui_driver::protocol::input::{PointerButton, PointerDevice};
 use flui_driver::protocol::semantics::SemanticsRole;
 use flui_driver::protocol::session::Isolation;
-use flui_driver::protocol::tree::{ElementId, Node, Tree, normalized_outline};
+use flui_driver::protocol::tree::{ElementId, Node, Preorder, Tree, normalized_outline};
 use flui_driver::protocol::wire::Role;
 use flui_driver::{Error, Result};
+
+use crate::trees::{root, top, window_of_leaves};
 
 #[test]
 fn a_key_name_maps_to_its_key_code_and_the_character_it_types() {
@@ -1577,60 +1579,49 @@ fn node(id: u32, role: Role, native: &str, name: Option<&str>) -> Node {
 fn the_frame_controls_are_left_out_and_the_content_root_gives_the_window_its_children() {
     let mut like = node(10, Role::Button, "AXButton", Some("Like"));
     like.automation_id = Some("like".to_owned());
-    let mut content = node(3, Role::Group, "AXGroup", None);
-    content.children = vec![like];
-    let mut os_window = node(1, Role::Window, "AXWindow", Some("flui-driver scenario"));
-    os_window.children = vec![
-        node(
-            2,
-            Role::Button,
-            &roles::native_role("AXButton", Some("AXCloseButton")),
-            None,
-        ),
-        content,
-        node(
-            4,
-            Role::Button,
-            &roles::native_role("AXButton", Some("AXZoomButton")),
-            None,
-        ),
-        node(
-            5,
-            Role::Button,
-            &roles::native_role("AXButton", Some("AXMinimizeButton")),
-            None,
-        ),
-    ];
-    let projected = frame::project(os_window.clone());
-    assert_eq!(projected.children.len(), 1, "{projected:#?}");
-    assert_eq!(projected.children[0].name.as_deref(), Some("Like"));
-    assert!(!projected.children_unread);
+    let control = |id, subrole| {
+        let native = roles::native_role("AXButton", Some(subrole));
+        Preorder::leaf(node(id, Role::Button, &native, None))
+    };
+    let window = |content: Node| {
+        Preorder::under(
+            node(1, Role::Window, "AXWindow", Some("flui-driver scenario")),
+            [
+                control(2, "AXCloseButton"),
+                Preorder::under(content, [Preorder::leaf(like.clone())]),
+                control(4, "AXZoomButton"),
+                control(5, "AXMinimizeButton"),
+            ],
+        )
+    };
+    let content = node(3, Role::Group, "AXGroup", None);
+    let os = Tree::new(frame::project(&window(content.clone())), false);
+    let names: Vec<_> = top(&os).iter().map(|node| node.name.clone()).collect();
+    assert_eq!(names, [Some("Like".to_owned())]);
+    assert!(!root(&os).children_unread);
     // Children the walk left unread under the lifted group are the window's now.
-    let mut cut = os_window;
-    cut.children[1].children_unread = true;
-    assert!(frame::project(cut).children_unread);
+    let mut cut = content;
+    cut.children_unread = true;
+    let cut = frame::project(&window(cut));
+    assert!(cut.first().is_some_and(|root| root.children_unread));
 
     let mut app_like = node(7, Role::Button, "Button", Some("Like"));
     app_like.identifier = Some("like".to_owned());
-    let mut app_window = node(1, Role::Window, "Window", None);
-    app_window.children = vec![app_like];
-    let app = Tree::new(vec![app_window], false);
-    let os = Tree::new(vec![projected], false);
+    let app = window_of_leaves(node(1, Role::Window, "Window", None), [app_like]);
     assert_eq!(
-        normalized_outline(&app.roots),
-        normalized_outline(&os.roots)
+        normalized_outline(&app.nodes),
+        normalized_outline(&os.nodes)
     );
     assert!(Projection::of(&app, &os).is_equal());
 
     // A named group is the app's own node, never lifted.
-    let mut named = node(3, Role::Group, "AXGroup", Some("Toolbar"));
-    named.children = vec![node(10, Role::Button, "AXButton", Some("Like"))];
-    let mut window = node(1, Role::Window, "AXWindow", None);
-    window.children = vec![named];
-    assert_eq!(
-        frame::project(window).children[0].name.as_deref(),
-        Some("Toolbar")
-    );
+    let toolbar = node(3, Role::Group, "AXGroup", Some("Toolbar"));
+    let named = Tree::new(frame::project(&window(toolbar)), false);
+    let [toolbar] = top(&named)[..] else {
+        panic!("the frame's controls are left out: {named:?}");
+    };
+    assert_eq!(toolbar.name.as_deref(), Some("Toolbar"));
+    assert_eq!(toolbar.children().count(), 1);
 }
 
 #[test]

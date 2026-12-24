@@ -1,10 +1,9 @@
 //! An agent's reads of a window's trees (ADR-0238 §6, ADR-0242): the element, render and layer
-//! trees as the typed snapshot they describe themselves with, a subtree by its handle or by a
-//! reference that must name this window, and the limits.
+//! trees as the typed snapshot they describe themselves with, a subtree by its handle, and the
+//! limits.
 
 use super::LeasedWindow;
-use flui_foundation::PresentationId;
-use flui_foundation::inspect::{Link, NodeRef};
+use flui_foundation::inspect::Link;
 use flui_protocol::method;
 use flui_protocol::{
     error::ErrorCode, error::ErrorObject, error::HandleKind, error::Retry, inspect::InspectLevel,
@@ -114,15 +113,8 @@ fn whole(
     )
 }
 
-fn nodes(node: &InspectNode) -> Vec<&InspectNode> {
-    let mut all = vec![node];
-    let mut next = 0;
-    while next < all.len() {
-        let children = all[next].children.iter().collect::<Vec<_>>();
-        all.extend(children);
-        next += 1;
-    }
-    all
+fn link_of(node: &InspectNode) -> Link {
+    node.id.as_str().parse().expect("a node of a tree")
 }
 
 #[test]
@@ -131,113 +123,63 @@ fn each_tree_answers_with_its_own_handles() {
     for (target, prefix) in [(InspectTarget::Widgets, 'v'), (InspectTarget::Render, 'r')] {
         let reading = whole(&ui_runtime, &window, target)
             .unwrap_or_else(|error| panic!("{target:?}: {error}"));
-        assert_eq!(reading.roots.len(), 1, "{target:?} has one root");
-        let all = nodes(&reading.roots[0]);
-        assert!(all.len() > 1, "{target:?}: a counter has more than a root");
-        assert_eq!(
-            usize::try_from(reading.count).expect("a count fits"),
-            all.len(),
-            "{target:?}: the count is the nodes reported"
-        );
+        assert_eq!(reading.nodes.roots().count(), 1, "{target:?} is one tree");
         assert!(!reading.truncated, "{target:?}: nothing was cut");
-        for node in all {
-            let link: Link = node
-                .id
-                .parse()
-                .unwrap_or_else(|error| panic!("{target:?}: {error}"));
-            assert_eq!(link.prefix(), prefix, "{target:?}: {}", node.id);
+        assert!(
+            reading.nodes.len() > 1,
+            "{target:?}: a counter has more than a root"
+        );
+        for node in &reading.nodes {
+            assert_eq!(link_of(&node).prefix(), prefix, "{target:?}: {}", node.id);
             assert!(!node.kind.is_empty(), "{target:?}: {} has a kind", node.id);
         }
     }
 }
 
 #[test]
-fn a_subtree_is_read_by_its_handle_or_by_a_reference_to_this_window() {
+fn a_subtree_is_read_by_its_handle() {
     let (ui_runtime, window) = shown();
     let all = whole(&ui_runtime, &window, InspectTarget::Render).expect("the render tree");
-    let child = &all.roots[0].children[0];
+    let child = all.nodes.iter().nth(1).expect("a tree of more than a root");
 
     let mut params = InspectParams::new(window_id(&ui_runtime));
     params.root = Some(child.id.clone());
     let sub = inspect(&ui_runtime, &window, InspectTarget::Render, params).expect("a subtree");
-    assert_eq!(sub.roots[0].id, child.id);
-    assert!(sub.count < all.count, "a subtree is a part of the tree");
-
-    let link = child.id.parse::<Link>().expect("a handle");
-    let reference = NodeRef::new(ui_runtime.presentation_id(), link);
-    let mut params = InspectParams::new(window_id(&ui_runtime));
-    params.root = Some(reference.to_string());
-    let by_reference =
-        inspect(&ui_runtime, &window, InspectTarget::Render, params).expect("by reference");
-    assert_eq!(by_reference, sub, "the reference reads the same subtree");
-}
-
-#[test]
-fn a_reference_to_another_window_is_unknown_and_never_read_here() {
-    let (ui_runtime, window) = shown();
-    let all = whole(&ui_runtime, &window, InspectTarget::Render).expect("the render tree");
-    let link = all.roots[0].id.parse::<Link>().expect("a handle");
-
-    let own = ui_runtime.presentation_id();
-    let reused = PresentationId::new_gen(
-        own.index(),
-        own.generation()
-            .next()
-            .expect("a generation after the first"),
+    assert_eq!(
+        sub.nodes.first().map(|node| &node.node().id),
+        Some(&child.id)
     );
-    let elsewhere = PresentationId::new_gen(own.index() + 1, own.generation());
-    for other in [reused, elsewhere] {
-        let mut params = InspectParams::new(window_id(&ui_runtime));
-        params.root = Some(NodeRef::new(other, link).to_string());
-        let error = inspect(&ui_runtime, &window, InspectTarget::Render, params)
-            .expect_err("a reference to another window");
-        assert_eq!(error.code, ErrorCode::UnknownHandle, "{other:?}");
-        let named = flui_protocol::tree::WindowId::from_u64(other.as_u64())
-            .expect("a presentation id is non-zero")
-            .to_string();
-        assert_eq!(
-            (error.kind, error.handle.as_deref()),
-            (
-                Some(flui_protocol::error::HandleKind::Window),
-                Some(named.as_str())
-            ),
-            "the error names the window the reference names: {other:?}"
-        );
-        assert!(
-            error.message.contains("another window"),
-            "{other:?}: {}",
-            error.message
-        );
-    }
+    assert!(
+        sub.nodes.len() < all.nodes.len(),
+        "a subtree is a part of the tree"
+    );
 }
 
 #[test]
 fn a_root_that_is_not_a_node_of_the_tree_asked_is_refused_or_gone() {
     let (ui_runtime, window) = shown();
-    let render = whole(&ui_runtime, &window, InspectTarget::Render).expect("the render tree");
-
-    for (root, target) in [
-        (render.roots[0].id.as_str(), InspectTarget::Widgets),
-        ("banana", InspectTarget::Widgets),
-        ("p1/", InspectTarget::Render),
-        ("", InspectTarget::Render),
-    ] {
+    let of = |root: &str, target| {
         let mut params = InspectParams::new(window_id(&ui_runtime));
-        params.root = Some(root.to_owned());
-        let error =
-            inspect(&ui_runtime, &window, target, params).expect_err("not a handle of that tree");
-        assert_eq!(error.code, ErrorCode::InvalidArgument, "`{root}`");
+        params.root = Some(root.parse().expect("a node's name"));
+        inspect(&ui_runtime, &window, target, params).expect_err("no node of that tree")
+    };
+    for (root, target) in [
+        ("r1", InspectTarget::Widgets),
+        ("v1", InspectTarget::Render),
+    ] {
+        assert_eq!(
+            of(root, target).code,
+            ErrorCode::InvalidArgument,
+            "`{root}`"
+        );
     }
 
-    let mut params = InspectParams::new(window_id(&ui_runtime));
-    params.root = Some("r999999".to_owned());
-    let error = inspect(&ui_runtime, &window, InspectTarget::Render, params)
-        .expect_err("no such render object");
-    assert_eq!(error.code, ErrorCode::Gone);
-    assert!(
-        error.message.contains("r999999"),
-        "the root that is gone is named: {}",
-        error.message
+    let gone = of("r999999", InspectTarget::Render);
+    assert_eq!(gone.code, ErrorCode::Gone);
+    assert_eq!(
+        (gone.kind, gone.handle.as_deref()),
+        (Some(HandleKind::InspectNode), Some("r999999")),
+        "the root that is gone is named"
     );
 }
 
@@ -247,21 +189,16 @@ fn the_limits_cut_the_tree_and_say_so() {
     let mut params = InspectParams::new(window_id(&ui_runtime));
     params.max_nodes = Some(2);
     let cut = inspect(&ui_runtime, &window, InspectTarget::Widgets, params).expect("a cut read");
-    assert_eq!(cut.count, 2);
+    assert_eq!(cut.nodes.len(), 2);
     assert!(cut.truncated);
-    assert!(
-        nodes(&cut.roots[0])
-            .iter()
-            .any(|node| node.omitted_children > 0)
-    );
+    assert!(cut.nodes.iter().any(|node| node.omitted_children > 0));
 
     let mut params = InspectParams::new(window_id(&ui_runtime));
     params.max_depth = Some(0);
     let root_only =
         inspect(&ui_runtime, &window, InspectTarget::Render, params).expect("a root only");
-    assert_eq!(root_only.count, 1);
+    assert_eq!(root_only.nodes.len(), 1);
     assert!(root_only.truncated);
-    assert_eq!(root_only.roots[0].children, []);
 }
 
 #[test]
@@ -272,7 +209,8 @@ fn a_deeper_level_adds_fields() {
         params.level = level;
         let reading =
             inspect(&ui_runtime, &window, InspectTarget::Render, params).expect("the render tree");
-        nodes(&reading.roots[0])
+        reading
+            .nodes
             .iter()
             .map(|node| node.fields.len())
             .sum::<usize>()
@@ -477,7 +415,7 @@ fn an_agent_job_that_panics_wakes_the_owner_for_its_queued_tail_and_stays_first(
 fn an_answer_nobody_waits_for_is_traced_by_code_alone() {
     let (ui_runtime, window) = shown();
     let mut params = InspectParams::new(window_id(&ui_runtime));
-    params.root = Some("r999999".to_owned());
+    params.root = Some("r999999".parse().expect("a node's handle"));
     let asked = ask(&window, InspectTarget::Render, params).expect("the inbox has room");
     drop(asked);
     let (_report, log) = flui_testing::log_capture::capture(|| ui_runtime.drain_commands());
@@ -532,12 +470,12 @@ fn the_layers_are_read_from_the_next_scene_the_window_shows() {
         .try_take()
         .expect("the window showed a scene")
         .expect("the layers are read");
-    assert_eq!(reading.roots.len(), 1);
-    let all = nodes(&reading.roots[0]);
-    assert!(all.len() > 1, "a counter paints more than a root layer");
-    for node in all {
-        let link: Link = node.id.parse().expect("a layer handle");
-        assert_eq!(link.prefix(), 'l', "{}", node.id);
+    assert!(
+        reading.nodes.len() > 1,
+        "a counter paints more than a root layer"
+    );
+    for node in &reading.nodes {
+        assert_eq!(link_of(&node).prefix(), 'l', "{}", node.id);
     }
 
     frame(&ui_runtime, &mut ScriptedSink::always_presents());
@@ -592,41 +530,15 @@ fn a_window_parks_a_bounded_number_of_layer_reads() {
 }
 
 #[test]
-fn a_layer_read_names_a_layer_and_this_window_before_it_waits() {
+fn a_layer_read_names_a_layer_before_it_waits() {
     let (ui_runtime, window) = shown();
     let mut params = InspectParams::new(window_id(&ui_runtime));
-    params.root = Some("r1".to_owned());
+    params.root = Some("r1".parse().expect("a render object's name"));
     let error = park_layers(&ui_runtime, &window, params)
         .try_take()
         .expect("a bad root answers at once")
         .expect_err("not a layer");
     assert_eq!(error.code, ErrorCode::InvalidArgument);
-
-    let own = ui_runtime.presentation_id();
-    let elsewhere = PresentationId::new_gen(own.index() + 1, own.generation());
-    let link: Link = "l1@1".parse().expect("a layer handle");
-    let mut params = InspectParams::new(window_id(&ui_runtime));
-    params.root = Some(NodeRef::new(elsewhere, link).to_string());
-    let error = park_layers(&ui_runtime, &window, params)
-        .try_take()
-        .expect("another window answers at once")
-        .expect_err("another window");
-    assert_eq!(error.code, ErrorCode::UnknownHandle);
-    let named = flui_protocol::tree::WindowId::from_u64(elsewhere.as_u64())
-        .expect("a presentation id is non-zero")
-        .to_string();
-    assert_eq!(
-        (error.kind, error.handle.as_deref()),
-        (
-            Some(flui_protocol::error::HandleKind::Window),
-            Some(named.as_str())
-        )
-    );
-    assert!(
-        error.message.contains("another window"),
-        "{}",
-        error.message
-    );
 }
 
 #[test]

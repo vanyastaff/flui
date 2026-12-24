@@ -23,7 +23,7 @@ use flui_driver::lane::{self, Delivered, Lane as _, PositionFidelity};
 use flui_driver::protocol::geometry::LogicalSize;
 use flui_driver::protocol::input::{PointerButton, PointerDevice};
 use flui_driver::protocol::session::{Isolation, Placement};
-use flui_driver::protocol::tree::WindowId;
+use flui_driver::protocol::tree::{Preorder, Tree, WindowId};
 use flui_driver::steps::OsEvent;
 use flui_driver::testing::{Responder, ScriptedAdb};
 use flui_driver::{Awaited, Endpoint, Error};
@@ -2780,7 +2780,7 @@ fn a_service_on_a_device_refuses_the_tree_and_nothing_else() {
     .expect("the press goes out");
     lane.capture_window(&placement())
         .expect("the window is captured");
-    let empty = flui_driver::protocol::tree::Tree::new(Vec::new(), false);
+    let empty = Tree::new(Preorder::new(), false);
     let refused = lane
         .read_tree(&placement(), &empty)
         .expect_err("no tree while the service runs");

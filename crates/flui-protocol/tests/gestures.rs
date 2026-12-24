@@ -5,7 +5,7 @@ use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::input::gestures::{self, Aim, Defaults, GestureError};
 use flui_protocol::input::{
     ActionSequence, Direction, InputSource, KeyAction, PointerAction, PointerButton, PointerDevice,
-    ScrollPrecision, ScrollUnit, WheelAction,
+    ScrollPhase, ScrollPrecision, ScrollUnit, WheelAction,
 };
 
 fn at(x: f64, y: f64) -> LogicalPoint {
@@ -286,16 +286,21 @@ fn keys_text_and_a_scroll_step_compose_to_their_sequences() {
     let [InputSource::Wheel { actions, .. }] = step.sources.as_slice() else {
         panic!("one wheel: {step:?}");
     };
+    let turned = |delta_y, phase| WheelAction::Scroll {
+        at: at(5.0, 6.0),
+        delta_x: 0.0,
+        delta_y,
+        unit: ScrollUnit::Pixel,
+        precision: ScrollPrecision::Unknown,
+        phase: Some(phase),
+    };
     assert_eq!(
         actions,
-        &[WheelAction::Scroll {
-            at: at(5.0, 6.0),
-            delta_x: 0.0,
-            delta_y: 120.0,
-            unit: ScrollUnit::Pixel,
-            precision: ScrollPrecision::Unknown,
-            phase: None,
-        }]
+        &[
+            turned(120.0, ScrollPhase::Began),
+            turned(0.0, ScrollPhase::Ended)
+        ],
+        "a gesture of its own, which no scrollable keeps for the next step"
     );
 }
 
@@ -435,8 +440,8 @@ fn parameters_that_make_no_gesture_are_refused() {
 }
 
 /// One key is a key name (an upper-case ASCII letter, then ASCII letters and digits) or the text
-/// one key types (one scalar value, and only what joins it into one character: a combining mark, a
-/// skin tone, a flag's second half, what a zero-width joiner joins); nothing else is, two symbols
+/// one key types (one character as its reader counts them: a letter with its marks and signs, a
+/// syllable, an emoji with its skin tone or what a joiner joins, a flag); nothing else is, two symbols
 /// included.
 #[test]
 fn a_key_is_a_key_name_or_the_text_of_one_key() {
@@ -456,6 +461,13 @@ fn a_key_is_a_key_name_or_the_text_of_one_key() {
         ("\u{1f1fa}\u{1f1e6}", true),
         ("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", true),
         ("1\u{fe0f}\u{20e3}", true),
+        // A letter with its vowel sign, its point, its tanwin; a syllable in its parts; a conjunct.
+        ("\u{915}\u{93f}", true),
+        ("\u{5e9}\u{5c1}", true),
+        ("\u{628}\u{64b}", true),
+        ("\u{1112}\u{1161}\u{11ab}", true),
+        ("\u{915}\u{94d}\u{937}\u{93f}", true),
+        ("\u{915}\u{916}", false),
         ("→", true),
         ("", false),
         ("→→", false),
@@ -463,6 +475,12 @@ fn a_key_is_a_key_name_or_the_text_of_one_key() {
         ("«»", false),
         ("\u{1f1fa}\u{1f1e6}\u{1f1fa}", false),
         ("\u{1f468}\u{200d}", false),
+        ("\u{200d}", false),
+        // A line end is one cluster and no key; neither is any other control character.
+        ("\r\n", false),
+        ("\n", false),
+        ("\t", false),
+        ("\u{7f}", false),
         ("ctrl", false),
         ("Ctrl-a", false),
         ("Page_Down", false),
@@ -475,6 +493,10 @@ fn a_key_is_a_key_name_or_the_text_of_one_key() {
     for (key, one) in rows {
         assert_eq!(gestures::is_one_key(key), one, "{key:?}");
     }
+    // A cluster ends where its marks do, so its length is bounded beside it.
+    let marked = |marks: usize| format!("a{}", "\u{1D165}".repeat(marks));
+    assert!(gestures::is_one_key(&marked(30)));
+    assert!(!gestures::is_one_key(&marked(32)));
 }
 
 /// A `+` where a key stands is the plus key, alone or after a modifier; a space is the space key.

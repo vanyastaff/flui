@@ -82,7 +82,9 @@ impl FromStr for TrailEntryId {
         text.strip_prefix('t')
             .and_then(canonical_decimal::<u64>)
             .and_then(Self::from_u64)
-            .ok_or_else(|| ParseHandleError::new(text, "t"))
+            .ok_or_else(|| {
+                ParseHandleError::new(text, "a trail entry as the app writes it, such as `t12`")
+            })
     }
 }
 

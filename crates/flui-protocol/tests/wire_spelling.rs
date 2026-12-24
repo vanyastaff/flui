@@ -396,7 +396,7 @@ fn an_action_answers_its_path_its_effect_and_a_delta() {
     round_trips::<ActOutcome>(json!({
         "via": "semantic",
         "effect": {"kind": "ran"},
-        "snapshot": {"full": {"protocol": "0.5", "revision": 8, "roots": [], "count": 0,
+        "snapshot": {"full": {"protocol": "0.5", "revision": 8, "nodes": [],
                               "truncated": false}},
     }));
     let typed: ActOutcome = round_trips(json!({

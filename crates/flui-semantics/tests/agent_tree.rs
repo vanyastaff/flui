@@ -333,7 +333,8 @@ fn a_tree_that_breaks_the_contract_is_malformed_until_a_frame_mends_it() {
     f.owner.remove(twin);
     f.flush();
     let mended = read(&f).expect("one node for each identity reads");
-    assert_eq!(mended.roots[0].children.len(), 1);
+    let app = mended.nodes.first().expect("the application");
+    assert_eq!(app.children().count(), 1);
     assert!(gone.holds(Some(&f.owner), NO_FACTS, placement()));
     assert!(!gone.is_malformed());
 }

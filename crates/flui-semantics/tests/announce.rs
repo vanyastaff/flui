@@ -285,9 +285,12 @@ fn an_agent_neither_reads_nor_locates_the_announcer_nodes() {
             crate::fixture::placement(),
         )
         .expect("the tree reads");
-    assert_eq!(tree.roots.len(), 1);
+    let roots: Vec<_> = tree.nodes.roots().collect();
+    let [root] = roots[..] else {
+        panic!("a window has one root: {roots:?}")
+    };
     assert!(
-        tree.roots[0].children.is_empty(),
+        root.children().next().is_none(),
         "the window shows no announcer node"
     );
     let located = owner

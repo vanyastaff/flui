@@ -621,7 +621,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use flui_protocol::method::{ElementPerformAction, WindowSnapshot};
-    use flui_protocol::{tree::ReadParams, tree::Tree};
+    use flui_protocol::{tree::Preorder, tree::ReadParams, tree::Tree};
 
     use super::*;
     use crate::__runtime::Reply;
@@ -697,7 +697,7 @@ mod tests {
         fn call(&self, _: LeaseId, call: WindowCall) -> Result<(), ErrorObject> {
             let call = call.take().expect("nobody withdrew it");
             if let Ok((_, reply)) = call.open::<WindowSnapshot>() {
-                reply.send(Ok(Tree::new(Vec::new(), false)));
+                reply.send(Ok(Tree::new(Preorder::new(), false)));
             }
             Ok(())
         }

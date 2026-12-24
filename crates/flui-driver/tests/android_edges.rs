@@ -1197,7 +1197,8 @@ fn a_panic_at_one_step_of_the_lanes_end_leaves_the_others_to_run() {
     lane.locate_window(&placement())
         .expect("the window is found");
     assert!(lane.start(&app).is_err(), "the forward's answer was lost");
-    let empty = flui_driver::protocol::tree::Tree::new(Vec::new(), false);
+    let empty =
+        flui_driver::protocol::tree::Tree::new(flui_driver::protocol::tree::Preorder::new(), false);
     let _ = lane.read_tree(&placement(), &empty);
     // The pen comes into range, so its device's stream is open.
     let pen = tap(PointerDevice::Pen, AT);

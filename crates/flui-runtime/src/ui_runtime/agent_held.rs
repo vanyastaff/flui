@@ -66,7 +66,7 @@ pub(super) enum Holding {
     /// `element.type_text`, or `element.press_keys` with a target, for the focus to be on it.
     Typing(TypingAct),
     /// `element.scroll_until_visible`, for its element to show under the scrollable.
-    Scroll(ScrollSearch),
+    Scroll(Box<ScrollSearch>),
 }
 
 /// What one attempt at a held act came to.

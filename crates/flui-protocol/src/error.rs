@@ -121,6 +121,8 @@ vocabulary! {
         Window => "window",
         /// An entry of the application's trail, `t47`.
         TrailEntry => "trail_entry",
+        /// A node of an inspected tree, `r12`.
+        InspectNode => "inspect_node",
         /// The app's process.
         Process => "process",
         /// An event subscription.

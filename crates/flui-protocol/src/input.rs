@@ -868,10 +868,12 @@ pub struct ScrollUntilVisibleParams {
     pub target: Target,
     /// What to scroll to: the element it names must resolve, strictly, under the scrollable.
     pub until: Locator,
-    /// Which way to scroll. When absent the agent reads no axis: it scrolls down, and turns
-    /// right, once, when its first step down moves nothing, so a horizontal scrollable, or a
-    /// vertical one already at its end, is searched rightwards; a search that has moved and then
-    /// stops ends there.
+    /// Which way to look for it, and the only one. When absent the agent goes the ways in which what scrolls
+    /// in the target hides something, then those in which what is around it cuts it off: down a list and up a
+    /// reversed one, then back where it did not stand at its start. Where all of the target shows it scrolls
+    /// nothing. Where nothing there says that it scrolls, it goes down and then right. Two cases need more
+    /// said: a row that scrolls across a page is gone along only where the search ends over it, so aim at the
+    /// row; and a target in a scroll view that moves its content itself needs the direction.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")

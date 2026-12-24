@@ -87,10 +87,9 @@ The number of a recording or of a subscription takes no mark. Only the lease tha
 and a lease ends with its connection (ADR-0421 §1). Neither front end makes one: each is a stream,
 which a model has no ear for.
 
-The nodes of `inspect.*` (`r12`, a layer's `l4.2@7`) are texts to the protocol, not handles, and take
-no mark, until those names have a type of their own
-([gaps](../gaps.md#the-nodes-of-an-inspected-tree-do-not-say-which-run-they-are-of)). §2 says what a
-read under one names beside it.
+The nodes of `inspect.*` (`v3.2`, `r12`, a layer's `l7:4.2`) are handles too, `InspectHandle`, and take
+the mark: a node read before a restart names some other node after it. §2 holds for them as for a
+window's elements.
 
 ### §2. A call is made in the run its handles are of
 
@@ -125,10 +124,9 @@ pub fn qualify_refusal(refusal: &mut ErrorObject, run: RunMark);
   the tree the act finds, it must match one element there, and what it matches is acted on because it
   fits, as it is after a rebuild of the same run. The answer says when the app was replaced before it.
 - A place that means nothing without its run names its `window`, whose handle says it: a place in a
-  window's journal (`since`), which counts from the start of its run, a node of an inspected tree
-  (`root`), and a point, of a target or of raw input, which was read off a picture or a rectangle of one
-  run. Beside an element's handle, which says the run, `root` and `since` stand without it. A call that names such a place and
-  no run is `invalid_argument`.
+  window's journal (`since`), which counts from the start of its run, and a point, of a target or of raw
+  input, which was read off a picture or a rectangle of one run. Beside an element's handle, which says
+  the run, `since` stands without it. A call that names such a place and no run is `invalid_argument`.
 - What is read is written back and compared: parameters in a form in which the schema's places are not
   where the handles are (a structure written as an array) are refused, so no handle goes through with
   its mark unread.

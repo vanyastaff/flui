@@ -407,12 +407,12 @@ fn window_route(
         ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
             match method.name {
                 WindowScreenshot::NAME => {
-                    ask::<WindowScreenshot>(shared, role, leases, params, capture)
+                    ask_as_sent::<WindowScreenshot>(shared, role, leases, params, capture)
                 }
                 WindowRenderedScreenshot::NAME => {
-                    ask::<WindowRenderedScreenshot>(shared, role, leases, params, capture)
+                    ask_as_sent::<WindowRenderedScreenshot>(shared, role, leases, params, capture)
                 }
-                $($name => ask::<flui_protocol::method::$ty>(shared, role, leases, params, plain::<flui_protocol::method::$ty>),)+
+                $($name => ask_as_sent::<flui_protocol::method::$ty>(shared, role, leases, params, plain::<flui_protocol::method::$ty>),)+
                 _ => Routed::done(Err(not_supported(method))),
             }
         };
@@ -420,9 +420,8 @@ fn window_route(
     flui_protocol::for_each_window_method!(routes)
 }
 
-/// Ask the window `params` address `M` through the conversation's lease on it: the work that
-/// waits for the lease and then for the answer.
-fn ask<M: WindowMethod>(
+/// [`ask`] with the request's parameters as they came.
+fn ask_as_sent<M: WindowMethod>(
     shared: &Shared,
     role: ClientRole,
     leases: &mut Leases,
@@ -433,10 +432,25 @@ where
     M::Params: DeserializeOwned,
     M::Output: Serialize,
 {
-    let params = match parse::<M>(params) {
-        Ok(params) => params,
-        Err(error) => return Routed::done(Err(error)),
-    };
+    match parse::<M>(params) {
+        Ok(params) => ask::<M>(shared, role, leases, params, finish),
+        Err(error) => Routed::done(Err(error)),
+    }
+}
+
+/// Ask the window `params` address `M` through the conversation's lease on it: the work that
+/// waits for the lease and then for the answer.
+fn ask<M: WindowMethod>(
+    shared: &Shared,
+    role: ClientRole,
+    leases: &mut Leases,
+    params: M::Params,
+    finish: Finish<M>,
+) -> Routed
+where
+    M::Params: DeserializeOwned,
+    M::Output: Serialize,
+{
     let window = match params.window() {
         Some(id) => window(&shared.registry, id),
         None => only_window(&shared.registry),

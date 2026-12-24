@@ -460,14 +460,11 @@ impl Client {
 }
 
 fn node(tree: &Tree, name: &str) -> Option<Node> {
-    fn walk(nodes: &[Node], name: &str) -> Option<Node> {
-        nodes.iter().find_map(|node| {
-            (node.name.as_deref() == Some(name))
-                .then(|| node.clone())
-                .or_else(|| walk(&node.children, name))
-        })
-    }
-    walk(&tree.roots, name)
+    let named = tree
+        .nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some(name))?;
+    Some(named.node().clone())
 }
 
 // ---------------------------------------------------------------------------

@@ -74,7 +74,7 @@ fn serve(stream: UnixStream, token: &str) {
                 format!(r#"{{"id":{id},"result":{{"windows":["w1"]}}}}"#)
             }
             "window.snapshot" => format!(
-                r#"{{"id":{id},"result":{{"count":1,"truncated":false,"roots":[{{"id":"e1","role":"button","native_role":"button"}}]}}}}"#
+                r#"{{"id":{id},"result":{{"truncated":false,"nodes":[{{"depth":0,"id":"e1","role":"button","native_role":"button"}}]}}}}"#
             ),
             "element.perform_action" => {
                 writeln!(writer, r#"{{"id":{id},"result":{{"via":"semantic"}}}}"#).unwrap();

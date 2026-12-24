@@ -10,7 +10,7 @@
 //! root's children are the app's top-level nodes, as they are in the app's own tree and in UI
 //! Automation's.
 
-use flui_protocol::tree::Node;
+use flui_protocol::tree::{Node, Place, Preorder};
 
 /// The subroles of the frame's own controls.
 pub const FRAME_SUBROLES: &[&str] = &[
@@ -38,18 +38,24 @@ fn is_content_root(node: &Node) -> bool {
         && node.identifier.is_none()
 }
 
-/// `window`, the window's element read with everything under it, as the app published it: see
+/// `read`, the window's element with everything under it, as the app published it: see
 /// the [module docs](self). A window whose content is not one such group keeps its children as
 /// they are, the frame's controls left out.
 #[must_use]
-pub fn project(mut window: Node) -> Node {
-    window.children.retain(|child| !is_frame_control(child));
-    if let [content] = window.children.as_slice()
+pub fn project(read: &Preorder<Node>) -> Preorder<Node> {
+    let Some(window) = read.first() else {
+        return Preorder::new();
+    };
+    let mut root = window.node().clone();
+    let mut shown: Vec<Place<'_, Node>> = window
+        .children()
+        .filter(|child| !is_frame_control(child))
+        .collect();
+    if let [content] = shown.as_slice()
         && is_content_root(content)
     {
-        let content = window.children.remove(0);
-        window.children_unread |= content.children_unread;
-        window.children = content.children;
+        root.children_unread |= content.children_unread;
+        shown = content.children().collect();
     }
-    window
+    Preorder::under(root, shown.into_iter().map(Place::to_tree))
 }

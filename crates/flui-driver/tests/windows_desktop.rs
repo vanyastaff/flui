@@ -41,6 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::private_desktop::{self, LiveDesktop};
 use crate::scenarios::{self, certify};
+use crate::trees::find;
 
 /// The scenario app `app`, built from this crate's example in its debug profile, which carries
 /// the agent. A build queued behind the other tests' cargo locks fails the test as a timeout
@@ -222,7 +223,7 @@ fn ui_automation_reads_and_invokes_the_app_as_a_screen_reader_does() {
     shown(&mut driver);
     let mut window = driver.main_window().expect("a window");
     let tree = window.os_tree().expect("UI Automation reads the window");
-    let like = scenarios_find(&tree.roots, "like").expect("UI Automation shows like");
+    let like = find(&tree, "like").expect("UI Automation shows like");
     assert_eq!(like.role, Role::Button, "{like:?}");
     assert_eq!(like.name.as_deref(), Some("Like"));
     assert_eq!(
@@ -249,19 +250,6 @@ fn ui_automation_reads_and_invokes_the_app_as_a_screen_reader_does() {
         window.os_invoke("nothing-here"),
         Err(Error::NotFound { .. })
     ));
-}
-
-fn scenarios_find<'a>(
-    nodes: &'a [flui_driver::protocol::tree::Node],
-    automation_id: &str,
-) -> Option<&'a flui_driver::protocol::tree::Node> {
-    nodes.iter().find_map(|node| {
-        if node.automation_id.as_deref() == Some(automation_id) {
-            Some(node)
-        } else {
-            scenarios_find(&node.children, automation_id)
-        }
-    })
 }
 
 #[test]

@@ -164,8 +164,8 @@ impl Held {
     }
 
     /// What it holds now of an act's input with `sources`, taken as that input starts: the
-    /// buttons each contact of those sources holds, and the keys held. An act's input is a
-    /// gesture the agent composes of pointers and keys, so no trackpad gesture is its own.
+    /// buttons each contact of those sources holds, and the keys held. A wheel gesture needs no mark: an
+    /// act that turns the wheel begins its own with its first tick, in place of one under way.
     fn mark(&self, sources: &[Source]) -> HeldMark {
         HeldMark {
             pressed: self
@@ -186,8 +186,8 @@ impl Held {
     /// contact `before` held down keeps the buttons it held, each button pressed on it since
     /// released by a button change (the contact stays down, so nothing lifts it); then each key
     /// pressed since goes up. What `before` held stays held, but for the scroll or trackpad
-    /// gesture `device` has under way when a contact is cancelled whole, which is taken back
-    /// ahead of the cancel that withdraws it in the window.
+    /// gesture `device` has under way: it is taken back, ahead of the rest, when it is one of `sources`'
+    /// or when a contact is cancelled whole, whose cancel withdraws it in the window.
     fn let_go_since(
         &mut self,
         device: &mut AgentDevice,
@@ -237,9 +237,9 @@ impl Held {
                 }
             }
         }
-        if cancelled {
-            // A pointer of the device was cancelled: the gesture the device has under way is
-            // taken back ahead of it, as a pointer's own cancel does ([`Held::step`]).
+        let scrolls = device.gesture_is_from(self, sources);
+        if cancelled || scrolls {
+            // A cancelled contact's own cancel takes the device's gesture back too ([`Held::step`]).
             let mut ahead = Vec::new();
             device.take_back(time, &mut ahead);
             ahead.append(&mut batch);

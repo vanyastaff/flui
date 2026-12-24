@@ -168,15 +168,16 @@ impl Divergence {
 /// the method table, and its result compared with the recorded one modulo what varies between
 /// runs.
 ///
-/// - **Handles** are renumbered by first appearance: the first element or window handle a result
-///   names stands for the one the replay's result names in its place, and a later command's
-///   parameters are sent with the replay's handle. Only the positions the method's own schema
-///   types as a handle are read as handles (`handles`): a text, a locator's name or an input
-///   source's id that looks like one (`e1`) is text. Locators are sent as written, so the replay
-///   resolves them again. An element an act is aimed at and no result named, such as one read before the
-///   trace began, is found by the locator the trace holds beside its handle (ADR-0497 §3); a read of
-///   such an element is sent with the recorded handle. The two main windows stand for each other from
-///   the start.
+/// - **Handles** are renumbered by first appearance: the first handle of a window, an element, a
+///   trail's entry or an inspected tree's node that a result names stands for the one the replay's
+///   result names in its place, and a later command's parameters are sent with the replay's handle.
+///   Only the positions the method's own schema types as a handle are read as handles (`handles`): a
+///   text, a locator's name or an input source's id that looks like one (`e1`) is text. Locators are
+///   sent as written, so the replay resolves them again. An element an act is aimed at and no result
+///   named, such as one read before the trace began, is found by the locator the trace holds beside its
+///   handle (ADR-0497 §3); a read of such an element, or a trail's entry or an inspected node no result
+///   named, is sent with the recorded handle, which may be another's in this run. The two main windows
+///   stand for each other from the start.
 /// - **Holds** (a recording, a subscription, a perf span): the number of one stands for the
 ///   replay's the same way, in the stop that names it and in what `session.holds` lists. A stop of
 ///   one that no command of the trace started ends the replay there, refused: its number may be
@@ -556,7 +557,8 @@ fn holds_nothing(entry: &Value) -> bool {
 }
 
 /// Whether `left` and `right` name things of one kind, so that one can stand for the other: two
-/// windows, two elements named with their window or both without, two entries of one trail.
+/// windows, two elements named with their window or both without, two entries of one trail, two nodes of
+/// one inspected tree.
 fn are_of_one_kind(left: &str, right: &str) -> bool {
     left.contains('/') == right.contains('/') && left.chars().next() == right.chars().next()
 }
@@ -565,6 +567,18 @@ struct Mismatch {
     at: String,
     expected: Value,
     actual: Value,
+}
+
+impl Mismatch {
+    /// What stands at `at` on one side alone.
+    fn of(at: String, expected: Option<&Value>, actual: Option<&Value>) -> Self {
+        let value = |side: Option<&Value>| side.cloned().unwrap_or(Value::Null);
+        Self {
+            at,
+            expected: value(expected),
+            actual: value(actual),
+        }
+    }
 }
 
 struct Compare<'a> {
@@ -613,26 +627,22 @@ impl Compare<'_> {
                             }
                         }
                         (left, right) => {
-                            return Some(Mismatch {
-                                at: child,
-                                expected: left.cloned().unwrap_or(Value::Null),
-                                actual: right.cloned().unwrap_or(Value::Null),
-                            });
+                            return Some(Mismatch::of(child, left, right));
                         }
                     }
                 }
                 None
             }
+            // Of two lists the first place where one has something else, or nothing at all: a tree
+            // read is one list, which is no answer to what changed in it.
             (Value::Array(left), Value::Array(right)) => {
-                if left.len() != right.len() {
-                    return Some(differ(at));
-                }
-                left.iter()
-                    .zip(right)
-                    .enumerate()
-                    .find_map(|(index, (left, right))| {
-                        self.walk(format!("{at}/{index}"), left, right)
-                    })
+                (0..left.len().max(right.len())).find_map(|index| {
+                    let at = format!("{at}/{index}");
+                    match (left.get(index), right.get(index)) {
+                        (Some(left), Some(right)) => self.walk(at, left, right),
+                        (left, right) => Some(Mismatch::of(at, left, right)),
+                    }
+                })
             }
             (Value::String(left), Value::String(right))
                 if self.handle_positions.contains(&at)

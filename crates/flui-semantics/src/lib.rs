@@ -82,8 +82,9 @@ pub use action::{
     SemanticsAction, SemanticsActionHandler, SemanticsActionRequest, TextSelection, UnroutedAction,
 };
 pub use agent::{
-    ActionabilityReading, EventSet, FocusReading, InputCounts, Placement, WaitFacts, Watch,
-    WireActionError, WireLocateError, WireReadError, awaits_input, counts_frames, element_id_of,
+    ActionabilityReading, EventSet, FocusReading, InputCounts, Placement, ScrollRange, WaitFacts,
+    Watch, WireActionError, WireLocateError, WireReadError, awaits_input, counts_frames,
+    element_id_of,
 };
 pub use announce::{AnnounceError, Announcements, Announcer};
 pub use applicability::RoleAttribute;
