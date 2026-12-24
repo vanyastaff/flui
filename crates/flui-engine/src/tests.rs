@@ -112,6 +112,8 @@ mod sdf_line_readback;
 #[cfg(feature = "testing")]
 mod sdf_shader_cost;
 #[cfg(feature = "testing")]
+mod shader_fill_readback;
+#[cfg(feature = "testing")]
 mod shape_shadow_readback;
 #[cfg(feature = "testing")]
 mod single_coverage_stroke_readback;

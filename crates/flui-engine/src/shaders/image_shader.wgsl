@@ -5,9 +5,10 @@
 // The image has a texture of its own, so the sampler tiles it: it wraps, mirrors
 // or clamps the texels it interpolates at every level (ADR-0501 §6).
 //
-// Prepended with `include/clip_masked.wgsl`, `blend_math.wgsl`, `cubic.wgsl`,
-// `include/cubic_fetch.wgsl` and
-// `include/image_sample.wgsl`, whose range is bound at group 1, bindings 3 and 4.
+// Prepended with `include/clip.wgsl` and what it reads, `blend_math.wgsl`, `cubic.wgsl`,
+// `include/cubic_fetch.wgsl` and `include/image_sample.wgsl`, whose range is bound at group 1,
+// bindings 3 and 4, and followed by the entry points of `include/fragment_folded.wgsl` and
+// `include/fragment_isolated.wgsl`.
 struct Viewport {
     size: vec2<f32>,
     root_origin: vec2<f32>,
@@ -37,6 +38,8 @@ struct ImageShaderUniforms {
     // `High`), `0` or `1` for level zero alone. The host counts them: GLSL ES
     // 3.0 and WebGL2 have no query for them (`textureNumLevels`).
     flags: vec4<u32>,
+    // The shape that cuts the fill.
+    clip: ClipShape,
 }
 
 // `FilterQuality::None`: the nearest texel, by `img_sampler`.
@@ -59,13 +62,13 @@ const MIP_LEVELS_SHIFT: u32 = 16u;
 const TILE_DECAL: u32 = 3u;
 
 @group(1) @binding(0)
-var<uniform> img_u: ImageShaderUniforms;
+var img_sampler: sampler;
 
 @group(1) @binding(1)
 var img_tex: texture_2d<f32>;
 
-@group(1) @binding(2)
-var img_sampler: sampler;
+@group(2) @binding(0)
+var<uniform> img_u: ImageShaderUniforms;
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -314,22 +317,33 @@ fn rangedImage(color: vec4<f32>, read: Footprint, headroom: f32) -> vec4<f32> {
     return image_shown(range, color, map, weight, headroom);
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+// What a pixel of the fill is, as the entry points below this module read it. The colour is
+// PREMULTIPLIED, as the texels and the vertex colours are, and at the fill's opacity.
+struct ShadedFragment {
+    color: vec4<f32>,
+    // The share of the pixel the clip and the shape leave.
+    coverage: f32,
+}
+
+fn premultipliedSource(shaded: ShadedFragment) -> vec4<f32> {
+    return shaded.color * shaded.coverage;
+}
+
+fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let centered_pos = in.local_pos - img_u.bounds.zw * 0.5;
     let canvas_pt = in.shader_pos + img_u.bounds.xy;
     let img_px = vec2<f32>(
         img_u.inv_row0.x * canvas_pt.x + img_u.inv_row0.y * canvas_pt.y + img_u.inv_row0.z,
         img_u.inv_row1.x * canvas_pt.x + img_u.inv_row1.y * canvas_pt.y + img_u.inv_row1.z,
     );
-    // wgsl-uniformity: the derivatives are taken before `clipMaskAlpha`,
+    // wgsl-uniformity: the derivatives are taken before `clipAlpha`,
     // which branches on the fragment and may `discard`, before the box's field,
     // which branches per fragment, and before any branch below. They are of the
     // image's pixel before it is tiled, so a repeat's wrap is no step in them.
     let box_derivatives = screenDerivatives(centered_pos);
     let dpx_dx = dpdx(img_px);
     let dpx_dy = dpdy(img_px);
-    let clip_alpha = clipMaskAlpha(in.clip_position.xy);
+    let clip_alpha = clipAlpha(in.clip_position.xy, in.world_pos, img_u.clip);
     let bits = img_u.flags.w;
     var coverage = clip_alpha;
     if ((bits & FLAG_MESH) == 0u) {
@@ -361,5 +375,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let mode = (bits >> VERTEX_BLEND_SHIFT) & 255u;
         color = clamp_premultiplied(blend_porter_duff(mode, color, in.vertex_color, true));
     }
-    return color * (img_u.image_meta.z * coverage);
+    var shaded: ShadedFragment;
+    shaded.color = color * img_u.image_meta.z;
+    shaded.coverage = coverage;
+    return shaded;
 }

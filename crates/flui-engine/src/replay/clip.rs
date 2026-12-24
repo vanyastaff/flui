@@ -1128,14 +1128,14 @@ mod clip_state_tests {
         );
 
         let mask = pool.acquire(16, 16, wgpu::TextureFormat::R8Unorm);
-        let mask_bytes = u64::from(mask.width()) * u64::from(mask.height());
+        let mask_bytes = mask.size_bytes();
         replay.hold_clip_mask(mask);
         assert_eq!(pool.idle_bytes(), 0);
         replay.finish_external_frame(&mut pool);
         assert_eq!(pool.idle_bytes(), mask_bytes);
 
         let reclaim_mask = pool.acquire(32, 32, wgpu::TextureFormat::R8Unorm);
-        let reclaim_mask_bytes = u64::from(reclaim_mask.width()) * u64::from(reclaim_mask.height());
+        let reclaim_mask_bytes = reclaim_mask.size_bytes();
         replay.hold_clip_mask(reclaim_mask);
         assert_eq!(pool.idle_bytes(), mask_bytes);
 

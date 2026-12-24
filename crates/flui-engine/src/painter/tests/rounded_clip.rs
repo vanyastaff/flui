@@ -1805,3 +1805,113 @@ fn a_hard_corner_leaves_out_the_centres_on_its_open_sides() {
         }
     }
 }
+
+/// A shadow under a rounded clip is cut in its own shader as the coverage mask of the same clip
+/// cuts it, whichever kind of shadow it is, and the shadows of cards that each cut their own take
+/// one pipeline with the one beside them that nothing cuts, in the pass of what lies below.
+///
+/// Red-check: leave `with_clip_id` out of `DrawBatcher::push_shadow` and the cards' shadows
+/// reach past their corners.
+#[test]
+fn a_rounded_clip_cuts_a_shadow_as_its_mask_does() {
+    use flui_painting::{
+        BlurSigma, BoxShadowSide,
+        paint::{BlurStyle, MaskFilter},
+    };
+
+    const SIZE: u32 = 96;
+    const CARDS: [Rect<f64>; 3] = [
+        Rect::from_ltrb(2.0, 3.0, 46.0, 45.0),
+        Rect::from_ltrb(50.0, 3.0, 94.0, 45.0),
+        Rect::from_ltrb(2.0, 50.0, 46.0, 92.0),
+    ];
+    const BESIDE: Rect<f64> = Rect::from_ltrb(60.0, 60.0, 80.0, 80.0);
+    type Shadow = fn(&mut FramePainter, Rect<f64>);
+    fn cast(painter: &mut FramePainter, card: Rect<f64>, side: BoxShadowSide) {
+        painter.draw_box_shadow(
+            RRect::from_rect_circular(card, 6.0),
+            side,
+            Offset::new(2.0, 3.0),
+            BlurSigma::try_new(4.0).expect("a finite sigma"),
+            Color::rgba(0, 0, 0, 200),
+        );
+    }
+    fn blurred(painter: &mut FramePainter, card: Rect<f64>, style: BlurStyle) {
+        let filter = MaskFilter::blur(style, 3.0).expect("a positive sigma");
+        painter.draw_rrect(
+            RRect::from_rect_circular(card.inset(6.0), 5.0),
+            &Paint::fill(Color::BLUE).with_mask_filter(filter),
+        );
+    }
+    let kinds: [(&str, Shadow); 7] = [
+        ("a box's shadow", |painter, card| {
+            cast(painter, card.inset(8.0), BoxShadowSide::Outer);
+        }),
+        ("a shadow inside a box", |painter, card| {
+            cast(painter, card, BoxShadowSide::Inset { spread: 2.0 });
+        }),
+        ("a card's elevation", |painter, card| {
+            let card = Path::from_rrect(RRect::from_rect_circular(card.inset(6.0), 5.0));
+            painter.draw_shadow(&card, Color::BLACK, 6.0);
+        }),
+        ("a soft box", |painter, card| {
+            blurred(painter, card, BlurStyle::Normal);
+        }),
+        ("a box with a soft edge", |painter, card| {
+            blurred(painter, card, BlurStyle::Solid);
+        }),
+        ("a glow around a box", |painter, card| {
+            blurred(painter, card, BlurStyle::Outer);
+        }),
+        ("a glow inside a box", |painter, card| {
+            blurred(painter, card, BlurStyle::Inner);
+        }),
+    ];
+    let mut stage = Stage::new((SIZE, SIZE));
+    let mut off = Vec::new();
+    for (what, shadow) in kinds {
+        let mut frame = |masked: bool| {
+            stage
+                .frame(|painter| {
+                    painter.draw_rect(
+                        Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE)),
+                        &Paint::fill(Color::WHITE),
+                    );
+                    for card in CARDS {
+                        painter.save();
+                        if masked {
+                            // A second rounded link that cuts nothing: no slot holds both.
+                            let whole = RRect::from_rect_circular(card.expand(1.5), 2.0);
+                            painter.clip_rrect(whole, Clip::AntiAlias);
+                        }
+                        painter.clip_rrect(RRect::from_rect_circular(card, 14.0), Clip::AntiAlias);
+                        shadow(painter, card);
+                        painter.restore();
+                    }
+                    shadow(painter, BESIDE);
+                })
+                .expect("the frame of the shadows renders")
+        };
+        let (slots, masks) = (frame(false), frame(true));
+        assert!(
+            masks.work.clip_masks > 0,
+            "{what}: precondition: two rounded links take a mask"
+        );
+        let work = slots.work;
+        // One pipeline for the ground and one for the four shadows.
+        if (work.clip_masks, work.render_passes, work.pipeline_binds) != (0, 1, 2) {
+            off.push(format!("{what}: {work:?}"));
+        }
+        let differ = std::iter::zip(&slots.pixels, &masks.pixels)
+            .filter(|(slot, mask)| slot.abs_diff(**mask) > 3)
+            .count();
+        if differ > 0 {
+            off.push(format!("{what}: {differ} channels are not the mask's"));
+        }
+        let corner = pixel_at(&slots.pixels, SIZE, 3, 4);
+        if corner != [255, 255, 255, 255] {
+            off.push(format!("{what}: {corner:?} past the corner of a card"));
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}

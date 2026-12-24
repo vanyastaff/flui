@@ -36,6 +36,14 @@ pub(crate) const CLIP_TABLE_UNIFORM_BYTES: u64 = 64 * 80;
 /// `record::clip_slot::ClipSlot` there.
 pub(crate) const CLIP_UNIFORM_BYTES: u64 = 80;
 
+/// Size in bytes of `ImageShaderUniforms` (`image_shader.wgsl`), which
+/// `pipelines::fragment_program` lays out and asserts.
+pub(crate) const IMAGE_FILL_UNIFORM_BYTES: u64 = 224;
+
+/// Size in bytes of `FragmentProgramHost` (`fragment_program_host.wgsl`), which
+/// `pipelines::fragment_program` lays out and asserts.
+pub(crate) const PROGRAM_HOST_UNIFORM_BYTES: u64 = 4560;
+
 /// Initial ring capacity (16 KiB = 64 aligned 256-byte slots).
 const INITIAL_RING_CAPACITY: u64 = 16 * 1024;
 
@@ -96,18 +104,25 @@ pub(crate) enum RingBlock {
     ClipTable,
     /// The clip of a tessellated or resident path batch, a `ClipShape`.
     TessellatedClip,
+    /// A fill of an image shader, `ImageShaderUniforms`.
+    ImageFill,
+    /// A draw of a fragment program, `FragmentProgramHost`, of which a draw
+    /// writes the rows its program has.
+    ProgramHost,
     /// The colour a partial frame clears its region to.
     BackgroundClear,
 }
 
 impl RingBlock {
-    const COUNT: usize = 3;
+    const COUNT: usize = 5;
 
     /// The bytes the shader declares, which the binding covers.
     const fn size(self) -> u64 {
         match self {
             Self::ClipTable => CLIP_TABLE_UNIFORM_BYTES,
             Self::TessellatedClip => CLIP_UNIFORM_BYTES,
+            Self::ImageFill => IMAGE_FILL_UNIFORM_BYTES,
+            Self::ProgramHost => PROGRAM_HOST_UNIFORM_BYTES,
             Self::BackgroundClear => std::mem::size_of::<[f32; 4]>() as u64,
         }
     }
@@ -116,6 +131,8 @@ impl RingBlock {
         match self {
             Self::ClipTable => "Dynamic Segment Clip Table Bind Group",
             Self::TessellatedClip => "Dynamic Tessellated Clip Bind Group",
+            Self::ImageFill => "Dynamic Image Fill Bind Group",
+            Self::ProgramHost => "Dynamic Program Host Bind Group",
             Self::BackgroundClear => "Dynamic Background Clear Bind Group",
         }
     }

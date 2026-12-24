@@ -7,7 +7,7 @@ use flui_painting::{paint::BlendMode, paint::Paint};
 
 use super::{
     super::{
-        command_ir::{DrawRun, DrawSegment},
+        command_ir::{DrawRun, DrawSegment, ShaderFillPaint},
         effects::{
             GradientStop,
             gradient_header::{GRADIENT_KIND_SHIFT, GradientHeader},
@@ -15,6 +15,7 @@ use super::{
         state_stack::GpuStateStack,
     },
     DrawBatcher, RecordTarget,
+    shader_fills::{program_over, unit_in},
 };
 
 // GPU rendering routinely converts between f32/u8/u32 for pixel coordinates,
@@ -566,14 +567,7 @@ fn gradient_coverage(
             mesh: None,
         }),
         ShaderGeometry::Mesh { positions, indices } => {
-            let (left, top) = (bounds.left(), bounds.top());
-            let (width, height) = (bounds.width(), bounds.height());
-            let unit = positions.iter().map(|&[x, y]| {
-                [
-                    ((f64::from(x) - left) / width) as f32,
-                    ((f64::from(y) - top) / height) as f32,
-                ]
-            });
+            let unit = positions.iter().map(|&position| unit_in(bounds, position));
             let mesh = segment.append_gradient_mesh(unit, indices)?;
             Some(GradientCoverage {
                 corner_radii: [0.0; 4],
@@ -832,77 +826,6 @@ impl DrawBatcher {
         );
     }
 
-    /// Fills `cover` with `paint`'s shader, whose local coordinates are those
-    /// of a draw over `uv_box`; `false` when the shader is not a fragment
-    /// program or `uv_box` has no area, and nothing is recorded.
-    ///
-    /// A fragment program's `uv` spans the box it fills, and past the box's
-    /// edges its fringe takes the edge's `uv`. A fill of `cover` alone would
-    /// stretch `uv` across `cover`; this one is a mesh of the nine cells the
-    /// box's edges cut `cover` into, so a vertex on the box carries its exact
-    /// `uv` and one past it the edge's, which `vs_mesh` clamps to. A
-    /// gradient or an image shader reads local coordinates and needs none of
-    /// this.
-    pub(crate) fn fill_past_box(
-        target: &mut RecordTarget<'_>,
-        state: &GpuStateStack,
-        uv_box: Rect<f64>,
-        cover: Rect<f64>,
-        paint: &Paint,
-    ) -> bool {
-        let Some(frag_shader) = paint.shader.as_ref().and_then(|shader| match shader {
-            Shader::Fragment(frag) => Some(frag),
-            _ => None,
-        }) else {
-            return false;
-        };
-        if uv_box.width() <= 0.0 || uv_box.height() <= 0.0 {
-            return false;
-        }
-        if target.segment.recording_result().is_err() {
-            return true;
-        }
-        const INDICES: [u32; 54] = crate::record::command_ir::PAST_BOX_INDICES;
-        let edges = |cover_low: f64, low: f64, high: f64, cover_high: f64| {
-            [cover_low.min(low), low, high, cover_high.max(high)].map(|edge| edge as f32)
-        };
-        let xs = edges(cover.left(), uv_box.left(), uv_box.right(), cover.right());
-        let ys = edges(cover.top(), uv_box.top(), uv_box.bottom(), cover.bottom());
-        let positions: [[f32; 2]; 16] = std::array::from_fn(|i| [xs[i % 4], ys[i / 4]]);
-        Self::push_shader_fill(
-            target,
-            state,
-            uv_box,
-            paint,
-            crate::record::command_ir::ShaderFillPayload::Fragment(frag_shader.clone()),
-            |target, bounds| {
-                let mesh_bytes = positions
-                    .len()
-                    .saturating_mul(std::mem::size_of::<[f32; 2]>())
-                    .saturating_add(INDICES.len().saturating_mul(std::mem::size_of::<u32>()));
-                let mesh_elements = positions.len().saturating_add(INDICES.len());
-                if !target.segment.budget.charge(mesh_bytes, mesh_elements) {
-                    return None;
-                }
-                let (left, top) = (bounds.left(), bounds.top());
-                let (width, height) = (bounds.width(), bounds.height());
-                let unit_positions: [[f32; 2]; 16] = positions.map(|[x, y]| {
-                    [
-                        ((f64::from(x) - left) / width) as f32,
-                        ((f64::from(y) - top) / height) as f32,
-                    ]
-                });
-                Some((
-                    [0.0; 4],
-                    [0.0; 4],
-                    Some(crate::record::command_ir::ShaderFillMesh::PastBox(
-                        unit_positions,
-                    )),
-                ))
-            },
-        )
-    }
-
     /// Dispatch a shader paint over `geometry` — a filled rect/rrect/circle's
     /// rounded box, or a tessellated path's mesh — to the correct gradient
     /// pipeline, or divert to an isolated `DrawItem::AdvancedShape` when the
@@ -960,9 +883,9 @@ impl DrawBatcher {
 
         // A box's coverage goes through the grid (ADR-0425 §4). A gradient's points and an
         // image shader's matrix are local coordinates that each carrier computes against the
-        // box it is handed, so stops and texels stay where they were recorded while the box
-        // takes its fitted edges. A fragment program's `uv` spans its box, so that box keeps
-        // its recorded edges; a mesh has no edge parallel to an axis.
+        // box it is handed, and a fragment program is told the box its `uv` spans, so stops,
+        // texels and `uv` stay where they were recorded while the box takes its fitted edges.
+        // A mesh has no edge parallel to an axis.
         let recorded = bounds;
         let bounds = match geometry {
             ShaderGeometry::RoundedBox { .. } => state
@@ -971,31 +894,16 @@ impl DrawBatcher {
             ShaderGeometry::Mesh { .. } => bounds,
         };
 
-        if let Shader::Image(img_shader) = shader {
-            if empty_mesh {
-                return true;
+        let fill = match shader {
+            Shader::Image(image) => Some(ShaderFillPaint::Image(image.clone())),
+            Shader::Fragment(program) => Some(program_over(bounds, recorded, program)),
+            _ => None,
+        };
+        if let Some(fill) = fill {
+            if !empty_mesh {
+                Self::dispatch_shader_fill(target.segment, state, bounds, paint, geometry, fill);
             }
-            return Self::dispatch_shader_fill(
-                target,
-                state,
-                bounds,
-                paint,
-                geometry,
-                crate::record::command_ir::ShaderFillPayload::Image(img_shader.clone()),
-            );
-        }
-        if let Shader::Fragment(frag_shader) = shader {
-            if empty_mesh {
-                return true;
-            }
-            return Self::dispatch_shader_fill(
-                target,
-                state,
-                recorded,
-                paint,
-                geometry,
-                crate::record::command_ir::ShaderFillPayload::Fragment(frag_shader.clone()),
-            );
+            return true;
         }
 
         let color_count = shader.ramp().map_or(0, |ramp| ramp.stops().len());
@@ -1024,7 +932,7 @@ impl DrawBatcher {
             return true;
         }
         // The paint's alpha scales the shader as it scales an image shader
-        // or a fragment program (`ShaderFillOp::opacity`); scaling each
+        // or a fragment program (`ShaderFill::opacity`); scaling each
         // stop's alpha is exact in every interpolation space.
         let stops = Self::shader_to_gradient_stops(shader, paint.color.alpha_f32());
         if stops.is_empty() {
@@ -1260,183 +1168,6 @@ impl DrawBatcher {
             Shader::Image(img) => img.image.is_some(),
             _ => false,
         }
-    }
-
-    /// Records a [`crate::record::command_ir::ShaderFillPayload::FragmentMask`]
-    /// over `bounds` (the mask's bounds, ADR-0467 §2).
-    pub(crate) fn record_fragment_mask(
-        target: &mut RecordTarget<'_>,
-        state: &GpuStateStack,
-        bounds: Rect<f64>,
-        shader: &flui_painting::paint::FragmentShader,
-        paint: &Paint,
-    ) {
-        let _ = Self::push_shader_fill(
-            target,
-            state,
-            bounds,
-            paint,
-            crate::record::command_ir::ShaderFillPayload::FragmentMask(shader.clone()),
-            |_target, _bounds| Some(([0.0; 4], [0.0; 4], None)),
-        );
-    }
-
-    fn dispatch_shader_fill(
-        target: &mut RecordTarget<'_>,
-        state: &GpuStateStack,
-        bounds: Rect<f64>,
-        paint: &Paint,
-        geometry: ShaderGeometry<'_>,
-        payload: crate::record::command_ir::ShaderFillPayload,
-    ) -> bool {
-        Self::push_shader_fill(target, state, bounds, paint, payload, |target, bounds| {
-            match geometry {
-                ShaderGeometry::RoundedBox { radii_x, radii_y } => Some((radii_x, radii_y, None)),
-                ShaderGeometry::Mesh { positions, indices } => {
-                    if indices.is_empty() {
-                        return None;
-                    }
-                    let mesh_bytes = positions
-                        .len()
-                        .saturating_mul(std::mem::size_of::<[f32; 2]>())
-                        .saturating_add(indices.len().saturating_mul(std::mem::size_of::<u32>()));
-                    let mesh_elements = positions.len().saturating_add(indices.len());
-                    if !target.segment.budget.charge(mesh_bytes, mesh_elements) {
-                        return None;
-                    }
-                    let (left, top) = (bounds.left(), bounds.top());
-                    let (width, height) = (bounds.width(), bounds.height());
-                    let unit_positions: Vec<[f32; 2]> = positions
-                        .iter()
-                        .map(|&[x, y]| {
-                            [
-                                ((f64::from(x) - left) / width) as f32,
-                                ((f64::from(y) - top) / height) as f32,
-                            ]
-                        })
-                        .collect();
-                    Some((
-                        [0.0; 4],
-                        [0.0; 4],
-                        Some(crate::record::command_ir::ShaderFillMesh::Positions {
-                            positions: unit_positions,
-                            indices: indices.to_vec(),
-                        }),
-                    ))
-                }
-            }
-        })
-    }
-
-    /// Seals the open segment and places a [`crate::record::command_ir::ShaderFillOp`]
-    /// over `bounds` in the draw order. `shape` gives the op's corner radii and mesh once
-    /// the bounds and the transform are known to be representable, charging the budget
-    /// for what it builds; `None` draws nothing. `true`: the paint is handled.
-    pub(super) fn push_shader_fill(
-        target: &mut RecordTarget<'_>,
-        state: &GpuStateStack,
-        bounds: Rect<f64>,
-        paint: &Paint,
-        payload: crate::record::command_ir::ShaderFillPayload,
-        shape: impl FnOnce(
-            &mut RecordTarget<'_>,
-            Rect<f64>,
-        ) -> Option<(
-            [f32; 4],
-            [f32; 4],
-            Option<crate::record::command_ir::ShaderFillMesh>,
-        )>,
-    ) -> bool {
-        if !bounds.left().is_finite()
-            || !bounds.top().is_finite()
-            || !bounds.width().is_finite()
-            || !bounds.height().is_finite()
-        {
-            target
-                .segment
-                .budget
-                .record_error(crate::record::command_ir::RecordError::Geometry(
-                    crate::error::GeometryError::NonFinite {
-                        context: "shader fill bounds",
-                    },
-                ));
-            return true;
-        }
-        if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
-            return true;
-        }
-        let matrix = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
-        let mapped = matrix * glam::dvec4(bounds.left(), bounds.top(), 0.0, 1.0);
-        for coefficient in [
-            matrix.x_axis.x,
-            matrix.x_axis.y,
-            matrix.y_axis.x,
-            matrix.y_axis.y,
-            mapped.x,
-            mapped.y,
-            bounds.left(),
-            bounds.top(),
-            bounds.width(),
-            bounds.height(),
-        ] {
-            let packed = coefficient as f32;
-            if !packed.is_finite() || (coefficient != 0.0 && packed == 0.0) {
-                target.segment.budget.record_error(
-                    crate::record::command_ir::RecordError::Geometry(
-                        crate::error::GeometryError::Unrepresentable {
-                            context: "shader fill affine coefficient",
-                        },
-                    ),
-                );
-                return true;
-            }
-        }
-        let Some((corner_radii, corner_radii_y, mesh)) = shape(target, bounds) else {
-            return true;
-        };
-        let single_coverage = if matches!(
-            mesh,
-            Some(crate::record::command_ir::ShaderFillMesh::Positions { .. })
-        ) && paint.style == flui_painting::paint::PaintStyle::Stroke
-        {
-            crate::device::samples::SingleCoverage::Required
-        } else {
-            crate::device::samples::SingleCoverage::NotNeeded
-        };
-        let attachment_to_root = target.segment.attachment_to_root;
-        let clip = state.clip_chain();
-
-        target.seal();
-        target
-            .order
-            .push(crate::record::command_ir::DrawItem::ShaderFill(
-                crate::record::command_ir::ShaderFillOp {
-                    payload,
-                    bounds: [
-                        bounds.left() as f32,
-                        bounds.top() as f32,
-                        bounds.width() as f32,
-                        bounds.height() as f32,
-                    ],
-                    corner_radii,
-                    corner_radii_y,
-                    transform: [
-                        matrix.x_axis.x as f32,
-                        matrix.x_axis.y as f32,
-                        matrix.y_axis.x as f32,
-                        matrix.y_axis.y as f32,
-                    ],
-                    transform_translate: [mapped.x as f32, mapped.y as f32, 0.0, 0.0],
-                    opacity: paint.color.alpha_f32(),
-                    blend: paint.blend_mode,
-                    scissor: state.current_scissor(),
-                    clip,
-                    attachment_to_root,
-                    mesh,
-                    single_coverage,
-                },
-            ));
-        true
     }
 }
 

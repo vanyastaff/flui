@@ -28,10 +28,15 @@ use crate::{
 
 mod clip_slots;
 mod filter;
+mod shader_fills;
 
 pub(crate) use filter::{
     BlurTerminal, ChainStep, FilterFrame, FilterOp, GammaDirection, ImageFilterPass,
     ImageFilterSpec, LayerFilter, LayerFilterChain, MorphOp, ProgramFilterPass, ProjectivePass,
+};
+
+pub(crate) use shader_fills::{
+    FillPass, ShaderFill, ShaderFillGeometry, ShaderFillPaint, TexturedMeshVertex,
 };
 
 /// The stages an op was lowered to, in the frame graph that lowered it.
@@ -184,8 +189,6 @@ pub(crate) struct ResidentMeshDraw {
 }
 
 const _: () = assert!(std::mem::size_of::<ResidentMeshDraw>() == 40);
-
-const _: () = assert!(std::mem::size_of::<TexturedMeshVertex>() == 32);
 
 // Boxing `DrawSegment` inside `SealedSegment` and cold-path `FilterOp` keeps
 // `DrawItem` compact (<= 448 B instead of ~2.8 KB) while `FramePainter::recycled_segments`
@@ -547,6 +550,12 @@ pub(crate) struct DrawSegment {
         ScissorRect,
         crate::resources::external_textures::ExternalSampling,
     )>,
+    /// Fills by image shaders and fragment programs.
+    pub(crate) shader_fills: crate::record::budget::BudgetVec<ShaderFill>,
+    /// The vertices of [`ShaderFillGeometry::TexturedMesh`].
+    pub(crate) textured_mesh_vertices: crate::record::budget::BudgetVec<TexturedMeshVertex>,
+    /// Indices into [`Self::textured_mesh_vertices`], absolute within the segment.
+    pub(crate) textured_mesh_indices: crate::record::budget::BudgetVec<u32>,
 
     /// Actual attachment samples map back to immutable root/device clip coordinates.
     pub(crate) attachment_to_root: [f64; 6],
@@ -676,6 +685,8 @@ pub(crate) enum DrawRun {
     PathTiles(std::ops::Range<usize>),
     CachedImage(std::ops::Range<usize>),
     ExternalImage(std::ops::Range<usize>),
+    /// Fills by image shaders and fragment programs.
+    ShaderFill(std::ops::Range<usize>),
     Glyph(std::ops::Range<usize>),
     /// Glyphs of the same arena as [`Self::Glyph`], some of which are drawn in a
     /// gradient whose stops the segment holds (ADR-0509).
@@ -701,6 +712,7 @@ impl DrawRun {
             | Self::PathTiles(_)
             | Self::CachedImage(_)
             | Self::ExternalImage(_)
+            | Self::ShaderFill(_)
             | Self::GradientGlyph(_) => false,
         }
     }
@@ -722,6 +734,7 @@ impl DrawRun {
             | Self::Tess(_)
             | Self::CachedImage(_)
             | Self::ExternalImage(_)
+            | Self::ShaderFill(_)
             | Self::Glyph(_)
             | Self::GradientGlyph(_) => None,
         }
@@ -743,6 +756,7 @@ impl DrawRun {
             | Self::PathTiles(range)
             | Self::CachedImage(range)
             | Self::ExternalImage(range)
+            | Self::ShaderFill(range)
             | Self::Glyph(range)
             | Self::GradientGlyph(range) => range.clone(),
         }
@@ -777,6 +791,7 @@ impl DrawRun {
             Self::PathTiles(_) => Self::PathTiles(range),
             Self::CachedImage(_) => Self::CachedImage(range),
             Self::ExternalImage(_) => Self::ExternalImage(range),
+            Self::ShaderFill(_) => Self::ShaderFill(range),
             Self::Glyph(_) => Self::Glyph(range),
             Self::GradientGlyph(_) => Self::GradientGlyph(range),
         }
@@ -837,6 +852,7 @@ impl DrawSegment {
             | DrawRun::Shadow(_)
             | DrawRun::CachedImage(_)
             | DrawRun::ExternalImage(_)
+            | DrawRun::ShaderFill(_)
             | DrawRun::Glyph(_)
             | DrawRun::GradientGlyph(_) => false,
         }
@@ -941,6 +957,9 @@ impl DrawSegment {
             sweep_gradient_runs: crate::record::budget::BudgetVec::new(),
             cached_images: crate::record::budget::BudgetVec::new(),
             external_images: crate::record::budget::BudgetVec::new(),
+            shader_fills: crate::record::budget::BudgetVec::new(),
+            textured_mesh_vertices: crate::record::budget::BudgetVec::new(),
+            textured_mesh_indices: crate::record::budget::BudgetVec::new(),
             glyph_batch: InstanceBatch::new(0),
             glyph_scissors: crate::record::budget::BudgetVec::new(),
             attachment_to_root: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
@@ -949,7 +968,7 @@ impl DrawSegment {
             record_error: None,
         }
     }
-    /// Clear all 27 arenas while retaining their heap capacities, attaching a
+    /// Clears every arena while retaining their heap capacities, attaching a
     /// new frame or sibling budget.
     pub(crate) fn clear_for_reuse(&mut self, budget: crate::record::budget::RecordingBudget) {
         self.budget = budget;
@@ -976,6 +995,9 @@ impl DrawSegment {
         self.sweep_gradient_runs.reset_with_budget(b);
         self.cached_images.reset_with_budget(b);
         self.external_images.reset_with_budget(b);
+        self.shader_fills.reset_with_budget(b);
+        self.textured_mesh_vertices.reset_with_budget(b);
+        self.textured_mesh_indices.reset_with_budget(b);
         self.runs.reset_with_budget(b);
         self.rect_batch.instances.reset_with_budget(b);
         self.elliptical_rect_batch.instances.reset_with_budget(b);
@@ -1012,6 +1034,9 @@ impl DrawSegment {
             + self.sweep_gradient_runs.clear_for_new_frame()
             + self.cached_images.clear_for_new_frame()
             + self.external_images.clear_for_new_frame()
+            + self.shader_fills.clear_for_new_frame()
+            + self.textured_mesh_vertices.clear_for_new_frame()
+            + self.textured_mesh_indices.clear_for_new_frame()
             + self.runs.clear_for_new_frame()
             + self.rect_batch.instances.clear_for_new_frame()
             + self.elliptical_rect_batch.instances.clear_for_new_frame()
@@ -1124,6 +1149,11 @@ impl DrawSegment {
                     visit(*scissor);
                 }
             }
+            DrawRun::ShaderFill(range) => {
+                for fill in &self.shader_fills[range.clone()] {
+                    visit(fill.scissor);
+                }
+            }
         }
     }
     pub(crate) fn has_retained_capacity(&self) -> bool {
@@ -1158,6 +1188,9 @@ impl DrawSegment {
         add(self.sweep_gradient_runs.charged_footprint());
         add(self.cached_images.charged_footprint());
         add(self.external_images.charged_footprint());
+        add(self.shader_fills.charged_footprint());
+        add(self.textured_mesh_vertices.charged_footprint());
+        add(self.textured_mesh_indices.charged_footprint());
         add(self.runs.charged_footprint());
         add(self.rect_batch.instances.charged_footprint());
         add(self.elliptical_rect_batch.instances.charged_footprint());
@@ -1195,6 +1228,10 @@ impl DrawSegment {
             .iter()
             .filter(|b| b.single_coverage == SingleCoverage::Required)
             .count(),
+            DrawRun::ShaderFill(range) => self.shader_fills[range.clone()]
+                .iter()
+                .filter(|fill| fill.single_coverage == SingleCoverage::Required)
+                .count(),
             _ => self
                 .gradient_spans(run)
                 .filter(|(_, span)| span.single_coverage == SingleCoverage::Required)
@@ -1222,14 +1259,17 @@ impl DrawSegment {
         use crate::device::samples::SingleCoverage;
         use DrawRun::{
             Arc, CachedImage, Circle, EllipticalRect, ExternalImage, Glyph, GradientGlyph,
-            LinearGradient, PathTiles, RadialGradient, Rect, ResidentMesh, Shadow, SweepGradient,
-            Tess,
+            LinearGradient, PathTiles, RadialGradient, Rect, ResidentMesh, ShaderFill, Shadow,
+            SweepGradient, Tess,
         };
         let incoming_steps = self.run_single_coverage_steps(&run);
-        let merge = if let Some(previous) = self
-            .runs
-            .last_mut()
-            .filter(|previous| previous.clip == *clip)
+        let drawn_alike = (self.runs.last())
+            .is_none_or(|previous| self.fill_pass(&previous.kind) == self.fill_pass(&run));
+        let merge = if drawn_alike
+            && let Some(previous) = self
+                .runs
+                .last_mut()
+                .filter(|previous| previous.clip == *clip)
             && usize::from(previous.single_coverage_steps).saturating_add(incoming_steps)
                 <= SingleCoverage::MAX_STEPS_PER_PASS
         {
@@ -1247,6 +1287,7 @@ impl DrawSegment {
                 | (PathTiles(a), PathTiles(b))
                 | (CachedImage(a), CachedImage(b))
                 | (ExternalImage(a), ExternalImage(b))
+                | (ShaderFill(a), ShaderFill(b))
                 | (Glyph(a), Glyph(b))
                 | (GradientGlyph(a), GradientGlyph(b))
                     if a.end == b.start =>
@@ -1446,41 +1487,6 @@ impl DrawSegment {
         );
     }
 
-    /// Append a gradient mesh in unit-square coordinates and return the range
-    /// of [`Self::gradient_mesh_indices`] that draws it, or `None` when the
-    /// recording budget refused it (the refusal is recorded on the budget).
-    pub(crate) fn append_gradient_mesh(
-        &mut self,
-        vertices: impl ExactSizeIterator<Item = [f32; 2]>,
-        indices: &[u32],
-    ) -> Option<std::ops::Range<u32>> {
-        // Indices address the whole arena as u32; a mesh past that is refused, not wrapped.
-        let base = self.gradient_mesh_vertices.len();
-        let start = self.gradient_mesh_indices.len();
-        let end = start.saturating_add(indices.len());
-        for (resource, requested) in [
-            (
-                "gradient mesh vertices",
-                base.saturating_add(vertices.len()),
-            ),
-            ("gradient mesh indices", end),
-        ] {
-            if requested > u32::MAX as usize {
-                self.record_limit(resource, requested, u32::MAX as usize);
-                return None;
-            }
-        }
-        let (base, end) = (base as u32, end as u32);
-        self.gradient_mesh_vertices
-            .extend(&mut self.budget, vertices);
-        self.gradient_mesh_indices
-            .extend(&mut self.budget, indices.iter().map(|&index| index + base));
-        if self.budget.error().is_some() {
-            return None;
-        }
-        Some(start as u32..end)
-    }
-
     /// Whether this segment records nothing at all.
     pub(crate) fn is_empty(&self) -> bool {
         self.record_error.is_none()
@@ -1498,6 +1504,7 @@ impl DrawSegment {
             && self.resident_mesh_batches.is_empty()
             && self.cached_images.is_empty()
             && self.external_images.is_empty()
+            && self.shader_fills.is_empty()
             && self.glyph_batch.is_empty()
     }
 }
@@ -1596,7 +1603,7 @@ pub(crate) struct PathShadowOp {
 
 /// An item in the draw order list: a segment of batched commands, or an item
 /// a pass of its own draws (a backdrop, a layer, an advanced shape, a shadow,
-/// a filter, a shader fill, a 3D scene).
+/// a filter, a 3D scene).
 pub(crate) enum DrawItem {
     /// An ordered read/filter/write of the current attachment, before subsequent children.
     Backdrop(BackdropOp),
@@ -1624,118 +1631,8 @@ pub(crate) enum DrawItem {
     /// Z-order is the insertion position in `draw_order`: every earlier item
     /// is on the target before the filter result is composited over it.
     Filter(Box<FilterOp>),
-    /// Tiled `Shader::Image` or validated user `Shader::Fragment` draw operation.
-    ShaderFill(ShaderFillOp),
     /// `3D-in-2D` PBR viewport (`Scene3d`) or `2D-in-3D` perspective card group (`CardScene3d`).
     Spatial(crate::record::spatial::SpatialOp),
-}
-
-/// Specific shader payload carried by [`ShaderFillOp`].
-pub(crate) enum ShaderFillPayload {
-    Image(flui_painting::paint::ImageShader),
-    Fragment(flui_painting::paint::FragmentShader),
-    /// Fragment program drawn as a `ShaderMask` (`ProgramUse::Mask`, ADR-0467 §2–§3).
-    FragmentMask(flui_painting::paint::FragmentShader),
-}
-
-/// Ordered draw operation for `Shader::Image` and `Shader::Fragment`.
-pub(crate) struct ShaderFillOp {
-    pub(crate) payload: ShaderFillPayload,
-    pub(crate) bounds: [f32; 4],
-    pub(crate) corner_radii: [f32; 4],
-    pub(crate) corner_radii_y: [f32; 4],
-    pub(crate) transform: [f32; 4],
-    pub(crate) transform_translate: [f32; 4],
-    pub(crate) opacity: f32,
-    pub(crate) blend: flui_painting::paint::BlendMode,
-    pub(crate) scissor: ScissorRect,
-    pub(crate) clip: crate::record::clip_chain::ClipChain,
-    pub(crate) attachment_to_root: [f64; 6],
-    /// The triangles drawn in place of the rounded box.
-    pub(crate) mesh: Option<ShaderFillMesh>,
-    /// Whether this shader fill is a stroked `ShaderFillMesh::Positions`
-    /// requiring single-coverage depth testing (ADR-0481 §1 & §3).
-    pub(crate) single_coverage: crate::device::samples::SingleCoverage,
-}
-
-/// Triangle indices of the 3x3 grid over 4x4 vertices ([`ShaderFillMesh::PastBox`]).
-pub(crate) const PAST_BOX_INDICES: [u32; 54] = {
-    let mut out = [0_u32; 54];
-    let mut cell = 0_usize;
-    while cell < 9 {
-        let row = (cell / 3) as u32;
-        let column = (cell % 3) as u32;
-        let corner = row * 4 + column;
-        let base = cell * 6;
-        out[base] = corner;
-        out[base + 1] = corner + 1;
-        out[base + 2] = corner + 4;
-        out[base + 3] = corner + 1;
-        out[base + 4] = corner + 5;
-        out[base + 5] = corner + 4;
-        cell += 1;
-    }
-    out
-};
-
-/// The triangles a [`ShaderFillOp`] draws in place of its rounded box.
-pub(crate) enum ShaderFillMesh {
-    /// Nine-cell 4x4 grid (`0..=1` inside the box, clamped past it on the
-    /// fringe) for [`crate::record::batches::DrawBatcher::fill_past_box`],
-    /// stored inline without heap allocation.
-    PastBox([[f32; 2]; 16]),
-    /// Positions in the op's bounds, `0..=1` on each axis: the triangles are the
-    /// coverage and the shader is evaluated where they land.
-    Positions {
-        positions: Vec<[f32; 2]>,
-        indices: Vec<u32>,
-    },
-    /// A mesh whose vertices name the point the image shader is sampled at
-    /// (ADR-0457 §2); only an image shader draws one.
-    Textured {
-        vertices: Vec<TexturedMeshVertex>,
-        indices: Vec<u32>,
-        /// How the vertex colours combine with the sample; `None` for a mesh
-        /// without colours, which draws the sample alone.
-        blend: Option<flui_painting::paint::VertexBlendMode>,
-    },
-}
-
-impl ShaderFillMesh {
-    /// The vertex bytes and the indices the GPU reads.
-    pub(crate) fn buffers(&self) -> (&[u8], &[u32]) {
-        match self {
-            Self::PastBox(positions) => (bytemuck::cast_slice(positions), &PAST_BOX_INDICES),
-            Self::Positions { positions, indices } => (bytemuck::cast_slice(positions), indices),
-            Self::Textured {
-                vertices, indices, ..
-            } => (bytemuck::cast_slice(vertices), indices),
-        }
-    }
-
-    /// The pipeline geometry that reads these buffers.
-    pub(crate) const fn geometry(&self) -> crate::shaders::keys::ShaderGeometryKind {
-        match self {
-            Self::PastBox(_) | Self::Positions { .. } => {
-                crate::shaders::keys::ShaderGeometryKind::Mesh
-            }
-            Self::Textured { .. } => crate::shaders::keys::ShaderGeometryKind::TexturedMesh,
-        }
-    }
-}
-
-/// One vertex of a [`ShaderFillMesh::Textured`], as `vs_textured_mesh` of
-/// `image_shader.wgsl` reads it.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct TexturedMeshVertex {
-    /// Where the vertex lies in the op's bounds, `0..=1` on each axis.
-    pub(crate) unit: [f32; 2],
-    /// Where the image shader is sampled, in local coordinates relative to the
-    /// bounds' origin.
-    pub(crate) shader_point: [f32; 2],
-    /// The vertex colour, premultiplied; white where the mesh has none.
-    pub(crate) color: [f32; 4],
 }
 
 /// Backdrop input is independent of the output clip and damage write region.

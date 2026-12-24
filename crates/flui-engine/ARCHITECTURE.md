@@ -538,7 +538,10 @@ Two IRs sit in a producer/consumer chain
   uniforms are immutable per encoded flush, and buffer-pool slots stay distinct until the frame's
   encoders are submitted or discarded.
 - **Adjacent geometry shares a pass.** Tessellated and instanced runs replay in the sealed order in
-  one pass on one attachment; texture runs and portable destination-reading coverage end a pass.
+  one pass on one attachment; texture runs and portable destination-reading coverage end a pass. A fill by
+  an image shader or a fragment program is a run too, drawn in a pass of one sample beside the others
+  (`FillPass`, [ADR-0524](../../docs/adr/ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md);
+  `fills_between_boxes_share_a_pass_read_the_clip_in_place_and_keep_their_groups`).
   A tessellated run invalidates the quad state cache, so the next quad restores its inputs,
   pipeline, bindings and scissor (`tess_merge_preserves_order_and_clip_boundaries`). Adjacent
   tessellated geometry merges only when pipeline, scissor, resolved clip and contiguous index
@@ -696,7 +699,7 @@ The purpose of a rectangle decides how a device float becomes a whole pixel:
 |---|---|---|
 | Rectangle fill and its blended four-vertex route | `fit_edges` | off `Direct`, thinner than a pixel |
 | Rounded rectangle and superellipse fill | `fit_edges` on the bounds; radii clamped to the fitted size | the corner curves |
-| Gradient and image-shader fill of a rectangle or rounded rectangle | `fit_edges` on the box; the shader's points stay as recorded | a mesh, a fragment program's box |
+| Gradient, image-shader and fragment-program fill of a rectangle or rounded rectangle | `fit_edges` on the box; the shader's points and a program's `uv` stay as recorded (`a_programs_box_is_fitted_to_the_grid_and_its_uv_is_not`) | a mesh |
 | Image, image region, texture | `fit_edges` on the destination | an atlas sprite |
 | Repeated image, nine-slice | `fit_edges` on each tile or slice | a tile or slice thinner than a pixel |
 | Ring (`DrawOp::DRRect`) and stroke of a rectangle or rounded rectangle | `fit_ring` | the corner curves; a dash, a bevel, a stroke as wide as its rectangle |
@@ -733,9 +736,10 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   leaves whole pixels, a slot of the clip table for one other shape among them, and a mask for the
   rest. A run of draws in either pass (`replay/flush/run_clip.rs`) and the composite of a group
   (`GpuReplay::composite_group_texture`) ask the same chain, and a run that cannot read its form
-  reads the mask: a shadow, which has no slot, and a run that isolates its coverage
-  (`a_chain_is_cut_by_what_its_draws_carry`,
-  `a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip`).
+  reads the mask: a run that isolates its coverage, but for the fills of images and programs, which fold
+  the slot into it (`a_chain_is_cut_by_what_its_draws_carry`,
+  `a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip`,
+  `a_rounded_clip_cuts_a_shadow_as_its_mask_does`, `a_fill_is_cut_by_a_slot_as_by_a_mask`).
 - **Hard clips of one transform that share a side share no pixel and leave none out,** at any angle,
   wherever they stand, and where a scissor holds one of them and a slot the other (`held_pixels`,
   `hard_sides`, `hard_clips_side_by_side_draw_each_pixel_once`,
@@ -883,7 +887,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   budget first, and an index past the vertex count is a
   `GeometryError::VertexIndexOutOfRange` fault that leaves the mesh's list out of the frame
   (ADR-0463 §2). A mesh painted with an image shader is a shader fill
-  (`ShaderFillMesh::Textured`): the shader is sampled at each vertex's texture coordinate and
+  (`ShaderFillGeometry::TexturedMesh`): the shader is sampled at each vertex's texture coordinate and
   combined with its colour by the `VertexBlendMode`
   (`vertex_blend_mode_combines_colours_with_the_shader`).
 - **Parent opacity is a group composite**, never baked into mesh or shader colour.

@@ -254,6 +254,12 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
             Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
             &fill.clone().with_shader(shader()),
         );
+        // The box lies on whole pixels and its corners do not, so a mode that keeps coverage
+        // apart draws the two in different ways.
+        canvas.draw_rrect(
+            RRect::from_rect_circular(Rect::from_xywh(0.0, 0.0, 12.0, 12.0), 3.0),
+            &fill.clone().with_shader(shader()),
+        );
         canvas.draw_path(&path, &fill.clone().with_shader(shader()));
         canvas.draw_vertices(
             VertexMesh::new(

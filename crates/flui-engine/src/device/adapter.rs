@@ -167,9 +167,9 @@ pub(crate) const fn memory_blocks() -> wgpu::MemoryHints {
 /// that runs out of it.
 ///
 /// Four for each object the device's frames may prepare: a group made for a draw is admitted with
-/// what it binds, and the widest, an application's program with its images, holds seven for the two
-/// objects it is admitted as (`GpuReplay::replay_shader_fill`). wgpu's default of a million is 32 to
-/// 64 MiB.
+/// what it binds, and the widest, the images of an application's program, holds six for the two
+/// objects it is admitted as (`GpuReplay::prepare_program_fill`). wgpu's default of a million is 32
+/// to 64 MiB.
 pub(crate) const MAX_BOUND_RESOURCES: u32 = 4 * MAX_PREPARED_OBJECTS as u32;
 
 /// Requests the capability-negotiated device + queue a probed backend
