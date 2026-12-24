@@ -56,21 +56,16 @@ pub(super) fn hold_back() -> HeldBack {
     HeldBack(())
 }
 
-impl HeldBack {
-    /// Whether the process was asked to end.
-    #[expect(
-        clippy::unused_self,
-        reason = "asked of whoever holds it back: with nothing held back nothing is noted"
-    )]
-    pub(super) fn is_asked(&self) -> bool {
-        system::is_asked()
-    }
-}
-
 impl Drop for HeldBack {
     fn drop(&mut self) {
         system::end();
     }
+}
+
+/// Whether the process was asked to end, asked while a sequence is out: what sends, and what a lane waits for within
+/// one event, ends then. Outside a sequence the answer may still be of the last one.
+pub(super) fn is_asked() -> bool {
+    system::is_asked()
 }
 
 #[cfg(unix)]

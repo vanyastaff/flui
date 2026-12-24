@@ -6,9 +6,8 @@
 //! the test binary itself): Accessibility, Input Monitoring and Screen Recording. Without one, a
 //! run that needs it reports `CANNOT_VERIFY` naming it, as a host that cannot run the lane;
 //! `FLUI_REQUIRE_MACOS_PERMISSIONS=1` makes such a run fail instead. The nightly `desktop` job
-//! (`.github/workflows/nightly-platforms.yml`) runs them on a hosted Mac, whose image grants
-//! Accessibility and Screen Recording and no Input Monitoring: the runs that send input are owed on
-//! a Mac that grants all three (`crates/flui-native/platform-parity.toml`).
+//! (`.github/workflows/nightly-platforms.yml`) runs them on a hosted Mac, whose image grants all
+//! three.
 
 use std::process::Command;
 use std::time::Duration;
@@ -17,7 +16,10 @@ use flui_driver::lane::macos::safety::Permission;
 use flui_driver::lane::macos::{MacosGuard, MacosLane, granted};
 use flui_driver::lane::{ActivityGuard, Lane};
 use flui_driver::os_input::OsDevice;
-use flui_driver::protocol::input::InputKind;
+use flui_driver::protocol::geometry::LogicalPoint;
+use flui_driver::protocol::input::{
+    ActionSequence, InputKind, InputSource, PointerAction, PointerButton, PointerDevice,
+};
 use flui_driver::protocol::report::Report;
 use flui_driver::protocol::verdict::Verdict;
 use flui_driver::protocol::wire::Role;
@@ -417,14 +419,22 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
     let mut driver =
         session("controls", &dir).with_input_policy(InputPolicy::require(InputPath::Os));
     shown(&mut driver);
+    let mut window = driver.main_window().expect("a window");
+    let pad = window
+        .locate(Locator::identifier("pad"))
+        .resolve()
+        .and_then(|mut pad| pad.actionability())
+        .expect("the pad is shown");
+    // The app is brought to the front by an act of its own, so that the press comes at once.
+    let tapped = window.locate(Locator::identifier("pad")).tap();
+    tapped.expect("the pad takes a press");
+    let before = window.journal().expect("the journal").last;
+    // Well after the press, and well before the lane would release it.
     let intruder = std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_secs(2));
         foreign_mouse_move();
     });
-    let mut window = driver.main_window().expect("a window");
-    let held = window
-        .locate(Locator::identifier("pad"))
-        .long_press(Some(Duration::from_secs(2)));
+    let held = window.perform(mouse_held_at(pad.point.expect("in plain view")));
     intruder.join().expect("the intruder moved the mouse");
     assert!(
         matches!(&held, Err(Error::PartlySent { first, .. }) if matches!(**first, Error::InterruptedByUser { .. })),
@@ -432,7 +442,12 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
     );
     // The press the lane made was released: the app's journal ends it.
     let journal = window.journal().expect("the journal");
-    let kinds: Vec<InputKind> = journal.entries.iter().map(|entry| entry.kind).collect();
+    let kinds: Vec<InputKind> = journal
+        .entries
+        .iter()
+        .filter(|entry| entry.seq > before)
+        .map(|entry| entry.kind)
+        .collect();
     let pressed = kinds
         .iter()
         .rposition(|kind| *kind == InputKind::PointerDown)
@@ -443,6 +458,29 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
             .any(|kind| matches!(kind, InputKind::PointerUp | InputKind::PointerCancel)),
         "the press was released: {kinds:?}"
     );
+}
+
+/// A press of the mouse at `at`, held for five seconds. A long press is a touch, which Quartz has none of.
+fn mouse_held_at(at: LogicalPoint) -> ActionSequence {
+    ActionSequence::new(vec![InputSource::Pointer {
+        id: "mouse".into(),
+        device: PointerDevice::Mouse,
+        actions: vec![
+            PointerAction::Move {
+                to: at,
+                duration_ms: 0,
+                pressure: None,
+            },
+            PointerAction::Down {
+                button: PointerButton::Primary,
+                pressure: None,
+            },
+            PointerAction::Pause { duration_ms: 5000 },
+            PointerAction::Up {
+                button: PointerButton::Primary,
+            },
+        ],
+    }])
 }
 
 /// One mouse move posted at the HID level from no event source of the lane's.

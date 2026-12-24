@@ -1947,10 +1947,9 @@ scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
 `tests/cli_live_agent.rs`), which `FLUI_CLI_LIVE_DEVICE` points at a device.
 `flui-driver` sends the systems' own input there too: `windows_desktop::` in the `nvda` job, whose
 runner has no user and so takes injected input, and `macos_desktop::` on the Mac of the `desktop`
-job. A hosted Mac grants what a step starts Accessibility and Screen Recording but no Input
-Monitoring, without which the lane's guard cannot watch for a person's hand, so there a run that
-sends input prints `CANNOT_VERIFY` and names the permission; the reads, the presses through the
-accessibility API and the capture run. `x11_desktop::` runs in the full lane's `test` job.
+job. A hosted Mac grants what a step starts Accessibility, Input Monitoring and Screen Recording; on a Mac
+without one of them a run that needs it prints `CANNOT_VERIFY` and names the permission.
+`x11_desktop::` runs in the full lane's `test` job.
 No pull request starts the workflow: its hosted Macs and Windows machines are few, and
 every open pull request waits for the same ones. The owner starts a lane on a branch where a
 change needs it before the merge: Actions, "Nightly platforms", "Run workflow", with `lane` a job
