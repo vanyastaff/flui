@@ -21,6 +21,8 @@ mod android_package;
 pub(crate) mod app_icon;
 /// The icon of an iOS bundle, compiled by `actool`.
 mod apple_icon;
+/// The languages an Apple bundle names.
+mod apple_languages;
 /// What an Apple bundle's `Info.plist` states about what the application opens.
 mod apple_opening;
 /// Signing an Apple bundle: `[signing.apple]`, its entitlements and profile.
@@ -69,6 +71,8 @@ pub(crate) mod app_version;
 
 mod gradle_project;
 
+/// The resource that lists an Android application's languages.
+pub(crate) mod android_locales;
 /// The generated `AndroidManifest.xml`
 pub(crate) mod android_manifest;
 

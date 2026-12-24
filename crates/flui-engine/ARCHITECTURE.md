@@ -384,7 +384,8 @@ end when none is left (ADR-0513 §4), one asks for a lost device's replacement
 
 ### Ticks of a moving scene
 
-[ADR-0439 §3, §5](../../docs/adr/ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md):
+[ADR-0439 §3](../../docs/adr/ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md),
+[ADR-0530](../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md):
 `RasterBackend::render` takes the time a scene's tracks are sampled at, which the painter holds
 for the frame (`FramePainter::sample_tracks_at`); `open_transform_layer` lowers
 `TransformLayer::sample` and an opacity layer `alpha_at` at it. A reader that names no time (the
@@ -393,14 +394,19 @@ headless renderer, a lent scene) samples at `TrackTime::REST`.
 A frame with a cadence and a track is drawn at its own time in an owner's own turn, and in a raster
 thread's at the tick `TrackCadence::tick_drawn_at` names for the executor's clock: the frame's own time
 until the refresh it is seen at. While a track moves, the slot keeps the frame (`executor/tracks.rs`,
-`TrackedScene`) and draws it again in full (`FullReason::TrackSampled`), writing no settlement:
+`TrackedScene`) and draws it again with no damage of the owner's, writing no settlement:
 `RasterExecutor::step`, a raster thread's turn, at each newer tick, and `step_with(Ticks::InFrame)`, an
 owner's own turn, at the time of a frame of the window's that drew no scene. The kept frame is dropped
 when the last track settles, when the owner's next frame is taken, and when the ticks are cut: a tick
 cannot be drawn, or the slot is hidden, configured again or lets its painter go. The owner is told of a
-cut (`RasterSender::take_tracks_cut`), and its next frame draws the same tracks. Tests:
+cut (`RasterSender::take_tracks_cut`), and its next frame draws the same tracks.
+
+`FrameProtocol` holds the time the tracks stand at in the image its owed damage is counted from, and
+`include_tracks` adds what they changed since (`SceneVersion::track_damage`) before every plan. No other
+part of the engine knows that time. Tests:
 `tests/tracks.rs`, `a_track_tick_allocates_nothing`,
-`a_tracked_layer_is_drawn_at_its_tracks_value_at_the_sampled_time`.
+`a_tracked_layer_is_drawn_at_its_tracks_value_at_the_sampled_time`,
+`a_tick_over_the_retained_image_draws_what_a_full_frame_does`.
 
 ### Device loss and rebuild
 
@@ -749,6 +755,11 @@ splice. Tests: `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit
   (`ClipSlot::middle`) reads nothing of it (`a_draw_its_clip_holds_takes_the_work_of_one_under_no_clip`,
   `a_draw_its_clip_holds_looks_as_one_that_asks_for_the_clip`,
   `the_middle_of_a_shape_holds_whole_pixels_and_most_of_it`).
+- **A scissor that cuts nothing is no state of its own.** Once a segment's runs are joined, neighbours of a kind take one
+  scissor where each keeps the pixels its own left it (`DrawSegment::share_scissors`,
+  [ADR-0510](../../docs/adr/ADR-0510-the-runs-of-a-segment-have-one-order-and-every-pass-draws-in-it.md) §5), so pictures in
+  a circle each are one call (`draws_that_fill_a_clip_each_take_one_call`,
+  `draws_that_share_a_scissor_look_as_under_their_own`).
 - **Hard clips of one transform that share a side share no pixel and leave none out,** at any angle,
   wherever they stand, and where a scissor holds one of them and a slot the other (`held_pixels`,
   `hard_sides`, `hard_clips_side_by_side_draw_each_pixel_once`,

@@ -25,8 +25,8 @@ use crate::refusals::Refusals;
 /// What the one entry of `#[affects(..)]` names.
 const EFFECTS: &str = "`none`, `layout`, `paint`, `layer`, `semantics` or `by = path`";
 
-/// The types with a `&self` write in the standard library and `parking_lot`.
-const CELLS: [&str; 23] = [
+/// The types with a `&self` write in the standard library, `parking_lot` and `flui-foundation`.
+const CELLS: [&str; 25] = [
     "AtomicBool",
     "AtomicI8",
     "AtomicI16",
@@ -40,6 +40,8 @@ const CELLS: [&str; 23] = [
     "AtomicU64",
     "AtomicUsize",
     "Cell",
+    "CrossThreadMutex",
+    "CrossThreadReentrantMutex",
     "FairMutex",
     "LazyCell",
     "LazyLock",
@@ -326,6 +328,10 @@ mod tests {
             (parse_quote!(&'static AtomicBool), "`AtomicBool`"),
             (parse_quote!(std::sync::atomic::AtomicU32), "`AtomicU32`"),
             (parse_quote!(Arc<parking_lot::Mutex<u8>>), "`Mutex`"),
+            (
+                parse_quote!(Arc<CrossThreadMutex<u8>>),
+                "`CrossThreadMutex`",
+            ),
             (parse_quote!(Rc<dyn Holds<Item = Cell<u8>>>), "`Cell`"),
         ] {
             let ty: Type = written;

@@ -116,6 +116,8 @@ pub(crate) struct AppBundle {
     pub(crate) declared: bool,
     /// The icon `flui.toml` names (`[app] icon`), read and checked.
     pub(crate) icon: Option<crate::build::app_icon::AppIcon>,
+    /// The languages `flui.toml` declares (`[app] languages`).
+    pub(crate) languages: Option<crate::languages::Languages>,
     /// The menu sections a Linux desktop lists it under (`[linux] categories`).
     pub(crate) categories: crate::build::linux_categories::Categories,
 }
@@ -136,13 +138,14 @@ impl AppBundle {
             build: None,
             declared: false,
             icon: None,
+            languages: None,
             categories: crate::build::linux_categories::Categories::default(),
         }
     }
 
     /// The bundle `app` (`flui.toml`'s `[app]`) declares, under `identifier`,
     /// which callers derive from its id: its names, its version and build
-    /// number, the identifier a declared one. Its icon is read beside it
+    /// number, its languages, the identifier a declared one. Its icon is read beside it
     /// ([`AppBundle::icon`]), since a file can be refused.
     #[must_use]
     pub(crate) fn of_app(app: &crate::config::AppConfig, identifier: String) -> Self {
@@ -154,6 +157,7 @@ impl AppBundle {
             build: app.build,
             declared: true,
             icon: None,
+            languages: app.languages.clone(),
             categories: crate::build::linux_categories::Categories::default(),
         }
     }

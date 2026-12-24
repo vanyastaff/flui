@@ -79,6 +79,7 @@ use crate::build::app_version::{AppVersion, BuildNumber};
 use crate::build::msix::WindowsSigning;
 use crate::build::web_page::{BaseHref, ThemeColor, WebPage};
 use crate::error::{CliError, CliResult, ResultExt};
+use crate::languages::Languages;
 use crate::types::{DisplayName, ProjectName};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -204,6 +205,11 @@ impl WebConfig {
 pub(crate) fn web_page(project: Option<&Project>) -> WebPage {
     project.map_or_else(WebPage::default, |Project { config, dir }| WebPage {
         title: Some(config.app.shown_name().to_owned()),
+        language: config
+            .app
+            .languages
+            .as_ref()
+            .map(|languages| languages.fallback().clone()),
         description: config.web.description.clone(),
         theme_color: config.web.theme_color.clone(),
         base_href: config.web.base_href.clone(),
@@ -456,6 +462,12 @@ pub(crate) struct AppConfig {
     /// desktop show it, no other package yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) icon: Option<std::path::PathBuf>,
+    /// The languages the application speaks, its fallback first: every package
+    /// but a Linux one states them, so that the system offers a language for this application
+    /// alone, and the application is compiled with them
+    /// ([`LANGUAGES_ENV`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) languages: Option<Languages>,
 }
 
 impl AppConfig {
@@ -482,6 +494,10 @@ pub(crate) struct BuildConfig {
 /// application's data directory and its Apple log subsystem).
 pub(crate) const APP_ID_ENV: &str = "FLUI_APP_ID";
 
+/// The environment variable the application's languages reach `flui-runtime`
+/// through when it compiles: `[app] languages`, joined with commas.
+pub(crate) const LANGUAGES_ENV: &str = "FLUI_APP_LANGUAGES";
+
 /// Where cargo reads the project's `[env]`, relative to the project root.
 pub(crate) const CARGO_CONFIG: &str = ".cargo/config.toml";
 
@@ -490,9 +506,10 @@ pub(crate) const CARGO_CONFIG: &str = ".cargo/config.toml";
 const LEGACY_CARGO_CONFIG: &str = ".cargo/config";
 
 /// `existing` (a `.cargo/config.toml`, or `None` when there is none) with
-/// `[env] FLUI_APP_ID` set to `app_id`; `None` when it already says so.
+/// `[env]` naming the application's `id` and its `languages`, and no languages
+/// where it declares none; `None` when it already says so.
 ///
-/// Only that key changes: every other table, key, comment and its layout is
+/// Only those keys change: every other table, key, comment and its layout is
 /// kept as written. A key in the inline-table form (`{ value = "…" }`) keeps
 /// its form.
 ///
@@ -500,9 +517,10 @@ const LEGACY_CARGO_CONFIG: &str = ".cargo/config";
 ///
 /// [`CliError::InvalidConfig`] when `existing` is not TOML, or holds an `env`
 /// that is not a table.
-pub(crate) fn cargo_config_with_app_id(
+pub(crate) fn cargo_config_with_app(
     existing: Option<&str>,
-    app_id: &str,
+    id: &AppId,
+    languages: Option<&Languages>,
 ) -> CliResult<Option<String>> {
     let invalid = |reason: String| CliError::InvalidConfig {
         file: CARGO_CONFIG.into(),
@@ -517,28 +535,43 @@ pub(crate) fn cargo_config_with_app_id(
         .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
         .as_table_like_mut()
         .ok_or_else(|| invalid("`env` is not a table".into()))?;
-    let current = env.get(APP_ID_ENV).and_then(|item| {
+    let languages = languages.map(Languages::joined);
+    let named = set_env(env, APP_ID_ENV, Some(id.as_str()));
+    let spoken = set_env(env, LANGUAGES_ENV, languages.as_deref());
+    Ok((named || spoken).then(|| document.to_string()))
+}
+
+/// Set `key` of cargo's `[env]` to `value`, or remove it for `None`; whether
+/// that changed anything.
+fn set_env(env: &mut dyn toml_edit::TableLike, key: &str, value: Option<&str>) -> bool {
+    let current = env.get(key).and_then(|item| {
         item.as_str()
             .or_else(|| item.as_table_like()?.get("value")?.as_str())
     });
-    if current == Some(app_id) {
-        return Ok(None);
+    if current == value && (value.is_some() || !env.contains_key(key)) {
+        return false;
     }
-    match env.get_mut(APP_ID_ENV) {
-        Some(item) if item.is_table_like() => {
-            let table = item.as_table_like_mut().expect("BUG: checked table-like");
-            table.insert("value", toml_edit::value(app_id));
+    let Some(value) = value else {
+        env.remove(key);
+        return true;
+    };
+    match env
+        .get_mut(key)
+        .and_then(toml_edit::Item::as_table_like_mut)
+    {
+        Some(table) => {
+            table.insert("value", toml_edit::value(value));
         }
-        _ => {
-            env.insert(APP_ID_ENV, toml_edit::value(app_id));
+        None => {
+            env.insert(key, toml_edit::value(value));
         }
     }
-    Ok(Some(document.to_string()))
+    true
 }
 
 /// Keep the project's cargo configuration naming `config`'s application
-/// identifier, so that every cargo invocation in the project, an editor's
-/// included, builds the application with it; written only when the value
+/// identifier and languages, so that every cargo invocation in the project, an
+/// editor's included, builds the application with them; written only when one
 /// changed. The file is the one cargo reads: `.cargo/config` when it exists,
 /// since cargo then ignores `.cargo/config.toml`, otherwise
 /// `.cargo/config.toml`.
@@ -546,7 +579,7 @@ pub(crate) fn cargo_config_with_app_id(
 /// # Errors
 ///
 /// The file cannot be read or written, or is not valid TOML.
-pub(crate) fn sync_app_id_env(root: &Path, config: &FluiConfig) -> CliResult<()> {
+pub(crate) fn sync_app_env(root: &Path, config: &FluiConfig) -> CliResult<()> {
     let legacy = root.join(LEGACY_CARGO_CONFIG);
     let path = if legacy.is_file() {
         legacy
@@ -563,7 +596,11 @@ pub(crate) fn sync_app_id_env(root: &Path, config: &FluiConfig) -> CliResult<()>
             ));
         }
     };
-    let Some(updated) = cargo_config_with_app_id(existing.as_deref(), config.app.id.as_str())?
+    let Some(updated) = cargo_config_with_app(
+        existing.as_deref(),
+        &config.app.id,
+        config.app.languages.as_ref(),
+    )?
     else {
         return Ok(());
     };
@@ -575,15 +612,15 @@ pub(crate) fn sync_app_id_env(root: &Path, config: &FluiConfig) -> CliResult<()>
 }
 
 /// Before cargo compiles the application in `root`: bring the project's
-/// `.cargo/config.toml` in line with its `flui.toml` identifier. Nothing to do
+/// `.cargo/config.toml` in line with its `flui.toml`. Nothing to do
 /// outside a FLUI project, such as an example in FLUI's own repository.
 ///
 /// # Errors
 ///
-/// As [`nearest_project`] and [`sync_app_id_env`].
-pub(crate) fn sync_app_id_env_of_project_at(root: &Path) -> CliResult<()> {
+/// As [`nearest_project`] and [`sync_app_env`].
+pub(crate) fn sync_app_env_of_project_at(root: &Path) -> CliResult<()> {
     match nearest_project(root)? {
-        Some(project) => sync_app_id_env(&project.dir, &project.config),
+        Some(project) => sync_app_env(&project.dir, &project.config),
         None => Ok(()),
     }
 }
@@ -601,6 +638,7 @@ mod tests {
                 build: None,
                 id: AppId::try_new("com.example.my_app").expect("an identifier"),
                 icon: None,
+                languages: None,
             },
             build: BuildConfig {
                 target_platforms: vec!["macos".into()],
@@ -663,7 +701,7 @@ mod tests {
     }
 
     /// The project of a build is the `flui.toml` of the directory it runs
-    /// in, the one `sync_app_id_env` and the assets read: a member crate
+    /// in, the one `sync_app_env` and the assets read: a member crate
     /// under a project's directory has none of its own.
     #[test]
     fn a_build_reads_the_project_of_its_own_directory() {
@@ -715,7 +753,7 @@ mod tests {
 
     #[test]
     fn the_cargo_env_key_is_rewritten_alone_and_only_when_it_changed() {
-        let id = "com.example.my_app";
+        let mut app = sample().app;
         let cases: [(&str, Option<&str>, Option<&str>); 6] = [
             (
                 "no file",
@@ -749,15 +787,62 @@ mod tests {
             ),
         ];
         for (case, existing, expected) in cases {
-            let updated = cargo_config_with_app_id(existing, id).expect(case);
+            let updated =
+                cargo_config_with_app(existing, &app.id, app.languages.as_ref()).expect(case);
             assert_eq!(updated.as_deref(), expected, "{case}");
+        }
+
+        // The languages stand beside the identifier while the project
+        // declares them.
+        let named = "[env]\nFLUI_APP_ID = \"com.example.my_app\"\n";
+        let spoken = format!("{named}FLUI_APP_LANGUAGES = \"en-US,ar\"\n");
+        assert_eq!(
+            cargo_config_with_app(Some(&spoken), &app.id, app.languages.as_ref())
+                .expect("none declared"),
+            Some(named.to_owned())
+        );
+        app.languages =
+            Some(Languages::try_from(vec!["en-US".to_owned(), "ar".to_owned()]).expect("two"));
+        assert_eq!(
+            cargo_config_with_app(Some(named), &app.id, app.languages.as_ref())
+                .expect("two declared"),
+            Some(spoken.clone())
+        );
+        assert_eq!(
+            cargo_config_with_app(Some(&spoken), &app.id, app.languages.as_ref()).expect("in line"),
+            None
+        );
+    }
+
+    /// `[app] languages` loads as its tags in one case, and a tag that some
+    /// system would read apart refuses the file.
+    #[test]
+    fn the_languages_of_a_flui_toml_are_checked_as_it_loads() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("flui.toml");
+        let load = |languages: &str| {
+            std::fs::write(
+                &path,
+                format!(
+                    "[app]\nname = \"my-app\"\nversion = \"0.1.0\"\nid = \"com.example.my_app\"\n\
+                     languages = {languages}\n"
+                ),
+            )
+            .expect("write flui.toml");
+            FluiConfig::load_from(&path)
+        };
+        let loaded = load("[\"en-us\", \"zh-hant\"]").expect("two languages");
+        let languages = loaded.app.languages.expect("declared");
+        assert_eq!(languages.joined(), "en-US,zh-Hant");
+        for refused in ["[]", "[\"en_US\"]", "[\"en\", \"EN\"]", "\"en\""] {
+            assert!(load(refused).is_err(), "{refused}");
         }
     }
 
     #[test]
     fn a_cargo_config_flui_cannot_edit_is_refused() {
         for existing in ["env = \"x\"\n", "[env\n"] {
-            let refused = cargo_config_with_app_id(Some(existing), "com.example.app");
+            let refused = cargo_config_with_app(Some(existing), &sample().app.id, None);
             assert!(
                 matches!(refused, Err(CliError::InvalidConfig { .. })),
                 "{existing:?}: {refused:?}"
@@ -910,7 +995,7 @@ mod tests {
                 )
                 .expect("write .cargo/config");
             }
-            sync_app_id_env(dir.path(), &sample()).expect("synced");
+            sync_app_env(dir.path(), &sample()).expect("synced");
             let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).ok();
             let (written, untouched) = if legacy {
                 (LEGACY_CARGO_CONFIG, CARGO_CONFIG)

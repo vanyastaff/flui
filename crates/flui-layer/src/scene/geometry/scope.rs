@@ -5,7 +5,7 @@ use flui_foundation::geometry::Rect;
 use flui_painting::paint::ImageFilter;
 use smallvec::SmallVec;
 
-use super::links::{Link, Links, Map, layer_links};
+use super::links::{Link, Links, Map, Moment, layer_links};
 use super::reach::{Reach, blurred, clipped, outset, translated, widened};
 use super::to_surface::{ToSurface, keeps_sides, scales_alike};
 use crate::damage::closure::moved;
@@ -58,7 +58,7 @@ impl Scope {
             return None;
         }
         let mut links = Links::new();
-        layer_links(layer, None, None, &mut links);
+        layer_links(layer, None, None, Moment::Any, &mut links);
         Some(self.through(&links, ToSurface::STORED))
     }
 
@@ -113,7 +113,7 @@ impl Scope {
     }
 
     /// The scope as [`Self::through`] answers it, where each of its four
-    /// sides crosses every step of `links` on its own: a move, a scale, an
+    /// sides crosses every step of `links` on its own: a move, a sweep, a scale, an
     /// exact quarter turn (`keeps_sides`), a cut and an extent each take a side
     /// to a side whatever the other three are, and keep the outermost of
     /// several the outermost.
@@ -131,7 +131,11 @@ impl Scope {
     pub(crate) fn through_by_side(self, links: &Links<'_>, beside: f64) -> Option<Self> {
         links.steps().iter().rev().try_fold(self, |scope, link| {
             let by_side = match *link {
-                Link::Translate(_) | Link::Extent(_) | Link::Everywhere | Link::Hidden => true,
+                Link::Translate(_)
+                | Link::Swept(_)
+                | Link::Extent(_)
+                | Link::Everywhere
+                | Link::Hidden => true,
                 Link::Matrix(..) | Link::Resolved(_) => match links.map(link) {
                     Some(Map::Matrix(matrix)) => {
                         scales_alike(&matrix) || (beside == 0.0 && keeps_sides(&matrix))
@@ -195,6 +199,10 @@ impl Scope {
                 }
             }
             Link::Hidden => Self::EMPTY,
+            Link::Swept(sweep) => Self {
+                local: self.local.swept(sweep),
+                ..self
+            },
             Link::Clip(clip) if self.kernel > 0.0 && self.local != Reach::Nothing => Self {
                 local: Reach::rect(clip),
                 kernel: 0.0,
@@ -219,7 +227,7 @@ impl Scope {
     /// magnifier scales the kernel and the blurs it takes. What a filter no length bounds draws
     /// has no bound but the nearest clip outside it, and so has what magnifiers past an `f64`
     /// make of a blur.
-    fn filtered(self, filter: &ImageFilter) -> Self {
+    pub(super) fn filtered(self, filter: &ImageFilter) -> Self {
         let bounded = filter.local_reach().and_then(|reach| {
             let spread = self.spread * reach.magnification();
             let kernel = self.kernel * reach.magnification() + reach.pixels();

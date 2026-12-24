@@ -290,6 +290,8 @@ impl DesktopBuilder {
             executable_name: &exe_name,
             info_plist: &plist,
             assets: &assets,
+            languages: bundle.languages.as_ref(),
+            shown_name: bundle.shown_name(),
             notary: ctx.notary.as_ref(),
         };
         let signing = ctx
@@ -324,6 +326,10 @@ struct MacosBundleParts<'a> {
     info_plist: &'a str,
     /// The application's assets, staged in `Contents/Resources`.
     assets: &'a [crate::build::assets::PackagedAsset],
+    /// The languages the application speaks, each a directory beside them.
+    languages: Option<&'a crate::languages::Languages>,
+    /// The name the bundle is shown by, in each of them.
+    shown_name: &'a str,
     /// Who has the signed bundle notarised before it is published.
     notary: Option<&'a Notary>,
 }
@@ -373,6 +379,7 @@ fn publish_macos_bundle(
     std::fs::write(contents.join("Info.plist"), parts.info_plist)?;
     // The bundle's resources, where `NSBundle` finds them (ADR-0384 §3).
     crate::build::assets::stage(parts.assets, &resources_dir)?;
+    crate::build::apple_languages::stage(parts.languages, parts.shown_name, &resources_dir)?;
     if let Some((plan, identifier, declarations)) = signing {
         let scratch = staging.path().to_path_buf();
         plan.sign(
@@ -456,6 +463,9 @@ fn macos_info_plist(facts: &MacosBundleFacts<'_>) -> String {
     ] {
         keys.insert(key.to_owned(), value);
     }
+    keys.extend(crate::build::apple_languages::info_plist_keys(
+        facts.bundle.languages.as_ref(),
+    ));
     keys.extend(info_plist_keys(
         &facts.bundle.identifier,
         facts.declarations,
@@ -508,6 +518,10 @@ mod tests {
         bundle.build = Some(BuildNumber::try_new(17).expect("a build number"));
         bundle.display_name =
             Some(DisplayName::try_new("My \"R&D\" Notes").expect("a display name"));
+        bundle.languages = Some(
+            crate::languages::Languages::try_from(vec!["en-US".to_owned(), "ar".to_owned()])
+                .expect("languages"),
+        );
         let numbers = bundle
             .package_numbers(None, Profile::Release)
             .expect("a release with a build number");
@@ -568,6 +582,8 @@ mod tests {
         std::fs::write(earlier.join("sentinel"), b"earlier").expect("sentinel");
         let executable = dir.path().join("notes");
         std::fs::write(&executable, b"a Mach-O").expect("executable");
+        let languages =
+            crate::languages::Languages::try_from(vec!["ar".to_owned()]).expect("languages");
         let parts = MacosBundleParts {
             output_dir: &output,
             name: "Notes",
@@ -575,6 +591,8 @@ mod tests {
             executable_name: "notes",
             info_plist: "<plist/>",
             assets: &[],
+            languages: Some(&languages),
+            shown_name: "Notes",
             notary: None,
         };
         let plan = Plan::unconfigured(BundlePlatform::IosSimulator);
@@ -632,7 +650,9 @@ mod tests {
             std::fs::read(published.join("Contents/MacOS/notes")).expect("executable"),
             b"a Mach-O"
         );
-        assert_eq!(size_bytes, 8 + 8);
+        let strings = published.join("Contents/Resources/ar.lproj/InfoPlist.strings");
+        let strings = std::fs::metadata(strings).expect("the language's directory");
+        assert_eq!(size_bytes, 8 + 8 + strings.len());
         assert_eq!(leftovers(), Vec::<std::ffi::OsString>::new());
     }
 
@@ -654,6 +674,8 @@ mod tests {
             executable_name: "notes",
             info_plist: "<plist/>",
             assets: &[],
+            languages: None,
+            shown_name: "Notes",
             notary: Some(&notary),
         };
         let plan = Plan::unconfigured(BundlePlatform::IosSimulator);

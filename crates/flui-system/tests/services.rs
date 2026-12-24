@@ -4,11 +4,10 @@
 //! dropping it ends.
 
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::Duration;
 
+use flui_platform::capability::Abandoned;
 use flui_platform::capability::scripted::{Answer, Expect, Scenario};
-use flui_platform::capability::{Abandoned, Completion};
 use flui_system::autostart::{
     AutostartCapability, AutostartError, AutostartRequest, AutostartState, MalformedAutostart,
 };
@@ -21,27 +20,13 @@ use flui_system::testing::ScriptedSystem;
 use flui_system::user_dirs::{UserDir, UserDirCapability};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 
-use crate::{acquire_on, acquire_twice_on, outcome_slot, turn};
+use crate::{acquire_on, acquire_twice_on, settled};
 
 /// A host whose widgets acquire from a scripted system on `scenario`.
 fn scripted(scenario: &Scenario) -> (HeadlessHost, ScriptedSystem) {
     let plugin = ScriptedSystem::on(scenario);
     let host = HeadlessHost::with_scenario(HeadlessWindow::new(10, 10), scenario, &plugin);
     (host, plugin)
-}
-
-/// `pending`'s outcome, once the host's turns settled it.
-fn settled<T: 'static>(host: &mut HeadlessHost, pending: Completion<T>) -> Result<T, Abandoned> {
-    let slot = outcome_slot::<Result<T, Abandoned>>();
-    let into = Rc::clone(&slot);
-    pending.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
-    for _ in 0..10 {
-        turn(host);
-        if slot.borrow().is_some() {
-            break;
-        }
-    }
-    slot.borrow_mut().take().expect("settled within ten turns")
 }
 
 fn id(name: &str) -> ShortcutId {

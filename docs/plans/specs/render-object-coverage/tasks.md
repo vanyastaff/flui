@@ -90,7 +90,7 @@
 | RC14 | ADR-0424: a tap is classified against the regions on the path of its down, by the binding; its acceptance supersedes ADR-0208 §2 rule 4 in part | R12 | `docs/adr`, `docs/gaps.md` | none | | done |
 | RC15 | Tap regions, the pointer route: event, registry, the record of a contact, every end of a contact, hold, capability, liveness from the frame on screen (two read-only predicates of `flui-rendering`, decision 21), `RenderTapRegion`, `RenderTapRegionScope`, `TapRegion`, the popup route's two forms, the field's overlays, the `flui-sdk` re-exports | R12 | `flui-interaction`, `flui-rendering`, `flui-objects`, `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing` | RC14, RC0 | exception, decision 21 (`pipeline/owner/hit_test.rs`, `pipeline/owner/placement.rs`) | done in part (§5 rest in gaps) |
 | RC16 | ADR: a subtree's filter and its group blend are paint effects | R11, R26 | `docs/adr`, `docs/gaps.md` | none | with RC17 | done |
-| RC17 | The filter effect and the records of the effect order, `RenderColorFiltered`, `RenderImageFiltered` and their widgets | R11 | `flui-rendering`, `flui-engine` (tests), `flui-objects`, `flui-widgets` | RC16, RC0 | yes | in progress: ADR-0447 §8, §5 and the damage of §6 are built; the filter field of §1 and the walk of §6 are next |
+| RC17 | The filter effect and the records of the effect order, `RenderColorFiltered`, `RenderImageFiltered` and their widgets | R11 | `flui-rendering`, `flui-engine` (tests), `flui-objects`, `flui-widgets` | RC16, RC0 | yes | in progress: ADR-0447 §1, §2, §5, §6 and §8 are built for the filters; the region of a group (§7) is next |
 | RC18 | `RenderImage` inversion and filter quality | R10 | `flui-painting`, `flui-engine`, `flui-objects`, `flui-widgets` | RC7, RC16 | yes | not started |
 | RC19 | ADR: a paragraph lays out the boxes its spans embed, and an editing value holds its placeholders | R13, R14 | `docs/adr`, `docs/gaps.md` | — | with RC20 | not started |
 | RC20 | Span children are `InlineSpan`s; a measured placeholder is tied to its child by its ordinal and shapes as an inline box | R13 | `flui-painting` and moved call sites | RC19 | yes | not started |
@@ -262,8 +262,8 @@ joining the field's group in RC15). Whoever lands second rebases.
 ### RC17. Subtree filters — gated
 
 - **What:** W13 as ADR-0447 decides it, in the order of its "What each change builds": the parameters
-  and the kernel, the reach, the filter field. Closes the gap "No widget filters its subtree's colours
-  or pixels". The records that state the effect order are rewritten for four effects.
+  and the kernel, the reach, the filter field, the region of a group. The records that state the
+  effect order are rewritten for four effects.
 - **Files outside `flui-objects` and `flui-widgets`:** in `flui-painting`, `paint/effect_parameter.rs`,
   `paint/device_kernel.rs`, `paint/effects.rs` (`local_reach`, `is_identity`) and `paint/image.rs`; in
   `flui-layer`, `layer/effect.rs` (`EffectReach`), `damage/closure.rs`, `scene/geometry/`,

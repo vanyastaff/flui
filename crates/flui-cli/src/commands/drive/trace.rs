@@ -200,7 +200,7 @@ impl Codegen {
         let mut event = json!({ "name": name, "not_generated": left_out });
         if let Some(file) = &self.output {
             write_new(file, &source)?;
-            event["file"] = json!(file);
+            event["file"] = ui::path(file).into();
             ui::emit("drive.test", &event);
             ui::success(format!(
                 "Wrote `{name}` to {}. It needs `flui-driver` as a dev-dependency",

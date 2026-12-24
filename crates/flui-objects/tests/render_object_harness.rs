@@ -51,6 +51,8 @@
 //! | `RenderClipPath` | `harness_clip_path_*` | yes | — | — | yes | — |
 //! | `RenderShaderMask` | `harness_shader_mask_*` | yes | yes | yes | yes | — |
 //! | `RenderBackdropFilter` | `harness_backdrop_filter_*` | yes | yes | yes | yes | — |
+//! | `RenderColorFiltered` | `harness_color_filtered_*`, `harness_a_filtered_*`, `harness_a_filter_with_no_child_*` | yes | yes | yes | yes | another filter patches |
+//! | `RenderImageFiltered` | `harness_image_filtered_*`, `harness_an_animated_filter_*`, `harness_a_filtered_*`, `harness_a_filter_with_no_child_*` | yes | yes | yes | yes | another filter patches, pivot in the box |
 //! | `RenderLeaderLayer` | `harness_leader_layer_*` | yes | yes | yes | yes | — |
 //! | `RenderFollowerLayer` | `harness_follower_layer_*` | yes | yes | yes | yes | — |
 //! | `RenderPhysicalModel` | `harness_physical_model_*` | yes | yes | yes | yes | — |
@@ -171,6 +173,8 @@ mod child_sized_header;
 mod configuration;
 #[path = "harness/editable_lines.rs"]
 mod editable_lines;
+#[path = "harness/filters.rs"]
+mod filters;
 #[path = "harness/first_that_fits.rs"]
 mod first_that_fits;
 #[path = "harness/flex_hit.rs"]
@@ -342,6 +346,8 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderClipPath",
     "RenderShaderMask",
     "RenderBackdropFilter",
+    "RenderColorFiltered",
+    "RenderImageFiltered",
     "RenderAnnotatedRegion",
     "RenderLeaderLayer",
     "RenderFollowerLayer",
@@ -15811,6 +15817,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     child_sized_header,
     configuration,
     editable_lines,
+    filters,
     first_that_fits,
     flex_hit,
     flutter_corpus,
@@ -20625,6 +20632,47 @@ fn sliver_band_steady_scroll_allocates_zero_heap() {
     assert_eq!(
         counts.allocations, 0,
         "steady-state RenderSliverList scroll pass within warm residents must allocate 0 heap blocks, got {counts:?}"
+    );
+}
+
+#[test]
+fn family_filters() {
+    run_family(
+        "filters",
+        &[
+            (
+                "color_filtered_changes_its_filter_without_a_paint_of_the_child",
+                filters::harness_color_filtered_changes_its_filter_without_a_paint_of_the_child,
+            ),
+            (
+                "image_filtered_changes_its_filter_without_a_paint_of_the_child",
+                filters::harness_image_filtered_changes_its_filter_without_a_paint_of_the_child,
+            ),
+            (
+                "image_filtered_pushes_no_layer_while_disabled",
+                filters::harness_image_filtered_pushes_no_layer_while_disabled,
+            ),
+            (
+                "a_filter_with_no_child_pushes_no_layer",
+                filters::harness_a_filter_with_no_child_pushes_no_layer,
+            ),
+            (
+                "a_filtered_subtree_is_hit_where_it_is_laid_out",
+                filters::harness_a_filtered_subtree_is_hit_where_it_is_laid_out,
+            ),
+            (
+                "image_filtered_keeps_its_pivot_in_the_box",
+                filters::harness_image_filtered_keeps_its_pivot_in_the_box,
+            ),
+            (
+                "an_animated_filter_keeps_its_filter_at_a_step_that_is_not_finite",
+                filters::harness_an_animated_filter_keeps_its_filter_at_a_step_that_is_not_finite,
+            ),
+            (
+                "a_filtered_nodes_effects_read_allocates_nothing",
+                filters::harness_a_filtered_nodes_effects_read_allocates_nothing,
+            ),
+        ],
     );
 }
 

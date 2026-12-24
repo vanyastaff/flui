@@ -18,6 +18,7 @@ use flui_painting::paint::{BlurAxis, ImageFilter, MAX_MORPHOLOGY_RADIUS, TileMod
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
+use super::sweep::Sweep;
 use crate::{BackdropGroupKey, DamageRect, DamageRegion, FullReason, Layer};
 
 /// The most rounds [`close_over`] runs before the frame is
@@ -166,12 +167,6 @@ pub struct Closures {
 }
 
 impl Closures {
-    /// No closures.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Adds a closure that no layer gives: a chunk that reads the
     /// destination, or a filter with no bound. An effect layer goes through
     /// [`Closures::push_effect`], which keeps its backdrop group.
@@ -190,6 +185,28 @@ impl Closures {
             _ => None,
         };
         self.entries.push((closure, group));
+    }
+
+    /// [`Closures::push_effect`] of an effect that tracks move by `sweep` on the surface, from
+    /// where `ctm` and `content` have it: what it reads and writes anywhere on its way.
+    /// `None` is a motion with no bound.
+    pub(crate) fn push_moving(
+        &mut self,
+        effect: &Layer,
+        ctm: &Matrix4,
+        content: Rect<f64>,
+        sweep: Option<Sweep>,
+    ) {
+        self.push_effect(effect, ctm, content);
+        let Some((closure, _)) = self.entries.last_mut() else {
+            return;
+        };
+        if let Closure::Bounded { reads, writes } = *closure {
+            *closure = sweep.map_or(Closure::Unbounded, |sweep| Closure::Bounded {
+                reads: sweep.rect(reads),
+                writes: sweep.rect(writes),
+            });
+        }
     }
 
     /// Replaces `self`'s entries and group table with `other`'s, reusing

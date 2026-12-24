@@ -38,6 +38,7 @@ the place of a request past its deadline; on Linux it is the portal's.
 | Grants | `Grants` | `GrantBackend` | `Completion` |
 | Jump list | `JumpList` | `JumpListBackend` | `Completion` |
 | The OS | `Os` | `OsBackend` | a value |
+| Secrets | `Secrets` | `SecretBackend` | `Completion` |
 
 The rules every backend relies on live in the handle, so the scripted doubles and every platform
 have them:
@@ -78,6 +79,53 @@ have them:
   host. A host that cannot label a button refuses a request that labels one before anything is
   shown (`NotYetOnThisHost`), rather than show other words than its author wrote. What each host
   shows is under its heading below, and in `MessageBoxRequest`'s documentation.
+
+## Secrets (`secrets`)
+
+An application's few small secrets (a token, a password, a key), each at most
+`SecretBytes::MAX_LEN` (64 KiB) under a `SecretName`, kept by the system under a key of the user's.
+
+- **One lane a UI runtime** (`secrets::lane`) serves every platform: requests are asked of the store
+  one at a time, in the order they were made and off the owner thread, so a read after a write reads
+  what was written wherever the application runs. The lane holds one off-owner place while it has
+  work, and refuses the request past `MAX_WAITING`. A system's part is a `SecretStore` of three
+  calls: a blocking one runs on a thread that ends with the last request, the Secret Service's on the
+  portal's executor.
+- **A value that no longer opens is `Unreadable` and stays where it is.** The application decides
+  whether to write over it; a failure of the service itself is `Failed` or `Locked`, never taken for
+  a lost secret.
+- **`SecretBytes` is overwritten when it drops and its `Debug` shows no byte.** Copies the system's own
+  buffers hold (a Java array, a bus message) are out of its reach.
+- **No secret is synchronised.** A backup cannot carry one to another device where the key stays on
+  this one (iOS, Android, macOS's data protection keychain, and Windows unless a domain roams its
+  users' keys); a keyring of Linux and
+  macOS's login keychain are files that open elsewhere with the user's password.
+- **A Mac application can move from the login keychain to the data protection keychain** (an update
+  that gains a provisioning profile, macOS 10.14 becoming 10.15). A read that finds nothing in the
+  second looks in the first, a write goes to the second and gives up the older copy, and a removal
+  takes the older copy first, so one the user refuses never brings it back.
+- **On Linux the default collection is unlocked before each request**, as a search of KeePassXC says
+  nothing of what is locked. A request that waited behind a question asks nobody once the UI runtime
+  ended.
+- **A key of the Android Keystore is made once.** A lock on a file beside the secrets keeps two UI
+  runtimes or processes from each making it, since the second would replace the first. A write
+  replaces a key the Keystore says it took for good, and never one it failed to answer about: a key
+  whose stored form is damaged is told from a passing failure by nothing, so writes go on failing.
+
+| Platform | Where a secret lies | Who opens it |
+|----------|---------------------|--------------|
+| Windows | a file in `LocalAppData\<application id>\secrets`, sealed by `CryptProtectData` | this user on this machine, given the application's id and the secret's name |
+| macOS, its signature carrying the application identifier entitlement | the data protection keychain | the application |
+| macOS otherwise | the user's login keychain, `<application id>` its service | the application; the user is asked for others |
+| iOS | the Keychain | the application |
+| Linux | an item of the user's Secret Service | the user's session, once the collection is unlocked |
+| Android | a file under `getNoBackupFilesDir`, sealed with AES-GCM by a key of the Android Keystore | the application |
+| Web | nowhere: refused `NotOnThisPlatform`, since a page's storage is open to every script of its origin | |
+
+The files of Windows and Android are one store (`secrets::sealed`), which replaces a file as a whole
+and takes a system's key as a `Seal`. A `Seal` binds the secret's name, so a file copied over
+another's does not open. A desktop application without an id is refused `NotDeclared`: its secrets
+would lie among another's.
 
 ## Windows (`win32`)
 

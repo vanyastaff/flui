@@ -57,12 +57,14 @@ bind_java_type! {
         crate::android_sdk::android::content::ContentResolver => "android.content.ContentResolver",
         crate::android_sdk::android::content::Context => "android.content.Context",
         crate::android_sdk::android::content::Intent => "android.content.Intent",
+        crate::android_sdk::java::io::File => "java.io.File",
         crate::android_sdk::java::lang::ClassLoader => "java.lang.ClassLoader",
     },
     methods {
         fn get_application_context() -> crate::android_sdk::android::content::Context,
         fn get_class_loader() -> crate::android_sdk::java::lang::ClassLoader,
         fn get_content_resolver() -> crate::android_sdk::android::content::ContentResolver,
+        fn get_no_backup_files_dir() -> crate::android_sdk::java::io::File,
         fn start_activity(arg0: crate::android_sdk::android::content::Intent),
     },
 }

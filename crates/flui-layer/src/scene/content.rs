@@ -706,6 +706,8 @@ struct LayerIndexes {
     closures: Vec<EntryIndex>,
     /// The blocks of each family of the stream an effect is a child in.
     blocks: Blocks,
+    /// Each effect that follows a track, in paint order.
+    tracked: Vec<EntryIndex>,
     /// The last time a track of the content settles at, `None` when it states none
     /// (ADR-0439 §4).
     tracks_settle: Option<TrackTime>,
@@ -770,6 +772,9 @@ impl LayerIndexes {
                 Layer::Opacity(opacity) => opacity.track().map(MotionTrack::settles_at),
                 _ => None,
             };
+            if settles.is_some() {
+                self.tracked.push(index);
+            }
             self.tracks_settle = self.tracks_settle.max(settles);
             if layer_has_closure(layer) {
                 self.closures.push(index);
@@ -781,13 +786,17 @@ impl LayerIndexes {
         self.links.clear();
         self.textures.clear();
         self.closures.clear();
+        self.tracked.clear();
         self.blocks.clear();
         self.tracks_settle = None;
     }
 
     /// The room its vectors hold but for the blocks, summed.
     fn room(&self) -> usize {
-        self.links.capacity() + self.textures.capacity() + self.closures.capacity()
+        self.links.capacity()
+            + self.textures.capacity()
+            + self.closures.capacity()
+            + self.tracked.capacity()
     }
 }
 
@@ -987,6 +996,14 @@ impl BoundaryContent {
     #[must_use]
     pub fn tracks_settle_at(&self) -> Option<TrackTime> {
         self.indexes.tracks_settle
+    }
+
+    /// Each effect that follows a track with its layer, in paint order.
+    pub(crate) fn tracked_effects(&self) -> impl Iterator<Item = (EntryIndex, &Layer)> + '_ {
+        self.indexes
+            .tracked
+            .iter()
+            .filter_map(|&entry| Some((entry, self.effect_layer(entry)?)))
     }
 
     pub(crate) fn is_filtered(&self) -> bool {

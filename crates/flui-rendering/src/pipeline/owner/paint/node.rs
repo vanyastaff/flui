@@ -10,6 +10,7 @@ use super::super::{PaintPanicSite, PipelineOwner};
 use super::caught::PassPaint;
 use super::composer::FragmentComposer;
 use super::effect_layers::own_effect_layers;
+use super::own_reach::OwnEffects;
 use super::reach::Reach;
 use super::{AnchorFrame, PaintInputs};
 use crate::storage::RenderNode;
@@ -49,9 +50,8 @@ pub(super) enum RecordedFor {
 pub(super) struct Recorded {
     pub(super) start: usize,
     pub(super) end: usize,
-    /// Whether the node draws under a transform of its own, which a
-    /// composited-layer update replaces without a paint.
-    pub(super) own_transform: bool,
+    /// What the walk reads of the node's own effects.
+    pub(super) own: OwnEffects,
     /// Whether the paint read its anchor: it recorded, and may have placed its
     /// children, where the anchor is, which no flag of the node follows.
     pub(super) read_anchor: bool,
@@ -292,14 +292,10 @@ impl PipelineOwner {
         let painted = flui_foundation::panic::catch(|| {
             render_node.paint_raw(recorder, text, children);
             let start = recorder.end();
-            let effects = render_node.paint_effects();
-            let transforms = effects.transform.is_some() || effects.track.is_some();
-            own_effect_layers(effects, origin, own_effects);
-            (start, transforms)
+            own_effect_layers(render_node.paint_effects(), origin, own_effects);
+            (start, OwnEffects::of(own_effects))
         });
-        // Whether the node draws under a transform of its own, which a
-        // composited-layer update replaces without a paint.
-        let (start, own_transform) = match painted {
+        let (start, own) = match painted {
             Ok(recorded) => {
                 // Of a paint: a measure calls no poisoned node.
                 if self.paint_poison.contains(node_id) {
@@ -346,7 +342,7 @@ impl PipelineOwner {
         Some(Recorded {
             start,
             end,
-            own_transform,
+            own,
             read_anchor,
             anchor,
         })

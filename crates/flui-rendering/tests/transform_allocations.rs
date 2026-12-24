@@ -5,7 +5,7 @@ use std::hint::black_box;
 
 use flui_foundation::geometry::Size;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
-use flui_objects::{RenderColoredBox, RenderOpacity, RenderPadding};
+use flui_objects::{RenderColoredBox, RenderOpacity, RenderPadding, RenderRepaintBoundary};
 use flui_rendering::layout::Mounted;
 use flui_rendering::{constraints::BoxConstraints, pipeline::PipelineOwner, testing::SceneHost};
 
@@ -381,7 +381,7 @@ fn a_warm_leader_watch_check_allocates_nothing() {
 #[test]
 fn a_frame_lets_go_of_the_leaders_nobody_watches() {
     use flui_layer::LayerLink;
-    use flui_objects::{RenderFlex, RenderLeaderLayer, RenderRepaintBoundary, RenderSizedBox};
+    use flui_objects::{RenderFlex, RenderLeaderLayer, RenderSizedBox};
     use flui_rendering::pipeline::PipelineCell;
     use flui_rendering::testing::{box_node, tree, update_render_object};
     use flui_scheduler::{OwnerFrame, UpdateScheduler};
@@ -665,4 +665,107 @@ fn a_very_long_run_leaves_no_room_behind() {
         after < before + 64 * 1024,
         "{after} bytes after the long run, {before} before it"
     );
+}
+
+/// A box that states the effects it is given.
+#[derive(Debug)]
+struct Stated(flui_rendering::traits::PaintEffects);
+
+impl flui_foundation::inspect::Inspect for Stated {
+    fn kind(&self) -> &'static str {
+        "Stated"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for Stated {
+    type Arity = flui_foundation::Single;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<
+            '_,
+            flui_foundation::Single,
+            flui_rendering::parent_data::BoxParentData,
+        >,
+    ) -> flui_rendering::RenderResult<Size> {
+        let size = ctx.layout_single_child()?;
+        ctx.position_single_child_at_origin();
+        Ok(size)
+    }
+
+    fn paint_effects(&self, _: Size) -> flui_rendering::traits::PaintEffects {
+        self.0.clone()
+    }
+}
+
+/// A frame that patches a node's four effects at once asks the heap for as much as one that
+/// patches its opacity: the walk holds the four beside its frame, and a filter is shared.
+#[test]
+fn a_patch_of_four_effects_allocates_as_one_effect_does() {
+    use flui_foundation::geometry::{Matrix4, Point, Rect};
+    use flui_painting::paint::{Clip, FilterLength, ImageFilter};
+    use flui_rendering::RenderUpdateImpact;
+    use flui_rendering::testing::update_render_object;
+    use flui_rendering::traits::{
+        PaintClip, PaintEffects, PaintFilter, PaintOpacity, PaintTransform,
+    };
+
+    let faded = |at: f64| PaintEffects::NONE.with_opacity(PaintOpacity::new(at));
+    // Each step moves all four. The blur stays on one step of its reach.
+    let all_four = |at: f64| {
+        let clip = Rect::from_origin_size(Point::ZERO, Size::new(100.0 + at, 100.0));
+        let blur = ImageFilter::blur(FilterLength::new(4.0 + at));
+        faded(at)
+            .with_clip(PaintClip::Rect {
+                rect: clip,
+                behavior: Clip::HardEdge,
+            })
+            .with_filter(PaintFilter::image(blur))
+            .with_transform(PaintTransform::at_rest(Matrix4::scaling(
+                1.0 + at,
+                1.0,
+                1.0,
+            )))
+    };
+    let patched = |effects: &dyn Fn(f64) -> PaintEffects, layers: usize| {
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let boundary = owner.set_root_render_object(Box::new(RenderRepaintBoundary::new()));
+        let node = owner
+            .insert_child_render_object(boundary, Box::new(Stated(effects(0.5))))
+            .expect("the node attaches");
+        owner
+            .insert_child_render_object(node, Box::new(RenderColoredBox::red(40.0, 40.0)))
+            .expect("the child attaches");
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
+        let mut scene = SceneHost::new();
+        let mut patch = |at: f64| {
+            // The value is built in a setter, before the frame that takes it.
+            let next = effects(at);
+            update_render_object::<Stated>(&mut owner, node, |node| {
+                node.0 = next;
+                RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
+            });
+            let before = owner.counters();
+            let (heap, (frame, _)) =
+                HeapCounts::during(|| scene.apply(&mut owner, PipelineOwner::run_frame));
+            frame.expect("the frame runs");
+            scene.shown();
+            let done = owner.counters().since(before);
+            (heap.allocations, done.nodes_painted, done.layers_produced)
+        };
+        for at in [0.5, 0.4, 0.6, 0.3, 0.7, 0.2] {
+            patch(at);
+        }
+        let (allocations, painted, updated) = patch(0.25);
+        assert_eq!(
+            (painted, updated),
+            (0, layers as u64),
+            "a patch of {layers} layers"
+        );
+        allocations
+    };
+    assert_eq!(patched(&all_four, 4), patched(&faded, 1));
 }

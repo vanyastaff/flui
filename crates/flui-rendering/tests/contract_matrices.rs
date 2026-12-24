@@ -202,6 +202,7 @@ fn paint_matrix() {
         ("paint_reach::a_hidden_child_stays_under_a_scope_that_pins_or_moves_it", crate::paint_reach::a_hidden_child_stays_under_a_scope_that_pins_or_moves_it),
         ("paint_reach::a_hidden_group_stays_while_a_child_of_it_is_not_laid_out", crate::paint_reach::a_hidden_group_stays_while_a_child_of_it_is_not_laid_out),
         ("paint_reach::a_hidden_child_a_layout_grew_is_painted_again", crate::paint_reach::a_hidden_child_a_layout_grew_is_painted_again),
+        ("paint_reach::a_boundary_below_a_refused_patch_is_placed_by_the_reach_it_has", crate::paint_reach::a_boundary_below_a_refused_patch_is_placed_by_the_reach_it_has),
         ("paint_reach::a_parent_under_no_clip_seals_no_run_for_a_child", crate::paint_reach::a_parent_under_no_clip_seals_no_run_for_a_child),
         ("paint_reach::a_paint_that_unwinds_forgets_every_reach", crate::paint_reach::a_paint_that_unwinds_forgets_every_reach),
         ("paint_reach::a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings", crate::paint_reach::a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings),

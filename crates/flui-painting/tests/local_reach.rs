@@ -1,11 +1,12 @@
 //! How far a filter draws past its input, in lengths of its own space and device pixels
 //! (ADR-0447 §6).
 
-use flui_foundation::geometry::Point;
+use flui_foundation::geometry::{Matrix4, Point};
 use flui_painting::paint::{
     BlurAxis, ColorAdjustment, ColorMatrix, FilterAmount, FilterLength, FragmentProgram,
     ImageFilter, ImageSampling, ImageTransform, TileMode,
 };
+use proptest::prelude::*;
 
 fn blur(x: f64, y: f64) -> ImageFilter {
     ImageFilter::blur_directional(FilterLength::new(x), FilterLength::new(y))
@@ -190,4 +191,52 @@ pub(crate) fn a_filter_no_length_bounds_has_no_reach() {
         let among = ImageFilter::Compose(vec![blur(1.0, 1.0), filter, magnify(0.5)]);
         assert_eq!(among.local_reach(), None, "{name} among others");
     }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// What a point draws through a blur and a dilation, each as far as the renderer reaches along
+    /// the device's axes, is mapped back to within the margin of the step along either axis.
+    fn the_margin_holds(
+        degrees in 0.0..360.0_f64,
+        scale in 0.05..8.0_f64,
+        sigma in [0.0..60.0_f64, 0.0..60.0_f64],
+        radius in 0.0..40.0_f64,
+    ) {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let map = Matrix4::new(
+            cos * scale, sin * scale, 0.0, 0.0, //
+            -sin * scale, cos * scale, 0.0, 0.0, //
+            0.0, 0.0, 1.0, 0.0, //
+            0.0, 0.0, 0.0, 1.0,
+        );
+        let radius = FilterLength::new(radius);
+        let blurred = ImageFilter::device_sigma(sigma.map(FilterLength::new), &map)
+            .lengths()
+            .map(|sigma| BlurAxis::of(sigma).reach());
+        let dilated = ImageFilter::device_radius(radius, &map).lengths().map(f64::ceil);
+
+        let blur = blur(sigma[0], sigma[1]);
+        let dilation = ImageFilter::dilate(radius);
+        let both = ImageFilter::Compose(vec![blur.clone(), dilation.clone()]);
+        let sum = [blurred[0] + dilated[0], blurred[1] + dilated[1]];
+        for (filter, [across, down]) in [(blur, blurred), (dilation, dilated), (both, sum)] {
+            let reach = filter.local_reach().expect("a filter a length bounds");
+            let margin = reach.step().margin(1.0 / scale);
+            let back = [
+                (cos.abs() * across + sin.abs() * down) / scale,
+                (sin.abs() * across + cos.abs() * down) / scale,
+            ];
+            for back in back {
+                prop_assert!(back <= margin, "{back} past {margin} of {filter:?}");
+            }
+            let [x, y] = reach.lengths();
+            prop_assert!(reach.step().margin(0.0) <= 2.0 * (x + y).max(8.0));
+        }
+    }
+}
+
+pub(crate) fn the_margin_covers_the_drawn_kernel_under_any_turn() {
+    the_margin_holds();
 }

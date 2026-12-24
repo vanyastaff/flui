@@ -264,6 +264,10 @@ pub(crate) struct FrameTarget<'a> {
 pub(crate) struct FrameProtocol {
     damage: DamageTracker,
     retained: RetainedTarget,
+    /// The time the tracks stand at in the image the damage owed is counted
+    /// from ([`Self::include_tracks`]).
+    tracks_at: flui_layer::TrackTime,
+    redraw: flui_layer::RedrawScratch,
     /// The font namespace this presentation's last frame drew with.
     font_source: FontSource,
     /// What the passes of the frame [`Self::begin_frame`] opened did, summed
@@ -292,6 +296,9 @@ impl FrameProtocol {
         Self {
             damage: DamageTracker::new(),
             retained: RetainedTarget::default(),
+            // The first frame is drawn in full, wherever its tracks stand.
+            tracks_at: flui_layer::TrackTime::REST,
+            redraw: flui_layer::RedrawScratch::default(),
             font_source: FontSource::Ordinary,
             counters: None,
             #[cfg(any(test, feature = "testing"))]
@@ -446,15 +453,14 @@ impl FrameProtocol {
         if let Some(dead) = lineage.draws((), Some(scene.version())) {
             painter.drop_recordings_of(dead);
         }
-        if self.can_be_partial() {
-            self.include_backdrop_dependencies(scene, size);
-        }
+        let at = painter.track_time();
+        self.complete_damage(scene, size, at);
         self.plan(intermediate_required)
     }
 
     /// Whether the next frame can execute as a partial repaint against the
     /// committed retained target.
-    pub(crate) fn can_be_partial(&self) -> bool {
+    fn can_be_partial(&self) -> bool {
         self.damage.region().is_some() && self.retained.is_valid()
     }
 
@@ -468,12 +474,60 @@ impl FrameProtocol {
         )
     }
 
+    /// Adds to the damage owed for a frame of `scene`, its tracks at `at`, what
+    /// no owner's damage holds: what the tracks moved, and all that a filter
+    /// or a destination-reading chunk needs drawn again. Called once before
+    /// each plan.
+    pub(crate) fn complete_damage(
+        &mut self,
+        scene: &flui_layer::Scene,
+        size: (u32, u32),
+        at: flui_layer::TrackTime,
+    ) {
+        self.include_tracks(scene, size, at);
+        if self.can_be_partial() {
+            self.include_backdrop_dependencies(scene, size, at);
+        }
+    }
+
+    /// Owes what the tracks of `scene` changed since the image the next frame
+    /// draws over, now that they are drawn at `at` (ADR-0530 §3): no damage of
+    /// the owner's holds it, since the owner sent no frame, or sent one that
+    /// knows nothing of the time the last was drawn at. A layer the scene
+    /// changed too is in the damage of its patch, wherever it stood.
+    ///
+    /// The time moves on with the damage owed, not with the frame shown: one
+    /// that fails leaves its debt to the next.
+    fn include_tracks(
+        &mut self,
+        scene: &flui_layer::Scene,
+        size: (u32, u32),
+        at: flui_layer::TrackTime,
+    ) {
+        use flui_layer::DamageRegion;
+
+        let from = std::mem::replace(&mut self.tracks_at, at);
+        if self.damage.owes_full() {
+            return;
+        }
+        let moved = scene
+            .version()
+            .track_damage(from, at, size, &mut self.redraw);
+        // A host whose damage is off sends that with every frame, and the
+        // executor with every tick.
+        match flui_layer::DamageMode::default().thresholded(moved, size) {
+            DamageRegion::Region(region) => self.damage.mark_region(&region),
+            DamageRegion::Unchanged => {}
+            DamageRegion::Full(reason) => self.damage.mark_full(reason),
+        }
+    }
+
     /// Reconstruct every backdrop input before it reads the retained target.
     /// Retained pixels outside damage contain the previous frame's *final*
     /// composition, including later siblings, not the current ordered backdrop.
     ///
-    /// The damage is closed as the frame redraws it. A region of a version
-    /// whose bounding box is predicted cheaper than its rects
+    /// The damage is closed as the frame redraws it, its tracks at `at`. A
+    /// region of a version whose bounding box is predicted cheaper than its rects
     /// ([`region_cost`](crate::frame::region_cost)) becomes that box, which then
     /// closes as itself: a box redraws the gap between the rects, where a
     /// reader no rect met is cut by the box's scissor. Otherwise the closure
@@ -484,10 +538,11 @@ impl FrameProtocol {
     /// the frame repaints in full.
     ///
     /// [`Region::MAX`]: flui_layer::Region::MAX
-    pub(crate) fn include_backdrop_dependencies(
+    pub(super) fn include_backdrop_dependencies(
         &mut self,
         scene: &flui_layer::Scene,
         size: (u32, u32),
+        at: flui_layer::TrackTime,
     ) {
         use flui_layer::{DamageRegion, Region};
 
@@ -501,7 +556,7 @@ impl FrameProtocol {
             // destination-reading chunks, reading only those (ADR-0304 §6):
             // each publication's damage was closed under its version, and the
             // damage owed here may join several.
-            let closed = version.close_damage(owed, size);
+            let closed = version.close_damage(owed, size, at, &mut self.redraw);
             self.apply_closed(owed, closed);
             let Some(region) = self.damage.region() else {
                 return;

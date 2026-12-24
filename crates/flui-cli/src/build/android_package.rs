@@ -61,6 +61,9 @@ pub(crate) struct PackageSpec<'a> {
     /// The application's assets, which the package carries under
     /// `assets/flui_assets/<key>` (ADR-0384 §3).
     pub(crate) assets: &'a [crate::build::assets::PackagedAsset],
+    /// The resource that lists the application's languages, which the manifest
+    /// names; `None` for an application that declares none.
+    pub(crate) locales: Option<&'a Path>,
 }
 
 /// What `aapt2 link` writes.
@@ -209,10 +212,16 @@ impl BuildTools {
             &manifest,
             manifest_for_aapt2(&std::fs::read_to_string(spec.manifest)?, spec.package)?,
         )?;
-        process::run(
-            Command::new(&self.aapt2).args(self.link_args(&manifest, output, format, spec)),
-        )
-        .await
+        let mut link = Command::new(&self.aapt2);
+        link.args(self.link_args(&manifest, output, format, spec));
+        if let Some(locales) = spec.locales {
+            let compiled = work_dir.join("resources.zip");
+            let mut compile = Command::new(&self.aapt2);
+            compile.arg("compile").arg(locales).arg("-o").arg(&compiled);
+            process::run(&mut compile).await?;
+            link.arg(&compiled);
+        }
+        process::run(&mut link).await
     }
 
     fn link_args(
@@ -597,6 +606,7 @@ mod tests {
             version_name: "1.2.3-beta.1",
             signing: &signing,
             assets: &[],
+            locales: None,
         };
         let args = tools.link_args(
             Path::new("AndroidManifest.xml"),
@@ -685,6 +695,7 @@ mod tests {
                 application_id: super::super::android_manifest::ApplicationId::Written(
                     "com.example.notes",
                 ),
+                names_languages: true,
             },
             &crate::declarations::Declarations::of_table(
                 "flui-system",

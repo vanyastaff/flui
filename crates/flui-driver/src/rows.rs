@@ -116,6 +116,12 @@ impl Row {
             .any(|property| property.name == name && is(&property))
     }
 
+    /// Whether a call does nothing but wait for something in the app: it reads, and leaves nothing.
+    #[cfg(all(feature = "mcp", any(unix, windows)))]
+    pub(crate) fn only_waits(&self) -> bool {
+        self.method().group() == "wait"
+    }
+
     /// Whether the method has the parameter `name`.
     #[cfg(all(feature = "mcp", any(unix, windows)))]
     pub(crate) fn takes(&self, name: &str) -> bool {
@@ -228,6 +234,20 @@ flui_protocol::for_each_method!(rows);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each wait is made by a front end over a connection that it opens for it, as one that observes,
+    /// and closes behind it: what the call would act on or leave there is lost.
+    #[cfg(all(feature = "mcp", any(unix, windows)))]
+    #[test]
+    fn a_wait_reads_and_leaves_nothing() {
+        let waits = ROWS.iter().filter(|row| row.only_waits());
+        let waits: Vec<&MethodRow> = waits.map(Row::method).collect();
+        assert!(waits.len() >= 3, "{waits:?}");
+        for wait in waits {
+            assert!(!wait.effect.changes_app(), "{wait:?}");
+            assert_eq!(wait.leaves, method::Leaves::Nothing, "{wait:?}");
+        }
+    }
 
     /// A call that names no window names the app's one wherever the protocol wants it, and one
     /// that names a window keeps it.

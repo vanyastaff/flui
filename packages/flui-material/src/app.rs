@@ -204,7 +204,7 @@ pub struct MaterialApp {
     high_contrast_dark_theme: Option<Rc<ThemeData>>,
     theme_mode: ThemeMode,
     locale: Option<Locale>,
-    supported_locales: Vec<Locale>,
+    supported_locales: Option<Vec<Locale>>,
     localizations_delegates: Vec<BoxedLocalizationsDelegate>,
     #[view(site)]
     site: CreationSite,
@@ -233,7 +233,7 @@ impl MaterialApp {
             high_contrast_dark_theme: None,
             theme_mode: ThemeMode::System,
             locale: None,
-            supported_locales: vec![Locale::en_us()],
+            supported_locales: None,
             localizations_delegates: Vec::new(),
             site: CreationSite::here(),
         }
@@ -362,7 +362,7 @@ impl MaterialApp {
     }
 
     /// The locales this application supports — see
-    /// `WidgetsApp::supported_locales`.
+    /// `WidgetsApp::supported_locales`, its default included.
     ///
     /// # Panics
     ///
@@ -376,7 +376,7 @@ impl MaterialApp {
             "BUG: supported_locales requires at least one locale \
              (Flutter asserts supportedLocales.isNotEmpty)"
         );
-        self.supported_locales = locales;
+        self.supported_locales = Some(locales);
         self
     }
 
@@ -467,9 +467,12 @@ impl MaterialApp {
     /// The shell configuration both routing forms share.
     fn configure(&self, app: WidgetsApp) -> WidgetsApp {
         let app = app
-            .supported_locales(self.supported_locales.clone())
             .localizations_delegates(self.localizations_delegates.clone())
             .text_style(error_text_style());
+        let app = match &self.supported_locales {
+            Some(locales) => app.supported_locales(locales.clone()),
+            None => app,
+        };
         match &self.locale {
             Some(locale) => app.locale(locale.clone()),
             None => app,
