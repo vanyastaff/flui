@@ -2164,6 +2164,30 @@ pub(crate) mod text_store {
         assert!(harness.active_text_store().is_none());
     }
 
+    /// A field that lost the input from inside a grant of the input method, which then failed, owes its commit; the
+    /// window that closes before the next turn still has the field write it (ADR-0142 item 6).
+    pub(crate) fn a_commit_left_waiting_is_written_as_the_window_closes() {
+        let controller = TextEditingController::with_text("ab");
+        let (harness, focus_node) = focused(&controller);
+        harness.dispatch_ime(&flui_platform::ImeEvent::Preedit {
+            text: "とう".to_owned(),
+            cursor: None,
+        });
+        let leaves = LockGrant::read(move |_| {
+            focus_node.unfocus();
+            panic!("the grant");
+        });
+        let field = store(&harness);
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = field.request_lock(leaves, LockTiming::Sync);
+        }));
+        assert!(failed.is_err(), "the grant fails");
+        assert!(controller.is_composing(), "the commit waits");
+        drop(harness);
+        assert!(!controller.is_composing(), "the window's close writes it");
+        assert_eq!(controller.text(), "abとう");
+    }
+
     /// A field unmounted while an input method composes in it (a route
     /// changed by the program) keeps the preedit it shows as committed text,
     /// without `on_changed`; a conversion the input method queued in the

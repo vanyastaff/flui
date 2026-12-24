@@ -11,8 +11,8 @@ use flui_interaction::text_input::{
 };
 use flui_platform::ImeEvent;
 use flui_platform::text::store::{
-    CommitGate, Composition, CompositionEnd, DEFERRED_LOCK_CAPACITY, LockGrant, LockTiming,
-    TextChange, TextStore, TextStoreEdit, TextStoreHost, TextStoreHostError, TextStoreObserver,
+    Composition, CompositionEnd, DEFERRED_LOCK_CAPACITY, LockGrant, LockTiming, TextChange,
+    TextStore, TextStoreEdit, TextStoreHost, TextStoreHostError, TextStoreObserver,
     utf16::{Utf16Offset, Utf16Range},
 };
 
@@ -353,24 +353,22 @@ fn a_composition_the_application_ended_is_not_counted_as_the_presentation_comple
     }
 }
 
-/// The commit and its count are one request of the store: work ahead of it that fails leaves both to
-/// the next run, neither done alone.
+/// The commit and its count are one request of the store: one asked for from inside a grant that then fails
+/// leaves both to the next run, neither done alone.
 #[test]
 fn a_commit_that_waits_behind_a_failure_is_counted_as_it_runs() {
     for left in LEFT_TO_THE_PRESENTATION {
         let (written, _platform, owner, store) = composed(left);
-        let gate = CommitGate::new();
-        store.set_commit_gate(gate.clone());
-        gate.set_open(false);
-        let _ = store
-            .request_lock(
-                LockGrant::read(|_| panic!("the grant ahead of the commit")),
-                LockTiming::Async,
-            )
-            .expect("the queue has room");
-        gate.set_open(true);
-
-        let failed = catch_unwind(AssertUnwindSafe(|| owner.complete_composition()));
+        let failing = LockGrant::read({
+            let owner = Rc::clone(&owner);
+            move |_| {
+                owner.complete_composition();
+                panic!("the grant the commit was asked for in");
+            }
+        });
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            store.request_lock(failing, LockTiming::Sync)
+        }));
         assert!(failed.is_err(), "{left:?}");
         assert_eq!(
             (store.composition().is_some(), written.so_far()),
@@ -378,7 +376,7 @@ fn a_commit_that_waits_behind_a_failure_is_counted_as_it_runs() {
             "{left:?}"
         );
 
-        let _ = store.run_deferred_grants();
+        let _ = owner.run_deferred_grants();
         assert_eq!(
             (store.composition(), written.so_far()),
             (None, 2),

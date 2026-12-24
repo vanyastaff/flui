@@ -787,6 +787,10 @@ impl TextStore for ReentrantStore {
         self.inner.run_deferred_grants()
     }
 
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
+    }
+
     fn set_commit_gate(&self, gate: CommitGate) {
         self.inner.set_commit_gate(gate);
     }
@@ -1735,6 +1739,10 @@ impl TextStore for FieldWithCommands {
         self.inner.run_deferred_grants()
     }
 
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
+    }
+
     fn set_commit_gate(&self, gate: CommitGate) {
         self.inner.set_commit_gate(gate);
     }
@@ -1882,6 +1890,10 @@ impl TextStore for FieldKeepingItsObserver {
 
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
+    }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
     }
 
     fn set_commit_gate(&self, gate: CommitGate) {
@@ -2064,6 +2076,10 @@ impl TextStore for FieldAwaitingLayout {
 
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
+    }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
     }
 
     fn set_commit_gate(&self, gate: CommitGate) {

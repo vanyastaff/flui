@@ -3165,6 +3165,10 @@ impl TextStore for CountedReads {
         self.inner.run_deferred_grants()
     }
 
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
+    }
+
     fn set_commit_gate(&self, gate: flui_platform::text::store::CommitGate) {
         self.inner.set_commit_gate(gate);
     }

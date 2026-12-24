@@ -497,6 +497,10 @@ impl TextStore for InMemoryTextStore {
         ran
     }
 
+    fn pending_grants(&self) -> usize {
+        self.arbiter.pending()
+    }
+
     fn set_commit_gate(&self, gate: CommitGate) {
         self.arbiter.set_gate(gate);
     }

@@ -471,7 +471,9 @@ impl EditableTextStore {
             return Err(TextStoreError::Detached);
         }
         if let Some(handle) = &self.handle {
-            handle.ensure_open().map_err(|_| TextStoreError::Detached)?;
+            handle
+                .ensure_serving()
+                .map_err(|_| TextStoreError::Detached)?;
         }
         Ok(self.arbiter.may_commit())
     }
@@ -882,6 +884,10 @@ impl TextStore for EditableTextStore {
         calls.run_behind_parked(settled_under.as_ref(), || self.flush_now());
         calls.resume();
         ran
+    }
+
+    fn pending_grants(&self) -> usize {
+        self.arbiter.pending()
     }
 
     fn set_commit_gate(&self, gate: CommitGate) {

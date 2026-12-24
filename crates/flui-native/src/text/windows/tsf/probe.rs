@@ -187,6 +187,10 @@ impl TextStore for LateLayoutStore {
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
     }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
+    }
     fn set_commit_gate(&self, gate: CommitGate) {
         self.inner.set_commit_gate(gate);
     }
