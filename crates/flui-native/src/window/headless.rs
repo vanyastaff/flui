@@ -534,6 +534,10 @@ pub struct HeadlessHostWindow {
     presents: Arc<HeadlessPresents>,
 }
 
+// A window stays on its owner thread: another thread asks it for a frame through its redraw
+// requester.
+static_assertions::assert_not_impl_any!(HeadlessHostWindow: Send, Sync);
+
 /// How many presents a headless window keeps the frame of until the simulated
 /// window system shows or discards them: more than any swap chain holds.
 const PRESENTS_KEPT: usize = 16;

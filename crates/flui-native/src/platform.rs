@@ -499,6 +499,10 @@ pub trait Platform: sealed::Sealed + 'static {
     fn page_origin(&self) -> Option<String>;
 }
 
+// A platform stays on the thread that made it: another thread reaches it through its
+// `PlatformProxy`.
+static_assertions::assert_not_impl_any!(dyn Platform: Send, Sync);
+
 /// The platform of host `H`: every [`Platform`] method answered by the
 /// position of `H`'s table that holds it.
 ///
