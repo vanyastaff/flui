@@ -276,30 +276,33 @@ fn pointer_step(event: &PointerEvent, now: &impl Fn() -> EventTime) -> Option<St
 
 impl UiRuntime {
     /// Journals `input`, routed to `state`, once an agent has been handed the window, and sends
-    /// each entry to the window's subscribers.
+    /// each entry to the window's subscribers. Answers how far the journal had come before.
     pub(super) fn journal_input(
         &self,
         state: &PresentationState,
         input: &PlatformInput,
         injected: bool,
-    ) {
-        let entries = {
+    ) -> u64 {
+        let (before, entries) = {
             let mut slot = state.dev_agent.borrow_mut();
             let Some(slot) = slot.as_mut() else {
-                return;
+                return 0;
             };
+            let before = slot.journal.last_seq();
             let steps = steps_of(input, || {
                 self.event_time_at(flui_foundation::MonotonicClock::now(&self.clock))
             });
-            steps
+            let entries = steps
                 .into_iter()
                 .map(|step| slot.journal.note(step, injected))
-                .collect::<Vec<JournalEntry>>()
+                .collect::<Vec<JournalEntry>>();
+            (before, entries)
         };
         let window = super::agent::window_of(state.id());
         for entry in entries {
             state.emit_agent_event(Event::InputEntryAdded(InputEvent::new(window, entry)));
         }
+        before
     }
 }
 

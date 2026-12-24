@@ -195,12 +195,12 @@ impl Frames {
         self.desk.choose(ctx, chosen.map(Chosen::Frame))
     }
 
-    /// The place of the frame next to the one that is told of; its own at the end of the strip.
-    fn beside(&self, way: Way) -> usize {
-        let (before, after) = self.around();
+    /// The place of the frame next to the one that is told of, if there is one.
+    fn beside(&self, way: Way) -> Option<usize> {
+        let (mut before, mut after) = self.around();
         match way {
-            Way::Back => before.end.saturating_sub(1),
-            Way::On => after.start,
+            Way::Back => before.next_back(),
+            Way::On => after.next(),
         }
     }
 
@@ -225,12 +225,14 @@ impl Frames {
         let place = match event.key {
             Key::Named(NamedKey::ArrowLeft) => self.beside(Way::Back),
             Key::Named(NamedKey::ArrowRight) => self.beside(Way::On),
-            Key::Named(NamedKey::Home) => 0,
-            Key::Named(NamedKey::End) => self.last(),
+            Key::Named(NamedKey::Home) => Some(0),
+            Key::Named(NamedKey::End) => Some(self.last()),
             _ => return KeyEventResult::Ignored,
         };
-        // Refused only once the pane has gone, and its frames with it.
-        let _ = self.choose(ctx, place);
+        if let Some(place) = place {
+            // Refused only once the pane has gone, and its frames with it.
+            let _ = self.choose(ctx, place);
+        }
         KeyEventResult::Handled
     }
 
@@ -302,13 +304,16 @@ impl StatelessView for Frames {
             .label("Frames")
             .identifier("frames")
             .value(summary(self.told()));
-        let step = |way: Way| {
-            let (frames, place) = (self.clone(), self.beside(way));
+        let step = |place: usize| {
+            let frames = self.clone();
             move |ctx: &mut EventContext<'_>| frames.choose(ctx, place)
         };
-        semantics = semantics
-            .on_decrement(step(Way::Back))
-            .on_increment(step(Way::On));
+        if let Some(place) = self.beside(Way::Back) {
+            semantics = semantics.on_decrement(step(place));
+        }
+        if let Some(place) = self.beside(Way::On) {
+            semantics = semantics.on_increment(step(place));
+        }
         if let Some(range) = self.numbers() {
             let frames = self.clone();
             semantics = semantics

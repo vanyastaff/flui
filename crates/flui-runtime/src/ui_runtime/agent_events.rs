@@ -97,9 +97,6 @@ pub(crate) struct EventHub {
     /// The last tree revision a `window.snapshot_changed` event named.
     revision: Option<flui_protocol::tree::TreeRevision>,
     shown: ShownCuts,
-    /// The first entry of the input journal that the window holds for a frame to be shown; an old
-    /// one while it holds none.
-    held_from: Option<u64>,
 }
 
 /// How much of what led to frames the ones that were shown hold.
@@ -286,22 +283,12 @@ impl PresentationState {
     /// How far the window's input journal and the application's trail have come. Input the window
     /// holds has reached no code yet, so it ends before the first of it.
     pub(super) fn frame_cut(&self) -> FrameCut {
-        let holds_input = !self.held_pointer_input().borrow().is_empty();
-        let held_from = self.agent_events.borrow().held_from;
+        let before_held = self.held_pointer_input().borrow().journalled_before();
         let agent = self.dev_agent.borrow();
         agent.as_ref().map_or_default(|agent| FrameCut {
-            input: match held_from {
-                Some(held) if holds_input => held.saturating_sub(1),
-                _ => agent.journal.last_seq(),
-            },
+            input: before_held.unwrap_or_else(|| agent.journal.last_seq()),
             trail: agent.trail.trail().last_seq(),
         })
-    }
-
-    /// The window holds the input that was journalled last, and held none before it.
-    pub(super) fn note_held_input(&self) {
-        let last = (self.dev_agent.borrow().as_ref()).map(|agent| agent.journal.last_seq());
-        self.agent_events.borrow_mut().held_from = last;
     }
 
     /// The window presented a frame, or skipped one, and counted it: that is told with the

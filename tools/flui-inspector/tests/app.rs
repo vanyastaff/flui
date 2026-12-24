@@ -4,7 +4,7 @@ use std::error::Error;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -13,6 +13,8 @@ use flui::geometry::Offset;
 use flui::prelude::*;
 use flui::widgets::DragSlot;
 use flui_driver::Endpoint;
+use flui_driver::protocol::error::{ErrorCode, ErrorObject};
+use flui_driver::protocol::method::{AppTrail, Method as _};
 use flui_driver::protocol::session::AppDescription;
 use flui_inspector::{Inspector, Subject};
 use flui_interaction::events::{make_down_event, make_up_event};
@@ -191,6 +193,8 @@ const FRAME: Duration = Duration::from_millis(16);
 pub struct LookedInto {
     picture: WindowSnapshotAnswer,
     showing: watch::Sender<Showing>,
+    /// Whether the app is too busy to answer the next question about its code.
+    is_busy: Arc<AtomicBool>,
     door: Arc<Door>,
     run: Option<Run>,
 }
@@ -229,6 +233,7 @@ impl LookedInto {
         let mut app = Self {
             picture: picture.into(),
             showing: watch::Sender::default(),
+            is_busy: Arc::default(),
             door: Arc::clone(&door),
             run: None,
         };
@@ -241,6 +246,16 @@ impl LookedInto {
             Ok::<_, Box<dyn Error + Send + Sync>>(subject)
         });
         (app, inspector)
+    }
+
+    /// Has the app be too busy for the next question about its code.
+    pub fn be_busy(&self) {
+        self.is_busy.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether no question about its code has come since [`Self::be_busy`].
+    pub fn is_busy(&self) -> bool {
+        self.is_busy.load(Ordering::Relaxed)
     }
 
     /// Has the app show `count`.
@@ -368,7 +383,10 @@ impl LookedInto {
         let (turned, turns) = watch::channel(0);
         let picture = self.picture.clone();
         let showing = self.showing.subscribe();
-        let thread = std::thread::spawn(move || run(&listener, picture, showing, &asked, &turned));
+        let is_busy = Arc::clone(&self.is_busy);
+        let thread = std::thread::spawn(move || {
+            run(&listener, picture, showing, &is_busy, &asked, &turned);
+        });
         self.run = Some(Run {
             deeds,
             turns,
@@ -383,11 +401,23 @@ impl LookedInto {
     }
 }
 
+/// What an app that is busy answers `lines`, if they are one question about its code.
+fn refusal_of_code(lines: &[u8]) -> Option<String> {
+    let request: serde_json::Value = serde_json::from_slice(lines).ok()?;
+    if request["method"] != AppTrail::NAME {
+        return None;
+    }
+    let error = ErrorObject::new(ErrorCode::Busy, "it has no time now");
+    let answer = serde_json::json!({ "id": request["id"], "error": error });
+    Some(format!("{answer}\n"))
+}
+
 /// Runs the app until a test drops its end of `deeds`.
 fn run(
     listener: &TcpListener,
     picture: WindowSnapshotAnswer,
     showing: watch::Receiver<Showing>,
+    is_busy: &AtomicBool,
     deeds: &mpsc::Receiver<Deed>,
     turned: &watch::Sender<usize>,
 ) {
@@ -422,8 +452,14 @@ fn run(
             match stream.read(&mut lines) {
                 Ok(0) => client = None,
                 Ok(read) => {
-                    heard += lines[..read].split(|&byte| byte == b'\n').count() - 1;
-                    conversation.receive(&lines[..read], Instant::now());
+                    let lines = &lines[..read];
+                    heard += lines.split(|&byte| byte == b'\n').count() - 1;
+                    match refusal_of_code(lines) {
+                        Some(refusal) if is_busy.swap(false, Ordering::Relaxed) => {
+                            let _ = stream.write_all(refusal.as_bytes());
+                        }
+                        _ => conversation.receive(lines, Instant::now()),
+                    }
                 }
                 Err(_) => {}
             }

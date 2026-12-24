@@ -97,10 +97,6 @@ pub(crate) trait AgentSide {
     /// its place. Only readers' wakers run, contained.
     fn frame_lost(&self, presentation: &PresentationState, number: u64);
 
-    /// `presentation` holds the input that was journalled last, and all that comes after it, for a
-    /// frame that shows the tree it is for: the frames painted before then are not of its making.
-    fn input_held(&self, presentation: &PresentationState);
-
     /// A frame settled, or was found faulty, after its turn: the waits agents parked that hold
     /// without reading settledness see what it told.
     fn after_settlement(&self, ui_runtime: &UiRuntime);
@@ -145,14 +141,15 @@ pub(crate) trait AgentSide {
     /// answered from the runtime's half at `now` alone (`SettleScope::RuntimeOnly`).
     fn answer_from_runtime_half(&self, ui_runtime: &UiRuntime, now: Instant);
 
-    /// Platform input reached `presentation`: its agent's journal records it.
+    /// Platform input reached `presentation`: its agent's journal records it. Answers how far
+    /// the journal had come before.
     fn journal_input(
         &self,
         ui_runtime: &UiRuntime,
         presentation: &PresentationState,
         input: &PlatformInput,
         injected: bool,
-    );
+    ) -> u64;
 
     /// The runtime reports a failure `presentation` contained: its agent's log journal
     /// records it, with the text `detail` keeps. The readers it queued an event for are
@@ -259,10 +256,6 @@ impl AgentSide for AgentOwnerSide {
         presentation.emit_lost_frame(number);
     }
 
-    fn input_held(&self, presentation: &PresentationState) {
-        presentation.note_held_input();
-    }
-
     fn after_settlement(&self, ui_runtime: &UiRuntime) {
         ui_runtime.evaluate_agent_waits(false);
     }
@@ -328,8 +321,8 @@ impl AgentSide for AgentOwnerSide {
         presentation: &PresentationState,
         input: &PlatformInput,
         injected: bool,
-    ) {
-        ui_runtime.journal_input(presentation, input, injected);
+    ) -> u64 {
+        ui_runtime.journal_input(presentation, input, injected)
     }
 
     fn journal_failure(

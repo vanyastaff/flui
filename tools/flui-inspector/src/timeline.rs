@@ -28,7 +28,7 @@ pub(crate) struct Frame {
     pub(crate) number: u64,
     /// Whether it reached the screen.
     pub(crate) presented: bool,
-    /// What it took; `None` where nothing was built, laid out or painted for it.
+    /// What it took; `None` where all that was told of it is that it was lost.
     pub(crate) work: Option<FrameWork>,
     /// The inputs that were delivered since the last frame that reached the screen.
     pub(crate) inputs: Vec<JournalEntry>,
@@ -135,8 +135,7 @@ impl Timeline {
         };
         match event {
             Event::WindowFrame(told) if told.window == window => {
-                self.add_frame(told);
-                return true;
+                return self.add_frame(told);
             }
             Event::InputEntryAdded(told) if told.window == window => {
                 keep_last(&mut self.inputs, told.entry.clone());
@@ -196,12 +195,19 @@ impl Timeline {
         is_told
     }
 
-    fn add_frame(&mut self, told: &FrameEvent) {
+    /// Adds the frame `told`, and answers whether that changed the frames.
+    fn add_frame(&mut self, told: &FrameEvent) -> bool {
         // One that turned out to have been lost is told a second time, and nothing new of it.
-        let mut known = self.frames.iter_mut().rev();
-        if let Some(known) = known.find(|frame| frame.number == told.frame) {
-            Arc::make_mut(known).presented = told.presented;
-            return;
+        let place = self
+            .frames
+            .partition_point(|frame| frame.number < told.frame);
+        if let Some(later) = self.frames.get_mut(place) {
+            // One that is gone by, or came before the first of them, has no place among them.
+            let is_known = later.number == told.frame;
+            if is_known {
+                Arc::make_mut(later).presented = told.presented;
+            }
+            return is_known;
         }
         let inputs: Vec<JournalEntry> = told.inputs.map_or_default(|span| {
             let within = |entry: &&JournalEntry| (span.from..=span.to).contains(&entry.seq);
@@ -233,6 +239,7 @@ impl Timeline {
             self.frames.pop_front();
         }
         self.frames.push_back(Arc::new(frame));
+        true
     }
 
     /// The frames as they are now; `None` before a window is followed.
@@ -412,6 +419,20 @@ mod tests {
         assert_eq!(app.last(), (3, 2, 1, true));
         app.tells_frame(4, 30_000, None);
         assert_eq!(app.last(), (4, 0, 0, true));
+    }
+
+    /// As one is that was shown before the inspector connected, or whose telling the app dropped.
+    #[test]
+    fn a_lost_frame_that_was_not_told_before_has_no_place_among_later_ones() {
+        let mut app = App::new();
+        app.tells_frame(6, 0, None);
+        app.tells_frame(8, 10_000, None);
+        for unknown in [5, 7] {
+            let lost = FrameEvent::new(app.window, unknown, false);
+            assert!(!app.timeline.hear(&Event::WindowFrame(lost)));
+        }
+        let numbers: Vec<u64> = app.timeline.frames.iter().map(|told| told.number).collect();
+        assert_eq!(numbers, [6, 8]);
     }
 
     #[test]

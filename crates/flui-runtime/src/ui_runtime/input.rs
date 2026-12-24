@@ -604,25 +604,22 @@ impl UiRuntime {
         recording: bool,
         origin: InputOrigin,
     ) -> Applied {
-        let Some(agent) = self.agent_side.get() else {
-            return self.route_platform_input(target, presentation, input, recording);
-        };
-        agent.journal_input(self, presentation, &input, origin == InputOrigin::Agent);
-        let was_none_held = presentation.held_pointer_input().borrow().is_empty();
-        let applied = self.route_platform_input(target, presentation, input, recording);
-        if applied.held && was_none_held {
-            agent.input_held(presentation);
-        }
-        applied
+        let journalled_before = self.agent_side.get().map_or(0, |agent| {
+            agent.journal_input(self, presentation, &input, origin == InputOrigin::Agent)
+        });
+        self.route_platform_input(target, presentation, input, recording, journalled_before)
     }
 
     /// Route `input`, which `presentation` accepts, at `target`.
+    /// `journalled_before` is how far the presentation's input journal had
+    /// come before it.
     fn route_platform_input(
         &self,
         target: InputTarget,
         presentation: &PresentationState,
         input: PlatformInput,
         recording: bool,
+        journalled_before: u64,
     ) -> Applied {
         let surface = target.surface;
         // Telemetry: stamp this event's arrival on the RESOLVED target's own
@@ -660,7 +657,13 @@ impl UiRuntime {
                     presentation
                         .held_pointer_input()
                         .borrow_mut()
-                        .append_recorded(surface, pointer_event, has_active_contact_sequence, row);
+                        .append_recorded(
+                            surface,
+                            pointer_event,
+                            has_active_contact_sequence,
+                            row,
+                            journalled_before,
+                        );
                     return Applied {
                         held: true,
                         ..Applied::default()
@@ -693,6 +696,7 @@ impl UiRuntime {
                             presentation,
                             PlatformInput::Pointer(event),
                             recording,
+                            journalled_before,
                         );
                         applied.held |= held.held;
                         applied.handled |= held.handled;

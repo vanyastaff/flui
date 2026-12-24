@@ -690,6 +690,21 @@ fn the_frames_of_another_window_are_shown_while_the_app_is_not_followed() {
 
 /// The app has shown so many frames since that the chosen one is out of the strip: it is told
 /// still, and the keys go on from before the first one that is kept.
+/// What led to a frame is asked of the app once; an app that was too busy to answer is asked
+/// again, though it told nothing new.
+#[test]
+fn an_app_that_was_too_busy_to_name_the_code_is_asked_again() {
+    let (mut app, mut t) = inspecting();
+    app.count_to(1);
+    eventually(&mut t, &row("Text  \"Count 1\""), exists);
+    let_come(&mut t);
+    app.be_busy();
+    point_at_the_last_frame(&mut t, true);
+    eventually(&mut t, &line("build: Counter"), exists);
+    assert!(!app.is_busy(), "it refused to answer first");
+    t.finish();
+}
+
 #[test]
 fn a_chosen_frame_stays_told_after_the_strip_let_it_go() {
     let (mut app, mut t) = inspecting();
@@ -706,6 +721,9 @@ fn a_chosen_frame_stays_told_after_the_strip_let_it_go() {
     t.tap(&find::id("live"));
     let_come(&mut t);
     assert_eq!(told(&mut t), chosen);
+    t.press_keys(&["ArrowLeft"]);
+    let_come(&mut t);
+    assert_eq!(told(&mut t), chosen, "none before it is kept");
     t.press_keys(&["ArrowRight"]);
     let_come(&mut t);
     let first_kept = told(&mut t);

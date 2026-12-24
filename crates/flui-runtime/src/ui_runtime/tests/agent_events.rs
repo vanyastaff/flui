@@ -7,8 +7,14 @@ use std::time::Duration;
 use flui_foundation::geometry::Offset;
 use flui_foundation::trail::{Ran, Trail};
 use flui_foundation::{FrameEpoch, GpuFault, ManualClock, PresentationAddress};
-use flui_interaction::events::{PointerKind, make_down_event, make_up_event};
-use flui_platform::PlatformInput;
+use flui_interaction::events::{
+    Code, PointerEvent, PointerKind, PointerSignal, PointerSource, make_down_event_for_id,
+    make_up_event_for_id,
+};
+use flui_interaction::ids::PointerId;
+use flui_interaction::testing::input::KeyEventBuilder;
+use flui_platform::{EventTime, PlatformInput, PointerFrame};
+use flui_protocol::act::JournalSpan;
 use flui_protocol::method;
 use flui_protocol::{
     error::ErrorCode, error::ErrorObject, error::Retry, events::Event, events::EventFilter,
@@ -460,48 +466,130 @@ fn what_led_to_a_lost_frame_led_to_the_next_one_that_presented() {
     assert_eq!(of_fifth.since, Some(of_fourth.until));
 }
 
+/// Two fingers press the button's window and leave it, each time in one packet.
+fn touch_with_two_fingers(ui_runtime: &UiRuntime) {
+    for touch in [make_down_event_for_id, make_up_event_for_id] {
+        let finger = |id: u64| {
+            let id = PointerId::try_from(id).expect("a finger");
+            touch(id, Offset::new(4.0, 6.0), PointerKind::Touch).expect("a finite point")
+        };
+        let both = PointerFrame::try_new(vec![finger(2), finger(3)]).expect("two events");
+        give(ui_runtime, PlatformInput::PointerFrame(both));
+    }
+}
+
+fn give(ui_runtime: &UiRuntime, input: PlatformInput) {
+    let id = ui_runtime.presentation_id();
+    ui_runtime.enter(|ui_runtime| ui_runtime.handle_input_addressed(id, input));
+}
+
+/// What `stream` told of the input it was given, which is all it told.
+fn journalled(stream: &WindowLease) -> Vec<u64> {
+    let entry = |event: &Event| match event {
+        Event::InputEntryAdded(added) => added.entry.seq,
+        other => panic!("no frame has settled: {other:?}"),
+    };
+    drain(stream).iter().map(entry).collect()
+}
+
+/// The host has shown the frames of `queues`, and `stream` tells what led to each.
+fn show(
+    ui_runtime: &mut UiRuntime,
+    queues: &mut ScriptedSink,
+    stream: &WindowLease,
+) -> Vec<Option<JournalSpan>> {
+    let show = |epoch| {
+        let settlement = FrameSettlement::new(address(ui_runtime), epoch, SubmitVerdict::Presented);
+        assert_eq!(ui_runtime.settle_frame(settlement), Settled::Applied);
+        told(stream).inputs
+    };
+    std::mem::take(&mut queues.epochs)
+        .into_iter()
+        .map(show)
+        .collect()
+}
+
 /// A press that the window holds until a frame shows the tree it is for led to no frame that was
 /// painted before it was delivered.
 #[test]
 fn input_held_for_a_frame_led_to_the_one_after_its_delivery() {
     let (mut ui_runtime, window, _sink) = shown();
-    let stream = subscribe(
-        &ui_runtime,
-        &window,
-        &[EventName::WindowFrame, EventName::InputEntryAdded],
-    )
-    .expect("the window admits it");
+    let kinds = [EventName::WindowFrame, EventName::InputEntryAdded];
+    let stream = subscribe(&ui_runtime, &window, &kinds).expect("the window admits it");
     let mut queues = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
     tap(&ui_runtime, &window);
     frame(&ui_runtime, &mut queues);
-    let id = ui_runtime.presentation_id();
-    ui_runtime.enter(|ui_runtime| {
-        for event in [make_down_event, make_up_event] {
-            let event = event(Offset::new(4.0, 6.0), PointerKind::Touch);
-            let event = event.expect("a finite point");
-            ui_runtime.handle_input_addressed(id, PlatformInput::Pointer(event));
-        }
-    });
+    touch_with_two_fingers(&ui_runtime);
     tap(&ui_runtime, &window);
     frame(&ui_runtime, &mut queues);
-    let held: Vec<u64> = drain(&stream)
-        .iter()
-        .map(|event| match event {
-            Event::InputEntryAdded(added) => added.entry.seq,
-            other => panic!("no frame has settled: {other:?}"),
-        })
-        .collect();
+    let held = journalled(&stream);
+    assert_eq!(held.len(), 4);
 
-    for epoch in queues.epochs.clone() {
-        let settlement =
-            FrameSettlement::new(address(&ui_runtime), epoch, SubmitVerdict::Presented);
-        assert_eq!(ui_runtime.settle_frame(settlement), Settled::Applied);
-        assert_eq!(told(&stream).inputs, None, "the press has reached no code");
-    }
+    let led = show(&mut ui_runtime, &mut queues, &stream);
+    assert_eq!(led, [None, None], "the press has reached no code");
     tap(&ui_runtime, &window);
     frame(&ui_runtime, &mut ScriptedSink::always_presents());
     let shows_it = told(&stream).inputs.expect("the press was delivered");
-    assert_eq!([shows_it.from, shows_it.to], held[..]);
+    assert_eq!((shows_it.from, shows_it.to), (held[0], held[3]));
+}
+
+/// A key is delivered at once, and led to the next frame though the window holds a pointer that
+/// came after it.
+#[test]
+fn a_key_led_to_a_frame_that_a_held_pointer_did_not() {
+    let (mut ui_runtime, window, _sink) = shown();
+    let kinds = [EventName::WindowFrame, EventName::InputEntryAdded];
+    let stream = subscribe(&ui_runtime, &window, &kinds).expect("the window admits it");
+    let mut queues = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut queues);
+    give(
+        &ui_runtime,
+        PlatformInput::Keyboard(KeyEventBuilder::new(Code::KeyA).build()),
+    );
+    // The journal has no entry of a pointer that enters the window.
+    let mouse = PointerSource::new(PointerId::try_from(1).expect("a mouse"), PointerKind::Mouse);
+    let enters = PointerEvent::Enter(PointerSignal::new(mouse, EventTime::from_nanos(0)));
+    give(&ui_runtime, PlatformInput::Pointer(enters));
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut queues);
+    let [key] = journalled(&stream)[..] else {
+        panic!("a key alone is journalled")
+    };
+
+    let led = show(&mut ui_runtime, &mut queues, &stream);
+    assert_eq!(led, [None, Some(JournalSpan { from: key, to: key })]);
+}
+
+/// An agent that is handed a window which holds input already is told of what comes after it by
+/// the same rule: it waits behind the first.
+#[test]
+fn input_held_behind_what_no_agent_saw_led_to_no_frame_before_its_delivery() {
+    let clock = ManualClock::new();
+    let mut ui_runtime = manual_clock_ui_runtime(&clock);
+    let _presses = counter(&ui_runtime, None);
+    let mut queues = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
+    frame(&ui_runtime, &mut queues);
+    touch_with_two_fingers(&ui_runtime);
+
+    let window = ui_runtime.leased_window(ui_runtime.presentation_id());
+    let window = window.expect("the ui_runtime hosts its primary presentation");
+    let kinds = [EventName::WindowFrame, EventName::InputEntryAdded];
+    let stream = subscribe(&ui_runtime, &window, &kinds).expect("the window admits it");
+    touch_with_two_fingers(&ui_runtime);
+    frame(&ui_runtime, &mut queues);
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut queues);
+    let held = journalled(&stream);
+    assert_eq!(held.len(), 4);
+
+    let led = show(&mut ui_runtime, &mut queues, &stream);
+    assert!(led.len() > 1, "a frame was painted with the agent there");
+    assert!(led.iter().all(Option::is_none), "{led:?}");
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut ScriptedSink::always_presents());
+    let shows_it = told(&stream).inputs.expect("the press was delivered");
+    assert_eq!((shows_it.from, shows_it.to), (held[0], held[3]));
 }
 
 fn address(ui_runtime: &UiRuntime) -> PresentationAddress {
