@@ -1237,9 +1237,9 @@ impl UiRuntime {
         // reads where they stand (ADR-0439 §3, §4).
         let mut tracks_move = false;
         hover_panic.contain(|| {
-            let redrawn;
-            (redrawn, tracks_move) = self.draw_tracks(producer, frame_time, sink);
-            presented |= redrawn;
+            let moved;
+            (moved, tracks_move) = self.draw_tracks(producer, frame_time, sink);
+            presented |= moved;
         });
 
         // Each window refreshes from its own acknowledged tree. A sibling's
