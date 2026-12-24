@@ -2,11 +2,11 @@
 //! [`Tree`] drops, and when the process goes without dropping it, killed included.
 //!
 //! - **Windows** puts them in a kill-on-close job, whose handle the system closes with the
-//!   driver's process.
+//!   process that started them.
 //! - **Unix** has no such object, and a parent-death signal, which Linux alone has, reaches the
 //!   child and nothing it started. So a small process of the system's shell, the *keeper*, leads a
-//!   group of its own that the child joins, and waits for the end of a pipe only the driver holds
-//!   the other end of. The system closes that end with the driver's process, and the keeper then
+//!   group of its own that the child joins, and waits for the end of a pipe only this process holds
+//!   the other end of. The system closes that end with this process, and the keeper then
 //!   kills its group.
 //!
 //! The group's id is the keeper's, which no other process can have while the keeper is not reaped:
@@ -33,7 +33,7 @@ pub struct Tree {
 pub enum NotStarted {
     /// The program cannot be started: it is not installed, or not on the `PATH`.
     Program(io::Error),
-    /// Nothing would have ended it with the driver, so it was not left to run. It may have begun.
+    /// Nothing would have ended it with this process, so it was not left to run. It may have begun.
     Kept(io::Error),
 }
 
@@ -49,7 +49,7 @@ impl From<NotStarted> for io::Error {
 ///
 /// # Errors
 ///
-/// When it cannot be started, or nothing would end it with the driver.
+/// When it cannot be started, or nothing would end it with this process.
 pub fn spawn(command: &mut Command) -> Result<(Child, Tree), NotStarted> {
     #[cfg(windows)]
     {
@@ -99,7 +99,7 @@ pub fn spawn(command: &mut Command) -> Result<(Child, Tree), NotStarted> {
 }
 
 impl Tree {
-    /// Let what is left of the tree go on without the driver: a tool that finished its work leaves
+    /// Let what is left of the tree go on without this process: a tool that finished its work leaves
     /// what it started for the next call.
     pub fn release(self) {
         #[cfg(windows)]

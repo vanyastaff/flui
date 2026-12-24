@@ -442,7 +442,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   process owning its bus connection; AT-SPI off in the session is a lane the host cannot run, and
   the lane leaves the person's setting alone.
 - **What the driver starts ends with it, however it goes** (`process_tree`, through which `flui` runs its
-  commands as well: a test, a build tool, a probe). On Unix a launched
+  commands as well: a test and what lists or counts the tests). On Unix a launched
   app, ChromeDriver with its Chrome and a host tool each join a process group that a small process
   of the system's shell leads, the keeper. It reads a pipe only the driver holds the other end of,
   and kills its group at the pipe's end, which the system brings with the driver's process, a killed
