@@ -374,6 +374,8 @@ impl ViewState<EditableText> for EditableTextState {
                 new_view.controller.clone(),
             );
             calls.retire(replaced);
+            // What Ctrl+K took stays, but no longer runs on.
+            self.killed.borrow_mut().revision = None;
             let listener = self.controller_listener();
             self.controller_listener_id = Some(self.controller.borrow().listen(listener));
             // The visible text is the replacement's now, and nothing else

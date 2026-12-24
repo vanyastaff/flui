@@ -1188,7 +1188,7 @@ The seam is designed once and both text objects use it.
     deleted before it. The application supplies no second text, so a span tree whose text
     differs from the value cannot be made (#107432). A read-only paragraph has no edits and
     keeps ordinals. A field with no inline-child builder draws a U+FFFC as the replacement
-    glyph, as today. The field has no undo stack today; one that lands restores values, and
+    glyph, as today. The undo history keeps text alone today; it restores values then, and
     a value carries its ids.
   - *An obscured field.* `RenderEditable` is given masked text and "never sees the source
     characters" (`editable.rs`); the mask maps one character to one obscuring character. A

@@ -1638,6 +1638,46 @@ Disabled fields cannot retain focus. The `text_editing` family pins this with
 `select_all_without_a_focused_text_field_leaves_the_key_unconsumed`, and
 `select_all_defers_to_an_active_composition_and_recovers_after_commit`.
 
+### The controller keeps the undo history
+
+`TextEditingController` records each change where it is stored: the two functions that write the
+text, one for edits and one for a platform session, tell `EditHistory` (`text/edit_history.rs`) of
+the committed text and the selection before and after. A key, a paste, an input method and assistive
+technology are undone alike, and none of them records anything. A composition is told of only when
+it ends, so it is one step, and nothing is undone while one is active. A step keeps what stood at one
+place and what replaced it, found around the selections, so of two equal letters the typed one is
+taken back. Letters typed up to the next word join into one step, as do characters deleted one after
+another. A thousand steps are kept, and about a mebibyte of their text. `set_text` and `clear` put
+another text in the field and begin another history.
+
+`DefaultFocusTraversal` binds `TextHistoryIntent` as it binds select all, and the field answers it as
+a user edit, which `on_changed` hears. The `undo_and_redo` family (`tests/editable_text_history.rs`)
+pins the steps, the bounds and the chords.
+
+**Rejected:** a history of whole texts taken on a timer, which keeps a copy of the text for each
+pause and undoes whatever happened to fall in it; and recording in the key handler, which misses the
+edits of an input method.
+
+### An Apple field answers the keys of the Cocoa text system
+
+On macOS and iOS a field takes the keys every text field of the system takes: Command with
+an arrow to the ends of the line and of the text, Option+Up and Option+Down by paragraph,
+Command+Backspace to the line's start, Up and Down to the ends of a field of one line,
+and Control with a letter (A, E, F, B, P, N, V, H, D, K, Y, T, O). Option with Left, Right,
+Backspace and Delete goes from word to word over the punctuation between them, to the start of
+one or the end of the next (`flui_painting::text_boundaries::previous_lettered_word_start`,
+`next_lettered_word_end`), where the other platforms stop at punctuation and go to the start
+of the next word. The keys that move or delete are answered by the field's key handler; the
+Control chords are bound by `DefaultFocusTraversal` (`editable_text/apple_keys.rs`), so a
+`Shortcuts` nearer the field keeps a chord an application binds. What Ctrl+K takes out is kept
+by the field, not by the system's shared kill buffer, and a protected field keeps nothing. The
+`apple_text_keys` family (`tests/editable_text_apple_keys.rs`) pins each key.
+
+**Limit:** in a field of one line Up and Down are the field's before they are its ancestors', so that
+a form's scroll view does not take them. An ancestor that offers suggestions hears Down with the
+caret at the end, and Up only once the caret is at the start: such a control needs a way to hear
+these keys first.
+
 ### Clipboard bindings come from `DefaultFocusTraversal`
 
 **Choice:** `DefaultFocusTraversal`, which `app_root` installs above every
