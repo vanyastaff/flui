@@ -58,31 +58,27 @@ pub struct Icon {
 }
 
 impl Default for Icon {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::empty(CreationSite::here())
-    }
-}
-
-impl Icon {
-    fn empty(site: CreationSite) -> Self {
         Self {
             data: None,
             size: None,
             color: None,
             semantic_label: None,
             effect: None,
-            site,
+            site: CreationSite::here(),
         }
     }
+}
 
+impl Icon {
     /// An icon drawing the glyph described by `data`.
     #[must_use]
     #[track_caller]
     pub fn new(data: IconData) -> Self {
         Self {
             data: Some(data),
-            ..Self::empty(CreationSite::here())
+            ..Self::default()
         }
     }
 
@@ -91,7 +87,7 @@ impl Icon {
     #[must_use]
     #[track_caller]
     pub fn none() -> Self {
-        Self::empty(CreationSite::here())
+        Self::default()
     }
 
     /// Override the icon's side length in logical pixels. Defaults to the

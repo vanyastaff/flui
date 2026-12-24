@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use flui_foundation::CreationSite;
 use flui_view::prelude::StatelessView;
 use flui_view::{BoxedView, BuildContext, IntoView, ViewExt};
 
@@ -55,11 +56,14 @@ pub struct SliverVisibility {
     maintain_interactivity: bool,
     replacement: BoxedView,
     sliver: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl SliverVisibility {
     /// A `SliverVisibility` that shows `sliver`; hide it with
     /// [`visible`](Self::visible).
+    #[track_caller]
     pub fn new(sliver: impl IntoView) -> Self {
         Self {
             visible: true,
@@ -71,6 +75,7 @@ impl SliverVisibility {
             maintain_interactivity: false,
             replacement: SliverToBoxAdapter::new().boxed(),
             sliver: sliver.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 

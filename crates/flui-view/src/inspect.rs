@@ -121,5 +121,9 @@ impl InspectTree for ElementInspect<'_> {
             out.field("created_at", &site.to_string())
                 .level(Level::Debug);
         }
+        if let Some(site) = element.declared_at().location() {
+            out.field("declared_at", &site.to_string())
+                .level(Level::Debug);
+        }
     }
 }

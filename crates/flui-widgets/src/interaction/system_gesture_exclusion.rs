@@ -1,5 +1,6 @@
 //! [`SystemGestureExclusion`] — keeps the OS's edge gestures out of its child's box.
 
+use flui_foundation::CreationSite;
 use flui_objects::RenderInputRegion;
 use flui_rendering::input_regions::InputRegionKind;
 use flui_rendering::protocol::BoxProtocol;
@@ -22,9 +23,11 @@ use flui_view::{Child, IntoView, RenderView, impl_render_view};
 pub struct SystemGestureExclusion {
     excluding: bool,
     child: Child,
+    site: CreationSite,
 }
 
 impl Default for SystemGestureExclusion {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -33,10 +36,12 @@ impl Default for SystemGestureExclusion {
 impl SystemGestureExclusion {
     /// Excludes system gestures over the child.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             excluding: true,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -80,4 +85,4 @@ impl RenderView for SystemGestureExclusion {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(SystemGestureExclusion);
+impl_render_view!(SystemGestureExclusion, site = site);

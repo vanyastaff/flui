@@ -34,6 +34,9 @@
 //! - `proc`: the window's context in its `GWLP_USERDATA` slot and the
 //!   window's own messages, the hook `WindowProc` the host registers on FLUI's
 //!   window class;
+//! - `dpi`: what the window does as its DPI changes;
+//! - `fullscreen`: how it enters and leaves fullscreen;
+//! - `visibility`: what hides it from the screen while it is shown;
 //! - `frames`: when a window's frame is asked for and when it starts;
 //! - `layers`: the `DirectComposition` tree that shows the renderer's swap
 //!   chains in the window, one at a time (ADR-0500);
@@ -69,9 +72,13 @@ mod cloak;
 mod close;
 #[cfg(windows)]
 mod cursor;
+#[cfg(windows)]
+mod dpi;
 pub(crate) mod frame_timing;
 #[cfg(windows)]
 mod frames;
+#[cfg(windows)]
+mod fullscreen;
 #[cfg(windows)]
 mod geometry;
 #[cfg(windows)]
@@ -100,6 +107,8 @@ mod show_requests;
 pub(crate) mod sizing;
 #[cfg(any(windows, test))]
 mod standing;
+#[cfg(windows)]
+mod visibility;
 #[cfg(windows)]
 mod window;
 

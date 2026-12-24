@@ -37,6 +37,8 @@
 
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
+
 use super::{into_view::BoxedView, view::View};
 
 /// Memoization wrapper that skips rebuilds when the inner view is
@@ -80,6 +82,7 @@ pub struct Memo<V> {
     inner: Rc<V>,
     /// `inner`'s allocation erased, the child the proxy element is given.
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl<V: View + PartialEq + Clone> Memo<V> {
@@ -90,10 +93,15 @@ impl<V: View + PartialEq + Clone> Memo<V> {
     /// `new_memo.inner == prev_memo.inner`.
     #[inline]
     #[must_use]
+    #[track_caller]
     pub fn new(inner: V) -> Self {
         let inner = Rc::new(inner);
         let child = BoxedView::from_shared(Rc::clone(&inner) as Rc<dyn View>);
-        Self { inner, child }
+        Self {
+            inner,
+            child,
+            site: CreationSite::here(),
+        }
     }
 
     /// Borrow the wrapped inner view.
@@ -132,6 +140,10 @@ impl<V: View + PartialEq + Clone> View for Memo<V> {
 
     fn uncompared(&self) -> Option<&'static str> {
         None
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

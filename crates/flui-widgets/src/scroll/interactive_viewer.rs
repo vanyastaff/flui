@@ -95,6 +95,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::AnimationController;
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::EdgeInsets;
 use flui_interaction::focus::FocusNode;
 use flui_objects::SubtreeAnchor;
@@ -192,6 +193,7 @@ pub struct InteractiveViewer {
     on_interaction_update: Option<UpdateCallback>,
     on_interaction_end: Option<EndCallback>,
     child: Child,
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for InteractiveViewer {
@@ -210,6 +212,7 @@ impl InteractiveViewer {
     /// (`min_scale: 0.8`, `max_scale: 2.5`, zero boundary margin, pan, wheel
     /// scale and double tap zoom enabled).
     #[must_use]
+    #[track_caller]
     pub fn new(alternatives: GestureAlternatives, child: impl IntoView) -> Self {
         Self {
             alternatives,
@@ -232,6 +235,7 @@ impl InteractiveViewer {
             on_interaction_update: None,
             on_interaction_end: None,
             child: Child::some(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
@@ -418,6 +422,10 @@ impl InteractiveViewer {
 impl View for InteractiveViewer {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

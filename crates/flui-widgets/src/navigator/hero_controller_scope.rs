@@ -18,6 +18,7 @@
 use std::fmt;
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, impl_inherited_view};
 
@@ -39,22 +40,27 @@ use super::hero_controller::HeroController;
 pub struct HeroControllerScope {
     controller: Option<Rc<HeroController>>,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl HeroControllerScope {
     /// Provide `controller` to the `Navigator`s below.
+    #[track_caller]
     pub fn new(controller: Rc<HeroController>, child: impl IntoView) -> Self {
         Self {
             controller: Some(controller),
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
     /// Block the subtree from receiving any hero controller — no flights run under it.
+    #[track_caller]
     pub fn none(child: impl IntoView) -> Self {
         Self {
             controller: None,
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
@@ -97,4 +103,4 @@ impl InheritedView for HeroControllerScope {
     }
 }
 
-impl_inherited_view!(HeroControllerScope);
+impl_inherited_view!(HeroControllerScope, site = site);

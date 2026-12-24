@@ -5,7 +5,7 @@
 //! ([`check_event`]):
 //!
 //! 1. the target window still exists;
-//! 2. it is the frontmost window and its app is the one keys go to;
+//! 2. it is the frontmost window and its app is the one keys go to ([`front`](super::front));
 //! 3. the point a move, a wheel or a press lands on is inside it, as the window server stacks
 //!    windows: being in front does not make the app the window under the point
 //!    (a floating panel, the Dock or the menu bar takes the press). A release is posted to the app
@@ -30,6 +30,7 @@ use flui_protocol::session::Isolation;
 
 use crate::coordinates::DevicePoint;
 use crate::error::Error;
+use crate::lane::macos::front::{Ahead, Front};
 use crate::lane::macos::keys::{self, KeyCode, Modifier};
 
 /// The lane's name, which its refusals carry.
@@ -98,8 +99,8 @@ pub enum Refusal {
     WindowGone,
     /// Another window is in front, or another app takes the keys.
     NotForeground {
-        /// What is in front, for people.
-        foreground: Option<String>,
+        /// What is ahead of the app.
+        ahead: Ahead,
     },
     /// The point is not on the app's window.
     Covered {
@@ -179,11 +180,8 @@ impl Refusal {
                 None,
                 "the app's window is gone",
             ),
-            Self::NotForeground { foreground } => Error::NotForeground {
-                message: format!(
-                    "the app's window is not in front{}: the input is not sent there",
-                    foreground.map_or_default(|window| format!(" ({window} is)"))
-                ),
+            Self::NotForeground { ahead } => Error::NotForeground {
+                message: format!("{ahead}: the input is not sent there"),
                 retry: flui_protocol::error::ErrorCode::NotForeground.default_retry(),
             },
             Self::Covered { point, covered_by } => Error::outside_target(format!(
@@ -239,13 +237,8 @@ pub type ButtonBits = u8;
 /// rules read, built field by field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Desk {
-    /// Whether the app's window still exists.
-    pub window_alive: bool,
-    /// Whether the app's window is the frontmost one and its app takes the keys; `foreground`
-    /// names what is in front otherwise.
-    pub in_front: bool,
-    /// What is in front, for people.
-    pub foreground: Option<String>,
+    /// Whose the front of the screen is.
+    pub front: Front,
     /// The mouse buttons someone holds.
     pub buttons: ButtonBits,
     /// The modifiers someone holds.
@@ -259,9 +252,7 @@ impl Desk {
     #[must_use]
     pub fn quiet() -> Self {
         Self {
-            window_alive: true,
-            in_front: true,
-            foreground: None,
+            front: Front::Ours,
             buttons: 0,
             modifiers: Vec::new(),
             other_key: None,
@@ -300,13 +291,14 @@ impl Landing {
 ///
 /// The first rule that does not hold, in the order the module docs list them.
 pub fn check_event(desk: &Desk, landing: Option<&Landing>) -> Result<(), Refusal> {
-    if !desk.window_alive {
-        return Err(Refusal::WindowGone);
-    }
-    if !desk.in_front {
-        return Err(Refusal::NotForeground {
-            foreground: desk.foreground.clone(),
-        });
+    match &desk.front {
+        Front::Ours => {}
+        Front::Behind(ahead) => {
+            return Err(Refusal::NotForeground {
+                ahead: ahead.clone(),
+            });
+        }
+        Front::WindowGone => return Err(Refusal::WindowGone),
     }
     if let Some(landing) = landing
         && !landing.on_target

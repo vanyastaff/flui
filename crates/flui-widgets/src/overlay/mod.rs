@@ -80,7 +80,7 @@ use std::fmt;
 use std::rc::Rc;
 
 pub use entry::{OverlayEntry, OverlayEntryId};
-use flui_foundation::{RenderId, ViewKey};
+use flui_foundation::{CreationSite, RenderId, ViewKey};
 use flui_objects::SubtreeAnchor;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
@@ -574,6 +574,7 @@ impl OverlayHandle {
 }
 
 impl Default for OverlayHandle {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -669,6 +670,7 @@ pub(crate) fn onstage_plan(entries: &[OverlayEntry]) -> OnstagePlan {
 #[derive(Clone)]
 pub struct Overlay {
     handle: OverlayHandle,
+    site: CreationSite,
 }
 
 impl Overlay {
@@ -688,8 +690,12 @@ impl Overlay {
     /// global key, leaves). Rebuilding this view with a *different* handle
     /// moves the mounted overlay onto that handle's list.
     #[must_use]
+    #[track_caller]
     pub fn new(handle: OverlayHandle) -> Self {
-        Self { handle }
+        Self {
+            handle,
+            site: CreationSite::here(),
+        }
     }
 
     /// The nearest ancestor [`Overlay`]'s handle, registering a dependency so
@@ -743,13 +749,17 @@ impl fmt::Debug for Overlay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Overlay")
             .field("entries", &self.handle.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl View for Overlay {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

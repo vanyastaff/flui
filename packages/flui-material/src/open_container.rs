@@ -9,7 +9,7 @@ use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use flui_sdk::animation::{AnimationStatus, Curve, SharedCurve, curves};
-use flui_sdk::foundation::Subscription;
+use flui_sdk::foundation::{CreationSite, Subscription};
 use flui_sdk::geometry::Rect;
 use flui_sdk::painting::Alignment;
 use flui_sdk::painting::paint::Clip;
@@ -267,6 +267,7 @@ pub struct OpenContainer<T> {
     tappable: bool,
     semantic_label: Option<String>,
     on_closed: Option<ClosedCallback<T>>,
+    site: CreationSite,
 }
 
 impl<T> Clone for OpenContainer<T> {
@@ -286,6 +287,7 @@ impl<T> Clone for OpenContainer<T> {
             tappable: self.tappable,
             semantic_label: self.semantic_label.clone(),
             on_closed: self.on_closed.clone(),
+            site: self.site,
         }
     }
 }
@@ -307,6 +309,7 @@ impl<T: 'static> OpenContainer<T> {
     /// [`OpenAction`]; `open` is built as the page and gets a [`CloseAction`]
     /// for the result type `T`.
     #[must_use]
+    #[track_caller]
     pub fn new<CV, OV>(
         closed: impl Fn(&dyn BuildContext, &OpenAction) -> CV + 'static,
         open: impl Fn(&dyn BuildContext, &CloseAction<T>) -> OV + 'static,
@@ -330,6 +333,7 @@ impl<T: 'static> OpenContainer<T> {
             tappable: true,
             semantic_label: None,
             on_closed: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -820,6 +824,10 @@ impl<T: 'static> View for OpenContainer<T> {
 
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

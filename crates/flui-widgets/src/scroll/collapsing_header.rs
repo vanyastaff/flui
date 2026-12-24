@@ -27,9 +27,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, DrivenController};
-use flui_foundation::InputSequenceId;
 use flui_foundation::geometry::{DevicePixelRatio, Rect, Vec2};
 use flui_foundation::{ChangeNotifier, Listenable};
+use flui_foundation::{CreationSite, InputSequenceId};
 use flui_interaction::focus::FocusNode;
 use flui_objects::CrossAxisAlignment;
 use flui_painting::Alignment;
@@ -172,6 +172,8 @@ pub struct CollapsingHeader {
     semantic_label: Option<String>,
     header: BoxedView,
     body: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for CollapsingHeader {
@@ -187,6 +189,7 @@ impl std::fmt::Debug for CollapsingHeader {
 
 impl CollapsingHeader {
     /// `header` of `extents` above `body`, whose scrollables collapse it.
+    #[track_caller]
     pub fn new(extents: HeaderExtents, header: impl IntoView, body: impl IntoView) -> Self {
         Self {
             extents,
@@ -196,6 +199,7 @@ impl CollapsingHeader {
             semantic_label: None,
             header: header.into_view().boxed(),
             body: body.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 

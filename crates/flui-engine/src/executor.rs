@@ -50,7 +50,7 @@ use flui_foundation::{
     geometry::DeviceSize,
     panic::{FirstPanic, discard_payload},
 };
-use flui_layer::{DamageRegion, FullReason, ResyncReason, SceneSnapshot, TrackSettled, TrackTime};
+use flui_layer::{DamageRegion, FullReason, ResyncReason, SceneSnapshot, TrackTime};
 
 pub use crate::device::encoder::GpuWork;
 pub use crate::device::error_scopes::{ScopeEvent, SlotFrameWaker};
@@ -80,6 +80,7 @@ use surface::SurfaceEvent;
 pub use surface::{SlotSize, SlotSurface, SurfaceState};
 #[cfg(not(target_arch = "wasm32"))]
 pub use thread::ExecutorHandle;
+pub use tracks::Ticks;
 
 /// Where an executor turns (ADR-0305 §10): on the owner thread, within the
 /// owner's calls, or on its own raster thread, with one frame presenting
@@ -157,9 +158,6 @@ pub struct StepOutcome {
     /// Slots that drew their tracked scene at a tick of its cadence, with no frame from the
     /// owner (ADR-0439 §3).
     pub ticks: usize,
-    /// The earliest tick a tracked scene is next drawn at: an owner that turns the executor
-    /// itself turns it again by then. `None` while no track moves.
-    pub next_tick: Option<TrackTime>,
     /// When the executor gives its backend's transient pools back if no slot draws first
     /// ([`RasterBackend::reclaim_transient`]): an owner that turns the executor itself turns it
     /// again by then. `None` once they were given back, and before any slot drew.
@@ -187,6 +185,8 @@ struct ExecutorSlot {
     window: bool,
     /// The frame the slot draws again at each tick while its tracks move (ADR-0439 §3).
     tracked: Option<tracks::TrackedScene>,
+    /// The settle time of the tracks the owner was told last rest on the screen.
+    rest_told: Option<TrackTime>,
     /// The slot's frames that settled with a GPU fault in a row (ADR-0460 §2).
     faults: verdict::FaultStreak,
 }
@@ -407,14 +407,20 @@ impl<B: RasterBackend> RasterExecutor<B> {
         answer
     }
 
+    /// [`step_with`](Self::step_with) every tick that is due.
+    pub fn step(&mut self) -> StepOutcome {
+        self.step_with(Ticks::Due)
+    }
+
     /// Apply everything sent since the last turn: the trim, then the
-    /// lifecycle queue in order, then each slot's inbox.
+    /// lifecycle queue in order, then each slot's inbox and the ticks asked for
+    /// of the scenes whose tracks move.
     ///
     /// Every command runs contained. A panic in a slot's command settles its
     /// frame [`FrameStatus::Retry`] and goes into the slot's record; a
     /// panic in the trim, a destructor or the host's wake is resumed once the
     /// turn's state is committed.
-    pub fn step(&mut self) -> StepOutcome {
+    pub fn step_with(&mut self, ticks: Ticks) -> StepOutcome {
         let mut outcome = StepOutcome::default();
         if self.shared.health() != ExecutorHealth::Running {
             return outcome;
@@ -532,9 +538,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 break;
             }
             told |= self.service_scope_events(index, &mut first);
-            let serviced = self.service(index, &mut first);
+            let serviced = self.service(index, ticks, &mut first);
             outcome.settled += serviced.settled;
-            let ticked = self.tick(index, &mut first);
+            let ticked = self.tick(index, ticks, &mut first);
             outcome.ticks += usize::from(ticked.drawn);
             told |= ticked.told;
             drew |= serviced.rendered || ticked.rendered;
@@ -564,7 +570,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 }
             }
         }
-        outcome.next_tick = self.next_track_tick();
+
         outcome.idle_release_at = self.idle_release_at();
         first.resume();
         outcome
@@ -721,6 +727,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 warned_size: None,
                 window,
                 tracked: None,
+                rest_told: None,
                 faults: verdict::FaultStreak::default(),
             });
             return 0;
@@ -1232,7 +1239,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
 
     /// Apply slot `index`'s pending changes and render its pending frame;
     /// answers what it settled and whether the backend drew the frame.
-    fn service(&mut self, index: usize, first: &mut FirstPanic) -> Serviced {
+    fn service(&mut self, index: usize, ticks: Ticks, first: &mut FirstPanic) -> Serviced {
         let Self {
             backend,
             slots,
@@ -1444,10 +1451,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // A call before the render that the executor died during (a resize or a
         // texture upload that wedged) does not reach the window the owner gave
         // up: the frame settles failed, in its slot's order (ADR-0305 §9).
-        // A frame that carries tracks is drawn at the newest tick of its cadence, and in full
-        // while a track moved since the slot's last draw: that motion is in no damage the
-        // owner sent (ADR-0439 §3, §5).
-        let sampling = tracks::Sampling::of(&frame, &**clock, first);
+        // A frame that carries tracks is drawn in full while a track moved since the slot's last
+        // draw: that motion is in no damage the owner sent (ADR-0439 §3, §5).
+        let sampling = tracks::Sampling::of(&frame, slot.shows_tick(), ticks, &**clock, first);
         let previous = slot.forget_tracks();
         let sampled = previous.is_some() || sampling.moving.is_some();
         let drawn = if died() {
@@ -1599,16 +1605,16 @@ impl<B: RasterBackend> RasterExecutor<B> {
             // Held before the settlement, which carries the mark of every
             // panic held since the slot's last one.
             let extra = failure.and_then(|failure| state.hold_failure(failure));
-            // The frame took over a scene whose tracks moved and shows its own at rest.
-            if presented && previous.is_some() && sampling.on_cadence && sampling.moving.is_none() {
-                state.track_settled = Some(TrackSettled {
-                    frame: frame.stamp,
-                    at: sampling.at,
-                });
-            }
+            state.tracks_cut &= !presented;
             state.settle(&frame, verdict, counters.as_ref(), fault, granted);
             extra
         };
+        if presented
+            && sampling.moving.is_none()
+            && let Some(settles) = sampling.settles
+        {
+            slot.tracks_rest(frame.stamp, sampling.at, settles);
+        }
         // A frame shown with a track still moving stays with the slot, which draws it again
         // at each tick; any other is retired, as the scene it replaced is.
         match sampling.moving {
@@ -1683,8 +1689,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
                         hold_panic(&slot.inbox, caught, first);
                     }
                     shared.note_painter_reset();
-                    let previous = slot.forget_tracks();
-                    retire(previous, None, first);
+                    if let Some(tracked) = slot.tracked.take() {
+                        Self::cut_tracks(slot, tracked, None, first);
+                    }
                     slot.owe_full(RESET);
                     let verdict = draw::escalate(slot, fault_rebuilds, fault);
                     if verdict == FrameStatus::DeviceLost {

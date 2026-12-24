@@ -55,6 +55,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, DrivenController, Vsync};
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::{Axis, Vec2};
 use flui_foundation::panic::PanicRecovery;
 use flui_foundation::{ChangeNotifier, Listenable, ListenerCallback};
@@ -271,6 +272,7 @@ pub enum RefreshIndicatorPhase {
 pub struct RefreshIndicatorStyle {
     builder: Rc<RefreshIndicatorBuilder>,
     child: BoxedView,
+    site: CreationSite,
 }
 
 /// A [`RefreshIndicatorStyle`]'s builder.
@@ -279,6 +281,7 @@ pub(crate) type RefreshIndicatorBuilder = dyn Fn(RefreshIndicatorPhase) -> Optio
 impl RefreshIndicatorStyle {
     /// A style over `child` whose indicator `builder` makes.
     #[must_use]
+    #[track_caller]
     pub fn new(
         builder: impl Fn(RefreshIndicatorPhase) -> Option<BoxedView> + 'static,
         child: impl IntoView,
@@ -286,6 +289,7 @@ impl RefreshIndicatorStyle {
         Self {
             builder: Rc::new(builder),
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -313,7 +317,7 @@ impl InheritedView for RefreshIndicatorStyle {
     }
 }
 
-impl_inherited_view!(RefreshIndicatorStyle);
+impl_inherited_view!(RefreshIndicatorStyle, site = site);
 
 // ---------------------------------------------------------------------------
 // RefreshIndicator
@@ -350,6 +354,8 @@ pub struct RefreshIndicator {
     on_refresh: RefreshCallback,
     threshold_px: f64,
     axis: Axis,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl fmt::Debug for RefreshIndicator {
@@ -366,6 +372,7 @@ impl RefreshIndicator {
     /// Pull to refresh over the scrollables in `child`, reached without the
     /// pull through `alternatives`, whose first command performs
     /// [`RefreshIntent`].
+    #[track_caller]
     pub fn new(alternatives: GestureAlternatives, child: impl IntoView) -> Self {
         Self {
             child: child.into_view().boxed(),
@@ -374,6 +381,7 @@ impl RefreshIndicator {
             on_refresh: Rc::new(|_ctx| Box::pin(std::future::ready(()))),
             threshold_px: DEFAULT_THRESHOLD_PX,
             axis: Axis::Vertical,
+            site: CreationSite::here(),
         }
     }
 

@@ -3,6 +3,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::styling::{BorderSide, BorderStyle};
 use flui_sdk::view::handler::{EventCallback, event_callback};
@@ -49,6 +50,8 @@ pub struct OutlinedButton {
     style: Option<Rc<ButtonStyle>>,
     identifier: Option<Arc<str>>,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for OutlinedButton {
@@ -63,12 +66,14 @@ impl std::fmt::Debug for OutlinedButton {
 impl OutlinedButton {
     /// An `OutlinedButton` around `child` with no press handler (disabled)
     /// and no style override.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             on_pressed: None,
             style: None,
             identifier: None,
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 

@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use flui_foundation::CreationSite;
 use flui_objects::{RenderIndexedStack, RenderStack, StackFit};
 use flui_painting::Alignment;
 use flui_painting::AlignmentGeometry;
@@ -31,16 +32,19 @@ pub struct Stack<C = Vec<BoxedView>> {
     fit: StackFit,
     clip_behavior: Clip,
     children: C,
+    site: CreationSite,
 }
 
 impl<C> Stack<C> {
     /// A stack of the given children with the default alignment, fit and clip.
+    #[track_caller]
     pub fn new(children: C) -> Self {
         Self {
             alignment: Alignment::TOP_LEFT.into(),
             fit: StackFit::Loose,
             clip_behavior: Clip::HardEdge,
             children,
+            site: CreationSite::here(),
         }
     }
 
@@ -82,7 +86,7 @@ impl<C: ViewSeq> fmt::Debug for Stack<C> {
             .field("fit", &self.fit)
             .field("clip_behavior", &self.clip_behavior)
             .field("children", &self.children.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -129,7 +133,7 @@ where
     }
 }
 
-generic_render_view_element!(Stack);
+generic_render_view_element!(Stack, site = site);
 
 /// Overlaps its children like [`Stack`], but displays only one child by index.
 ///
@@ -145,11 +149,13 @@ pub struct IndexedStack<C = Vec<BoxedView>> {
     clip_behavior: Clip,
     index: Option<usize>,
     children: C,
+    site: CreationSite,
 }
 
 impl<C> IndexedStack<C> {
     /// An indexed stack with the default alignment, fit and clip, and
     /// `index = 0`.
+    #[track_caller]
     pub fn new(children: C) -> Self {
         Self {
             alignment: Alignment::TOP_LEFT.into(),
@@ -157,6 +163,7 @@ impl<C> IndexedStack<C> {
             clip_behavior: Clip::HardEdge,
             index: Some(0),
             children,
+            site: CreationSite::here(),
         }
     }
 
@@ -205,7 +212,7 @@ impl<C: ViewSeq> fmt::Debug for IndexedStack<C> {
             .field("clip_behavior", &self.clip_behavior)
             .field("index", &self.index)
             .field("children", &self.children.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -260,4 +267,4 @@ where
     }
 }
 
-generic_render_view_element!(IndexedStack);
+generic_render_view_element!(IndexedStack, site = site);

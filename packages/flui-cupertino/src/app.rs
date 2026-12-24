@@ -15,6 +15,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_sdk::animation::{Curve, Interval, curves};
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::styling::{Color, HslColor, OpaqueColor};
 use flui_sdk::platform::Locale;
 use flui_sdk::rendering::objects::FocusRingStyle;
@@ -145,6 +146,8 @@ pub struct CupertinoApp {
     locale: Option<Locale>,
     supported_locales: Vec<Locale>,
     localizations_delegates: Vec<BoxedLocalizationsDelegate>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl fmt::Debug for CupertinoApp {
@@ -158,6 +161,7 @@ impl fmt::Debug for CupertinoApp {
 }
 
 impl CupertinoApp {
+    #[track_caller]
     fn bare(routing: Routing) -> Self {
         Self {
             routing,
@@ -166,6 +170,7 @@ impl CupertinoApp {
             locale: None,
             supported_locales: vec![Locale::en_us()],
             localizations_delegates: Vec::new(),
+            site: CreationSite::here(),
         }
     }
 
@@ -173,6 +178,7 @@ impl CupertinoApp {
     /// page with no URL, on which popups open — see `WidgetsApp::new` for the
     /// seeding contract.
     #[must_use]
+    #[track_caller]
     pub fn new(home: impl IntoView) -> Self {
         Self::bare(Routing::Home(home.into_view().boxed()))
     }
@@ -199,6 +205,7 @@ impl CupertinoApp {
     /// # let _ = app;
     /// ```
     #[must_use]
+    #[track_caller]
     pub fn router<R: Routable>(router: Router<R>) -> Self {
         Self::bare(Routing::Router(Box::new(WidgetsApp::router(router))))
     }
@@ -207,6 +214,7 @@ impl CupertinoApp {
     /// supplies the whole subtree — see `WidgetsApp::with_builder`. The
     /// [`CupertinoTheme`] still wraps it.
     #[must_use]
+    #[track_caller]
     pub fn with_builder(
         builder: impl Fn(&dyn BuildContext, Option<BoxedView>) -> BoxedView + 'static,
     ) -> Self {

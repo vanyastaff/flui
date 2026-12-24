@@ -1,5 +1,6 @@
 //! A subtree's declared pan claim (ADR-0208 rule 1, CSS `touch-action`).
 
+use flui_foundation::CreationSite;
 use flui_interaction::gesture::GestureArena;
 use flui_interaction::gesture::PanClaim;
 use flui_view::BoxedView;
@@ -21,15 +22,19 @@ use flui_view::prelude::*;
 pub struct PanClaimRegion {
     claim: PanClaim,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl PanClaimRegion {
     /// Declare `claim` for `child`'s gestures.
     #[must_use]
+    #[track_caller]
     pub fn new(claim: PanClaim, child: impl IntoView) -> Self {
         Self {
             claim,
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 }

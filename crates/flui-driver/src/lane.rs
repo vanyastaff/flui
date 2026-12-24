@@ -462,10 +462,10 @@ pub fn send_guarded(lane: &mut dyn Lane, events: &[OsEvent]) -> Result<()> {
     // Each step of the end runs whatever the one before it did, and `ending` drops after the last:
     // nothing is down when the process may end.
     let mut panicked = FirstPanic::new();
-    let sent = panicked.contain(|| send_each(lane, &name, events, &ending));
+    let sent = panicked.contain(|| send_each(lane, &name, events));
     panicked.contain(|| lane.guard().map(ActivityGuard::disarm));
     let mut released = panicked.contain(|| lane.release_all());
-    if (panicked.is_held() || ending.is_asked()) && !matches!(released, Some(Ok(()))) {
+    if (panicked.is_held() || ending::is_asked()) && !matches!(released, Some(Ok(()))) {
         // The process may end, or the panic go on, before anyone is answered what stays held.
         released = panicked.contain(|| release_at_end(lane));
     }
@@ -533,27 +533,31 @@ pub(crate) fn uninterrupted(lane: &str, guard: &mut dyn ActivityGuard) -> Result
     }
 }
 
-/// Send `events` one at a time, waiting its pauses out, and ask the guard and `ending` before each,
+/// Refuse to go on with a sequence of `lane` that is out once the process was asked to end, or `guard`, the
+/// lane's user-activity guard, saw a person's input. Asked wherever a sequence waits, a lane's own wait within
+/// one event included: what is down stays down until the sequence ends.
+///
+/// # Errors
+///
+/// [`Error::AskedToEnd`], and as [`uninterrupted`].
+pub(crate) fn undisturbed(lane: &str, guard: Option<&mut dyn ActivityGuard>) -> Result<()> {
+    if ending::is_asked() {
+        return Err(Error::AskedToEnd {
+            lane: lane.to_owned(),
+        });
+    }
+    guard.map_or(Ok(()), |guard| uninterrupted(lane, guard))
+}
+
+/// Send `events` one at a time, waiting its pauses out, and ask whether the run is [`undisturbed`] before each,
 /// in the middle of a pause and after the last, and the guard after one that failed: what the device
 /// took of them, and what ended the run.
-fn send_each(
-    lane: &mut dyn Lane,
-    name: &str,
-    events: &[OsEvent],
-    ending: &ending::HeldBack,
-) -> (Delivered, Result<()>) {
+fn send_each(lane: &mut dyn Lane, name: &str, events: &[OsEvent]) -> (Delivered, Result<()>) {
     let no_person = |lane: &mut dyn Lane| match lane.guard() {
         Some(guard) => uninterrupted(name, guard),
         None => Ok(()),
     };
-    let undisturbed = |lane: &mut dyn Lane| {
-        if ending.is_asked() {
-            return Err(Error::AskedToEnd {
-                lane: name.to_owned(),
-            });
-        }
-        no_person(lane)
-    };
+    let undisturbed = |lane: &mut dyn Lane| undisturbed(name, lane.guard());
     let mut delivered = Delivered::default();
     let mut send = |lane: &mut dyn Lane, event: &OsEvent| {
         undisturbed(&mut *lane)?;

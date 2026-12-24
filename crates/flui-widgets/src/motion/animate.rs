@@ -1,6 +1,6 @@
 //! [`Animate`] — plays [`Effects`] or a [`Transition`] on one child.
 
-use flui_foundation::Subscription;
+use flui_foundation::{CreationSite, Subscription};
 use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
@@ -141,10 +141,13 @@ pub struct Animate {
     choreography: Choreography,
     trigger: Trigger,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Animate {
     /// Play `effects` on `child`.
+    #[track_caller]
     pub fn new(effects: Effects, child: impl IntoView) -> Self {
         Self::with(Choreography::Effects(effects), child)
     }
@@ -157,15 +160,18 @@ impl Animate {
     /// without a fade (or a scale to zero) leaves it visible. Removing the
     /// child once its exit settles is the job of the widget that owns the
     /// children, such as a switcher or a list.
+    #[track_caller]
     pub fn transition(transition: Transition, child: impl IntoView) -> Self {
         Self::with(Choreography::Transition(Box::new(transition)), child)
     }
 
+    #[track_caller]
     fn with(choreography: Choreography, child: impl IntoView) -> Self {
         Self {
             choreography,
             trigger: Trigger::default(),
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -191,6 +197,7 @@ impl fmt::Debug for Animate {
 pub trait AnimateExt: IntoView + Sized {
     /// Play `effects` on this view, once on mount unless
     /// [`trigger`](Animate::trigger) says otherwise.
+    #[track_caller]
     fn animate(self, effects: Effects) -> Animate {
         Animate::new(effects, self)
     }

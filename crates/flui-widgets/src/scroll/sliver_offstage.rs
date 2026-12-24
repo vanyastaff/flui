@@ -1,6 +1,7 @@
 //! [`SliverOffstage`] — a sliver that hides its subtree without removing it
 //! from layout.
 
+use flui_foundation::CreationSite;
 use flui_objects::RenderSliverOffstage;
 use flui_rendering::protocol::SliverProtocol;
 use flui_view::{Child, IntoView, RenderView, impl_render_view};
@@ -20,6 +21,7 @@ use flui_view::{Child, IntoView, RenderView, impl_render_view};
 pub struct SliverOffstage {
     offstage: bool,
     child: Child,
+    site: CreationSite,
 }
 
 impl SliverOffstage {
@@ -27,19 +29,23 @@ impl SliverOffstage {
     ///
     /// When `offstage = true` the child is hidden (zero geometry, no paint, no
     /// hit-testing). When `offstage = false` the child is fully visible.
+    #[track_caller]
     pub fn new(offstage: bool) -> Self {
         Self {
             offstage,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
     /// Convenience: create a hidden sliver (`offstage = true`).
+    #[track_caller]
     pub fn hidden() -> Self {
         Self::new(true)
     }
 
     /// Convenience: create a visible sliver (`offstage = false`).
+    #[track_caller]
     pub fn visible() -> Self {
         Self::new(false)
     }
@@ -76,4 +82,4 @@ impl RenderView for SliverOffstage {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(SliverOffstage);
+impl_render_view!(SliverOffstage, site = site);

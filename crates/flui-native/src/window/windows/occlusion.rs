@@ -1175,7 +1175,7 @@ mod win32 {
             if occlusion.covered != covered {
                 self.visibility
                     .occlusion
-                    .set(super::super::proc::Occlusion {
+                    .set(super::super::visibility::Occlusion {
                         covered,
                         ..occlusion
                     });

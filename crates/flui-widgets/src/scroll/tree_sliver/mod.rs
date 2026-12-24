@@ -41,6 +41,7 @@ use std::time::Duration;
 use flui_animation::{
     Animation, AnimationController, AnimationStatus, DrivenController, Vsync, VsyncUpdate,
 };
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::Axis;
 use flui_foundation::panic::commit;
 use flui_foundation::{Subscription, TextDirection, ValueKey, ViewKey};
@@ -192,6 +193,7 @@ impl<N> PartialEq for TreeSliverController<N> {
 }
 
 impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Default for TreeSliverController<N> {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -833,6 +835,8 @@ pub struct TreeSliver<S: TreeNodeSource> {
     controller: Option<TreeSliverController<S::Node>>,
     focusable: bool,
     empty_label: Option<Arc<str>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl<S: TreeNodeSource> Clone for TreeSliver<S> {
@@ -846,6 +850,7 @@ impl<S: TreeNodeSource> Clone for TreeSliver<S> {
             controller: self.controller.clone(),
             focusable: self.focusable,
             empty_label: self.empty_label.clone(),
+            site: self.site,
         }
     }
 }
@@ -867,6 +872,7 @@ impl<S: TreeNodeSource> TreeSliver<S> {
     /// drops the animations of the old one and keeps the row at the top of the viewport there,
     /// when it still holds that row's node.
     #[must_use]
+    #[track_caller]
     pub fn new(
         source: Rc<S>,
         extent: TreeRowExtent<S::Node>,
@@ -881,6 +887,7 @@ impl<S: TreeNodeSource> TreeSliver<S> {
             controller: None,
             focusable: false,
             empty_label: None,
+            site: CreationSite::here(),
         }
     }
 

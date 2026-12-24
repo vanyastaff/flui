@@ -10,7 +10,7 @@
 use std::num::NonZeroUsize;
 
 use flui_foundation::{FrameEpoch, PresentationAddress};
-use flui_layer::ScenePublication;
+use flui_layer::{ScenePublication, TrackTime};
 
 /// What one submitted frame did, as the UI runtime's frame transaction needs to
 /// classify it: the behavioral buckets the UI runtime's submit arms distinguish,
@@ -179,6 +179,29 @@ pub enum Settled {
     Stale,
 }
 
+/// What a sink did with the motion tracks of the scene its window shows, in a frame of the
+/// window's ([`FrameSink::draw_tracks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "either the sink moves the tracks or the window's frames do; there is no third way"
+)]
+pub enum TracksDrawn {
+    /// Nothing: the sink draws them by its own clock, on the cadence each scene states, or
+    /// shows none.
+    OnCadence,
+    /// The window's frames move them.
+    InFrame {
+        /// Whether the scene the window showed was drawn again as of the frame's time. Not
+        /// where the frame's own scene shows that time, where every track rests, and where the
+        /// draw failed, which leaves the tracks where they were.
+        redrawn: bool,
+        /// Whether a track is still on its way, so the window wants a frame at the next
+        /// refresh.
+        moving: bool,
+    },
+}
+
 /// The seam a UI runtime's frame transaction submits through: the surface size
 /// layout must use, and the submit itself.
 ///
@@ -232,6 +255,15 @@ pub trait FrameSink {
     /// them: the host stamps the frame with it, so what the frame becomes is
     /// matched to it by stamp, not by being the latest (ADR-0305 §4).
     fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict;
+
+    /// Move the motion tracks of the scene the window shows to `at`, the time of the frame that
+    /// is running (ADR-0439 §3). The runtime calls it once in each frame, after the frame's own
+    /// scene, if it had one, was submitted. A sink whose raster side has a clock of its own
+    /// draws them itself and keeps the default.
+    fn draw_tracks(&mut self, at: TrackTime) -> TracksDrawn {
+        let _ = at;
+        TracksDrawn::OnCadence
+    }
 
     /// Move into `into` the GPU times of the frames this sink was handed, read back since the
     /// last call, each under the epoch its frame was submitted with (ADR-0388). The runtime asks

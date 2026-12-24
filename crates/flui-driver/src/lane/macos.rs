@@ -30,7 +30,7 @@
 //!   back into runs contained ([`callback`]).
 //! - **Reading.** [`roles`] is the role table the accessibility API is read against; the lane
 //!   projects the window's accessibility tree onto the wire's nodes (`Lane::read_tree`) through
-//!   the bounded walk of `lane::walk`, the window frame's own controls left out
+//!   the bounded walk of `lane::walk`, the window frame's own controls and its title left out
 //!   ([`frame`]), and presses an element by its identifier (`Lane::invoke`, `AXPress`), answered
 //!   as [`press::pressed`] says.
 //! - **Capture.** ScreenCaptureKit's capture of the window alone, from macOS 14 (`capture`).
@@ -43,6 +43,7 @@
 pub mod activity;
 pub mod callback;
 pub mod frame;
+pub mod front;
 pub mod held;
 pub mod keys;
 pub mod pointer;
@@ -110,6 +111,7 @@ mod lane {
     use flui_protocol::session::{Isolation, Placement};
     use flui_protocol::tree::Tree;
 
+    use super::front::{self, Front};
     use super::guard::MacosGuard;
     use super::held::{HeldKeys, KeyInput};
     use super::keys::{self, KeyName};
@@ -122,12 +124,9 @@ mod lane {
     use crate::lane::aim;
     use crate::lane::{
         AccessibilityApi, ActingInput, ActivityGuard, Delivered, Lane, LaneCapabilities,
-        PositionFidelity, uninterrupted,
+        PositionFidelity, undisturbed, uninterrupted,
     };
     use crate::steps::OsEvent;
-
-    /// How long the lane waits for the app it brought to the front to be there.
-    const ACTIVATE_WITHIN: Duration = Duration::from_secs(1);
 
     /// The window the lane sends to: its number, its frame and the content and scale the app
     /// reports.
@@ -237,46 +236,27 @@ mod lane {
             })
         }
 
-        /// The desktop as the next event finds it, the app brought to the front once when
-        /// another window is there.
-        fn desk(&self, target: Target) -> Result<(Desk, Vec<WindowInfo>)> {
-            let mut desk = Desk::quiet();
-            desk.window_alive = quartz::windows(false)?
-                .iter()
-                .any(|window| window.number == target.number && window.pid == self.pid);
-            let mut on_screen = quartz::windows(true)?;
-            let in_front = |windows: &[WindowInfo]| {
-                screen::front_window(windows).is_some_and(|front| front.number == target.number)
-                    && ax::focused_pid() == Some(self.pid)
+        /// The safety rules over the desktop as it is now, for an event landing at `aim`, after
+        /// the permission posting needs: the person can take it back mid-run, and an event posted
+        /// without it is dropped with no word. The app is brought to the front where something is ahead of
+        /// it, and a person who used the desktop meanwhile keeps it.
+        fn checked(&mut self, target: Target, aim: Option<Aim>) -> Result<()> {
+            Self::permitted(Permission::Accessibility)?;
+            let mut way = WayToTheFront {
+                pid: self.pid,
+                target,
+                guard: &mut self.guard,
+                on_screen: Vec::new(),
+                began: Instant::now(),
             };
-            if desk.window_alive && !in_front(&on_screen) {
-                // The window server activates an app asynchronously: the order is read again
-                // until the app is in front or the wait is over.
-                ax::bring_to_front(self.pid, target.frame);
-                let deadline = Instant::now() + ACTIVATE_WITHIN;
-                loop {
-                    on_screen = quartz::windows(true)?;
-                    if in_front(&on_screen) || Instant::now() >= deadline {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            }
-            desk.in_front = in_front(&on_screen);
-            desk.foreground = screen::front_window(&on_screen).map(WindowInfo::describe);
+            let front = front::come(&mut way)?;
+            let on_screen = way.on_screen;
             let (buttons, modifiers, other_key) = quartz::physical();
+            let mut desk = Desk::quiet();
+            desk.front = front;
             desk.buttons = buttons;
             desk.modifiers = modifiers;
             desk.other_key = other_key;
-            Ok((desk, on_screen))
-        }
-
-        /// The safety rules over the desktop as it is now, for an event landing at `aim`, after
-        /// the permission posting needs: the person can take it back mid-run, and an event posted
-        /// without it is dropped with no word.
-        fn checked(&self, target: Target, aim: Option<Aim>) -> Result<()> {
-            Self::permitted(Permission::Accessibility)?;
-            let (desk, on_screen) = self.desk(target)?;
             let landing = aim.map(|aim| {
                 let under = screen::window_at(&on_screen, aim.at);
                 Landing::new(
@@ -285,7 +265,8 @@ mod lane {
                     under.map(WindowInfo::describe),
                 )
             });
-            safety::check_event(&desk, landing.as_ref()).map_err(Refusal::into_error)
+            safety::check_event(&desk, landing.as_ref()).map_err(Refusal::into_error)?;
+            uninterrupted(safety::LANE, &mut self.guard)
         }
 
         /// The checks of a press or a turn of the wheel that lands at `aim`: those of every event,
@@ -459,6 +440,49 @@ mod lane {
         /// Refuse a call that needs `permission` when the system has not granted it.
         fn permitted(permission: Permission) -> Result<()> {
             safety::permitted(permission, quartz::granted(permission)).map_err(Refusal::into_error)
+        }
+    }
+
+    /// The desktop while the app is brought to its front.
+    struct WayToTheFront<'a> {
+        pid: i32,
+        target: Target,
+        guard: &'a mut MacosGuard,
+        /// The windows on the screen, as the last look found them.
+        on_screen: Vec<WindowInfo>,
+        began: Instant,
+    }
+
+    impl front::Desktop for WayToTheFront<'_> {
+        fn look(&mut self) -> Result<Front> {
+            let window = (self.pid, self.target.number);
+            let is_there = quartz::windows(false)?
+                .iter()
+                .any(|shown| (shown.pid, shown.number) == window);
+            if !is_there {
+                return Ok(Front::WindowGone);
+            }
+            self.on_screen = quartz::windows(true)?;
+            let front = screen::front_window(&self.on_screen);
+            let is_active = || ax::is_active(self.pid);
+            let ahead = front::ahead(window, front, ax::focused_pid(), is_active);
+            Ok(ahead.map_or(Front::Ours, Front::Behind))
+        }
+
+        fn undisturbed(&mut self) -> Result<()> {
+            undisturbed(safety::LANE, Some(&mut *self.guard))
+        }
+
+        fn ask(&mut self) {
+            ax::bring_to_front(self.pid, self.target.frame);
+        }
+
+        fn rest(&mut self) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        fn waited(&self) -> Duration {
+            self.began.elapsed()
         }
     }
 

@@ -12,10 +12,10 @@ use super::shared_host::SharedRasterHost;
 use flui_engine::{RasterPlacement, device::DeviceHealth, executor::SlotVisibility};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{FrameEpoch, PresentationAddress};
-use flui_layer::ScenePublication;
+use flui_layer::{ScenePublication, TrackTime};
 use flui_platform::DisplayColor;
 use flui_runtime::pump::SampledClock;
-use flui_runtime::sink::{FrameSink, SubmitVerdict};
+use flui_runtime::sink::{FrameSink, SubmitVerdict, TracksDrawn};
 
 /// One frame's sink: the window's size measured once at frame start, and the
 /// host it submits through.
@@ -61,6 +61,19 @@ impl FrameSink for SlotFrame {
         self.host
             .try_with(|host| host.submit(self.address, self.surface, epoch, publication))
             .unwrap_or(SubmitVerdict::Retry)
+    }
+
+    fn draw_tracks(&mut self, at: TrackTime) -> TracksDrawn {
+        if self.host.placement == RasterPlacement::Threaded {
+            return TracksDrawn::OnCadence;
+        }
+        // A frame dispatched while the host is turning leaves its tracks to the next one.
+        self.host
+            .try_with(|host| host.draw_tracks(self.address, at))
+            .unwrap_or(TracksDrawn::InFrame {
+                redrawn: false,
+                moving: true,
+            })
     }
 
     fn set_debug_overlays(&mut self, overlays: flui_foundation::DebugOverlays) {
@@ -296,11 +309,13 @@ impl RasterSlot {
         (any, caught)
     }
 
-    /// Hand `ui_runtime` the executor's report that the window's scene came to rest
-    /// (`UiRuntime::settle_tracks`, ADR-0439 §6), with no borrow of the host held: the render
-    /// objects it tells are not ours. A host that is turning keeps the report for the next
-    /// wake. Run after each frame of an inline executor, whose turn draws the ticks, and in
-    /// each wake a raster thread's report brings. Answers the first panic of the hooks it ran.
+    /// Hand `ui_runtime` the executor's report of how the ticks of the window's scene ended,
+    /// with no borrow of the host held: the render objects it tells are not ours. A scene that
+    /// came to rest is settled (`UiRuntime::settle_tracks`, ADR-0439 §6). One whose tick could
+    /// not be drawn is owed a frame, which moves its tracks on or is tried again as any frame
+    /// that was not shown (§3). A host that is turning keeps the report for the next wake.
+    /// Run after each frame of an inline executor, whose turn draws the ticks, and in each
+    /// wake a raster thread's report brings. Answers the first panic of the code it ran.
     pub(crate) fn settle_tracks(
         &self,
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
@@ -315,6 +330,10 @@ impl RasterSlot {
             // The report names the frame it came with; its address is the slot's.
             let _told =
                 caught.contain(|| ui_runtime.settle_tracks(settled.frame.address, settled.at));
+        }
+        let cut = (self.host.try_read(|host| host.take_tracks_cut(address))).unwrap_or(false);
+        if cut {
+            caught.contain(|| ui_runtime.mark_primary_needs_full_repaint());
         }
         caught
     }
@@ -380,16 +399,22 @@ impl RasterSlot {
             .flatten()
     }
 
-    /// Tell the executor whether the window can be seen (`shown`): a slot
-    /// that cannot is not drawn, and draws in full when it shows again. A host
+    /// Show the window's slot, or hide it when the window cannot be seen: a slot
+    /// that is hidden is not drawn, and draws in full when it shows again. A host
     /// already turning defers the change until that turn ends.
-    pub(crate) fn show(&self, shown: bool) {
-        let visibility = if shown {
-            SlotVisibility::Shown
+    ///
+    /// Tracks on their way in a window that hides are owed a frame
+    /// ([`settle_tracks`](Self::settle_tracks)), which waits in `ui_runtime` until the window is
+    /// seen: nothing else would ask for one then.
+    pub(crate) fn show(&self, ui_runtime: &mut crate::app::ui_runtime::UiRuntime, shown: bool) {
+        if shown {
+            self.host
+                .set_visibility(self.address, SlotVisibility::Shown);
         } else {
-            SlotVisibility::Hidden
-        };
-        self.host.set_visibility(self.address, visibility);
+            self.host
+                .set_visibility(self.address, SlotVisibility::Hidden);
+            self.settle_tracks(ui_runtime).resume();
+        }
     }
 
     /// Show the window and draw `scene`, lent for this call alone, into it
@@ -403,7 +428,8 @@ impl RasterSlot {
         font_reset: flui_engine::executor::FontReset,
     ) -> bool {
         // A window back from the background draws the plugin's scene first.
-        self.show(true);
+        self.host
+            .set_visibility(self.address, SlotVisibility::Shown);
         let (address, size) = (self.address, self.size);
         self.host
             .try_with(|host| host.render_immediate(address, size, scene, font_reset))
@@ -482,8 +508,9 @@ impl RasterSlot {
                     .presented()
             })
             .unwrap_or(false);
-        // Before the report, so a hook's panic is resumed with the frame's: an inline turn, in
-        // the frame or before it, drew the tick the report came with.
+
+        // Before the report, so a hook's panic is resumed with the frame's: an inline turn of
+        // the frame drew the tick the report came with.
         first.absorb(self.settle_tracks(ui_runtime));
         first.contain(|| {
             let _drained = self.host.try_with(|host| host.drain_snapshots(address));

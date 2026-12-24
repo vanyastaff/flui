@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use flui_animation::{AnimationController, DrivenController};
+use flui_foundation::CreationSite;
 pub use flui_objects::{FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode};
 use flui_objects::{HeaderFrameRecord, RenderSliverFloatingHeader, SnapCommand};
 use flui_rendering::RenderUpdateImpact;
@@ -46,17 +47,20 @@ pub struct SliverFloatingHeader {
     child: BoxedView,
     snap_mode: FloatingHeaderSnapMode,
     snap: FloatingHeaderSnapConfiguration,
+    site: CreationSite,
 }
 
 impl SliverFloatingHeader {
     /// A floating header over the box `child`, painting over the content
     /// after it while it returns.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: child.into_view().boxed(),
             snap_mode: FloatingHeaderSnapMode::default(),
             snap: FloatingHeaderSnapConfiguration::default(),
+            site: CreationSite::here(),
         }
     }
 
@@ -90,6 +94,10 @@ impl std::fmt::Debug for SliverFloatingHeader {
 impl View for SliverFloatingHeader {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

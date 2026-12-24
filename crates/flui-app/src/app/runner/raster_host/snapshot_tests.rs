@@ -234,8 +234,8 @@ fn an_idle_or_hidden_windows_pending_snapshot_completes_via_owner_turn_without_a
     //    `turn_deadline`, progresses via `release_idle` with no frame pumped,
     //    and delivers the answer once.
     {
-        let (_ui_runtime, slot, slots) = window_shown();
-        slot.show(false);
+        let (mut ui_runtime, slot, slots) = window_shown();
+        slot.show(&mut ui_runtime, false);
         slots.script_snapshot(ScriptedSnapshot::Pending);
         let received: Rc<RefCell<Vec<SnapshotAnswer>>> = Rc::new(RefCell::new(Vec::new()));
         let out = Rc::clone(&received);

@@ -13,6 +13,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_objects::{RenderInputRegion, RenderPressPassThrough};
 use flui_platform::{WindowFrame, WindowMode, WindowState};
 use flui_rendering::input_regions::{CaptionButton, InputRegionKind, ResizeEdge};
@@ -126,9 +127,12 @@ impl WindowChromeState {
 #[derive(Clone, Debug, StatefulView)]
 pub struct WindowTitleBar {
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Default for WindowTitleBar {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -137,9 +141,11 @@ impl Default for WindowTitleBar {
 impl WindowTitleBar {
     /// A title bar around nothing yet.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -181,15 +187,19 @@ impl ViewState<WindowTitleBar> for WindowChromeState {
 pub struct WindowResizeArea {
     edge: ResizeEdge,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl WindowResizeArea {
     /// A border the window is resized from at `edge`.
     #[must_use]
+    #[track_caller]
     pub fn new(edge: ResizeEdge) -> Self {
         Self {
             edge,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -236,17 +246,21 @@ impl ViewState<WindowResizeArea> for WindowChromeState {
 pub struct WindowCaptionButton {
     button: CaptionButton,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl WindowCaptionButton {
     /// A button that minimizes the window.
     #[must_use]
+    #[track_caller]
     pub fn minimize(child: impl IntoView) -> Self {
         Self::of(CaptionButton::Minimize, child)
     }
 
     /// A button that maximizes the window, or restores it while maximized.
     #[must_use]
+    #[track_caller]
     pub fn maximize(child: impl IntoView) -> Self {
         Self::of(CaptionButton::Maximize, child)
     }
@@ -254,14 +268,17 @@ impl WindowCaptionButton {
     /// A button that asks to close the window; the application's close-request handler
     /// decides.
     #[must_use]
+    #[track_caller]
     pub fn close(child: impl IntoView) -> Self {
         Self::of(CaptionButton::Close, child)
     }
 
+    #[track_caller]
     fn of(button: CaptionButton, child: impl IntoView) -> Self {
         Self {
             button,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -349,9 +366,11 @@ fn press(window: &WindowHandle, button: CaptionButton) {
 pub struct WindowMovePassThrough {
     passing: bool,
     child: Child,
+    site: CreationSite,
 }
 
 impl Default for WindowMovePassThrough {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -360,10 +379,12 @@ impl Default for WindowMovePassThrough {
 impl WindowMovePassThrough {
     /// Passes the child's presses through to the move area.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             passing: true,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -407,7 +428,7 @@ impl RenderView for WindowMovePassThrough {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(WindowMovePassThrough);
+impl_render_view!(WindowMovePassThrough, site = site);
 
 /// A box marked as one chrome region while `enabled`.
 #[derive(Clone, Debug)]

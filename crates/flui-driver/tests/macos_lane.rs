@@ -2,10 +2,13 @@
 //! system's shortcuts, what the guard takes for the person's input, the pointer's events, screen
 //! mapping across displays, the window frame's projection, and the release gates.
 
+use std::time::Duration;
+
 use flui_driver::coordinates::{DevicePoint, WindowGeometry, to_device};
 use flui_driver::lane::macos::activity::{
     self, LANE_TAG, Motion, Observed, PRIVATE_STATE, TapEvent, Watcher,
 };
+use flui_driver::lane::macos::front::{self, Ahead, Front};
 use flui_driver::lane::macos::held::{HeldKeys, KeyInput, Keystroke, TEXT_KEY};
 use flui_driver::lane::macos::keys::{self, KeyCode, KeyName, Modifier, TextStroke};
 use flui_driver::lane::macos::pointer::{
@@ -250,6 +253,176 @@ fn the_accessibility_api_folds_each_role_as_ui_automation_does_but_these() {
     );
 }
 
+/// The app is in front where its window is the frontmost one and it takes the keys: the process the system
+/// names, or where the system names none, what the app says of itself. A refusal says which of them is not so.
+#[test]
+fn what_is_ahead_of_the_app_is_told_as_it_is() {
+    /// The frontmost window's number, the process the system names, whether the app says that it is active.
+    type Read = (Option<u32>, Result<Option<i32>, String>, bool);
+    let deaf = || Err("the system took no message".to_owned());
+    let table: [(Read, Option<&str>); 9] = [
+        ((Some(7), Ok(Some(42)), true), None),
+        // The system names the process: what the app says is not asked.
+        ((Some(7), Ok(Some(42)), false), None),
+        ((Some(7), Ok(None), true), None),
+        ((Some(7), deaf(), true), None),
+        (
+            (Some(7), Ok(Some(5)), true),
+            Some("the app's window is in front and the keys go to process 5"),
+        ),
+        (
+            (Some(7), Ok(None), false),
+            Some(
+                "the app's window is in front, but the app is not the active one and the system names none",
+            ),
+        ),
+        (
+            (Some(7), deaf(), false),
+            Some(
+                "the app's window is in front, but the app is not the active one and the system names none \
+                 (the system took no message)",
+            ),
+        ),
+        (
+            (Some(8), Ok(Some(42)), true),
+            Some("the app's window is not in front (scenario (window 8) is)"),
+        ),
+        (
+            (None, Ok(Some(42)), true),
+            Some("the app's window is not in front"),
+        ),
+    ];
+    for ((front, focused, is_active), expected) in table {
+        let front = front.map(|number| {
+            let frame = PointRect::new(0.0, 0.0, 800.0, 628.0);
+            WindowInfo::new(number, 42, screen::NORMAL_LEVEL, frame, 1.0, "scenario")
+        });
+        let row = format!("{front:?}, {focused:?}, active: {is_active}");
+        let ahead = front::ahead((42, 7), front.as_ref(), focused, || is_active);
+        let told = ahead.map(|ahead| ahead.to_string());
+        assert_eq!(told.as_deref(), expected, "{row}");
+    }
+}
+
+/// A desktop [`front::come`] waits on: what each look answers, the last one again and again, how long a request
+/// and a rest take, and when the front stops being the lane's to ask for.
+struct Stage {
+    fronts: Vec<Front>,
+    request_takes: Duration,
+    /// From when on, and why.
+    disturbed: Option<(Duration, fn() -> Error)>,
+    asked_at: Vec<u128>,
+    waited: Duration,
+}
+
+impl front::Desktop for Stage {
+    fn look(&mut self) -> Result<Front> {
+        if self.fronts.len() > 1 {
+            return Ok(self.fronts.remove(0));
+        }
+        Ok(self.fronts[0].clone())
+    }
+
+    fn undisturbed(&mut self) -> Result<()> {
+        match self.disturbed {
+            Some((from, why)) if self.waited >= from => Err(why()),
+            _ => Ok(()),
+        }
+    }
+
+    fn ask(&mut self) {
+        self.asked_at.push(self.waited.as_millis());
+        self.waited += self.request_takes;
+    }
+
+    fn rest(&mut self) {
+        self.waited += Duration::from_millis(100);
+    }
+
+    fn waited(&self) -> Duration {
+        self.waited
+    }
+}
+
+/// The app is asked for the front again until it has it, half a second after the last request was answered, and no
+/// longer than the wait lasts. A window that goes ends the wait. So do a person who takes the desktop and a process
+/// asked to end, between two requests too: a key the lane holds is down until the wait is over.
+#[test]
+fn an_app_is_asked_to_the_front_until_it_is_there() {
+    let behind = || Front::Behind(Ahead::Process(5));
+    let ms = Duration::from_millis;
+    let stage = |fronts: Vec<Front>| Stage {
+        fronts,
+        request_takes: Duration::ZERO,
+        disturbed: None,
+        asked_at: Vec::new(),
+        waited: Duration::ZERO,
+    };
+    let come = |mut stage: Stage| {
+        let came = front::come(&mut stage);
+        (came, stage.asked_at, stage.waited)
+    };
+
+    let (came, asked_at, waited) = come(stage(vec![Front::Ours]));
+    assert!(matches!(came, Ok(Front::Ours)), "{came:?}");
+    assert_eq!((asked_at, waited), (vec![], ms(0)), "nothing is asked for");
+
+    // The first request is left at that: the second one brings it there.
+    let late = [vec![behind(); 7], vec![Front::Ours]].concat();
+    let (came, asked_at, waited) = come(stage(late));
+    assert!(matches!(came, Ok(Front::Ours)), "{came:?}");
+    assert_eq!((asked_at, waited), (vec![0, 500], ms(700)));
+
+    let (came, asked_at, waited) = come(stage(vec![behind()]));
+    assert_eq!(came.ok(), Some(behind()), "it never comes");
+    let every_half_second = vec![0, 500, 1000, 1500, 2000, 2500];
+    assert_eq!((asked_at, waited), (every_half_second.clone(), ms(3000)));
+
+    // An app that takes its time to answer is given as long after the answer as one that does not, and is looked at a
+    // moment after the last one, which came when the wait was over.
+    let slow = Stage {
+        request_takes: ms(700),
+        ..stage(vec![behind()])
+    };
+    let (came, asked_at, waited) = come(slow);
+    assert_eq!(came.ok(), Some(behind()), "it never comes");
+    assert_eq!((asked_at, waited), (vec![0, 1200, 2400], ms(3200)));
+
+    let gone = vec![behind(), behind(), Front::WindowGone];
+    let (came, asked_at, waited) = come(stage(gone));
+    assert_eq!(came.ok(), Some(Front::WindowGone));
+    assert_eq!(
+        (asked_at, waited),
+        (vec![0], ms(200)),
+        "it is not waited for"
+    );
+
+    let a_person = || Error::InterruptedByUser {
+        lane: "macos".to_owned(),
+        event: "a mouse move".to_owned(),
+    };
+    let an_end = || Error::AskedToEnd {
+        lane: "macos".to_owned(),
+    };
+    let whys: [fn() -> Error; 2] = [a_person, an_end];
+    for why in whys {
+        for (from, asks) in [
+            (0, vec![]),
+            (200, vec![0]),
+            (3000, every_half_second.clone()),
+        ] {
+            let disturbed = Stage {
+                disturbed: Some((ms(from), why)),
+                ..stage(vec![behind()])
+            };
+            let (came, asked_at, waited) = come(disturbed);
+            let refused = came.expect_err("the wait goes on").to_string();
+            assert_eq!(refused, why().to_string());
+            assert_eq!((asked_at, waited), (asks, ms(from)), "{refused}");
+        }
+    }
+}
+
 fn on_target() -> Landing {
     Landing::new(DevicePoint::new(10, 10), true, None)
 }
@@ -263,7 +436,7 @@ fn each_safety_rule_refuses_with_its_code() {
         (
             "the window is gone",
             Desk {
-                window_alive: false,
+                front: Front::WindowGone,
                 ..Desk::quiet()
             },
             None,
@@ -272,13 +445,12 @@ fn each_safety_rule_refuses_with_its_code() {
         (
             "another window in front",
             Desk {
-                in_front: false,
-                foreground: Some("Finder (window 7)".into()),
+                front: Front::Behind(Ahead::Window(Some("Finder (window 7)".into()))),
                 ..Desk::quiet()
             },
             None,
             Some(Refusal::NotForeground {
-                foreground: Some("Finder (window 7)".into()),
+                ahead: Ahead::Window(Some("Finder (window 7)".into())),
             }),
         ),
         (
@@ -338,7 +510,9 @@ fn each_safety_rule_refuses_with_its_code() {
     let codes: &[(Refusal, Option<ErrorCode>, Option<&str>)] = &[
         (Refusal::WindowGone, Some(ErrorCode::Gone), None),
         (
-            Refusal::NotForeground { foreground: None },
+            Refusal::NotForeground {
+                ahead: Ahead::Window(None),
+            },
             Some(ErrorCode::NotForeground),
             None,
         ),
@@ -1573,7 +1747,7 @@ fn node(id: u32, role: Role, native: &str, name: Option<&str>) -> Node {
     node
 }
 
-/// The window frame's own buttons are left out, and the group the adapter reports for the app's
+/// The window frame's own buttons and the title it draws are left out, and the group the adapter reports for the app's
 /// root node gives its children to the window: the projection of the OS tree is then the app's.
 #[test]
 fn the_frame_controls_are_left_out_and_the_content_root_gives_the_window_its_children() {
@@ -1591,6 +1765,13 @@ fn the_frame_controls_are_left_out_and_the_content_root_gives_the_window_its_chi
                 Preorder::under(content, [Preorder::leaf(like.clone())]),
                 control(4, "AXZoomButton"),
                 control(5, "AXMinimizeButton"),
+                // A hosted Mac's own read (nightly run 51485588760).
+                Preorder::leaf(node(
+                    6,
+                    Role::Label,
+                    "AXStaticText",
+                    Some("flui-driver scenario"),
+                )),
             ],
         )
     };
@@ -1622,6 +1803,34 @@ fn the_frame_controls_are_left_out_and_the_content_root_gives_the_window_its_chi
     };
     assert_eq!(toolbar.name.as_deref(), Some("Toolbar"));
     assert_eq!(toolbar.children().count(), 1);
+}
+
+/// Only the title the frame draws goes: beside it a text of the app's own stays where it says something else or
+/// has an identifier, and so does a button of the window's name.
+#[test]
+fn what_the_app_puts_beside_the_title_is_kept() {
+    let title = Some("scenario");
+    let text = |id, name| node(id, Role::Label, "AXStaticText", name);
+    let mut told = text(4, title);
+    told.automation_id = Some("told".to_owned());
+    let own = [
+        text(3, Some("Ready")),
+        told,
+        text(5, None),
+        node(6, Role::Button, "AXButton", title),
+    ];
+    let root = |name| node(1, Role::Window, "AXWindow", name);
+    let kept = |window: Node| {
+        let children = [text(2, title)].into_iter().chain(own.clone());
+        let read = Preorder::under(window, children.map(Preorder::leaf));
+        let projected = frame::project(&read);
+        let ids = projected.first().expect("the window").children();
+        ids.map(|child| child.id).collect::<Vec<_>>()
+    };
+    let id = |id| ElementId::nth(id).expect("a non-zero handle");
+    assert_eq!(kept(root(title)), [3, 4, 5, 6].map(id));
+    // A window with no name has no title drawn.
+    assert_eq!(kept(root(None)), [2, 3, 4, 5, 6].map(id));
 }
 
 #[test]

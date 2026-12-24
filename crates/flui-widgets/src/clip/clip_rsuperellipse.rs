@@ -25,14 +25,17 @@ pub struct ClipRSuperellipse {
 }
 
 impl Default for ClipRSuperellipse {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl ClipRSuperellipse {
-    fn at(site: CreationSite) -> Self {
+    /// A superellipse clip with zero radius and the default `AntiAlias`
+    /// behavior: chain [`border_radius`](Self::border_radius) to round it.
+    #[track_caller]
+    pub fn new() -> Self {
         Self {
             border_radius: BorderRadius {
                 top_left: Radius::ZERO,
@@ -42,15 +45,8 @@ impl ClipRSuperellipse {
             },
             clip_behavior: Clip::AntiAlias,
             child: Child::empty(),
-            site,
+            site: CreationSite::here(),
         }
-    }
-
-    /// A superellipse clip with zero radius and the default `AntiAlias`
-    /// behavior — chain [`border_radius`](Self::border_radius) to round it.
-    #[track_caller]
-    pub fn new() -> Self {
-        Self::at(CreationSite::here())
     }
 
     /// A superellipse clip with the same circular `radius` on all corners.

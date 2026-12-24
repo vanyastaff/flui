@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use flui_foundation::CreationSite;
 use flui_objects::RenderSliverFillViewport;
 use flui_rendering::protocol::SliverProtocol;
 use flui_view::BoxedView;
@@ -33,6 +34,7 @@ use crate::__private::generic_render_view_element;
 pub struct SliverFillViewport<C = Vec<BoxedView>> {
     viewport_fraction: f64,
     children: C,
+    site: CreationSite,
 }
 
 impl<C> SliverFillViewport<C> {
@@ -42,6 +44,7 @@ impl<C> SliverFillViewport<C> {
     /// # Panics
     ///
     /// Panics when `viewport_fraction <= 0.0`.
+    #[track_caller]
     pub fn new(viewport_fraction: f64, children: C) -> Self {
         assert!(
             viewport_fraction > 0.0,
@@ -50,6 +53,7 @@ impl<C> SliverFillViewport<C> {
         Self {
             viewport_fraction,
             children,
+            site: CreationSite::here(),
         }
     }
 }
@@ -59,7 +63,7 @@ impl<C: ViewSeq> fmt::Debug for SliverFillViewport<C> {
         f.debug_struct("SliverFillViewport")
             .field("viewport_fraction", &self.viewport_fraction)
             .field("children", &self.children.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -96,4 +100,4 @@ where
     }
 }
 
-generic_render_view_element!(SliverFillViewport);
+generic_render_view_element!(SliverFillViewport, site = site);

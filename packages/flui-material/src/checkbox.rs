@@ -26,7 +26,7 @@
 use std::any::Any;
 use std::rc::Rc;
 
-use flui_sdk::foundation::{Listenable, Subscription};
+use flui_sdk::foundation::{CreationSite, Listenable, Subscription};
 use flui_sdk::painting::Canvas;
 use flui_sdk::painting::paint::{Paint, Path};
 use flui_sdk::painting::styling::{BorderSide, BorderStyle};
@@ -149,6 +149,8 @@ pub struct Checkbox {
     check_color: Option<Color>,
     is_error: bool,
     identifier: Option<std::sync::Arc<str>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 /// Binary vs tristate value storage. Keeping these as one enum (not independent
@@ -202,6 +204,7 @@ impl Checkbox {
     /// Creates a binary (on/off) checkbox. Indeterminate is not representable
     /// on this path — use [`Self::tristate`] when `None` is needed.
     #[must_use]
+    #[track_caller]
     pub fn new(value: bool) -> Self {
         Self {
             mode: CheckboxMode::Binary(value),
@@ -210,6 +213,7 @@ impl Checkbox {
             check_color: None,
             is_error: false,
             identifier: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -217,6 +221,7 @@ impl Checkbox {
     /// `Some(true)` are the off/on arms of the same cycle. See the tap-cycle
     /// order documented on [`Self::on_changed`].
     #[must_use]
+    #[track_caller]
     pub fn tristate(value: Option<bool>) -> Self {
         Self {
             mode: CheckboxMode::Tristate(value),
@@ -225,6 +230,7 @@ impl Checkbox {
             check_color: None,
             is_error: false,
             identifier: None,
+            site: CreationSite::here(),
         }
     }
 

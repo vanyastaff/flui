@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_interaction::focus::FocusNode;
 use flui_painting::styling::Color;
 use flui_painting::typography::TextStyle;
@@ -41,23 +42,28 @@ const ERROR_COLOR: Color = Color::rgb(176, 0, 32);
 #[derive(Clone, Debug)]
 pub struct RawTextFormField {
     config: TextFormFieldConfig,
+    site: CreationSite,
 }
 
 impl RawTextFormField {
     /// A field editing `controller`; its initial value is the controller's
     /// text when the field mounts.
     #[must_use]
+    #[track_caller]
     pub fn new(controller: TextEditingController) -> Self {
         Self {
             config: TextFormFieldConfig::with_controller(controller),
+            site: CreationSite::here(),
         }
     }
 
     /// A field that owns its controller, starting at `value`.
     #[must_use]
+    #[track_caller]
     pub fn with_initial_value(value: impl Into<String>) -> Self {
         Self {
             config: TextFormFieldConfig::with_initial_value(value.into()),
+            site: CreationSite::here(),
         }
     }
 
@@ -178,6 +184,10 @@ impl RawTextFormField {
 impl View for RawTextFormField {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

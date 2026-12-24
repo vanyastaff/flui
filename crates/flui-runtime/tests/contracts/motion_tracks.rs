@@ -1,0 +1,237 @@
+//! What a frame says of its scene's motion tracks (ADR-0439 §3, §4): when it is seen, and where
+//! a pointer finds them after it.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use flui_animation::SpringDescription;
+use flui_foundation::geometry::Offset;
+use flui_foundation::{ManualClock, MonotonicClock};
+use flui_interaction::events::{PointerEvent, PointerKind, make_down_event, make_move_event};
+use flui_interaction::pointer::HitTestBehavior;
+use flui_layer::{ScenePublication, TrackCadence, TrackTime};
+use flui_objects::TranslationFraction;
+use flui_runtime::sink::{FrameSink, SubmitVerdict, TracksDrawn};
+use flui_runtime::ui_runtime::{DEFAULT_REFRESH_PERIOD, UiRuntime};
+use flui_view::prelude::*;
+use flui_view::{LifecycleContext, RebuildHandle, RebuildReason};
+use flui_widgets::{
+    AnimatedSlide, Listener, MotionBuilder, MouseRegion, Positioned, SizedBox, Stack,
+};
+
+/// The cadence each scene was published with, and what the sink answers of the tracks in each
+/// frame.
+struct Cadences(Vec<Option<TrackCadence>>, TracksDrawn);
+
+impl FrameSink for Cadences {
+    fn surface_size(&mut self) -> (u32, u32) {
+        (400, 80)
+    }
+
+    fn submit(
+        &mut self,
+        _epoch: flui_foundation::FrameEpoch,
+        publication: ScenePublication,
+    ) -> SubmitVerdict {
+        self.0.push(publication.cadence);
+        SubmitVerdict::Presented
+    }
+
+    fn draw_tracks(&mut self, _at: TrackTime) -> TracksDrawn {
+        self.1
+    }
+}
+
+/// A box of 20 by 20 at the top left that slides to `offset` widths from there, counts the
+/// presses it gets and knows whether a mouse is over it, and whether its runtime asked for the
+/// next frame.
+#[derive(Clone, Default, StatefulView)]
+struct Slid {
+    asked: Arc<AtomicBool>,
+    offset: Rc<Cell<f64>>,
+    presses: Rc<Cell<u32>>,
+    hovered: Rc<Cell<bool>>,
+    rebuild: Rc<RefCell<Option<RebuildHandle>>>,
+}
+
+impl Slid {
+    /// The box in a runtime on `host`'s time that ran the first frame, and the frame in which
+    /// it begins to slide, a refresh later.
+    fn sliding(&self, host: &ManualClock, sink: &mut Cadences) -> UiRuntime {
+        let asked = Arc::clone(&self.asked);
+        let mut runtime = crate::owner_publication::runtime_with_wake_on(
+            Arc::new(move || asked.store(true, Ordering::Relaxed)),
+            flui_scheduler::ClockSource::Manual(host.clone()),
+        );
+        runtime.attach_root_widget(self).expect("the root attaches");
+        let _ = runtime.pump(&mut host.clone(), sink);
+        self.offset.set(10.0);
+        let rebuild = self.rebuild.borrow().clone().expect("the root is built");
+        rebuild.schedule(RebuildReason::StateChange);
+        host.advance(DEFAULT_REFRESH_PERIOD);
+        self.asked.store(false, Ordering::Relaxed);
+        let _ = runtime.pump(&mut host.clone(), sink);
+        runtime
+    }
+}
+
+struct SlidState(Rc<RefCell<Option<RebuildHandle>>>);
+
+impl StatefulView for Slid {
+    type State = SlidState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> SlidState {
+        SlidState(Rc::clone(&self.rebuild))
+    }
+}
+
+impl ViewState<Slid> for SlidState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.0.replace(Some(ctx.rebuild_handle()));
+    }
+
+    fn build(&self, view: &Slid, _ctx: &dyn BuildContext) -> impl IntoView {
+        let presses = Rc::clone(&view.presses);
+        let (entered, left) = (Rc::clone(&view.hovered), Rc::clone(&view.hovered));
+        let spring = SpringDescription::with_damping_ratio(1.0, 64.0, 1.0).expect("a spring");
+        let slide = AnimatedSlide::new(TranslationFraction::new(view.offset.get(), 0.0))
+            .spring(spring)
+            .child(
+                Listener::new()
+                    .behavior(HitTestBehavior::Opaque)
+                    .on_pointer_down(move |_, _| presses.set(presses.get() + 1))
+                    .child(
+                        MouseRegion::new()
+                            .on_enter(move |_, _, _| entered.set(true))
+                            .on_exit(move |_, _, _| left.set(false))
+                            .child(SizedBox::new(20.0, 20.0)),
+                    ),
+            );
+        Stack::new((Positioned::new(slide).left(0.0).top(0.0),))
+    }
+}
+
+/// The cadence of a window's tracks starts at the frame's time, and holds that time until the
+/// refresh the frame is seen at, where its request names one: the raster side draws the tracks
+/// as the frame's animations are, whenever before that refresh it gets to it.
+///
+/// Red-check: drop the request's target, and the first cadence holds nothing.
+#[test]
+fn a_frame_states_when_its_tracks_are_seen() {
+    const REFRESH: Duration = DEFAULT_REFRESH_PERIOD;
+
+    let host = ManualClock::new();
+    let mut runtime = crate::owner_publication::runtime_on_manual_clock(&host);
+    runtime
+        .attach_root_widget(&SizedBox::new(20.0, 20.0))
+        .expect("the root attaches");
+    let id = runtime.presentation_id();
+    let mut sink = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let start = host.now();
+    let at = |refreshes: u32| start + REFRESH * refreshes;
+    let time = |instant| TrackTime::from_nanos(crate::event_at(&host, instant).as_nanos());
+
+    for (follows, seen) in [(1, Some(3)), (2, None)] {
+        let request = flui_platform::FrameRequest::new(crate::event_at(&host, at(follows)));
+        runtime.note_frame_request(
+            id,
+            match seen {
+                Some(seen) => request.target_present(crate::event_at(&host, at(seen))),
+                None => request,
+            },
+        );
+        runtime.mark_primary_needs_full_repaint();
+        let mut started = flui_runtime::pump::SampledClock(at(follows + 1));
+        let _ = runtime.pump(&mut started, &mut sink);
+        let cadence = TrackCadence::try_new(time(at(follows)), REFRESH).expect("a cadence");
+        let expected = seen.map_or(cadence, |seen| cadence.seen_at(time(at(seen))));
+        assert_eq!(sink.0.pop(), Some(Some(expected)), "{seen:?}");
+    }
+}
+
+/// Where the window's frames move the tracks a press finds them where the last frame drew them,
+/// however long ago that was: with its own scene, or by the scene drawn again, unless that
+/// failed. Where the raster side moves them by its clock the press finds them where the clock
+/// has them.
+///
+/// Red-check: read the cadence's newest tick everywhere, and the first and the third row miss
+/// the box; take the tracks to stand at the time of a frame that could not draw them again, and
+/// the third row does.
+#[test]
+fn a_press_finds_the_tracks_where_the_last_frame_drew_them() {
+    const LONG: Duration = Duration::from_millis(400);
+    let again = |redrawn| TracksDrawn::InFrame {
+        redrawn,
+        moving: true,
+    };
+
+    // What the sink answers, whether a second frame runs later, and whether the box is still
+    // where it began for a press later yet.
+    for (tracks, second, at_start) in [
+        (again(false), None, true),
+        (again(false), Some(again(true)), false),
+        (again(false), Some(again(false)), true),
+        (TracksDrawn::OnCadence, None, false),
+    ] {
+        let host = ManualClock::new();
+        let root = Slid::default();
+        let mut sink = Cadences(Vec::new(), tracks);
+        let mut runtime = root.sliding(&host, &mut sink);
+        let wants_next = matches!(tracks, TracksDrawn::InFrame { .. });
+        let asked = root.asked.load(Ordering::Relaxed);
+        assert_eq!(asked, wants_next, "{tracks:?}");
+
+        // The owner stands still for most of the spring.
+        host.advance(LONG);
+        if let Some(second) = second {
+            sink.1 = second;
+            let presented = runtime.pump(&mut host.clone(), &mut sink).presented();
+            assert_eq!(presented, second == again(true), "{second:?}");
+        }
+        host.advance(LONG);
+        let down = make_down_event(Offset::new(10.0, 10.0), PointerKind::Touch);
+        let mut down = down.expect("a finite position");
+        let PointerEvent::Down(button) = &mut down else {
+            panic!("a press: {down:?}");
+        };
+        button.sample.time = crate::event_at(&host, host.now());
+        let press = flui_platform::PlatformInput::Pointer(down);
+        runtime.enter(|runtime| runtime.handle_input_addressed(runtime.presentation_id(), press));
+        let found = root.presses.get() == 1;
+        assert_eq!(found, at_start, "{tracks:?}, then {second:?}");
+    }
+}
+
+/// A frame that has nothing new but the time moves the hover with the tracks it draws: a box
+/// that slid from under a still mouse is left in the frame that shows it elsewhere, not in the
+/// one after.
+///
+/// Red-check: move the tracks after the hover is refreshed in `UiRuntime::render_frame`, and the
+/// box is still hovered where it was.
+#[test]
+fn a_hover_ends_in_the_frame_that_moves_the_box_away() {
+    let host = ManualClock::new();
+    let root = Slid::default();
+    let mut sink = Cadences(
+        Vec::new(),
+        TracksDrawn::InFrame {
+            redrawn: true,
+            moving: true,
+        },
+    );
+    let mut runtime = root.sliding(&host, &mut sink);
+    let over = make_move_event(Offset::new(10.0, 10.0), PointerKind::Mouse);
+    let over = flui_platform::PlatformInput::Pointer(over.expect("a finite position"));
+    runtime.enter(|runtime| runtime.handle_input_addressed(runtime.presentation_id(), over));
+    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    assert!(root.hovered.get(), "the box begins under the mouse");
+
+    host.advance(Duration::from_millis(800));
+    let scenes = sink.0.len();
+    let _ = runtime.pump(&mut host.clone(), &mut sink);
+    assert_eq!(sink.0.len(), scenes, "the frame has no scene of its own");
+    assert!(!root.hovered.get(), "the box slid away");
+}

@@ -1,7 +1,7 @@
 //! [`FloatingActionButton`] — a circular-in-spirit, M3 rounded-square button
 //! that hovers over content to promote a primary action.
 
-use flui_sdk::foundation::{Listenable, Subscription};
+use flui_sdk::foundation::{CreationSite, Listenable, Subscription};
 use flui_sdk::geometry::Radius;
 use flui_sdk::geometry::Size;
 use flui_sdk::painting::styling::BorderRadius;
@@ -150,9 +150,12 @@ fn fab_shape() -> MaterialShape {
 pub struct FloatingActionButton {
     on_pressed: Option<EventCallback>,
     child: Option<BoxedView>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Default for FloatingActionButton {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -165,10 +168,12 @@ impl FloatingActionButton {
     /// here either). Flutter's `FloatingActionButton.child` is nullable: an
     /// empty button is its 56×56 surface.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             on_pressed: None,
             child: None,
+            site: CreationSite::here(),
         }
     }
 

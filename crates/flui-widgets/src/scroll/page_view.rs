@@ -65,6 +65,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use flui_animation::{SharedCurve, curves};
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::Axis;
 use flui_foundation::{ChangeNotifier, Listenable};
 use flui_platform::input::capabilities::PointerKindSet;
@@ -139,6 +140,7 @@ impl Drop for PageCountAttachment {
 }
 
 impl Default for PageController {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -537,6 +539,8 @@ pub struct PageView {
     pad_ends: bool,
     children: Vec<BoxedView>,
     alternatives: GestureAlternatives,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl PageView {
@@ -544,6 +548,7 @@ impl PageView {
     /// without a swipe through `alternatives`, whose commands name
     /// [`PageIntent`] or an intent the surroundings answer. By default [`PageView::cache_extent`] keeps no
     /// neighbouring pages laid out.
+    #[track_caller]
     pub fn new(alternatives: GestureAlternatives, children: impl ViewSeq) -> Self {
         Self {
             alternatives,
@@ -555,6 +560,7 @@ impl PageView {
             autofocus: false,
             pad_ends: true,
             children: super::sliver_list::wrap_in_repaint_boundaries(children.into_boxed_vec()),
+            site: CreationSite::here(),
         }
     }
 

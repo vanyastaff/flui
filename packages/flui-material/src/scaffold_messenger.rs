@@ -139,6 +139,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use flui_sdk::animation::{Animation, AnimationController, AnimationStatus, DrivenController};
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::foundation::panic::FirstPanic;
 use flui_sdk::foundation::{ElementId, Subscription};
 use flui_sdk::scheduler::{AsyncDriver, Instant, PostFrameHandle, TaskToken, TimerHandle};
@@ -1003,6 +1004,7 @@ impl ScaffoldMessengerHandle {
 pub struct ScaffoldMessengerScope {
     handle: ScaffoldMessengerHandle,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for ScaffoldMessengerScope {
@@ -1058,7 +1060,7 @@ impl InheritedView for ScaffoldMessengerScope {
     }
 }
 
-impl_inherited_view!(ScaffoldMessengerScope);
+impl_inherited_view!(ScaffoldMessengerScope, site = site);
 
 /// Queues [`SnackBar`]s and shows the current one in each registered
 /// [`crate::Scaffold`] descendant. Mount once, above every [`crate::Scaffold`]
@@ -1075,15 +1077,19 @@ impl_inherited_view!(ScaffoldMessengerScope);
 #[derive(Clone, StatefulView)]
 pub struct ScaffoldMessenger {
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl ScaffoldMessenger {
     /// Wraps `child`, publishing a fresh [`ScaffoldMessengerHandle`] to its
     /// subtree.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -1135,6 +1141,7 @@ impl ViewState<ScaffoldMessenger> for ScaffoldMessengerState {
         ScaffoldMessengerScope {
             handle: self.handle.clone(),
             child: view.child.clone(),
+            site: CreationSite::here(),
         }
     }
 

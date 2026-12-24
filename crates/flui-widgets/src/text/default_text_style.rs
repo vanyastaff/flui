@@ -16,6 +16,7 @@
 //!   fields always inherit via `merge`, so a run that wants no inheritance
 //!   sets every field it cares about.
 
+use flui_foundation::CreationSite;
 use flui_painting::typography::{TextAlign, TextStyle};
 use flui_view::impl_inherited_view;
 use flui_view::prelude::*;
@@ -44,16 +45,19 @@ pub struct DefaultTextStyle {
     text_align: Option<TextAlign>,
     max_lines: Option<u32>,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl DefaultTextStyle {
     /// Provide `style` to every descendant `Text` under `child`.
+    #[track_caller]
     pub fn new(style: TextStyle, child: impl IntoView) -> Self {
         Self {
             style,
             text_align: None,
             max_lines: None,
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
@@ -106,4 +110,4 @@ impl InheritedView for DefaultTextStyle {
     }
 }
 
-impl_inherited_view!(DefaultTextStyle);
+impl_inherited_view!(DefaultTextStyle, site = site);

@@ -4,7 +4,7 @@ use flui_view::LifecycleContext;
 use std::rc::Rc;
 
 use flui_animation::{Animation, ProxyAnimation};
-use flui_foundation::TextDirection;
+use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::TransformMotion;
 use flui_view::prelude::{BuildContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
@@ -23,14 +23,18 @@ use super::transform_view::AnimatedTransformView;
 pub struct ScaleTransition {
     scale: std::rc::Rc<dyn Animation<f64>>,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl ScaleTransition {
     /// A scale driven by `scale`, with no child yet.
+    #[track_caller]
     pub fn new(scale: std::rc::Rc<dyn Animation<f64>>) -> Self {
         Self {
             scale,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 

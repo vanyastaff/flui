@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::platform::Brightness;
 use flui_sdk::view::environment::MediaQuery;
@@ -235,6 +236,7 @@ impl CupertinoThemeData {
 pub struct CupertinoTheme {
     source: Rc<ThemeSource>,
     child: BoxedView,
+    site: CreationSite,
 }
 
 /// A theme's data and the resolutions of it already built, shared by every
@@ -278,6 +280,7 @@ impl CupertinoTheme {
     /// Wrap `child` in a `CupertinoTheme` that provides `data` to all
     /// descendants.
     #[must_use]
+    #[track_caller]
     pub fn new(data: CupertinoThemeData, child: impl IntoView) -> Self {
         Self {
             source: Rc::new(ThemeSource {
@@ -285,6 +288,7 @@ impl CupertinoTheme {
                 resolutions: RefCell::new(Vec::with_capacity(RESOLUTION_CACHE_CAPACITY)),
             }),
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -355,13 +359,14 @@ impl InheritedView for CupertinoTheme {
     }
 }
 
-impl_inherited_view!(CupertinoTheme);
+impl_inherited_view!(CupertinoTheme, site = site);
 
 impl InheritedTheme for CupertinoTheme {
     fn wrap(&self, _ctx: &dyn BuildContext, child: BoxedView) -> BoxedView {
         Self {
             source: Rc::clone(&self.source),
             child,
+            site: self.site,
         }
         .boxed()
     }

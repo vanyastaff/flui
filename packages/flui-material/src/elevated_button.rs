@@ -4,6 +4,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::view::handler::{EventCallback, event_callback};
@@ -45,6 +46,8 @@ pub struct ElevatedButton {
     style: Option<Rc<ButtonStyle>>,
     identifier: Option<Arc<str>>,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for ElevatedButton {
@@ -59,12 +62,14 @@ impl std::fmt::Debug for ElevatedButton {
 impl ElevatedButton {
     /// An `ElevatedButton` around `child` with no press handler (disabled)
     /// and no style override.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             on_pressed: None,
             style: None,
             identifier: None,
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 

@@ -1,5 +1,6 @@
 //! [`VisibilityGate`] — lays its child out but paints it only while visible.
 
+use flui_foundation::CreationSite;
 use flui_objects::RenderVisibility;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{Child, IntoView, RenderView, impl_render_view};
@@ -21,14 +22,17 @@ pub struct VisibilityGate {
     visible: bool,
     maintain_semantics: bool,
     child: Child,
+    site: CreationSite,
 }
 
 impl Default for VisibilityGate {
+    #[track_caller]
     fn default() -> Self {
         Self {
             visible: true,
             maintain_semantics: false,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -36,6 +40,7 @@ impl Default for VisibilityGate {
 impl VisibilityGate {
     /// Create a gate that paints its child (`visible = true`).
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self::default()
     }
@@ -62,7 +67,7 @@ impl VisibilityGate {
     }
 }
 
-impl_render_view!(VisibilityGate);
+impl_render_view!(VisibilityGate, site = site);
 
 impl RenderView for VisibilityGate {
     type Protocol = BoxProtocol;

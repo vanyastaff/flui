@@ -6,9 +6,9 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 
 use flui_animation::{Animation, MotionPolicy, SharedCurve, curves};
-use flui_foundation::Listenable;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Point, Rect, Size};
+use flui_foundation::{CreationSite, Listenable};
 use flui_painting::{paint::Paint, styling::Color};
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_semantics::SemanticsRole;
@@ -223,6 +223,8 @@ pub struct PageIndicator {
     source: Source,
     count: usize,
     style: PageIndicatorStyle,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl PageIndicator {
@@ -231,27 +233,32 @@ impl PageIndicator {
     /// Before the controller's [`PageView`](super::PageView) is first laid out,
     /// the dots show its [`initial_page`](PageController::initial_page).
     #[must_use]
+    #[track_caller]
     pub fn controlled(controller: &PageController, count: usize) -> Self {
         Self {
             source: Source::Controlled(controller.clone()),
             count,
             style: PageIndicatorStyle::default(),
+            site: CreationSite::here(),
         }
     }
 
     /// Dots that show `position`, a fractional page, and nothing more.
     #[must_use]
+    #[track_caller]
     pub fn observed(position: impl Animation<f64> + 'static, count: usize) -> Self {
         Self::observed_shared(Rc::new(position), count)
     }
 
     /// [`observed`](Self::observed) for a position that is already shared.
     #[must_use]
+    #[track_caller]
     pub fn observed_shared(position: Rc<dyn Animation<f64>>, count: usize) -> Self {
         Self {
             source: Source::Observed(position),
             count,
             style: PageIndicatorStyle::default(),
+            site: CreationSite::here(),
         }
     }
 

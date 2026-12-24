@@ -28,7 +28,7 @@
 use std::any::{Any, TypeId};
 use std::rc::Rc;
 
-use flui_foundation::ChangeNotifier;
+use flui_foundation::{ChangeNotifier, CreationSite};
 use flui_interaction::focus::{
     FocusManager, FocusNode, FocusNodeRegistration, KeyEventResult, NodeContext,
 };
@@ -419,14 +419,17 @@ pub struct Actions {
     /// no list.
     own: Rc<Vec<(TypeId, ErasedAction)>>,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl Actions {
     /// An action scope around `child` with no bindings yet.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             own: Rc::default(),
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
@@ -452,6 +455,10 @@ impl std::fmt::Debug for Actions {
 impl View for Actions {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateless(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

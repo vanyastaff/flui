@@ -353,16 +353,29 @@ pub trait InheritedView: Clone + 'static + Sized {
 ///     // ...
 /// }
 /// impl_inherited_view!(MyThemeProvider);
+///
+/// // A view with a `CreationSite` field reports it through `View::creation_site`:
+/// impl_inherited_view!(MyThemeProvider, site = site);
 /// ```
 #[macro_export]
 macro_rules! impl_inherited_view {
-    ($ty:ty) => {
+    ($ty:ty $(, site = $field:ident)?) => {
         impl $crate::View for $ty {
             $crate::__adopt_element!($crate::element::InheritedElement<Self>);
 
             fn create_element(self: std::rc::Rc<Self>) -> $crate::element::ElementKind {
                 $crate::element::ElementKind::inherited(self)
             }
+
+            fn declared_at(&self) -> $crate::__private::CreationSite {
+                $crate::__private::CreationSite::here()
+            }
+
+            $(
+                fn creation_site(&self) -> $crate::__private::CreationSite {
+                    self.$field
+                }
+            )?
         }
         $crate::__adopter_entry!($ty, $crate::element::InheritedElement<$ty>);
     };

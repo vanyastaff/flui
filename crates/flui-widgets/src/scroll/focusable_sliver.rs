@@ -5,6 +5,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::Axis;
 use flui_view::prelude::StatelessView;
 use flui_view::{BoxedView, BuildContext, IntoView, ViewExt};
@@ -38,6 +39,8 @@ pub struct FocusableSliver {
     /// the sliver manages its own [`FocusableList`] (dynamic row count).
     kind: FocusableSliverKind,
     empty_label: Option<Arc<str>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 #[derive(Clone)]
@@ -52,11 +55,13 @@ enum FocusableSliverKind {
 
 impl FocusableSliver {
     /// Make `sliver`'s rows focusable from the keyboard.
+    #[track_caller]
     pub fn new(sliver: impl IntoFocusableSliver) -> Self {
         let parts = sliver.into_parts();
         Self {
             kind: parts.kind,
             empty_label: None,
+            site: CreationSite::here(),
         }
     }
 

@@ -10,6 +10,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use flui_sdk::animation::Animatable;
+use flui_sdk::foundation::CreationSite;
 
 use flui_sdk::animation::{
     Animation, AnimationController, CurvedAnimation, DrivenController, Tween, Vsync, curves,
@@ -183,11 +184,14 @@ pub struct CupertinoButton {
     on_pressed: Option<ButtonCallback>,
     on_long_press: Option<ButtonCallback>,
     identifier: Option<std::sync::Arc<str>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl CupertinoButton {
     /// Builds a `CupertinoButton` with `fill_style`'s default `disabled_color`
     /// — shared by all three public constructors.
+    #[track_caller]
     fn with_style(child: impl IntoView, style: ButtonFillStyle) -> Self {
         let disabled_color = match style {
             ButtonFillStyle::Plain => CupertinoColors::QUATERNARY_SYSTEM_FILL,
@@ -210,11 +214,13 @@ impl CupertinoButton {
             on_pressed: None,
             on_long_press: None,
             identifier: None,
+            site: CreationSite::here(),
         }
     }
 
     /// A plain button: no background, primary-color text.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self::with_style(child, ButtonFillStyle::Plain)
     }
@@ -222,12 +228,14 @@ impl CupertinoButton {
     /// A button with a translucent background derived from
     /// [`crate::CupertinoThemeData::primary_color`].
     #[must_use]
+    #[track_caller]
     pub fn tinted(child: impl IntoView) -> Self {
         Self::with_style(child, ButtonFillStyle::Tinted)
     }
 
     /// A button with a solid, opaque background.
     #[must_use]
+    #[track_caller]
     pub fn filled(child: impl IntoView) -> Self {
         Self::with_style(child, ButtonFillStyle::Filled)
     }

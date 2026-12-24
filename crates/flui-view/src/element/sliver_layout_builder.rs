@@ -29,6 +29,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_objects::{
     RenderSliverLayoutBuilder, RenderSliverToBoxAdapter, SliverBuildInput, SliverConstraintsCell,
     SliverLayoutDimensions,
@@ -139,11 +140,13 @@ impl SliverWidgetBuilder {
 #[derive(Clone)]
 pub struct SliverLayoutBuilder {
     builder: SliverWidgetBuilder,
+    site: CreationSite,
 }
 
 impl SliverLayoutBuilder {
     /// Build a sliver from the dimensions the viewport gives it; a scroll does
     /// not rebuild it.
+    #[track_caller]
     pub fn new<F, R>(builder: F) -> Self
     where
         F: Fn(&dyn BuildContext, SliverLayoutDimensions) -> R + 'static,
@@ -153,12 +156,14 @@ impl SliverLayoutBuilder {
             builder: SliverWidgetBuilder::Dimensions(Rc::new(move |ctx, dimensions| {
                 builder(ctx, dimensions).into_view().boxed()
             })),
+            site: CreationSite::here(),
         }
     }
 
     /// Build a sliver from its whole constraints. They carry the scroll
     /// offset, so the builder runs again on every scroll step; prefer
     /// [`new`](Self::new) unless the sliver depends on the offset.
+    #[track_caller]
     pub fn of_constraints<F, R>(builder: F) -> Self
     where
         F: Fn(&dyn BuildContext, SliverConstraints) -> R + 'static,
@@ -168,6 +173,7 @@ impl SliverLayoutBuilder {
             builder: SliverWidgetBuilder::Constraints(Rc::new(move |ctx, constraints| {
                 builder(ctx, constraints).into_view().boxed()
             })),
+            site: CreationSite::here(),
         }
     }
 }
@@ -230,6 +236,10 @@ impl View for SliverLayoutBuilder {
 
     fn uncompared(&self) -> Option<&'static str> {
         None
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

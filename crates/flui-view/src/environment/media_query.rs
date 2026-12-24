@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use flui_animation::MotionPolicy;
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::{EdgeInsets, Edges, Rect, Size};
 use flui_painting::TextSizing;
 use flui_painting::styling::Color;
@@ -232,6 +233,7 @@ pub struct MediaQuery {
     data: MediaQueryData,
     /// The single child subtree this node wraps.
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl MediaQuery {
@@ -241,10 +243,12 @@ impl MediaQuery {
     }
     /// Wrap `child` in a `MediaQuery` that provides `data` to all descendants.
     #[must_use]
+    #[track_caller]
     pub fn new(data: MediaQueryData, child: impl IntoView) -> Self {
         Self {
             data,
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
@@ -422,4 +426,4 @@ impl InheritedView for MediaQuery {
     }
 }
 
-impl_inherited_view!(MediaQuery);
+impl_inherited_view!(MediaQuery, site = site);
