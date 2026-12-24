@@ -478,9 +478,8 @@ impl Inner {
         recovery.finish();
     }
 
-    /// Tells both listener channels, once each: what a [`ScrollOffsetWriter`] write and an owner's
-    /// [`notify`](ScrollPosition::notify) do. Extents a layout reported go through
-    /// [`tell_flushed_extents`](Self::tell_flushed_extents).
+    /// Tells both listener channels, once each, and not the nodes that describe the position:
+    /// [`notify`](Self::notify) tells those too.
     fn notify_listeners(&self) {
         let mut recovery = flui_foundation::panic::PanicRecovery::new();
         self.notify_with_recovery(&mut recovery.scope());
