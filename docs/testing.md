@@ -1608,14 +1608,20 @@ root, and its diagnosis names the directory (`StepCapture`).
 
 **An app that runs and looks wrong.** `flui inspect` beside `flui run --agent` shows which widget
 drew a place, which render object laid it out, the layer it is painted in and what each says about
-itself. The inspector is drawn by FLUI, so a defect of FLUI can break it as well. These read the same
-with none of FLUI's drawing:
+itself. Under them it shows the last frames as bars, those that took longer than the display shows a
+frame marked. A click on one, or the arrow keys, tells what its build, layout and paint took and what
+led to it: the input, what came of the gestures, and the app's code that ran, by file and line. The
+bars stand still under the pointer and while `Live` is off.
+
+The inspector is drawn by FLUI, so a defect of FLUI can break it as well. These read the same with
+none of FLUI's drawing:
 
 | In the inspector | Without it |
 |------------------|------------|
 | The semantics tree | `flui drive window snapshot` |
 | The widget, render and layer trees, and the properties of a node | `flui drive inspect widget-tree`, `render-tree`, `layer-tree`, with `--json` for the properties |
 | The picture | `flui drive window screenshot -o shot.png` |
+| The code that led to a frame | `flui drive app trail` after the act, or an act's own answer, which holds it |
 | A click on the picture | `shown` of the render tree's nodes: of those whose `visible` holds the point, with nothing below them in the tree whose `visible` does, the one of the greatest `order` |
 
 **A frame whose scene is right and whose pixels are not.** The engine computes a frame in two

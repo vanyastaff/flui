@@ -14,6 +14,7 @@ mod facts;
 mod outline;
 mod reader;
 mod subject;
+mod timeline;
 mod tree;
 mod view;
 

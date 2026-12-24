@@ -636,7 +636,15 @@ fn scroll_until_names_the_scrollable_and_what_it_scrolls_to() {
 fn events_are_named_with_their_params() {
     let frame: Event = round_trips(json!({
         "event": "window.frame",
-        "params": {"window": "w3", "frame": 120, "presented": true, "time_us": 2_000_000},
+        "params": {
+            "window": "w3", "frame": 120, "presented": true, "time_us": 2_000_000,
+            "work": {
+                "began_us": 1_980_000, "took_us": 18_000, "build_us": 9_000, "layout_us": 6_000,
+                "paint_us": 2_500, "period_us": 16_667,
+            },
+            "inputs": {"from": 41, "to": 43},
+            "trail": {"since": "t47", "until": "t52"},
+        },
     }));
     assert_eq!(frame.name(), EventName::WindowFrame);
     round_trips::<Event>(json!({"event": "events.gap", "params": {"missed": 12}}));

@@ -2237,6 +2237,8 @@ version = "0.1.0-dev"
 dependencies = [
  "flui",
  "flui-driver",
+ "flui-interaction",
+ "flui-platform",
  "flui-runtime",
  "flui-testing",
  "rustc-hash 2.1.3",

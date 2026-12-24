@@ -1,0 +1,14 @@
+### Added
+
+- **`flui inspect`** shows the app's last 300 frames as bars: what build, layout and paint took, which
+  frames took longer than the display shows one, and which an input led to. A click on a frame, or the
+  arrow keys, tells the inputs that led to it, what came of the gestures, and the code of the app that
+  ran, by file and line.
+- **`flui-protocol`** (0.71): `FrameEvent::work` says what a frame took on the UI thread,
+  `FrameEvent::inputs` and `FrameEvent::trail` which entries of the input journal and of the app's
+  trail led to it, and `FrameEvent::time_us` is filled. `TrailParams::until` reads such a part of the
+  trail alone. `Recording::recorded_as` is the number the rows of a recording have for its window.
+
+### Changed
+
+- **`flui-foundation`**: `trail::Query` has `until`, the last entry to read.

@@ -9,14 +9,20 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use flui::geometry::Offset;
 use flui::prelude::*;
-
+use flui::widgets::DragSlot;
 use flui_driver::Endpoint;
 use flui_driver::protocol::session::AppDescription;
 use flui_inspector::{Inspector, Subject};
+use flui_interaction::events::{make_down_event, make_up_event};
+use flui_platform::input::pointer::PointerKind;
+use flui_platform::{DisplayKey, DisplayRegistry, PlatformInput, RefreshPeriod, WindowDisplay};
 use flui_runtime::snapshot::{WindowSnapshotAnswer, WindowSnapshotFormat, WindowSnapshotPixels};
 use flui_testing::agent_service::{HeadlessAgentService, HeadlessConversation};
-use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow, HeadlessWindowId};
+use flui_testing::host::{
+    HeadlessDevAgent, HeadlessHost, HeadlessWindow, HeadlessWindowId, HostClock,
+};
 use tokio::sync::watch;
 
 /// What the app has to show.
@@ -25,6 +31,8 @@ pub struct Showing {
     count: u32,
     /// What only a screen reader is told.
     spoken: &'static str,
+    /// How long the page takes to build.
+    toil: Duration,
 }
 
 /// A counter whose number is changed from outside it, as a click or a message of its own would.
@@ -32,6 +40,7 @@ pub struct Showing {
 #[view(always_rebuild)]
 pub struct Counter {
     showing: watch::Receiver<Showing>,
+    clock: HostClock,
 }
 
 pub struct CounterState {
@@ -67,9 +76,11 @@ impl StatefulView for Counter {
 }
 
 impl ViewState<Counter> for CounterState {
-    fn build(&self, _view: &Counter, ctx: &dyn BuildContext) -> impl IntoView {
+    fn build(&self, view: &Counter, ctx: &dyn BuildContext) -> impl IntoView {
         MaterialApp::new(Tally {
             showing: self.showing.get(ctx),
+            shown: self.showing,
+            clock: view.clock.clone(),
         })
     }
 }
@@ -78,11 +89,18 @@ impl ViewState<Counter> for CounterState {
 #[derive(Clone, StatelessView)]
 struct Tally {
     showing: Showing,
+    shown: Signal<Showing>,
+    clock: HostClock,
 }
 
 impl StatelessView for Tally {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        let Showing { count, spoken } = self.showing;
+        let Showing {
+            count,
+            spoken,
+            toil,
+        } = self.showing;
+        self.clock.advance(toil);
         let mut rows = vec![
             Text::new(format!("Count {count}")).boxed(),
             Semantics::new()
@@ -97,29 +115,67 @@ impl StatelessView for Tally {
             .boxed(),
         ];
         if count > 0 {
-            rows.push(Caption.boxed());
+            rows.push(Caption { shown: self.shown }.boxed());
         }
         Scaffold::new().body(Column::new(rows))
     }
 }
 
-/// What the page shows once it has counted.
+/// What the page shows once it has counted: a click on it counts on, and it could be dragged.
 #[derive(Clone, StatelessView)]
-struct Caption;
+struct Caption {
+    shown: Signal<Showing>,
+}
+
+/// A point of the caption, however high what is over it, and of the second window's page.
+const IN_CAPTION: Offset = Offset::new(100.0, 180.0);
 
 impl StatelessView for Caption {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        Text::new("Counting")
+        let shown = self.shown;
+        GestureDetector::new()
+            .on_tap(move |ctx| shown.update(ctx, |showing| showing.count += 1))
+            .drag(DragSlot::horizontal().on_update(|_, _| {}))
+            .child(
+                ColoredBox::new(Color::WHITE)
+                    .child(SizedBox::new(300.0, 300.0).child(Text::new("Counting"))),
+            )
     }
 }
 
-/// The second window's page.
-#[derive(Clone, StatelessView)]
+/// The second window's page, which says whether it was clicked.
+#[derive(Clone, StatefulView)]
 struct Aside;
 
-impl StatelessView for Aside {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        MaterialApp::new(Scaffold::new().body(Text::new("Aside")))
+struct AsideState {
+    is_clicked: Signal<bool>,
+}
+
+impl StatefulView for Aside {
+    type State = AsideState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> AsideState {
+        AsideState {
+            is_clicked: ctx.signal(false),
+        }
+    }
+}
+
+impl ViewState<Aside> for AsideState {
+    fn build(&self, _view: &Aside, ctx: &dyn BuildContext) -> impl IntoView {
+        let is_clicked = self.is_clicked;
+        let says = if is_clicked.get(ctx) {
+            "Clicked"
+        } else {
+            "Aside"
+        };
+        MaterialApp::new(
+            Scaffold::new().body(
+                GestureDetector::new()
+                    .on_tap(move |ctx| is_clicked.set(ctx, true))
+                    .child(SizedBox::new(300.0, 200.0).child(Text::new(says))),
+            ),
+        )
     }
 }
 
@@ -190,6 +246,46 @@ impl LookedInto {
     pub fn count_to(&mut self, count: u32) {
         self.showing.send_modify(|showing| showing.count = count);
         self.with_host(|_, _| {});
+    }
+
+    /// Has the app show `count`, which takes it `toil` to build, and nothing else any time.
+    pub fn toil_to(&mut self, count: u32, toil: Duration) {
+        self.showing.send_modify(|showing| {
+            showing.count = count;
+            showing.toil = toil;
+        });
+        self.with_host(|_, _| {});
+        self.showing
+            .send_modify(|showing| showing.toil = Duration::ZERO);
+        self.with_host(|_, _| {});
+    }
+
+    /// Puts the app's window on a display that shows a frame for `period`.
+    pub fn put_on_display(&mut self, period: Duration) {
+        self.with_host(move |host, _| {
+            let id = DisplayRegistry::new().mint(&DisplayKey::Injected(1));
+            let period = RefreshPeriod::try_from(period).expect("a period");
+            let display = WindowDisplay::new(id.expect("an id"), Some(period));
+            host.set_window_display(host.primary_window(), Some(display));
+        });
+    }
+
+    /// Clicks the caption of the app, which counts on.
+    pub fn click_caption(&mut self) {
+        let window = self.with_host(|host, _| host.primary_window());
+        self.click(window);
+    }
+
+    /// Clicks `window` where its page listens for a click.
+    pub fn click(&mut self, window: HeadlessWindowId) {
+        let mouse = PointerKind::Mouse;
+        for event in [
+            make_down_event(IN_CAPTION, mouse),
+            make_up_event(IN_CAPTION, mouse),
+        ] {
+            let event = PlatformInput::Pointer(event.expect("a finite point"));
+            self.with_host(move |host, _| host.dispatch_to(window, event));
+        }
     }
 
     /// Has the app tell a screen reader `spoken`, and show nothing new.
@@ -286,7 +382,8 @@ fn run(
     let mut agent = service.dev_agent();
     let window = HeadlessWindow::new(800, 600).with_snapshot(picture);
     let mut host = HeadlessHost::new(window).with_dev_agent(&mut agent);
-    host.attach(&Counter { showing })
+    let clock = host.clock().clone();
+    host.attach(&Counter { showing, clock })
         .expect("a window with no root");
     listener.set_nonblocking(true).expect("a socket");
     let mut client: Option<(TcpStream, HeadlessConversation)> = None;

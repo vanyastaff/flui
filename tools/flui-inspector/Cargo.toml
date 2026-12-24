@@ -35,6 +35,9 @@ flui = { path = "../..", features = ["material", "testing"] }
 # The host a test's app runs in and the agent it serves, on a port as a running app serves its own.
 flui-runtime = { workspace = true }
 flui-testing = { workspace = true }
+# What a person's hand and display do to that host.
+flui-interaction = { workspace = true }
+flui-platform = { workspace = true }
 
 [lints]
 workspace = true

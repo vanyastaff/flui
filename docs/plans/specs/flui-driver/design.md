@@ -964,15 +964,19 @@ becomes a cannot-verify check, never a failure.
 - **Inspector:** `flui inspect` starts `tools/flui-inspector`. It is a FLUI app with material
   widgets, built on `flui-driver`: one pane lists the semantics, widget, render or layer tree, whose
   nodes are joined by the `links` ids; one shows the presented frame, where a click picks and a node
-  is marked; one lists the properties of the selected node and its counterparts. A timeline of
-  frames, input journal entries and arena decisions from `events.subscribe`, and a trace player
-  scrubbing `trace.jsonl` with its evidence, follow.
+  is marked; one lists the properties of the selected node and its counterparts. Under them stand the
+  last 300 frames as bars. A trace player scrubbing `trace.jsonl` with its evidence follows.
   - A click is answered from the rectangles of the reading that is shown (`InspectNode::shown`), so
     it picks what the person sees, also on an app that moved on; a second click there picks what is
     behind. Asking the app (`element.actionability`) answers for its frame now, and for elements that
     act alone.
   - It reads as an observer on a background thread, a frame at a time and with a rest of four times
     what the reading took, so an app that is animating spends at most a fifth of its time on it.
+  - The frames come unasked (`window.frame`), each with what it took and the spans of the input
+    journal and the app's trail that led to it. The inputs come as `input.entry_added`; what the
+    arena decided comes from an input recording the inspector holds, whose decisions are on the
+    frames' clock; the code is asked for when a frame is chosen. An event of its own for the arena's
+    decisions would say the recording's rows a second time.
   - It is built from the FLUI sources the project depends on, so it speaks the app's protocol, and
     it finds the app through the session file (`flui_driver::session`), anew for each connection.
   - Its scenario suite runs headless, over an app of its own.

@@ -483,3 +483,166 @@ fn a_chain_of_only_children_is_joined_and_siblings_are_not() {
     assert!(!is_joined_to_the_row_above("Stack"));
     t.finish();
 }
+
+/// The app's last frames, under the panes: what a reader of the screen is told of the one that is
+/// chosen, or of the last one.
+fn frames() -> Find {
+    find::id("frames")
+}
+
+/// A line of the pane at the right, `name: value`, that says `told`.
+fn line(told: &str) -> Find {
+    find::text_containing(told).all().first()
+}
+
+/// Points the mouse at the last frame, and clicks there if it `clicks`.
+fn point_at_the_last_frame(t: &mut Tester, clicks: bool) {
+    let strip = t.rect(&frames());
+    let at = LogicalPoint::new(strip.x + strip.width - 2.0, strip.y + strip.height / 2.0);
+    let mouse = Pointer::mouse(at);
+    let mouse = if clicks { mouse.down().up() } else { mouse };
+    t.perform(&Gesture::new().pointer(mouse).build());
+    t.settle();
+}
+
+fn point_away(t: &mut Tester) {
+    let away = Pointer::mouse(LogicalPoint::new(600.0, 10.0));
+    t.perform(&Gesture::new().pointer(away).build());
+    t.settle();
+}
+
+/// What the strip says of the frame that is chosen, or of the last one.
+fn told(t: &mut Tester) -> String {
+    t.read(&frames()).value.expect("a strip tells of a frame")
+}
+
+#[test]
+fn a_frame_tells_the_click_the_gesture_and_the_code_that_led_to_it() {
+    let (mut app, mut t) = inspecting();
+    app.count_to(1);
+    eventually(&mut t, &row("Caption"), exists);
+    app.click_caption();
+    eventually(&mut t, &row("Text  \"Count 2\""), exists);
+    let_come(&mut t);
+    point_at_the_last_frame(&mut t, true);
+    let_come(&mut t);
+    for said in [
+        "pointer_down: mouse at 100, 180",
+        "pointer_up: mouse at 100, 180",
+        "Tap: won the pointer",
+        "Drag: gave the pointer up",
+        "handler: Caption::build, tools/flui-inspector/tests/app.rs:",
+        "write: tools/flui-inspector/tests/app.rs:",
+        "build: Counter",
+    ] {
+        t.expect(&line(said), exists());
+    }
+
+    // The frame before it came of no input: the app counted by itself.
+    t.press_keys(&["ArrowLeft"]);
+    let_come(&mut t);
+    t.expect(&line("build: Counter"), exists());
+    t.expect(&line("pointer_down"), gone());
+    t.expect(&line("handler: Caption"), gone());
+    // And a node that is chosen then is told in its place.
+    t.tap(&row("Caption"));
+    t.settle();
+    t.expect(&heading("Widgets", "Caption"), exists());
+    t.finish();
+}
+
+#[test]
+fn a_frame_that_took_too_long_is_marked_and_gone_to() {
+    let (mut app, mut t) = inspecting();
+    app.put_on_display(Duration::from_millis(10));
+    app.toil_to(1, Duration::from_millis(25));
+    app.count_to(2);
+    app.toil_to(3, Duration::from_millis(12));
+    app.count_to(4);
+    eventually(&mut t, &row("Text  \"Count 4\""), exists);
+    let_come(&mut t);
+    assert!(
+        told(&mut t).ends_with(": 0.0 ms"),
+        "the last one is in time"
+    );
+    t.expect(&line("2 of "), exists());
+    t.tap(&find::id("Previous late"));
+    let_come(&mut t);
+    assert!(told(&mut t).ends_with(": 12.0 ms, 2.0 ms late"));
+    t.expect(&line("12.0 ms, 2.0 ms late"), exists());
+    t.tap(&find::id("Previous late"));
+    let_come(&mut t);
+    t.expect(&line("25.0 ms, 15.0 ms late"), exists());
+    t.expect(&line("build: 25.0 ms"), exists());
+    t.tap(&find::id("Next late"));
+    let_come(&mut t);
+    t.expect(&line("12.0 ms, 2.0 ms late"), exists());
+    t.finish();
+}
+
+#[test]
+fn the_frames_stand_still_under_the_pointer_and_while_the_app_is_not_followed() {
+    let (mut app, mut t) = inspecting();
+    app.count_to(1);
+    eventually(&mut t, &row("Text  \"Count 1\""), exists);
+    let_come(&mut t);
+
+    let was = told(&mut t);
+    point_at_the_last_frame(&mut t, false);
+    app.count_to(2);
+    eventually(&mut t, &row("Text  \"Count 2\""), exists);
+    let_come(&mut t);
+    assert_eq!(told(&mut t), was, "the pointer holds the strip");
+    point_away(&mut t);
+    let_come(&mut t);
+    let moved = told(&mut t);
+    assert_ne!(moved, was, "the strip moves on");
+
+    t.tap(&find::id("live"));
+    app.count_to(3);
+    let_come(&mut t);
+    assert_eq!(told(&mut t), moved, "nothing is followed");
+    t.tap(&find::id("live"));
+    let_come(&mut t);
+    assert_ne!(told(&mut t), moved);
+    t.finish();
+}
+
+#[test]
+fn a_frame_of_one_window_is_none_of_another() {
+    let (mut app, mut t) = inspecting();
+    app.count_to(1);
+    eventually(&mut t, &row("Text  \"Count 1\""), exists);
+    let_come(&mut t);
+    point_at_the_last_frame(&mut t, true);
+    let_come(&mut t);
+    t.expect(&line("build: Counter"), exists());
+    point_away(&mut t);
+
+    let aside = app.open_aside();
+    app.count_to(2);
+    eventually(
+        &mut t,
+        &find::text_containing("Window w").all().nth(1),
+        exists,
+    );
+    t.tap(&find::text_containing("Window w").all().nth(1));
+    eventually(&mut t, &row("Text  \"Aside\""), exists);
+    t.expect(&line("build: Counter"), gone());
+    app.count_to(3);
+    let_come(&mut t);
+    t.expect(&frames(), gone());
+
+    // The rows of its gestures name it by a number that is not the first window's.
+    app.click(aside);
+    eventually(&mut t, &row("Text  \"Clicked\""), exists);
+    let_come(&mut t);
+    point_at_the_last_frame(&mut t, true);
+    let_come(&mut t);
+    for said in ["pointer_down: mouse at 100, 180", "Tap: won the pointer"] {
+        t.expect(&line(said), exists());
+    }
+    t.expect(&line("handler: AsideState::build"), exists());
+    t.expect(&line("handler: Caption"), gone());
+    t.finish();
+}

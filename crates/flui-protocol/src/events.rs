@@ -160,6 +160,15 @@ pub struct FrameEvent {
     pub frame: u64,
     /// Whether it reached the screen.
     pub presented: bool,
+    /// When the backend answered that it presented, or did not, in microseconds of the runtime's
+    /// clock; absent for a frame that is told a second time. The time since the end of its paint
+    /// is no part of its `work`: where the backend's present blocks, it holds the wait for the
+    /// next vsync.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub time_us: Option<u64>,
     /// What it took; absent for a frame nothing was built, laid out or painted for, as one that
     /// shows a picture its surface withheld before, and for one that is told a second time, since
     /// it turned out to have failed after it was told as presented.
@@ -192,6 +201,7 @@ impl FrameEvent {
             window,
             frame,
             presented,
+            time_us: None,
             work: None,
             inputs: None,
             trail: None,
@@ -216,9 +226,6 @@ pub struct FrameWork {
     pub layout_us: u64,
     /// Its paint.
     pub paint_us: u64,
-    /// From the end of paint to the answer that it was presented, or was not. Where the backend's
-    /// present blocks it holds the wait for the next vsync, so it is no part of `took_us`.
-    pub submit_us: u64,
     /// How long the display shows a frame: one that took longer came late. Absent while the
     /// display's rate is unknown.
     #[cfg_attr(
@@ -238,7 +245,6 @@ impl FrameWork {
             build_us: 0,
             layout_us: 0,
             paint_us: 0,
-            submit_us: 0,
             period_us: None,
         }
     }

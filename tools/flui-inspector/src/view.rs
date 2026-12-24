@@ -1,8 +1,10 @@
-//! The inspector's window: a bar, and under it the tree, the picture and the properties.
+//! The inspector's window: a bar, under it the tree, the picture and the properties, and the app's
+//! last frames under them.
 
 mod bar;
 mod facts_pane;
 mod picture_pane;
+mod timeline_pane;
 mod tree_pane;
 
 use std::sync::Arc;
@@ -14,6 +16,7 @@ use flui::scheduler::TaskToken;
 use self::bar::Bar;
 use self::facts_pane::FactsPane;
 use self::picture_pane::PicturePane;
+use self::timeline_pane::TimelinePane;
 use self::tree_pane::TreePane;
 use crate::desk::Desk;
 use crate::reader::{Connect, WhyNot};
@@ -81,7 +84,7 @@ const FACTS_WIDTH: f64 = 380.0;
 /// How opaque the tint of the node under the pointer is, on the picture and in the tree.
 const POINTED: f64 = 0.2;
 
-/// The bar over the three panes.
+/// The bar over the panes.
 #[derive(Clone, PartialEq, StatelessView)]
 struct Panes {
     desk: Desk,
@@ -104,6 +107,8 @@ impl StatelessView for Panes {
                     ))
                     .cross_axis_alignment(CrossAxisAlignment::Stretch),
                 ),
+                Divider::new().height(1.0),
+                TimelinePane { desk: desk() },
             ))
             .cross_axis_alignment(CrossAxisAlignment::Stretch),
         )

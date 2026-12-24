@@ -94,18 +94,27 @@ pub struct Recording {
     pub window: WindowId,
     /// The recording's number in its window.
     pub recording: RecordingNumber,
+    /// The number its header and its rows have for that window: the one the platform knows it by.
+    pub recorded_as: u64,
     /// What the recording starts from: its windows, their scales and gesture values, and the
     /// preferences in effect.
     pub header: Header,
 }
 
 impl Recording {
-    /// Recording number `recording` of `window`, starting from `header`.
+    /// Recording number `recording` of `window`, which its rows call `recorded_as`, starting from
+    /// `header`.
     #[must_use]
-    pub fn new(window: WindowId, recording: RecordingNumber, header: Header) -> Self {
+    pub fn new(
+        window: WindowId,
+        recording: RecordingNumber,
+        recorded_as: u64,
+        header: Header,
+    ) -> Self {
         Self {
             window,
             recording,
+            recorded_as,
             header,
         }
     }

@@ -149,19 +149,26 @@ impl SettledFrame {
     /// What the frame took, as `presentation`'s clock and display measure it.
     fn work(&self, presentation: &PresentationState) -> Option<FrameWork> {
         let (began, ended, phases) = self.segment?;
-        let us = |span: Duration| u64::try_from(span.as_micros()).unwrap_or(u64::MAX);
-        let epoch = presentation.clock().source().epoch();
         let mut work = FrameWork::new(
-            us(began.saturating_duration_since(epoch)),
+            clock_us(began, presentation),
             us(ended.saturating_duration_since(began)),
         );
         work.build_us = us(phases.build);
         work.layout_us = us(phases.layout);
         work.paint_us = us(phases.paint);
-        work.submit_us = us(self.submit_at.saturating_duration_since(ended));
         work.period_us = refresh_period(presentation).map(us);
         Some(work)
     }
+}
+
+/// `span` in microseconds.
+fn us(span: Duration) -> u64 {
+    u64::try_from(span.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// `at` in microseconds of the clock that `presentation`'s input is told on.
+fn clock_us(at: Instant, presentation: &PresentationState) -> u64 {
+    us(at.saturating_duration_since(presentation.clock().source().epoch()))
 }
 
 impl PresentationState {
@@ -263,6 +270,7 @@ impl PresentationState {
     pub(crate) fn emit_frame_event(&self, presented: bool, settled: Option<&SettledFrame>) {
         let mut told = FrameEvent::new(self.agent_window(), self.last_frame_number(), presented);
         if let Some(settled) = settled {
+            told.time_us = Some(clock_us(settled.submit_at, self));
             told.work = settled.work(self);
             let shown = self.agent_events.borrow().shown;
             told.inputs = settled.cut.inputs_since(shown);

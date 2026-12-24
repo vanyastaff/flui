@@ -18,7 +18,7 @@ use flui::widgets::{
 use rustc_hash::FxHashMap;
 
 use super::{Notice, POINTED};
-use crate::desk::Desk;
+use crate::desk::{Chosen, Desk};
 use crate::outline::{Chain, Outline};
 use crate::tree::{Answer, Handle, Item, Listed, Pick, Stage, Tree, TreeKind, is_same_answer};
 
@@ -43,7 +43,7 @@ impl StatelessView for TreePane {
         };
         let forest = &scene.forest;
         let widgets = desk.widgets.get(ctx);
-        let shown = desk.selected.get(ctx).and_then(|selected| {
+        let shown = desk.chosen_node(ctx).and_then(|selected| {
             let row = forest.listed(&selected, kind, widgets)?;
             Some(row.handle.clone())
         });
@@ -364,7 +364,7 @@ impl StatelessView for NodeRow {
         });
         let select = {
             let (desk, node) = (self.desk.clone(), self.node.clone());
-            move |ctx: &mut EventContext<'_>| desk.select(ctx, Some(node.clone()))
+            move |ctx: &mut EventContext<'_>| desk.choose(ctx, Some(Chosen::Node(node.clone())))
         };
         let enter = {
             let (desk, node) = (self.desk.clone(), self.node.clone());

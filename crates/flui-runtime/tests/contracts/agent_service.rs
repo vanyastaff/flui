@@ -1085,7 +1085,15 @@ fn a_recording_ends_with_its_window_or_runtime_and_goes_with_its_connection() {
             [first, opened] => (*first, *opened),
             _ => panic!("both windows are served: {listed:?}"),
         };
-        let _ = record(&mut gone, &mut host, Some(first), now, &waker);
+        // The rows and the header name a window as the platform does, the primary one first.
+        let names_its = |started: &[Value], place: usize| {
+            let result = &started[0]["result"];
+            assert_eq!(
+                result["recorded_as"], result["header"]["windows"][place]["window"],
+                "{started:?}"
+            );
+        };
+        names_its(&record(&mut gone, &mut host, Some(first), now, &waker), 0);
         assert!(host.input_taps().is_recording(), "{ending:?}");
         drop(gone);
         let _ = host.pump(Duration::ZERO);
@@ -1096,6 +1104,7 @@ fn a_recording_ends_with_its_window_or_runtime_and_goes_with_its_connection() {
 
         let mut recorder = greeted_as(&service, now, &waker, Some("observer")).0;
         let mut lines = record(&mut recorder, &mut host, Some(opened), now, &waker);
+        names_its(&lines, 1);
         host.dispatch(key(Code::KeyA));
         match ending {
             Ending::WindowCloses => assert!(

@@ -1,12 +1,14 @@
-//! What the selected node says about itself, with its counterparts in the other trees.
+//! What the selected node says about itself, with its counterparts in the other trees, or what the
+//! chosen frame took and what led to it.
 
 use flui::painting::typography::{FontWeight, TextSpan, TextStyle};
 use flui::prelude::*;
 use flui::widgets::{ExcludeSemantics, SelectionArea};
 
 use super::Notice;
-use crate::desk::Desk;
-use crate::facts::{Facts, Property};
+use crate::desk::{Chosen, Desk, Said};
+use crate::facts::{Facts, Property, frame};
+use crate::timeline::ChosenFrame;
 
 /// The pane of the properties.
 #[derive(Clone, PartialEq, StatefulView)]
@@ -31,11 +33,36 @@ impl StatefulView for FactsPane {
 
 impl ViewState<FactsPane> for FactsPaneState {
     fn build(&self, view: &FactsPane, ctx: &dyn BuildContext) -> impl IntoView {
-        let facts = view.desk.facts.get(ctx);
-        if facts.is_empty() {
-            return Notice::new("Click a node of the tree, or the picture, to see its properties.")
-                .boxed();
-        }
+        let desk = &view.desk;
+        let said = desk.said.get(ctx);
+        let parts = match desk.chosen.get(ctx) {
+            Some(Chosen::Frame(chosen)) => Self::of_frame(desk, &chosen, &said, ctx),
+            Some(Chosen::Node(_)) | None => match said {
+                Said::OfNode(facts) if !facts.is_empty() => self.of_node(desk, &facts, ctx),
+                _ => {
+                    return Notice::new(
+                        "Click a node of the tree, the picture or a frame to see its properties.",
+                    )
+                    .boxed();
+                }
+            },
+        };
+        SelectionArea::new(
+            SingleChildScrollView::new().child(
+                Padding::all(12.0).child(
+                    Column::new(parts)
+                        .spacing(4.0)
+                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
+                ),
+            ),
+        )
+        .boxed()
+    }
+}
+
+impl FactsPaneState {
+    /// What a node and its counterparts say about themselves.
+    fn of_node(&self, desk: &Desk, facts: &[Facts], ctx: &dyn BuildContext) -> Vec<BoxedView> {
         let defaults = self.defaults;
         let lists_defaults = defaults.get(ctx);
         let mut parts: Vec<BoxedView> = vec![
@@ -48,10 +75,10 @@ impl ViewState<FactsPane> for FactsPaneState {
                 )
                 .boxed(),
         ];
-        for facts in facts.iter() {
+        for facts in facts {
             parts.push(
                 Heading {
-                    desk: view.desk.clone(),
+                    desk: desk.clone(),
                     facts: facts.clone(),
                 }
                 .boxed(),
@@ -64,16 +91,78 @@ impl ViewState<FactsPane> for FactsPaneState {
                     .map(|property| PropertyRow(property.clone()).boxed()),
             );
         }
-        SelectionArea::new(
-            SingleChildScrollView::new().child(
-                Padding::all(12.0).child(
-                    Column::new(parts)
-                        .spacing(4.0)
-                        .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                ),
-            ),
-        )
-        .boxed()
+        parts
+    }
+
+    /// What a frame took and what led to it, from the input to the code.
+    fn of_frame(
+        desk: &Desk,
+        chosen: &ChosenFrame,
+        said: &Said,
+        ctx: &dyn BuildContext,
+    ) -> Vec<BoxedView> {
+        let frame = &chosen.frame;
+        let mut parts = vec![Title(frame::summary(frame)).boxed()];
+        let mut section = |title: &str, told: Vec<Property>| {
+            if !told.is_empty() {
+                parts.push(Section(title.to_owned()).boxed());
+                parts.extend(told.into_iter().map(|told| PropertyRow(told).boxed()));
+            }
+        };
+        section("Time", frame.work.map_or_default(frame::time));
+        section("Input", frame::inputs(frame));
+        let refused = desk
+            .strip
+            .with(ctx, |strip| strip.as_ref()?.no_gestures.clone());
+        section(
+            "Gestures",
+            match refused {
+                Some(why) => vec![Property::new("not told", &*why)],
+                None => frame::gestures(frame),
+            },
+        );
+        section(
+            "Code",
+            match said {
+                Said::OfFrame(of, code) if of == chosen => match code {
+                    Ok(code) => frame::code(code),
+                    Err(why) => vec![Property::new("not told", &**why)],
+                },
+                _ => Vec::new(),
+            },
+        );
+        if !frame.has_input() && frame.trail.is_none() {
+            parts.push(Section("No input and no code of the app led to it".to_owned()).boxed());
+        }
+        parts
+    }
+}
+
+/// What the pane tells of.
+#[derive(Clone, PartialEq, StatelessView)]
+struct Title(String);
+
+impl StatelessView for Title {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let style = TextStyle::new()
+            .with_font_size(14.0)
+            .with_font_weight(FontWeight::BOLD)
+            .with_color(Theme::of(ctx).color_scheme.on_surface);
+        Text::new(self.0.as_str()).style(style)
+    }
+}
+
+/// What the properties under it are of.
+#[derive(Clone, PartialEq, StatelessView)]
+struct Section(String);
+
+impl StatelessView for Section {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let style = TextStyle::new()
+            .with_font_size(12.0)
+            .with_font_weight(FontWeight::BOLD)
+            .with_color(Theme::of(ctx).color_scheme.on_surface);
+        Padding::only(0.0, 12.0, 0.0, 2.0).child(Text::new(self.0.as_str()).style(style))
     }
 }
 
@@ -109,7 +198,7 @@ impl StatelessView for Heading {
                 .identifier(format!("facts-{}", tree.name()))
                 .on_pressed(move |ctx| {
                     desk.look_at(ctx, tree)?;
-                    desk.select(ctx, Some(node.clone()))
+                    desk.choose(ctx, Some(Chosen::Node(node.clone())))
                 }),
         )
     }

@@ -405,13 +405,15 @@ fn a_frame_says_what_it_took() {
         SubmitVerdict::Presented
     });
     frame(&ui_runtime, &mut sink);
-    let work = told(&stream).work.expect("the frame was built");
+    let frame = told(&stream);
+    let work = frame.work.expect("the frame was built");
     assert_eq!(u128::from(work.began_us), began.as_micros());
     assert_eq!(
         (work.build_us, work.layout_us, work.paint_us),
         (3_000, 0, 0)
     );
-    assert_eq!((work.took_us, work.submit_us), (3_000, 5_000));
+    assert_eq!(work.took_us, 3_000);
+    assert_eq!(frame.time_us, Some(work.began_us + 3_000 + 5_000));
     assert_eq!((work.period_us, work.is_late()), (Some(2_000), Some(true)));
 
     let address = PresentationAddress {
@@ -427,7 +429,7 @@ fn a_frame_says_what_it_took() {
     assert_eq!(faulty, Settled::Applied);
     let corrected = told(&stream);
     assert!(!corrected.presented);
-    assert_eq!((corrected.work, corrected.trail), (None, None));
+    assert_eq!((corrected.time_us, corrected.work), (None, None));
 }
 
 /// A sink with a raster thread of its own gives a frame's verdict after the frame's turn, and an

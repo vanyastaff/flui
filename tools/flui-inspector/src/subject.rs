@@ -10,15 +10,18 @@ use flui_driver::protocol::events::{Event, EventFilter, EventName, SubscribePara
 use flui_driver::protocol::geometry::LogicalSize;
 use flui_driver::protocol::inspect::{InspectHandle, InspectLevel, InspectParams, InspectReading};
 use flui_driver::protocol::method::{
-    EventsSubscribe, EventsUnsubscribe, InspectLayerTree, InspectRenderTree, InspectWidgetTree,
-    Method, WindowScreenshot,
+    AppTrail, EventsSubscribe, EventsUnsubscribe, InspectLayerTree, InspectRenderTree,
+    InspectWidgetTree, Method, RecordingStart, RecordingStop, WindowScreenshot,
 };
+use flui_driver::protocol::record::{RecordParams, RecordStopParams, RecordingNumber};
+use flui_driver::protocol::trail::{TrailEntry, TrailParams};
 use flui_driver::protocol::tree::{ReadQuery, TreeRevision, WindowId};
 use flui_driver::protocol::window::ScreenshotParams;
 use flui_driver::{Driver, Endpoint, Error};
 use tokio::sync::watch;
 
 use crate::facts::{Facts, Property, announced, properties};
+use crate::timeline::{ChosenFrame, Timeline};
 use crate::tree::{Cure, Forest, Handle, Pick, Refusal, Stage, Tree, TreeKind};
 
 /// How long the app has for an answer.
@@ -169,6 +172,17 @@ impl News {
     }
 }
 
+/// The app's code that led to a frame, as its trail holds it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Code {
+    /// What ran, in the order each last ran, several alike as one.
+    pub(crate) entries: Vec<TrailEntry>,
+    /// How many of any window came before these and are held no longer.
+    pub(crate) dropped: u64,
+    /// How many came after these and were too many for one answer.
+    pub(crate) omitted: u64,
+}
+
 /// Why a reading failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ReadError {
@@ -189,11 +203,22 @@ pub struct Subject {
     driver: Driver,
     name: Arc<str>,
     news: watch::Receiver<News>,
-    /// The window that tells of itself, whether of its accessibility tree too, and the
-    /// subscription to it.
-    told: Option<(WindowId, bool, Subscription)>,
+    timeline: Arc<watch::Sender<Timeline>>,
+    followed: Option<Followed>,
     /// The last scene read.
     last: Option<Scene>,
+}
+
+/// What the app was asked to tell unasked of one window.
+#[derive(Debug, Clone, Copy)]
+struct Followed {
+    window: WindowId,
+    /// Its frames, what they came from, and its end.
+    frames: Subscription,
+    /// What comes of its gestures, where the app records them.
+    gestures: Option<RecordingNumber>,
+    /// Its accessibility tree, which the app keeps for whoever asks.
+    semantics: Option<Subscription>,
 }
 
 impl Subject {
@@ -204,7 +229,10 @@ impl Subject {
     /// As [`Driver::observe_events`].
     pub fn connect(endpoint: &Endpoint, token: &str) -> flui_driver::Result<Self> {
         let (tell, news) = watch::channel(News::default());
+        let timeline = Arc::new(watch::Sender::new(Timeline::default()));
+        let frames = Arc::clone(&timeline);
         let mut driver = Driver::observe_events(endpoint, token, ANSWER, move |event| {
+            frames.send_if_modified(|timeline| timeline.hear(&event));
             tell.send_if_modified(|news| {
                 match event {
                     Event::WindowFrame(told) if told.presented => {
@@ -227,7 +255,8 @@ impl Subject {
             driver,
             name,
             news,
-            told: None,
+            timeline,
+            followed: None,
             last: None,
         })
     }
@@ -241,6 +270,11 @@ impl Subject {
     /// conversation is over.
     pub(crate) fn news(&self) -> watch::Receiver<News> {
         self.news.clone()
+    }
+
+    /// The last frames of the window that was read last, as the app tells them.
+    pub(crate) fn timeline(&self) -> watch::Receiver<Timeline> {
+        self.timeline.subscribe()
     }
 
     /// Why the conversation with the app is over, once it is.
@@ -304,6 +338,39 @@ impl Subject {
         Ok(facts)
     }
 
+    /// The app's code that led to `chosen`, or why the app does not say. Code that ran in another
+    /// window is left out.
+    ///
+    /// # Errors
+    ///
+    /// [`ReadError::Ended`] when the conversation is over.
+    pub(crate) fn read_code(
+        &mut self,
+        chosen: &ChosenFrame,
+    ) -> Result<Result<Code, Arc<str>>, ReadError> {
+        let Some(span) = chosen.frame.trail else {
+            return Ok(Ok(Code::default()));
+        };
+        if chosen.stage.run != self.driver.hello().epoch {
+            return Ok(Err("another run of the app showed this frame".into()));
+        }
+        let answer = self
+            .driver
+            .call::<AppTrail>(TrailParams::new().within(span));
+        let answer = self.or_why(answer).map_err(|error| self.failed(error))?;
+        Ok(answer.map_err(|refusal| refusal.why).map(|mut trail| {
+            let window = chosen.stage.window;
+            trail
+                .entries
+                .retain(|entry| entry.window.is_none_or(|ran_in| ran_in == window));
+            Code {
+                entries: trail.entries,
+                dropped: trail.dropped,
+                omitted: trail.omitted,
+            }
+        }))
+    }
+
     /// `error`, which a call answered with, by what it means for the next reading.
     fn failed(&mut self, error: Error) -> ReadError {
         match self.driver.ended() {
@@ -343,7 +410,7 @@ impl Subject {
         let Some(window) = window else {
             return Ok(None);
         };
-        self.follow(window, sight.tree)?;
+        self.follow(Stage { run, window }, sight.tree)?;
         let told = *self.news.borrow();
         let semantics = told.semantics_of(window);
         // The layers first: they are of a frame the reading asks for, which the rest then holds.
@@ -490,32 +557,103 @@ impl Subject {
         self.driver.call::<M>(params)
     }
 
-    /// Has the app tell the frames of `window` and its end, and nothing of another window; of its
-    /// accessibility tree where `tree` is that one, since the app keeps it for whoever asks.
-    fn follow(&mut self, window: WindowId, tree: TreeKind) -> flui_driver::Result<()> {
-        let with_semantics = tree == TreeKind::Semantics;
-        if self
-            .told
-            .is_some_and(|(told, semantics, _)| (told, semantics) == (window, with_semantics))
-        {
-            return Ok(());
+    /// Has the app tell the frames of the window of `stage`, what they came from and its end, and
+    /// nothing of another window; of its accessibility tree where `tree` is that one.
+    fn follow(&mut self, stage: Stage, tree: TreeKind) -> flui_driver::Result<()> {
+        let followed = match self.followed {
+            Some(followed) if followed.window == stage.window => followed,
+            before => {
+                self.followed = None;
+                if let Some(before) = before {
+                    self.leave(before);
+                }
+                self.follow_frames(stage)?
+            }
+        };
+        self.followed = Some(followed);
+        let semantics = match (tree == TreeKind::Semantics, followed.semantics) {
+            (true, None) => {
+                Some(self.subscribe(stage.window, &[EventName::WindowSnapshotChanged])?)
+            }
+            (false, Some(before)) => {
+                self.unsubscribe(before);
+                None
+            }
+            (_, kept) => kept,
+        };
+        self.followed = Some(Followed {
+            semantics,
+            ..followed
+        });
+        Ok(())
+    }
+
+    /// Begins the timeline of the window of `stage`.
+    fn follow_frames(&mut self, stage: Stage) -> flui_driver::Result<Followed> {
+        let Stage { window, .. } = stage;
+        self.timeline.send_replace(Timeline::of(stage));
+        let frames = self.subscribe(
+            window,
+            &[
+                EventName::WindowFrame,
+                EventName::WindowClosed,
+                EventName::InputEntryAdded,
+            ],
+        )?;
+        let recording = self
+            .driver
+            .call::<RecordingStart>(RecordParams::input(Some(window)));
+        // An app records for so many observers at a time: the rest of the timeline needs none.
+        let recording = self.or_why(recording)?.map_err(|refusal| refusal.why);
+        let gestures = recording.as_ref().ok().map(|recording| recording.recording);
+        self.timeline.send_modify(|timeline| {
+            timeline.record_gestures(recording.as_ref().map_err(Arc::clone))
+        });
+        Ok(Followed {
+            window,
+            frames,
+            gestures,
+            semantics: None,
+        })
+    }
+
+    /// Has the app tell no more of the window that was `followed`.
+    fn leave(&mut self, followed: Followed) {
+        let Followed {
+            window,
+            frames,
+            gestures,
+            semantics,
+        } = followed;
+        self.unsubscribe(frames);
+        if let Some(semantics) = semantics {
+            self.unsubscribe(semantics);
         }
-        if let Some((_, _, before)) = self.told.take() {
-            // The window may have closed, and its subscription with it.
-            let _ = self.driver.call::<EventsUnsubscribe>(before);
+        if let Some(gestures) = gestures {
+            // The window may have closed, and its recording with it.
+            let _ = self
+                .driver
+                .call::<RecordingStop>(RecordStopParams::new(window, gestures));
         }
-        let mut events = vec![EventName::WindowFrame, EventName::WindowClosed];
-        events.extend(with_semantics.then_some(EventName::WindowSnapshotChanged));
-        let filters = events.into_iter().map(|event| {
+    }
+
+    fn subscribe(
+        &mut self,
+        window: WindowId,
+        events: &[EventName],
+    ) -> flui_driver::Result<Subscription> {
+        let filters = events.iter().map(|&event| {
             let mut told = EventFilter::new(event);
             told.window = Some(window);
             told
         });
-        let subscription = self
-            .driver
-            .call::<EventsSubscribe>(SubscribeParams::new(filters.collect()))?;
-        self.told = Some((window, with_semantics, subscription));
-        Ok(())
+        self.driver
+            .call::<EventsSubscribe>(SubscribeParams::new(filters.collect()))
+    }
+
+    fn unsubscribe(&mut self, subscription: Subscription) {
+        // The window may have closed, and its subscriptions with it.
+        let _ = self.driver.call::<EventsUnsubscribe>(subscription);
     }
 }
 
