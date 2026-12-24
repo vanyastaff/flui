@@ -1457,7 +1457,9 @@ of its own for is in its `Words`.
   uses the counter `flui create` makes on an Android emulator: TalkBack is found to say the count
   and the button, presses it, and says the new count. The keys come from a keyboard the test plugs
   in through `uinput`, since TalkBack never sees one that `adb shell input` sends, and what is said
-  is read from TalkBack's own log. It writes TalkBack's settings as root, so
+  is read from TalkBack's own log. It allows TalkBack to send notifications, which a first start
+  otherwise asks for over the app, and brings the app back in front before each key. It writes
+  TalkBack's settings as root, so
   `FLUI_CLI_TALKBACK_EMULATOR` names an emulator nobody uses, of an image with TalkBack
   (`google_apis`). The nightly `android` job runs it.
 

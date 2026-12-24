@@ -4,6 +4,7 @@
 //! gesture method on a locator or an element is the table's `element.<gesture>`, with the options
 //! the builder set.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flui_protocol::act::{ActOutcome, Actionability, ActionabilityParams};
@@ -22,9 +23,10 @@ use flui_protocol::wait::{Condition, WaitOutcome};
 use flui_protocol::window::Environment;
 
 use crate::compose;
-use crate::driver::Driver;
+use crate::coordinates::WindowGeometry;
+use crate::driver::{Driver, WINDOW_RETRY};
 use crate::error::Result;
-use crate::lane::AccessibilityApi;
+use crate::lane::{AccessibilityApi, Lane};
 use crate::projection::Projection;
 use crate::scenario::WindowSpec;
 
@@ -99,6 +101,67 @@ impl<'d> Window<'d> {
             .agent::<method::WindowPlacement>(WindowParams::new(self.id), Duration::ZERO)
     }
 
+    /// Runs `job` on the session's lane, which finds the window on the screen by the placement it
+    /// is handed; `no_lane` is the answer of a session without one.
+    ///
+    /// An app answers for a window before the window is on the screen: its first frame, which shows
+    /// it, may still be drawn on a thread beside the one that answers. So a job that found nothing
+    /// while the lane finds no window either runs once more when the window came
+    /// ([`Self::on_screen`]). A job looks first, since it may reach a window the lane has no place
+    /// for, and one that found nothing in a window on the screen answers so at once.
+    ///
+    /// # Errors
+    ///
+    /// `no_lane`'s, the app's, the job's own, and [`Error::NotFound`](crate::Error::NotFound) for a
+    /// window that did not come.
+    pub(crate) fn on_lane<R: Send + 'static>(
+        &mut self,
+        no_lane: fn() -> crate::Error,
+        job: impl Fn(&mut dyn Lane, &Placement) -> Result<R> + Send + Sync + 'static,
+    ) -> Result<R> {
+        let job = Arc::new(job);
+        let first = Arc::clone(&job);
+        let answered = self.once_on_lane(no_lane, move |lane, placement| first(lane, placement));
+        let Err(crate::Error::NotFound { .. }) = answered else {
+            return answered;
+        };
+        let place = self.once_on_lane(no_lane, |lane, placement| lane.locate_window(placement));
+        let Err(crate::Error::NotFound { .. }) = place else {
+            return answered;
+        };
+        let _geometry = self.on_screen(no_lane)?;
+        self.once_on_lane(no_lane, move |lane, placement| job(lane, placement))
+    }
+
+    /// Where the session's lane finds the window on the screen, asked again while it finds none
+    /// ([`Self::on_lane`]) for as long as an action waits for its element.
+    ///
+    /// # Errors
+    ///
+    /// `no_lane`'s, the app's, and the lane's last.
+    pub(crate) fn on_screen(&mut self, no_lane: fn() -> crate::Error) -> Result<WindowGeometry> {
+        let asked = Instant::now();
+        loop {
+            match self.once_on_lane(no_lane, |lane, placement| lane.locate_window(placement)) {
+                Err(crate::Error::NotFound { .. }) if asked.elapsed() < self.driver.timeout => {
+                    std::thread::sleep(WINDOW_RETRY);
+                }
+                answered => return answered,
+            }
+        }
+    }
+
+    /// Runs `job` on the session's lane with the window's placement as it is now.
+    fn once_on_lane<R: Send + 'static>(
+        &mut self,
+        no_lane: fn() -> crate::Error,
+        job: impl FnOnce(&mut dyn Lane, &Placement) -> Result<R> + Send + 'static,
+    ) -> Result<R> {
+        let placement = self.placement()?;
+        let lane = self.driver.lane().ok_or_else(no_lane)?;
+        lane.run(move |lane| job(lane, &placement))?
+    }
+
     /// What the window follows: the user's preferences as its host observed them, and the motion
     /// and text sizing its root made of them.
     ///
@@ -111,7 +174,7 @@ impl<'d> Window<'d> {
     }
 
     /// The window as the OS accessibility API shows it, through the session's lane, projected
-    /// onto the wire's nodes ([`Lane::read_tree`](crate::Lane::read_tree)), handed the app's own
+    /// onto the wire's nodes ([`Lane::read_tree`]), handed the app's own
     /// tree of the window, read first, when the lane matches against it. Its nodes' ids number
     /// them in the order they were read: they are no handles the app issued.
     ///
@@ -202,15 +265,15 @@ impl<'d> Window<'d> {
             .is_some_and(AccessibilityApi::matches_app_tree))
     }
 
-    /// [`Self::os_tree`], the lane handed `app` ([`Lane::read_tree`](crate::Lane::read_tree)).
+    /// [`Self::os_tree`], the lane handed `app` ([`Lane::read_tree`]).
     fn os_tree_against(&mut self, app: Tree) -> Result<Tree> {
-        let placement = self.placement()?;
-        let lane = self.driver.lane().ok_or_else(no_tree_lane)?;
-        lane.run(move |lane| lane.read_tree(&placement, &app))?
+        self.on_lane(no_tree_lane, move |lane, placement| {
+            lane.read_tree(placement, &app)
+        })
     }
 
     /// Activate the element whose identifier is `identifier` through the OS accessibility API, as
-    /// a screen reader does ([`Lane::invoke`](crate::Lane::invoke)): proof that assistive
+    /// a screen reader does ([`Lane::invoke`]): proof that assistive
     /// technology can act on it, not only read it. The lane is handed the app's own tree of the
     /// window, read first, when it matches against it and its API acts at all
     /// ([`AccessibilityApi::activates`]): a lane that refuses is not preceded by a read whose
@@ -234,10 +297,10 @@ impl<'d> Window<'d> {
         } else {
             Tree::new(Preorder::new(), false)
         };
-        let placement = self.placement()?;
-        let lane = self.driver.lane().ok_or_else(no_lane)?;
         let identifier = identifier.to_owned();
-        lane.run(move |lane| lane.invoke(&placement, &identifier, &app))?
+        self.on_lane(no_lane, move |lane, placement| {
+            lane.invoke(placement, &identifier, &app)
+        })
     }
 
     /// The window's semantics tree and its OS accessibility tree, each as its normalized outline

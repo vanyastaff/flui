@@ -3,8 +3,10 @@
 //! lane is a stand-in that takes everything it is sent.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use flui_driver::lane::AccessibilityApi;
+use flui_driver::pixels::{CaptureSource, Image};
 use flui_driver::protocol::act::{ActOutcome, ActionabilityCheck, EffectKind, JournalSpan};
 use flui_driver::protocol::error::{ErrorCode, ErrorObject};
 use flui_driver::protocol::geometry::LogicalPoint;
@@ -180,6 +182,11 @@ struct Session {
 
 impl Session {
     fn new(app: App) -> Self {
+        Self::through(app, |lane| lane)
+    }
+
+    /// `app` driven through the lane `prepared` makes of a new one.
+    fn through(app: App, prepared: impl FnOnce(ScriptedLane) -> ScriptedLane) -> Self {
         let app = Arc::new(CrossThreadMutex::new(app));
         let serving = Arc::clone(&app);
         let agent = ScriptedAgent::start(
@@ -200,7 +207,7 @@ impl Session {
             .expect("the driver attaches")
             .with_os_input_lock(dir.path().join("os-input.lock"))
             .with_input_policy(InputPolicy::require(InputPath::Os))
-            .with_lane(lane)
+            .with_lane(prepared(lane))
             .expect("the lane starts");
         Self {
             app,
@@ -628,5 +635,64 @@ fn an_element_that_moved_since_it_was_aimed_at_is_not_pressed_where_it_was() {
         let mut session = Session::new(app(first, second));
         call(&mut session, true).unwrap_or_else(|error| panic!("{what}, forced: {error}"));
         assert!(!session.lane.sent().is_empty(), "{what}, forced");
+    }
+}
+
+/// What a session does through its lane that needs the window on the screen, each by its name.
+type OnScreen = (&'static str, fn(&mut Session) -> Result<()>);
+
+const ON_SCREEN: [OnScreen; 3] = [
+    ("a tap", |session| session.tap().map(drop)),
+    ("a capture", |session| {
+        let mut window = session.driver.window(window());
+        window.capture(CaptureSource::Os).map(drop)
+    }),
+    ("the OS tree", |session| {
+        session.driver.window(window()).os_tree().map(drop)
+    }),
+];
+
+/// `App::tapped` driven through a lane whose screen shows the window once it was looked for
+/// `misses` times.
+fn window_shown_after(misses: usize) -> Session {
+    Session::through(App::tapped(), |lane| {
+        lane.finding_no_window_for(misses)
+            .screen(|_| Image::filled(800, 600, [255; 4]))
+            .reading_tree(
+                AccessibilityApi::UiAutomation,
+                Box::new(|app| Ok(app.clone())),
+            )
+    })
+}
+
+/// An app answers before its first frame puts the window on the screen: on a host that draws on
+/// a thread of its own, seconds before.
+#[test]
+fn a_window_not_on_the_screen_yet_is_waited_for() {
+    for (what, act) in ON_SCREEN {
+        for misses in [0, 1, 4] {
+            let mut session = window_shown_after(misses);
+            act(&mut session)
+                .unwrap_or_else(|error| panic!("{what} after {misses} misses: {error:?}"));
+        }
+    }
+}
+
+/// The wait is an action's: a window that never comes is not found once the timeout passed.
+#[test]
+fn a_window_that_never_comes_to_the_screen_is_not_found() {
+    let timeout = Duration::from_millis(200);
+    for (what, act) in ON_SCREEN {
+        let mut session = window_shown_after(usize::MAX);
+        session.driver.set_timeout(timeout);
+        let asked = Instant::now();
+        let refused = act(&mut session).expect_err("the screen shows no window");
+        assert!(
+            matches!(&refused, Error::NotFound { message, .. }
+                if message == "the scripted screen shows no window"),
+            "{what}: {refused:?}"
+        );
+        assert!(asked.elapsed() >= timeout, "{what} gave up early");
+        assert!(session.lane.sent().is_empty(), "{what} sent input");
     }
 }

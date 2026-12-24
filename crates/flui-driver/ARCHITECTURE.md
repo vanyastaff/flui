@@ -102,6 +102,13 @@ app's trees, frames and input, and this crate composes that with what only the O
   target over the wire, so it takes its extent from the element's whole bounds and what the call
   leaves unnamed from `gestures::Defaults::WINDOWLESS`; the agent aims at the part the window shows
   and takes the window's own gesture settings.
+- **A window not on the screen yet is waited for at the seam.** An app answers its driver before its
+  first frame shows the window, by seconds where another thread draws the frame and the machine has
+  no GPU, and the runtime counts such a window as visible, since its frames must run. So only the
+  lane says whether the window is there: `Window::on_screen` asks `Lane::locate_window` again while
+  it answers `NotFound`, for the session's `timeout`, before input goes out, and `Window::on_lane`
+  runs a capture, a read of the OS tree or an activation that found nothing once more when the
+  window came. What is not found in a window on the screen is answered at once.
 - **OS input rules are held at the seam, not by each lane.** `compose::choose_path` never falls
   back to the OS path; `lane::admit` (over `os_input::admit`, the guard's one source being
   `Lane::guard`) refuses OS input in process, and on the shared desktop or a physical device

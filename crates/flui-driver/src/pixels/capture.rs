@@ -316,13 +316,11 @@ pub(crate) fn capture(driver: &mut Driver, id: WindowId, source: CaptureSource) 
             .agent::<method::WindowRenderedScreenshot>(params, Duration::ZERO)
             .and_then(by_the_app),
         _ => {
-            let placement = driver.window(id).placement()?;
-            let lane = driver
-                .lane()
-                .ok_or_else(|| Error::not_supported("os_capture", "the session has no OS lane"))?;
-            let backend = lane.name().to_owned();
-            let scale = placement.scale;
-            let image = lane.run(move |lane| lane.capture_window(&placement))??;
+            let no_lane = || Error::not_supported("os_capture", "the session has no OS lane");
+            let backend = driver.lane().ok_or_else(no_lane)?.name().to_owned();
+            let (image, scale) = driver.window(id).on_lane(no_lane, |lane, placement| {
+                Ok((lane.capture_window(placement)?, placement.scale))
+            })?;
             Ok(Capture::new(image, CaptureSource::Os, backend, scale))
         }
     }

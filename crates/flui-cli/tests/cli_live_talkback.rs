@@ -6,9 +6,8 @@
 //! TalkBack and lets `adb` be root, such as `google_apis`; without it the test is skipped. The
 //! test writes TalkBack's settings on that emulator and switches it on, so it is one nobody uses.
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::Write as _;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -17,6 +16,9 @@ use tempfile::TempDir;
 use crate::cli_live_agent::{Edits, connect, count, counter_project, launch};
 
 const PACKAGE: &str = "com.google.android.marvin.talkback";
+
+/// The counter's package.
+const APP: &str = "com.test.flui_live_talkback";
 
 /// TalkBack's settings before its first start, which then opens no tutorial. What they leave out it
 /// fills in as it starts.
@@ -37,6 +39,9 @@ const START: Duration = Duration::from_secs(90);
 
 /// How long it takes to begin to speak after a key. It says nothing where a key moves nowhere.
 const ANSWER: Duration = Duration::from_secs(10);
+
+/// How often its log is looked at.
+const LOOK: Duration = Duration::from_millis(250);
 
 /// How long it is silent once it has said what a key asked.
 const PAUSE: Duration = Duration::from_millis(1500);
@@ -92,7 +97,8 @@ fn switch_on(adb: &Adb) {
     ));
 }
 
-/// Leaves TalkBack stopped, with settings its log says each thing it speaks by.
+/// Leaves TalkBack stopped, with settings its log says each thing it speaks by, and allowed to send
+/// notifications: a first start asks for that in a window over the app.
 ///
 /// It drops a log level it finds as it starts for the first time, so it starts once without one. The
 /// settings are written while it is stopped: it holds the ones it read, and writes them back.
@@ -106,6 +112,9 @@ fn prepare(adb: &Adb) {
              restorecon -R {home}/shared_prefs"
         ));
     };
+    adb.shell(&format!(
+        "pm grant {PACKAGE} android.permission.POST_NOTIFICATIONS"
+    ));
     write(&format!("echo '{SETTINGS}' > {settings}"));
     switch_on(adb);
     // Android writes them anew beside the old ones, which stay as `.bak` until the new are whole.
@@ -126,8 +135,8 @@ fn prepare(adb: &Adb) {
 /// test.
 struct TalkBack<'a> {
     adb: &'a Adb,
-    log: Child,
-    said: mpsc::Receiver<String>,
+    /// The last line of its log heard, with its time.
+    heard: Option<String>,
     keyboard: Child,
     keys: ChildStdin,
 }
@@ -141,26 +150,6 @@ impl<'a> TalkBack<'a> {
     fn start(adb: &'a Adb) -> (Self, Vec<String>) {
         prepare(adb);
 
-        let mut log = adb
-            .command()
-            .args(["logcat", "-v", "tag", "-T", "1", "-s", "talkback:V"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("adb is on PATH");
-        let lines = BufReader::new(log.stdout.take().expect("BUG: stdout is piped")).lines();
-        let (speaks, said) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in lines.map_while(Result::ok) {
-                if let Some(utterance) = utterance(&line) {
-                    eprintln!("TalkBack: {utterance}");
-                    if speaks.send(utterance.to_owned()).is_err() {
-                        break;
-                    }
-                }
-            }
-        });
-
         let mut keyboard = adb
             .command()
             .args(["shell", "uinput", "-"])
@@ -170,8 +159,7 @@ impl<'a> TalkBack<'a> {
         let keys = keyboard.stdin.take().expect("BUG: stdin is piped");
         let mut reader = Self {
             adb,
-            log,
-            said,
+            heard: None,
             keyboard,
             keys,
         };
@@ -210,12 +198,13 @@ impl<'a> TalkBack<'a> {
     }
 
     /// Prints what tells a TalkBack that does not run, or runs on other settings, from one that has
-    /// nothing to say.
+    /// nothing to say, or reads another window than the app's.
     fn show(&self) {
         eprintln!(
             "{}",
             self.adb.shell(&format!(
                 "dumpsys accessibility | grep -E 'services:|touchExploration' | cut -c1-400; \
+                 dumpsys activity activities | grep ResumedActivity; \
                  ps -A -o PID,ETIME,NAME | grep -i talkback; \
                  grep -E 'pref_log_level|first_time_user' \
                  /data/user_de/0/{PACKAGE}/shared_prefs/{PACKAGE}_preferences.xml; \
@@ -230,14 +219,47 @@ impl<'a> TalkBack<'a> {
             .expect("the emulator's keyboard takes a command");
     }
 
-    /// What it says until it pauses.
-    fn hears_out(&self) -> Vec<String> {
-        std::iter::from_fn(|| self.said.recv_timeout(PAUSE).ok()).collect()
+    /// Brings the app in front of what TalkBack opened over it, such as its introduction.
+    fn faces_the_app(&self) {
+        let front = self
+            .adb
+            .shell("dumpsys activity activities | grep ResumedActivity || true");
+        if !front.contains(&format!(" {APP}/")) {
+            eprintln!("in front of the app: {}", front.trim());
+            self.adb.shell(&format!(
+                "am start -W -n $(cmd package resolve-activity --brief {APP} | tail -n 1)"
+            ));
+        }
+    }
+
+    /// What it said since the last look at its log.
+    ///
+    /// The log is read anew each time, not followed: a `logcat -T 1` left running printed none of the
+    /// lines the log held.
+    fn hears(&mut self) -> Vec<String> {
+        let log = self.adb.shell(&format!(
+            "logcat -d -v epoch --pid=$(pidof {PACKAGE}) | grep '{SPEAKING}' || true"
+        ));
+        let lines: Vec<&str> = log.lines().collect();
+        let new = self.heard.as_ref().map_or(0, |heard| {
+            let last = lines.iter().rposition(|line| line == heard);
+            last.map_or(0, |last| last + 1)
+        });
+        let said = lines[new..]
+            .iter()
+            .filter_map(|line| utterance(line))
+            .map(str::to_owned)
+            .collect();
+        if let Some(last) = lines.last() {
+            self.heard = Some((*last).to_owned());
+        }
+        said
     }
 
     /// Presses Alt with `key`, and hears out what TalkBack says of it.
     fn press(&mut self, key: Key) -> Vec<String> {
-        let _ = self.said.try_iter().count();
+        self.faces_the_app();
+        let _before = self.hears();
         for (code, down) in [
             (LEFT_ALT, 1),
             (key as u16, 1),
@@ -248,8 +270,16 @@ impl<'a> TalkBack<'a> {
             self.tell(&json!({ "id": 1, "command": "inject", "events": [1, code, down, 0, 0, 0] }));
             std::thread::sleep(Duration::from_millis(50));
         }
-        let mut said: Vec<String> = self.said.recv_timeout(ANSWER).into_iter().collect();
-        said.extend(self.hears_out());
+        let mut said = Vec::new();
+        let mut silent_at = Instant::now() + ANSWER;
+        while Instant::now() < silent_at {
+            std::thread::sleep(LOOK);
+            let new = self.hears();
+            if !new.is_empty() {
+                said.extend(new);
+                silent_at = Instant::now() + PAUSE;
+            }
+        }
         eprintln!("Alt+{key:?}: {said:?}");
         said
     }
@@ -266,6 +296,7 @@ impl<'a> TalkBack<'a> {
                 return way;
             }
         }
+        self.show();
         panic!("Alt+{key:?} finds no {what:?}: {way:?}");
     }
 }
@@ -279,17 +310,19 @@ impl Drop for TalkBack<'_> {
                 .args(["shell", "settings", "delete", "secure", setting])
                 .output();
         }
-        for child in [&mut self.keyboard, &mut self.log] {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        let _ = self.keyboard.kill();
+        let _ = self.keyboard.wait();
     }
 }
 
+/// What TalkBack's log says before the text it speaks now.
+const SPEAKING: &str = "SpeechControllerImpl: Speaking fragment text ";
+
 /// What a line of TalkBack's log says it speaks now.
 fn utterance(line: &str) -> Option<&str> {
-    line.split_once("SpeechControllerImpl: Speaking fragment text \"")?
+    line.split_once(SPEAKING)?
         .1
+        .strip_prefix('"')?
         .rsplit_once("\" with spans ")
         .map(|(text, _)| text)
 }
