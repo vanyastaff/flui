@@ -131,9 +131,8 @@ use x11rb::protocol::Event;
 use x11rb::protocol::sync::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     self, AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask,
-    InputFocus, MapState, PropMode, StackMode, UnmapNotifyEvent, Visibility,
+    InputFocus, MapState, StackMode, UnmapNotifyEvent, Visibility,
 };
-use x11rb::wrapper::ConnectionExt as _;
 
 use self::normal_place::{NormalPlace, resized};
 use self::present_events::PresentEvents;
@@ -196,6 +195,8 @@ pub(crate) struct WindowAtoms {
     states: NetWmStateAtoms,
     /// The `_NET_WM_STATE` atoms a window's level is kept by.
     levels: LevelAtoms,
+    /// The `_NET_WM_STATE` atom of a window that asks for its user.
+    demands_attention: xproto::Atom,
     net_active_window: xproto::Atom,
     net_frame_extents: xproto::Atom,
     net_supported: xproto::Atom,
@@ -237,7 +238,7 @@ impl WindowAtoms {
     /// [`PlatformError::Init`](crate::PlatformError::Init) when the server
     /// does not answer.
     pub(crate) fn intern(connection: &X11Connection) -> Result<Self, crate::PlatformError> {
-        const NAMES: [&[u8]; 29] = [
+        const NAMES: [&[u8]; 30] = [
             b"WM_PROTOCOLS",
             b"WM_DELETE_WINDOW",
             b"WM_STATE",
@@ -253,6 +254,7 @@ impl WindowAtoms {
             b"_NET_WM_STATE_FULLSCREEN",
             b"_NET_WM_STATE_ABOVE",
             b"_NET_WM_STATE_BELOW",
+            b"_NET_WM_STATE_DEMANDS_ATTENTION",
             b"_NET_ACTIVE_WINDOW",
             b"_NET_FRAME_EXTENTS",
             b"_NET_SUPPORTED",
@@ -307,6 +309,7 @@ impl WindowAtoms {
             fullscreen,
             above,
             below,
+            demands_attention,
             net_active_window,
             net_frame_extents,
             net_supported,
@@ -339,6 +342,7 @@ impl WindowAtoms {
                 fullscreen,
             },
             levels: LevelAtoms { above, below },
+            demands_attention,
             net_active_window,
             net_frame_extents,
             net_supported,
@@ -465,6 +469,8 @@ struct Record {
     resize_increments: Option<WindowExtent>,
     /// The proportion the user's resize keeps (`WM_NORMAL_HINTS`).
     aspect_ratio: Option<AspectRatio>,
+    /// The window asks for its user (`WM_HINTS`) until it has the focus.
+    asks_attention: bool,
 }
 
 /// One X11 window of the platform's connection.
@@ -692,7 +698,7 @@ impl X11Window {
         // handler applies follows the window again inside it, and must find
         // this read already committed, not have its newer focus put back by
         // this one afterwards.
-        let (focus_changed, new_bounds, resized, rescaled) = {
+        let (focus_changed, new_bounds, resized, rescaled, seen) = {
             let mut record = self.record.borrow_mut();
             let focus_changed = std::mem::replace(&mut record.focus_told, state.focus.is_focused())
                 != state.focus.is_focused();
@@ -712,6 +718,7 @@ impl X11Window {
                 new_bounds,
                 resized,
                 std::mem::take(&mut record.hints_rescaled),
+                record.asks_attention && state.focus.is_focused(),
             )
         };
         // The limits, the steps and the proportion are device pixels.
@@ -719,6 +726,14 @@ impl X11Window {
             self.write_size_hints(None);
             if let Err(error) = self.xcb().flush() {
                 tracing::debug!(%error, "cannot set an X11 window's size hints");
+            }
+        }
+        // The window manager takes back its own mark, and the client its hint
+        // (ICCCM §4.1.2.4).
+        if seen && !self.closed.get() {
+            self.end_attention();
+            if let Err(error) = self.xcb().flush() {
+                tracing::debug!(%error, "cannot take back an X11 window's request for attention");
             }
         }
         if focus_changed {
@@ -1168,16 +1183,8 @@ impl X11Window {
         if !supported {
             return;
         }
-        if let Some(atoms) = with_mode(&self.own_net_wm_state(), mode, &self.atoms.states)
-            && let Err(error) = self.xcb().change_property32(
-                PropMode::REPLACE,
-                self.xid,
-                self.atoms.net_wm_state,
-                AtomEnum::ATOM,
-                &atoms,
-            )
-        {
-            tracing::debug!(%error, ?mode, "cannot set an X11 window's mode before it is mapped");
+        if let Some(atoms) = with_mode(&self.own_net_wm_state(), mode, &self.atoms.states) {
+            self.seed_state(&atoms);
         }
     }
 
@@ -1299,6 +1306,9 @@ impl X11Window {
             }
             was_unmapped
         };
+        if was_unmapped {
+            self.keep_attention();
+        }
         let brought_forward =
             (was_unmapped || self.mode_now() == WindowMode::Minimized) && self.map();
         if !brought_forward {
@@ -1310,6 +1320,7 @@ impl X11Window {
     /// `UnmapNotify` that tells the window manager to let go of it. A hidden
     /// window has no first frame to wait for.
     fn hide(&self) {
+        self.end_attention();
         {
             let mut record = self.record.borrow_mut();
             record.reveal_pending = false;

@@ -26,6 +26,8 @@
 //! - `icon`: the icon the window shows, and the one it shows without the
 //!   application's; `pixel_icon`: an icon or a cursor made of pixels, which
 //!   `icon` and `cursor` own;
+//! - `attention`: how it points the user at itself, and `capture`: whether
+//!   other programs see it in what they read of the screen;
 //! - `holds`: the window context's grab and `WM_SIZING` handling, over
 //!   `cursor` and `sizing`;
 //! - `window`: [`WindowsWindow`], the handle a host hands out, how it opens
@@ -67,7 +69,11 @@
 #[cfg(windows)]
 mod app_bars;
 #[cfg(windows)]
+mod attention;
+#[cfg(windows)]
 pub(crate) mod backdrop;
+#[cfg(windows)]
+mod capture;
 pub(crate) mod chrome;
 #[cfg(windows)]
 mod cloak;

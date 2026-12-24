@@ -25,7 +25,10 @@ use std::{
 };
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size};
-use flui_platform::{Brightness, SizeConstraints, WindowExtent, WindowId, WindowMode};
+use flui_platform::{
+    Brightness, CapabilityAbsence, SizeConstraints, WindowCapability, WindowExtent, WindowId,
+    WindowMode,
+};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
     Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, PAINTSTRUCT, ScreenToClient},
@@ -214,9 +217,9 @@ pub(crate) struct WindowContext {
     /// The windows the platform tracks. Weak: tracking and cache access do
     /// not keep wrappers or their state alive.
     pub windows: std::rc::Weak<WindowSet>,
-    /// What the window honours and observes, fixed when it opens: the build
-    /// it runs on does not change under it.
-    pub(crate) capabilities: flui_platform::WindowCapabilities,
+    /// What the window honours and observes, fixed as it opens: the build it
+    /// runs on does not change under it.
+    pub(crate) capabilities: Cell<flui_platform::WindowCapabilities>,
     /// What the window procedure records of the window, shared with its
     /// wrappers. Weak: the context does not keep the wrappers' count up.
     pub(crate) window_state: std::rc::Weak<Cell<WindowRecord>>,
@@ -359,6 +362,8 @@ pub(crate) struct WindowContext {
     pub in_size_move: std::cell::Cell<bool>,
     /// The size a drag is about to give the window, whose frame is drawn first.
     pub(super) next_size: std::cell::Cell<super::resize_step::NextSize>,
+    /// The flash of its taskbar button.
+    pub(super) flash: super::attention::TaskbarFlash,
     /// Set while the default procedure carries out a placement system command
     /// (`SC_MAXIMIZE`, `SC_MINIMIZE`, `SC_RESTORE`) the user worked: a caption
     /// button, the system menu or a double click on the title bar. A system
@@ -411,6 +416,11 @@ impl WindowContext {
         // None is in front on a desktop that takes no input, and for a moment
         // between two windows: no reason to doubt the message.
         let behind = !front.is_invalid() && front != hwnd;
+        // Whichever message tells it: a window that opened behind another is
+        // told that it is active then, and of its title alone as the user comes.
+        if front == hwnd {
+            self.flash.end(hwnd);
+        }
         let before = self.standing.get();
         let now = before.after(told, behind);
         self.standing.set(now);
@@ -503,7 +513,7 @@ impl WindowContext {
             appearance: self.appearance.get(),
             focus: self.standing.get().focus(),
             hovered: self.delivery.hovered(),
-            capabilities: self.capabilities,
+            capabilities: self.capabilities.get(),
             frame: self.frame.get(),
             interaction: if self.in_size_move.get() && self.live_resize.get() {
                 flui_platform::WindowInteraction::UserResizing
@@ -534,6 +544,17 @@ impl WindowContext {
         self.snapshot.publish_report(&self.delivery, || {
             sample_state(hwnd, record.get(), self.tracking(hwnd))
         });
+    }
+
+    /// The system did not keep the window out of captures: its capabilities
+    /// say so, or an application that shows a secret would take the window for
+    /// hidden.
+    pub(super) fn note_seen_by_captures(&self) {
+        let mut capabilities = self.capabilities.get().into_parts();
+        capabilities.excludes_from_capture =
+            WindowCapability::Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE);
+        self.capabilities.set(capabilities.into_capabilities());
+        self.snapshot.invalidate();
     }
 
     /// Hold back publishing until the returned guard drops; the caller then
@@ -1322,8 +1343,14 @@ impl WindowProc {
                 WM_WINDOWPOSCHANGED => {
                     // `WM_MOVE` and `WM_SIZE` come from the default procedure;
                     // the snapshot reads the monitor once the move has landed.
+                    // SAFETY: for this message `lParam` is the address of a
+                    // `WINDOWPOS` the system owns for the call.
+                    let flags = (*(lparam.0 as *const WINDOWPOS)).flags;
                     let result = DefWindowProcW(hwnd, msg, wparam, lparam);
                     if let Some(ctx) = ctx {
+                        if flags.contains(windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW) {
+                            ctx.flash.shown(hwnd);
+                        }
                         // Position, size and z-order changes all land here.
                         ctx.publish_window_state(hwnd);
                         // A window shown on another virtual desktop is shown

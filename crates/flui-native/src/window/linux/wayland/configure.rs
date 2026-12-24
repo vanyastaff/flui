@@ -248,10 +248,14 @@ pub(crate) fn capabilities(
     capabilities.sets_resizable = Emulated;
     capabilities.sets_frame = decoration.map_or(Native, Absent);
     capabilities.app_title_bar = app_title_bar.map_or(Native, Absent);
-    capabilities.activates = match activation {
+    // A token that names no input asks for the user's attention, in the one
+    // way the compositor has.
+    let activates = match activation {
         Activation::Offered => Emulated,
         Activation::Missing => on_this_device,
     };
+    capabilities.activates = activates;
+    capabilities.requests_attention = activates;
     capabilities.minimizes = offered(|announced| announced.minimize);
     capabilities.maximizes = offered(|announced| announced.maximize);
     capabilities.enters_fullscreen = offered(|announced| announced.fullscreen);
@@ -894,6 +898,8 @@ mod tests {
                 sets_resize_increments: WindowCapability::NOT_ON_THIS_PLATFORM,
                 sets_aspect_ratio: WindowCapability::NOT_ON_THIS_PLATFORM,
                 sets_icon: WindowCapability::NOT_ON_THIS_PLATFORM,
+                requests_attention: Emulated,
+                excludes_from_capture: WindowCapability::NOT_ON_THIS_PLATFORM,
                 reports_presentation: WindowCapability::NOT_ON_THIS_PLATFORM,
                 reports_keyboard_inset: WindowCapability::NOT_ON_THIS_PLATFORM,
                 reports_system_gestures: WindowCapability::NOT_ON_THIS_PLATFORM,

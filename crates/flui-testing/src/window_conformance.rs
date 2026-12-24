@@ -80,10 +80,10 @@ use std::rc::Rc;
 use flui_foundation::geometry::{Point, Rect, Size, WindowMetrics};
 use flui_platform::input::regions::{InputRegion, InputRegionKind};
 use flui_platform::{
-    AdmissionError, AppTitleBar, ApplyError, AspectRatio, Availability, CursorGrab, EventTime,
-    FrameRateHint, FrameRequest, IconImage, PlatformWindow, SizeConstraints, Unsupported,
-    UnsupportedReason, WindowCapability, WindowCommand, WindowExtent, WindowFocus, WindowFrame,
-    WindowLevel, WindowMaterial, WindowMode, WindowPosition, WindowState,
+    AdmissionError, AppTitleBar, ApplyError, AspectRatio, Attention, Availability, CursorGrab,
+    EventTime, FrameRateHint, FrameRequest, IconImage, PlatformWindow, SizeConstraints,
+    Unsupported, UnsupportedReason, WindowCapability, WindowCommand, WindowExtent, WindowFocus,
+    WindowFrame, WindowLevel, WindowMaterial, WindowMode, WindowPosition, WindowState,
 };
 
 use crate::window_commands::AdmitAndApply;
@@ -361,6 +361,11 @@ fn sample_commands(state: &WindowState) -> Vec<WindowCommand> {
                 .into(),
         )),
         WindowCommand::SetIcon(None),
+        WindowCommand::RequestAttention(Some(Attention::Once)),
+        WindowCommand::RequestAttention(Some(Attention::UntilSeen)),
+        WindowCommand::RequestAttention(None),
+        WindowCommand::ExcludeFromCapture(true),
+        WindowCommand::ExcludeFromCapture(false),
     ];
     commands.splice(1..1, position);
     commands

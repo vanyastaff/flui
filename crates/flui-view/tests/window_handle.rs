@@ -186,6 +186,9 @@ fn commands_reach_the_control_checked_and_in_order() {
         ))),
         "a size that describes no window is refused before the control"
     );
+    let attention = Some(flui_platform::Attention::UntilSeen);
+    handle.request_attention(attention).expect("accepted");
+    handle.exclude_from_capture(true).expect("accepted");
     handle.hide().expect("accepted");
     assert_eq!(
         *submitted.borrow(),
@@ -194,6 +197,8 @@ fn commands_reach_the_control_checked_and_in_order() {
             WindowCommand::SetIcon(Some(icon)),
             WindowCommand::SetMode(WindowMode::Maximized),
             WindowCommand::SetFrame(frame),
+            WindowCommand::RequestAttention(attention),
+            WindowCommand::ExcludeFromCapture(true),
             WindowCommand::Hide
         ]
     );
