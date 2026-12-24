@@ -3,13 +3,15 @@
 //! A fill is the area its contours wind around. [`TileBinner`] lays a grid of
 //! square tiles over the contours, once for a path and a scale octave, in
 //! *tile space*: the path's own coordinates times a power of two, chosen so a
-//! device pixel is between half a tile unit and one. A tile no contour comes
+//! device pixel is between half a tile unit and one along the axis of the
+//! path it reaches furthest. A tile no contour comes
 //! near is whole: inside the fill it is part of a plain rectangle, outside it
 //! is nothing. A tile a contour passes carries the pieces of the contours in
 //! its *reach*, the tile grown by [`REACH`] on every side, and the winding of
 //! its reach's top left corner. The fragment stage adds up, for a pixel, the
-//! area each piece leaves to its right ([`segment_area`]): the exact share of
-//! the pixel the fill covers, at one sample.
+//! area each piece leaves to its right ([`segment_area`]): the share of the
+//! pixel's box the fill covers, at one sample. The box lies along the path's
+//! axes: it is the pixel but under a turn or a lean (ADR-0512 §2).
 //!
 //! Nothing here depends on where the path is drawn. A translation, a rotation
 //! and a scale inside the octave move the tiles as they stand, so a path that

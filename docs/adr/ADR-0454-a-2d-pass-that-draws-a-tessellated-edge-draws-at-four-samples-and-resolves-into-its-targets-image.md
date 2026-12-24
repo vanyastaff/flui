@@ -28,9 +28,11 @@
     four rects that hold its edges where they cost less, and a rect whose scratch the ledger refuses
     is a downgrade, not a refused frame.
   - [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)
-    for §4's solid anti-aliased fill in an absorbing mode only: such a fill is tiles of its contour
-    covered by area in a pass at one sample, and two of them that meet leave at most a quarter of
-    the background along their edge. A fill whose paint sets `Paint::shares_edges` keeps §4.
+    for the fills its §4 draws as tiles only, a solid anti-aliased fill in an absorbing mode
+    that the tiles do not refuse: such a fill is tiles of its contour covered by area in a pass
+    at one sample, and two of them that meet leave at most a quarter of the background along
+    their edge. A fill whose paint sets `Paint::shares_edges` and a fill the tiles refuse keep
+    §4.
 - **Supersedes:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md), its sentences
   on the SSAA tile only (SSAA `Plus` resolving an independent geometry plane, the tile skipped
   before admission, SSAA destinations carrying their backing textures); the portable isolation of

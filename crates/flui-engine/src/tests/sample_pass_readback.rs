@@ -205,8 +205,8 @@ fn wedge(area: Rect<f64>) -> Path {
     path
 }
 
-/// A polygon of 300 sides in `area`: enough vertices for its stroke to live
-/// on the GPU as a mesh (ADR-0466 §3).
+/// A polygon of 300 sides in `area`: enough vertices for its mesh to live
+/// on the GPU (ADR-0466 §3), and few enough pieces to a tile for its tiles.
 fn polygon(area: Rect<f64>) -> Path {
     let mut path = Path::new();
     let center = area.center();

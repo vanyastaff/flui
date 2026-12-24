@@ -968,8 +968,9 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `shaders/path_tiles.wgsl` adds up the area of the pixel's box. The tiles lie in pages the memory
   ledger admits (`record/path_tiles/pages.rs`), a draw is a 40-byte `ResidentMeshDraw`, the run
   is a `DrawRun::PathTiles` that opens no four-sample pass, and batches of one entry that follow
-  each other are one draw. A fill with no area, past a grid's bounds or with more than eight
-  pieces to a tile of its box is drawn from triangles
+  each other under one scissor and one clip are one draw. A fill with no area, past a grid's
+  bounds, with more than eight pieces to a tile of its box, or under a transform that leans its
+  axes past 30 degrees is drawn from triangles
   (`path_tiles_readback.rs`; `a_shape_has_one_set_of_tiles_wherever_it_starts`).
 - **A pass with a tessellated edge draws at four samples.** `RenderTarget::begin_pass`
   (`replay/sample_pass.rs`) opens a pass at `Samples::Four` when its runs hold a tessellated
