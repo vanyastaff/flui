@@ -95,7 +95,7 @@ impl<T: Clone + Send> BuiltOnce<T> {
         (built, Found::Built)
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         matches!(*self.place.lock(), Place::Empty)
     }
 
@@ -108,8 +108,18 @@ impl<T: Clone + Send> BuiltOnce<T> {
         }
     }
 
-    /// The object, where the place holds one.
+    /// Lets the object go: what asks next builds it anew, and what was handed out stays. One a
+    /// thread is building is not there yet, and stays.
     #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+    pub(crate) fn forget(&self) {
+        let mut place = self.place.lock();
+        let held =
+            matches!(*place, Place::Holds(_)).then(|| std::mem::replace(&mut *place, Place::Empty));
+        drop(place);
+        drop(held);
+    }
+
+    /// The object, where the place holds one.
     pub(crate) fn get(&self) -> Option<T> {
         match &*self.place.lock() {
             Place::Holds(built) => Some(built.clone()),
@@ -162,6 +172,18 @@ impl<K: Eq + Hash + Send, T: Clone + Send> Interned<K, T> {
             drop(unused);
         }
         answer
+    }
+
+    /// Lets the object of `key` go where it is the one `which` tells; what was handed out stays.
+    pub(crate) fn let_go(&self, key: &K, which: impl FnOnce(&T) -> bool) {
+        let mut places = self.places.lock();
+        let held = places.get(key).and_then(|place| place.get());
+        let gone = held
+            .as_ref()
+            .is_some_and(which)
+            .then(|| places.remove_entry(key));
+        drop(places);
+        drop((held, gone));
     }
 
     /// Lets every object go: what asks next builds its own anew, and what was handed out stays.

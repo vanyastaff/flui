@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use super::{GpuReplay, ReplayContext};
 use crate::{
-    device::encoder::CountedPass,
+    device::{domain::PreparedCost, encoder::CountedPass},
     pipelines::effects::GradientKind,
     pipelines::textures::{TextureCompositeKey, texture_bind_group},
     pixel_space::{AttachmentOrigin, TexelRect},
@@ -566,8 +566,7 @@ impl GpuReplay {
                 .is_some_and(|captured| captured.allocation.matches(lease));
             if needs_insert {
                 resources.retain_external_lease(lease.clone())?;
-                let charge = resources
-                    .reserve_external_binding(crate::device::domain::PreparedCost::objects(1))?;
+                let charge = resources.reserve_external_binding(PreparedCost::objects(1))?;
                 self.external_bindings.try_reserve(1).map_err(|source| {
                     crate::error::Error::PreparedResourceAllocation {
                         resource: "external binding cache",
@@ -645,9 +644,7 @@ impl GpuReplay {
                     }
                 } else {
                     resources.retain_external_lease(lease.clone())?;
-                    let charge = resources.reserve_external_binding(
-                        crate::device::domain::PreparedCost::objects(1),
-                    )?;
+                    let charge = resources.reserve_external_binding(PreparedCost::objects(1))?;
                     captured.charge = Some(charge);
                     captured.last_enrolled_epoch = epoch;
                 }
@@ -768,8 +765,8 @@ impl GpuReplay {
         draw: TextureBatchDraw<'_>,
         clip_table_binding: Option<&DynamicUniformBinding>,
         ctx: &mut ReplayContext<'_>,
-    ) {
-        self.flush_texture_batch_with_filter_binding(draw, None, clip_table_binding, ctx);
+    ) -> crate::error::Result<()> {
+        self.flush_texture_batch_with_filter_binding(draw, None, clip_table_binding, ctx)
     }
 
     fn flush_cached_texture_batch(
@@ -800,8 +797,7 @@ impl GpuReplay {
             binding.as_ref(),
             Some(clip_table_binding),
             ctx,
-        );
-        Ok(())
+        )
     }
 
     fn flush_texture_batch_with_filter_binding(
@@ -810,7 +806,7 @@ impl GpuReplay {
         filter_binding: Option<&wgpu::BindGroup>,
         clip_table_binding: Option<&DynamicUniformBinding>,
         ctx: &mut ReplayContext<'_>,
-    ) {
+    ) -> crate::error::Result<()> {
         let TextureBatchDraw {
             route,
             mode,
@@ -829,7 +825,11 @@ impl GpuReplay {
             ..
         } = ctx.reborrow();
         if self.texture_batch.is_empty() {
-            return;
+            return Ok(());
+        }
+        if let Err(refused) = resources.reserve_prepared(PreparedCost::objects(1)) {
+            self.texture_batch.clear();
+            return Err(refused);
         }
 
         #[cfg(debug_assertions)]
@@ -907,6 +907,7 @@ impl GpuReplay {
         }
         drop(render_pass);
         self.texture_batch.clear();
+        Ok(())
     }
 }
 
