@@ -282,7 +282,7 @@ impl GpuReplay {
             (vertices.clone(), indices.clone())
         };
         let frame = replay_resources.frame_graph();
-        let (uniform_pool, profiler) = resources.pools_mut();
+        let uniform_pool = resources.uniform_pool_mut();
         let mask = (frame.target(mask), "Path Shadow Mask Pass");
         let across = (frame.target(across), "Path Shadow Blur Across Pass");
         let down = (frame.target(down), "Path Shadow Blur Down Pass");
@@ -343,20 +343,22 @@ impl GpuReplay {
                 });
                 (bind_group, render_pipeline)
             };
-            let timestamp_writes = profiler.pass_writes(label);
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(label),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &pass_target.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: pass_target.ops,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut pass = encoder.begin_named_pass(
+                label,
+                &wgpu::RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &pass_target.view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: pass_target.ops,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                },
+            );
             pass.set_pipeline(render_pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
             if index == 0 {

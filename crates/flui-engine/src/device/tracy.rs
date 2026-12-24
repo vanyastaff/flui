@@ -17,13 +17,13 @@ use std::time::Duration;
 
 use tracy_client::{Client, GpuContext, GpuContextType};
 
-use super::timestamps::{PASS_SCOPES, kept_pair};
+use super::timestamps::{PASS_PAIRS, kept_pair};
 
 /// A slot that drew nothing for longer than this is recalibrated at its next
 /// timed frame: GPU clocks reset in low-power states.
 const RECALIBRATE_AFTER: Duration = Duration::from_millis(100);
 
-/// The frame's own pair of a readback, with when the queue took the frame.
+/// The span of a frame's passes, with when the queue took the frame.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FrameStamps {
     pub(crate) begin: u64,
@@ -58,10 +58,10 @@ pub(crate) fn kept_zones(
         label: "",
         begin: 0,
         end: 0,
-    }; PASS_SCOPES];
+    }; PASS_PAIRS];
     let mut count = 0_usize;
     for (label, begin, end) in passes {
-        if count >= PASS_SCOPES {
+        if count >= PASS_PAIRS {
             break;
         }
         if kept_pair(begin, end).is_some() && begin >= frame.begin && end <= frame.end {

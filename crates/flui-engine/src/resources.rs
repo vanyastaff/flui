@@ -110,9 +110,6 @@ pub(crate) struct GpuResources {
     /// final-render uniform in the same frame. See [`UniformPool`].
     uniform_pool: UniformPool,
 
-    /// The pass scopes the drawing slot's timestamp ring lends the frame's
-    /// content while armed (ADR-0459 §1).
-    pass_scopes: crate::device::timestamps::PassScopeSeat,
     /// What the frame's content spent recording and lowering, taken by the
     /// frame protocol after its content step (ADR-0459 §2).
     content_phases: crate::device::phases::ContentPhases,
@@ -180,7 +177,6 @@ impl GpuResources {
             sample_attachments,
             external_texture_registry,
             uniform_pool,
-            pass_scopes: crate::device::timestamps::PassScopeSeat::default(),
             content_phases: crate::device::phases::ContentPhases::default(),
             frame_clip_work: 0,
             frame_effect_work: 0,
@@ -580,17 +576,6 @@ impl GpuResources {
         &mut self.uniform_pool
     }
 
-    /// Split-borrow the `UniformPool` beside the pass scopes its passes write
-    /// through.
-    pub(crate) fn pools_mut(
-        &mut self,
-    ) -> (
-        &mut UniformPool,
-        &mut crate::device::timestamps::PassScopeSeat,
-    ) {
-        (&mut self.uniform_pool, &mut self.pass_scopes)
-    }
-
     /// Split-borrow the layer pool beside the frame's content phases for
     /// `ReplayResources::lower_frame`.
     pub(crate) fn layer_pool_and_phases_mut(
@@ -642,11 +627,6 @@ impl GpuResources {
             usize::try_from(self.layer_texture_pool.idle_bytes()).unwrap_or(usize::MAX),
             self.buffer_pool.total_capacity_bytes(),
         )
-    }
-
-    /// The seat of the pass scopes the drawing slot's ring lends a frame.
-    pub(crate) fn pass_scopes_mut(&mut self) -> &mut crate::device::timestamps::PassScopeSeat {
-        &mut self.pass_scopes
     }
 
     // -------------------------------------------------------------------------

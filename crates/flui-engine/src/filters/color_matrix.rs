@@ -57,7 +57,6 @@ pub(crate) fn apply_color_matrix(
             uniform_bytes: cast_slice(&[uniform]),
             source,
             target,
-            timestamp_writes: None,
         },
         uniform_pool,
         device,

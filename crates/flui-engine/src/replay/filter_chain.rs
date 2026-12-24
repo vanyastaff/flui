@@ -114,7 +114,7 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
             sigma_y,
             tile_mode,
         } => {
-            let (uniform_pool, profiler) = resources.pools_mut();
+            let uniform_pool = resources.uniform_pool_mut();
             let plan = BlurPlan::new(
                 [*sigma_x, *sigma_y],
                 *tile_mode,
@@ -128,7 +128,6 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
                 BlurEncoder {
                     pipeline: &pipelines.filters().blur,
                     uniform_pool,
-                    profiler,
                     device,
                     encoder,
                 },

@@ -4,6 +4,8 @@
 - **Date:** 2026-12-16
 - **Supersedes:** [ADR-0388](ADR-0388-a-slot-frames-gpu-time-is-read-from-two-timestamp-passes.md)
   items 2 to 7 and 9 (its mechanism); its items 1, 8 and 10 stand
+- **Superseded-by:** [ADR-0516](ADR-0516-a-frames-gpu-time-is-the-span-of-its-own-passes.md) for §1's layout, stamps and discard only: a frame's
+  time is the span of its own passes
 - **Related:** [ADR-0242](ADR-0242-typed-inspect-and-tracing-conventions.md) (span names and targets),
   [ADR-0328](ADR-0328-a-frame-s-scratch-memory-comes-from-the-owner-s-frame-arena.md) (no
   allocation on an idle frame), [ADR-0395](ADR-0395-a-rebuild-is-shown-over-the-app-it-will-replace.md)

@@ -4,7 +4,7 @@
   [ADR-0459](ADR-0459-flui-engine-measures-a-frame-through-one-timestamp-ring-one-phase-record-and-overlays-drawn-after-composition.md)
   §1
 - **Date:** 2026-11-19
-- **Superseded-by:** ADR-0459 (items 2 to 7 and 9)
+- **Superseded-by:** ADR-0459 (items 2 to 7 and 9), [ADR-0516](ADR-0516-a-frames-gpu-time-is-the-span-of-its-own-passes.md) (item 8)
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) (the raster executor, its
   slots and `RasterBackend`), [ADR-0328](ADR-0328-a-frame-s-scratch-memory-comes-from-the-owner-s-frame-arena.md) (no allocation on an idle
   frame), [ADR-0242](ADR-0242-typed-inspect-and-tracing-conventions.md) (the span stream the profiler
