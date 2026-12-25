@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
+- **Revised:** 2026-12-25: §2, the bound of a scale and of a turn.
 - **Supersedes:** [ADR-0439](ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md)
   §5 only, the full repaint of a tick and the missing bound of a tracked transform
 - **Related:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
@@ -63,16 +64,27 @@ and when it arrives.
 ### §2. A bound that names no time holds at every time
 
 The geometry of a scene is asked at a time or at any time. At any time a tracked transform is its
-matrix at rest and a `Sweep`: the rect of the offsets its track takes over its whole motion,
-`TransformTrack::extent`, past overshoot and carried velocity included. A bound, a cull or a patch's
-damage under it is the resting one grown by the sweep, which is mapped by the matrices above as a box
-and added up through nested tracks. A patch that replaces a moving layer therefore damages every
-place the old one can have been drawn at, and needs no time from the raster side. Under a perspective
-an offset is no one distance, and the bound is the clip above, as before.
+matrix at one reference place of the motion and a `Sweep`, what takes a box told from there to one
+that holds it at every time, past overshoot and carried velocity included:
 
-`extent` may be wider than the motion, never narrower. A spring's is its values at its ends and its
+- a translation is told from its rest, and its sweep is the rect of the offsets it takes;
+- a scale is told from its largest factor, where a filter's reach in device pixels is greatest too,
+  and its sweep stretches a box to the middle and to the far side of its point;
+- a turn is told from an angle of zero, and its sweep is the square of the disc a box turns in. Under
+  a map that is not a turn and a uniform scale the disc is an ellipse, and the square grows by the
+  ratio of the map's two stretches.
+
+A scale and a turn add three device pixels: a pixel's diagonal once turned, and the pixel an edge is
+smoothed over. A bound, a cull or a patch's damage under a tracked transform is the one at the
+reference place grown by the sweep, which the matrices above map, and through nested tracks one after
+another. Under a scale or a turn no clip above a filter's input cuts it, since the clip stands still
+while its content moves. A patch that replaces a moving layer therefore damages every
+place the old one can have been drawn at, and needs no time from the raster side. Under a perspective
+a sweep is no one distance, and the bound is the clip above, as before.
+
+`MotionTrack::extent` may be wider than the motion, never narrower. A spring's is its values at its ends and its
 first two turns, the widest ones, whether or not it settles before them. A curve's is the curve's own
-least and greatest progress, and the peak of its carry term added to both.
+least and greatest progress, and the peaks of its carry and arrival terms added to them.
 
 Followers resolve against their leaders at rest at every time, as the renderer draws them.
 
@@ -111,7 +123,10 @@ the scene changed, and `track_damage` is what the time changed.
   stand where the tracks have them, and a version's bounds hold at each tick.
 - `flui-engine` `a_tick_over_the_retained_image_draws_what_a_full_frame_does`: ticks of springs,
   curves, a blur, a fade and two sheets of glass, with a patch midway, are partial frames equal to
-  full ones pixel for pixel.
+  full ones pixel for pixel; `a_tick_of_a_scale_or_a_turn_draws_what_a_full_frame_does` is the same
+  of scales, one through nothing, turns and one inside the other.
+- `flui-layer` `a_bound_holds_a_turn_and_a_scale_at_every_time` and
+  `a_scale_about_the_middle_is_bounded_by_its_largest_box`.
 - `flui-layer` `a_warm_ticks_damage_allocates_nothing`, closure included, and `flui-engine`
   `a_track_tick_allocates_nothing` for the executor.
 - `flui-engine` `a_tick_that_changes_nothing_on_the_screen_is_no_present_and_no_late_one`, and

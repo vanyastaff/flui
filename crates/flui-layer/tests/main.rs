@@ -926,6 +926,10 @@ fn motion_tracks() {
                 t::a_refused_track_names_its_reason,
             ),
             (
+                "a_scale_and_a_turn_go_about_their_point",
+                t::a_scale_and_a_turn_go_about_their_point,
+            ),
+            (
                 "a_tracked_layer_samples_its_matrix_and_alpha",
                 t::a_tracked_layer_samples_its_matrix_and_alpha,
             ),
@@ -974,6 +978,14 @@ fn track_damage() {
             (
                 "a_slide_under_a_perspective_damages_the_window",
                 d::a_slide_under_a_perspective_damages_the_window,
+            ),
+            (
+                "a_bound_holds_a_turn_and_a_scale_at_every_time",
+                d::a_bound_holds_a_turn_and_a_scale_at_every_time,
+            ),
+            (
+                "a_scale_about_the_middle_is_bounded_by_its_largest_box",
+                d::a_scale_about_the_middle_is_bounded_by_its_largest_box,
             ),
             (
                 "a_tracks_extent_holds_its_motion",

@@ -218,13 +218,14 @@ impl<'v> Geometry<'v> {
     /// surface: `None` without an attached leader, or when its chain is
     /// singular, not finite or holds a follower that resolves to nothing.
     pub(crate) fn leader_origin(self, link: LayerLink) -> Option<Point<f64>> {
-        let at = self.leader(link)?;
-        let mut steps = self.ancestry(at).ok()?;
+        let rest = self.at(TrackTime::REST);
+        let at = rest.leader(link)?;
+        let mut steps = rest.ancestry(at).ok()?;
         steps.insert(0, Up::Effect(at));
         let mut links = Links::new();
         // A follower on the chain resolves one level deep, as `leader_origin`
         // over a layer tree counts it.
-        self.up_links(&steps, &mut links, 1);
+        rest.up_links(&steps, &mut links, 1);
         let (x, y) = product(&links).ok()?.project_plane_point(0.0, 0.0)?;
         (x.is_finite() && y.is_finite()).then(|| Point::new(x, y))
     }
@@ -238,11 +239,12 @@ impl<'v> Geometry<'v> {
     /// or behind the eye. That last refusal is conservative: a reader of the
     /// clip is never told the leader is unclipped where the scene cannot say.
     pub(crate) fn leader_placement(self, link: LayerLink) -> Option<LeaderPlacement> {
-        let at = self.leader(link)?;
-        let mut steps = self.ancestry(at).ok()?;
+        let rest = self.at(TrackTime::REST);
+        let at = rest.leader(link)?;
+        let mut steps = rest.ancestry(at).ok()?;
         steps.insert(0, Up::Effect(at));
         let mut links = Links::new();
-        self.up_links(&steps, &mut links, 1);
+        rest.up_links(&steps, &mut links, 1);
         // Each clip is mapped onto the surface by the steps outside it and
         // cut from what the clips outside it left, as the renderer applies
         // them, a clip under a rotation by the rect that covers it.
@@ -261,7 +263,7 @@ impl<'v> Geometry<'v> {
                 }
                 Link::Hidden => return None,
                 Link::Swept(_) | Link::Filter(..) | Link::Extent(_) | Link::Everywhere => {}
-                Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
+                Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
                     if let Some(map) = links.map(link) {
                         map.after(&mut ctm);
                     }
@@ -392,7 +394,7 @@ pub(super) fn product(links: &Links<'_>) -> Result<Matrix4, Unresolved> {
             | Link::Filter(..)
             | Link::Extent(_)
             | Link::Everywhere => {}
-            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
+            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
                 if let Some(map) = links.map(link) {
                     map.after(&mut ctm);
                 }

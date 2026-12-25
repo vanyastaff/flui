@@ -15,6 +15,8 @@ use flui_interaction::pointer::HitTestBehavior;
 use flui_layer::{ScenePublication, TrackCadence, TrackTime};
 use flui_objects::TranslationFraction;
 use flui_platform::{FrameRequest, RefreshPeriod};
+use flui_protocol::wait::{ClearedBy, UnsettledReason};
+use flui_runtime::settledness::Unsettled;
 use flui_runtime::sink::{FrameSink, SubmitVerdict, TracksDrawn, TracksRedraw};
 use flui_runtime::ui_runtime::{DEFAULT_REFRESH_PERIOD, UiRuntime};
 use flui_view::prelude::*;
@@ -194,6 +196,36 @@ fn another_interval_restates_the_cadence() {
     assert_eq!(frame(none, 8_600, soon), [DEFAULT_REFRESH_PERIOD]);
     assert_eq!(frame(tracks_alone, 8_000, soon), states(8_000));
     assert_eq!(frame(each, 16_000, Duration::from_secs(5)), [], "at rest");
+}
+
+/// An application is not settled while a track moves, though its tree asks for no frame: the
+/// track is a ticker of its window that ends when it rests.
+///
+/// Red-check: leave `tracks_rest_at` out of `UiRuntime::unsettled`.
+#[test]
+fn a_track_on_its_way_keeps_the_application_unsettled() {
+    let host = ManualClock::new();
+    let mut sink = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let runtime = Slid::default().sliding(&host, &mut sink);
+    let tickers = || {
+        let mut unsettled = Unsettled::new(host.now());
+        runtime.unsettled(&mut unsettled);
+        let tickers = unsettled
+            .causes()
+            .filter(|cause| cause.reason == UnsettledReason::Ticker);
+        tickers.cloned().collect::<Vec<_>>()
+    };
+    let moving = tickers();
+    let [track] = moving.as_slice() else {
+        panic!("one track moves: {moving:?}");
+    };
+    assert_eq!(track.cleared_by, ClearedBy::Deadline);
+    assert!(track.window.is_some());
+    let rest = track.due_in_ms.expect("the track rests");
+    host.advance(Duration::from_millis(rest - 2));
+    assert_eq!(tickers().len(), 1, "about to rest");
+    host.advance(Duration::from_millis(3));
+    assert_eq!(tickers(), [], "at rest");
 }
 
 /// A machine that begins to save energy, or ends it, has the window draw a frame while a track

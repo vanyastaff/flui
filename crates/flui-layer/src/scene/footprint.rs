@@ -966,7 +966,7 @@ pub(crate) fn close_filtered(
                 }
                 match input {
                     Reach::Rect(content) => {
-                        closures.push_moving(layer, &space.ctm, content, space.sweep);
+                        closures.push_moving(layer, &space.ctm, content, &space.sweeps);
                     }
                     Reach::Nothing => {}
                     Reach::Unbounded | Reach::NonFinite => closures.push(Closure::Unbounded),
@@ -1014,7 +1014,7 @@ fn direct_closures(
                         entry: index,
                     };
                     if let Some(space) = geometry.effect_space(at) {
-                        out.push_moving(layer, &space.ctm, Rect::ZERO, space.sweep);
+                        out.push_moving(layer, &space.ctm, Rect::ZERO, &space.sweeps);
                     }
                     false
                 }

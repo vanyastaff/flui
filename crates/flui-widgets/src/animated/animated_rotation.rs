@@ -9,7 +9,8 @@ use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
 
 use crate::RotationTransition;
-use crate::animated::implicitly_animated::{ImplicitMotion, MotionBuilder};
+use crate::animated::implicitly_animated::MotionBuilder;
+use crate::animated::tracked_motion::TrackedMotion;
 
 /// Which way an [`AnimatedRotation`] turns toward a new angle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -33,6 +34,10 @@ pub enum RotationPath {
 ///
 /// Driven by a binding under an ambient `VsyncScope`
 /// (`flui_view::environment::VsyncScope`).
+///
+/// Under a [`spring`](MotionBuilder::spring), a cubic curve (the default) or a linear one the
+/// move is stated once as a motion track that the raster side draws with no frame from this
+/// tree, as [`AnimatedSlide`](crate::AnimatedSlide) says.
 ///
 /// # Examples
 ///
@@ -104,7 +109,7 @@ impl std::fmt::Debug for AnimatedRotation {
 /// Owns angular motion and the stable stream observed by the rotation transition.
 #[derive(Debug)]
 pub struct AnimatedRotationState {
-    animation: ImplicitMotion<f64>,
+    motion: TrackedMotion<f64>,
     /// The last configured angle, compared to detect a new target. With
     /// [`RotationPath::Shorter`] the motion's goal is an equivalent of it.
     target: Angle,
@@ -117,12 +122,17 @@ pub struct AnimatedRotationState {
 impl StatefulView for AnimatedRotation {
     type State = AnimatedRotationState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        let animation =
-            ImplicitMotion::new("AnimatedRotation", self.angle.turns(), 0.0, &self.motion);
-        let proxy = ProxyAnimation::new(Rc::new(animation.stream()));
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let motion = TrackedMotion::new(
+            "AnimatedRotation",
+            self.angle.turns(),
+            0.0,
+            &self.motion,
+            ctx,
+        );
+        let proxy = ProxyAnimation::new(Rc::new(motion.stream()));
         AnimatedRotationState {
-            animation,
+            motion,
             target: self.angle,
             path: self.path,
             proxy,
@@ -133,15 +143,17 @@ impl StatefulView for AnimatedRotation {
 
 impl ViewState<AnimatedRotation> for AnimatedRotationState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.animation.bind(ctx);
+        self.motion.bind(ctx);
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.animation.bind(ctx);
+        self.motion.bind(ctx);
     }
 
     fn build(&self, _view: &AnimatedRotation, _ctx: &dyn BuildContext) -> impl IntoView {
-        RotationTransition::new(Rc::new(self.proxy.clone())).child_slot(self.child.clone())
+        RotationTransition::new(Rc::new(self.proxy.clone()))
+            .track(self.motion.track())
+            .child_slot(self.child.clone())
     }
 
     fn did_update_view(&mut self, _old_view: &AnimatedRotation, new_view: &AnimatedRotation) {
@@ -152,20 +164,20 @@ impl ViewState<AnimatedRotation> for AnimatedRotationState {
                 RotationPath::Numeric => new_view.angle.turns(),
                 RotationPath::Shorter => new_view
                     .angle
-                    .nearest_equivalent(Angle::from_turns(self.animation.value()))
+                    .nearest_equivalent(Angle::from_turns(self.motion.value()))
                     .turns(),
             }
         } else {
             // An unrelated rebuild retains the chosen equivalent and its deadline.
-            *self.animation.target()
+            *self.motion.target()
         };
-        if self.animation.retarget(target, &new_view.motion) {
+        if self.motion.retarget(target, &new_view.motion) {
             self.target = new_view.angle;
             self.path = new_view.path;
         }
     }
 
     fn dispose(&mut self) {
-        self.animation.dispose();
+        self.motion.dispose();
     }
 }

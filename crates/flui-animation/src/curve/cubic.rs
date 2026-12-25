@@ -203,6 +203,12 @@ impl Cubic {
         Self::validate(x1, y1, x2, y2)
     }
 
+    /// The control points `(x1, y1)` and `(x2, y2)`.
+    #[must_use]
+    pub const fn control_points(&self) -> [(f64, f64); 2] {
+        [(self.x1, self.y1), (self.x2, self.y2)]
+    }
+
     /// Solves `x(s) = x` for the bezier parameter `s`, `0 < x < 1`.
     fn solve(&self, x: f64) -> f64 {
         // The table brackets the root: x(s) is non-decreasing.

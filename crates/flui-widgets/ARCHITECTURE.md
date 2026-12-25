@@ -797,19 +797,26 @@ a critically damped spring unless told otherwise.
 
 `changing_only_the_duration_preserves_motion_and_sets_a_new_deadline` pins the
 builder merge, `new_implicit_widgets_keep_velocity_across_a_spring_retarget`
-the spring path on every new widget but the slide,
+the spring path of the motions that run as animations,
 `animated_size_defaults_to_a_critically_damped_spring` the default and
 `an_active_size_run_migrates_between_registries` the owner staying with the
 state.
 
-`AnimatedSlide` under a spring, in a tree bound to a UI runtime, does not run its motion on the
-UI thread: its state holds the animation at the new target and states the whole spring from the
-offset shown, its velocity kept, as a motion track over it (ADR-0439 §2). The raster side draws
-the track and the hit test reads it at the event's time, so the tree builds and paints nothing
-while the button slides. The state takes the runtime's clock from `LifecycleContext::timer` in
-`create_state`; in a tree with no runtime, and under every curve, the slide runs on the animation.
-`motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity` pins its spring path in
-place of the row above.
+`AnimatedSlide`, `AnimatedScale` and `AnimatedRotation` own a `TrackedMotion`
+(`src/animated/tracked_motion.rs`). Under a spring, a cubic curve or a linear one it holds the
+animation at the new target and states the whole run from the value shown, its velocity kept, as a
+motion track (ADR-0439 §2): the raster side draws the track and the hit test reads it at the event's
+time, so the tree builds and paints nothing while the child moves. It asks for that at each new
+target: in a tree with no runtime, under a curve that is no single cubic, and where a run does not
+move with the frame clock (`Vsync::runs_in_real_time`: a muted subtree, reduced or scaled motion, a
+motion clock at another rate) the animation runs instead. Both follow the retarget rules above by one function
+(`flui_animation::__runtime::Underway::turn`), the shortened reversal and the deadline a curve-only
+change keeps included, and so does a run that passes from one to the other; an animation that takes
+over from a track shows the value it starts from for one frame more, since an idle animation starts
+with the next frame.
+`motion_tracks::a_curve_draws_the_same_as_a_track_and_as_an_animation` compares them refresh by
+refresh, `motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity` pins the spring
+and `motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track` the choice.
 
 ### Implicit retarget captures the displayed sample before changing easing
 

@@ -7,15 +7,17 @@
 
 mod bezier;
 mod spring;
+mod transform;
 
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use flui_foundation::geometry::{Offset, Rect};
 use flui_foundation::{FrameStamp, MonotonicClock};
 
 pub use bezier::{CubicBezier, CubicBezierTrack};
 pub use spring::{Spring, SpringTrack};
+pub use transform::TransformTrack;
+pub(crate) use transform::{Moves, scaled_about};
 
 /// A time on the frame clock: nanoseconds since the clock's epoch
 /// ([`MonotonicClock::epoch`]), the numbering an input event's time uses (ADR-0207 §2).
@@ -257,103 +259,6 @@ impl From<SpringTrack> for MotionTrack {
 impl From<CubicBezierTrack> for MotionTrack {
     fn from(track: CubicBezierTrack) -> Self {
         Self::CubicBezier(track)
-    }
-}
-
-/// The motion of a transform layer: a translation in its parent's space, one track an axis
-/// (ADR-0439 §2).
-///
-/// ```rust
-/// use flui_foundation::geometry::Offset;
-/// use flui_layer::{CubicBezier, CubicBezierTrack, MotionTrack, TrackTime, TransformTrack};
-/// use std::time::Duration;
-///
-/// let start = TrackTime::from_nanos(0);
-/// let slide = |to: f64| {
-///     CubicBezierTrack::try_new(CubicBezier::LINEAR, start, Duration::from_millis(100), 0.0, to)
-///         .map(MotionTrack::from)
-/// };
-/// let track = TransformTrack::translation(slide(80.0)?, slide(0.0)?);
-///
-/// let half = track.offset_at(start.saturating_add(Duration::from_millis(50)));
-/// assert!((half.dx - 40.0).abs() < 1e-9);
-/// assert_eq!(track.rest(), Offset::new(80.0, 0.0));
-/// # Ok::<(), flui_layer::TrackError>(())
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TransformTrack {
-    x: MotionTrack,
-    y: MotionTrack,
-}
-
-impl TransformTrack {
-    /// A translation by `x` and `y`, in the layer's parent's space.
-    #[must_use]
-    pub const fn translation(x: MotionTrack, y: MotionTrack) -> Self {
-        Self { x, y }
-    }
-
-    /// The translation at `at`.
-    #[must_use]
-    pub fn offset_at(&self, at: TrackTime) -> Offset<f64> {
-        Offset::new(self.x.evaluate(at).value, self.y.evaluate(at).value)
-    }
-
-    /// The translation's velocity at `at`, per second.
-    #[must_use]
-    pub fn velocity_at(&self, at: TrackTime) -> Offset<f64> {
-        Offset::new(self.x.evaluate(at).velocity, self.y.evaluate(at).velocity)
-    }
-
-    /// The translation the track comes to rest at.
-    #[must_use]
-    pub fn rest(&self) -> Offset<f64> {
-        Offset::new(self.x.rest(), self.y.rest())
-    }
-
-    /// The rect that holds every translation of the motion, from its start to its rest
-    /// ([`MotionTrack::extent`]): the ground a layer that follows it can cover.
-    #[must_use]
-    pub fn extent(&self) -> Rect<f64> {
-        let ((left, right), (top, bottom)) = (self.x.extent(), self.y.extent());
-        Rect::from_ltrb(left, top, right, bottom)
-    }
-
-    /// The first time from which both axes hold their resting value.
-    #[must_use]
-    pub fn settles_at(&self) -> TrackTime {
-        self.x.settles_at().max(self.y.settles_at())
-    }
-
-    /// Whether both axes hold their resting value at `at`.
-    #[must_use]
-    pub fn is_settled(&self, at: TrackTime) -> bool {
-        at >= self.settles_at()
-    }
-
-    /// This translation with its x axis multiplied by `sx` and its y axis by `sy`, each at
-    /// rest within `rest_distance` ([`MotionTrack::try_scaled`]): a slide stated in fractions
-    /// of a box, drawn in the box's logical pixels.
-    ///
-    /// # Errors
-    /// As [`MotionTrack::try_scaled`], for either axis.
-    pub fn try_scaled(&self, sx: f64, sy: f64, rest_distance: f64) -> Result<Self, TrackError> {
-        Ok(Self {
-            x: self.x.try_scaled(sx, rest_distance)?,
-            y: self.y.try_scaled(sy, rest_distance)?,
-        })
-    }
-
-    /// The track that takes this one's place at `at` and goes to `to`, each axis from its
-    /// value and velocity at `at` ([`MotionTrack::try_retarget`]).
-    ///
-    /// # Errors
-    /// As [`MotionTrack::try_retarget`], for either axis.
-    pub fn try_retarget(&self, at: TrackTime, to: Offset<f64>) -> Result<Self, TrackError> {
-        Ok(Self {
-            x: self.x.try_retarget(at, to.dx)?,
-            y: self.y.try_retarget(at, to.dy)?,
-        })
     }
 }
 

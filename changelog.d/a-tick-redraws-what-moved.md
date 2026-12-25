@@ -1,7 +1,7 @@
 ### Added
 
 - **`flui-layer`**: `SceneVersion::track_damage` answers what a scene's motion tracks change between
-  two times, and `MotionTrack::extent` and `TransformTrack::extent` the range a track moves in.
+  two times, and `MotionTrack::extent` the range a track moves in.
 
 ### Changed
 

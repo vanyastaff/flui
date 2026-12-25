@@ -21,7 +21,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::common::{LaidOut, lay_out_animated, loose, tight};
-use flui_animation::{MotionOverride, MotionSpec, SharedCurve, Vsync, curves};
+use crate::motion_tracks::Untold;
+use flui_animation::{Cubic, MotionOverride, MotionSpec, SharedCurve, Vsync, curves};
 use flui_foundation::geometry::{Angle, EdgeInsets, Matrix4, Offset, Rect, Size};
 use flui_objects::RenderAnimatedOpacity;
 use flui_objects::TranslationFraction;
@@ -847,7 +848,10 @@ pub(crate) fn invalid_align_targets_preserve_all_running_layout_properties() {
     assert_eq!(offset.dy, 190.0);
 }
 
+/// Along curves the raster side cannot evaluate, so that each frame shows the value of its own
+/// time; `motion_tracks` reads the same seams under a track.
 pub(crate) fn rotation_retarget_preserves_the_painted_velocity() {
+    let straight = || SharedCurve::new(Untold(STRAIGHT));
     let tree = |target, curve: SharedCurve| {
         framed(
             AnimatedRotation::new(Angle::from_turns(target))
@@ -858,8 +862,8 @@ pub(crate) fn rotation_retarget_preserves_the_painted_velocity() {
             tight(100.0, 80.0),
         )
     };
-    let mut t = Tester::mount(tree(0.0, SharedCurve::new(curves::LINEAR)));
-    t.replace_root(tree(0.25, SharedCurve::new(curves::LINEAR)));
+    let mut t = Tester::mount(tree(0.0, straight()));
+    t.replace_root(tree(0.25, straight()));
     t.pump_for(Duration::from_millis(1));
     t.pump_for(Duration::from_millis(250));
     let h = Duration::from_micros(100);
@@ -868,7 +872,7 @@ pub(crate) fn rotation_retarget_preserves_the_painted_velocity() {
     let seam = turns(&mut t);
     let arriving = (seam - previous) / h.as_secs_f64();
     assert!(arriving > 0.1, "the painted rotation was moving");
-    t.replace_root(tree(0.0, SharedCurve::new(curves::EASE_IN)));
+    t.replace_root(tree(0.0, SharedCurve::new(Untold(curves::EASE_IN))));
     assert!((turns(&mut t) - seam).abs() < 1e-12);
     t.pump_for(h);
     let departing = (turns(&mut t) - seam) / h.as_secs_f64();
@@ -885,7 +889,7 @@ pub(crate) fn rotation_retarget_with_a_new_curve_keeps_the_displayed_sample() {
                 .child(SizedBox::new(20.0, 10.0))
                 .path(RotationPath::Numeric)
                 .duration(RUN)
-                .curve(curve)
+                .curve(Untold(curve))
         },
         |t| [turns(t)],
         [0.125, 0.375, 0.125],
@@ -1758,14 +1762,18 @@ pub(crate) fn animated_container_keeps_an_unchanged_collapsed_transform_on_resta
 // AnimatedRotation
 // ----------------------------------------------------------------------------
 
-/// A linear rotation to `angle` along `path`, laid out under `loose(200)`.
+/// Linear progress, as the cubic it is.
+const STRAIGHT: Cubic = Cubic::new(0.0, 0.0, 1.0, 1.0);
+
+/// A linear rotation to `angle` along `path`, laid out under `loose(200)`; along a curve the
+/// raster side cannot evaluate, so that each frame shows the value of its own time.
 fn rotated(angle: Angle, path: RotationPath) -> Constrain {
     framed(
         AnimatedRotation::new(angle)
             .child(SizedBox::new(10.0, 10.0))
             .path(path)
             .duration(RUN)
-            .curve(curves::LINEAR),
+            .curve(Untold(STRAIGHT)),
         loose(200.0),
     )
 }
@@ -2265,7 +2273,8 @@ pub(crate) fn single_value_implicit_widgets_show_the_half_way_value() {
         t.pump_for(RUN / 2);
         let shown = sample(&mut t);
         assert!(
-            (shown - expected).abs() < 1e-6,
+            // A track starts with the build, a microsecond before the tick above.
+            (shown - expected).abs() < 1e-4 * expected,
             "{name} is half way at {expected}, got {shown}"
         );
     }
@@ -2485,23 +2494,13 @@ fn assert_spring_retarget_keeps_velocity<V: flui_view::View>(
 }
 
 /// Each new single-value implicit widget keeps its velocity when a spring
-/// is interrupted mid-flight; a slide, whose spring is a motion track, is
-/// `motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity`.
+/// is interrupted mid-flight; the springs of a slide, a scale and a rotation are motion tracks
+/// of one owner: `motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity`.
 pub(crate) fn new_implicit_widgets_keep_velocity_across_a_spring_retarget() {
     let spring = || {
         flui_animation::SpringDescription::with_damping_ratio(1.0, 100.0, 1.0)
             .expect("a critically damped spring")
     };
-    assert_spring_retarget_keeps_velocity(
-        |scale| {
-            AnimatedScale::new(scale)
-                .child(SizedBox::new(20.0, 20.0))
-                .spring(spring())
-        },
-        scale,
-        [1.0, 2.0, 1.5],
-        "scale",
-    );
     assert_spring_retarget_keeps_velocity(
         |left| {
             Stack::new(vec![

@@ -1,5 +1,6 @@
 //! Curve modifiers and erasure: `Flipped`, `SharedCurve` and shared pointers.
 
+use std::any::Any;
 use std::fmt;
 use std::rc::Rc;
 
@@ -111,12 +112,53 @@ impl SharedCurve {
     ///
     /// A built-in curve is stored by value (and compares by value); any
     /// other curve is moved behind an `Rc`. Cloning is a reference-count
-    /// bump either way.
+    /// bump either way. A handle handed back is itself, so it stays equal to
+    /// the one it was cloned from:
+    ///
+    /// ```
+    /// use flui_animation::{Curve, SharedCurve};
+    ///
+    /// struct Squared;
+    /// impl Curve for Squared {
+    ///     fn transform(&self, t: f64) -> f64 {
+    ///         t * t
+    ///     }
+    /// }
+    ///
+    /// let curve = SharedCurve::new(Squared);
+    /// assert_eq!(SharedCurve::new(curve.clone()), curve);
+    /// ```
     pub fn new(curve: impl Curve + 'static) -> Self {
+        if let Some(shared) = (&curve as &dyn Any).downcast_ref::<Self>() {
+            return shared.clone();
+        }
         Self(match curve.builtin() {
             Some(builtin) => Erased::Builtin(builtin),
             None => Erased::Custom(Rc::new(curve)),
         })
+    }
+
+    /// This curve as the one cubic Bézier it is: a [`Cubic`](super::Cubic) itself, and
+    /// [`Linear`](super::Linear) as the straight one. `None` for any other curve.
+    ///
+    /// ```
+    /// use flui_animation::{SharedCurve, curves};
+    ///
+    /// assert_eq!(SharedCurve::new(curves::EASE_IN).as_cubic(), Some(curves::EASE_IN));
+    /// assert!(SharedCurve::new(curves::LINEAR).as_cubic().is_some());
+    /// assert_eq!(SharedCurve::new(curves::ELASTIC_IN).as_cubic(), None);
+    /// ```
+    #[must_use]
+    pub fn as_cubic(&self) -> Option<super::Cubic> {
+        const STRAIGHT: super::Cubic = super::Cubic::new(0.0, 0.0, 1.0, 1.0);
+        match &self.0 {
+            Erased::Builtin(curve) => match curve.value() {
+                Builtin::Linear => Some(STRAIGHT),
+                Builtin::Cubic(cubic) => Some(*cubic),
+                _ => None,
+            },
+            Erased::Custom(_) => None,
+        }
     }
 }
 

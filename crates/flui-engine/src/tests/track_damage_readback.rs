@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_layer::{
     BackdropFilterLayer, BoundaryContent, Chunk, ContentBuilder, CubicBezier, CubicBezierTrack,
     DamageRegion, Effect, FullReason, ImageFilterLayer, MotionTrack, OpacityLayer, Scene,
@@ -41,8 +41,12 @@ fn curve(from: f64, to: f64) -> MotionTrack {
 
 /// A slide that swings past its rest.
 fn spring(from: f64) -> MotionTrack {
+    sprung(from, 0.5)
+}
+
+fn sprung(from: f64, near: f64) -> MotionTrack {
     let spring = Spring::try_with_damping_ratio(1.0, 2_500.0, 0.4).expect("a spring");
-    SpringTrack::try_new(spring, START, from, 0.0, 0.5)
+    SpringTrack::try_new(spring, START, from, 0.0, near)
         .expect("a spring track")
         .into()
 }
@@ -136,10 +140,68 @@ fn write(content: &mut ContentBuilder, writer: &mut SceneWriter<'_>, color: Colo
     );
 }
 
-fn publish(owner: &mut SceneOwner, node: SceneNodeId, color: Color) -> DamageRegion {
+/// Writes `node` as [`write`] does: a card that grows and turns inside out through a scale of
+/// nothing, one that turns past its rest, a frame that turns inside another that shrinks, and
+/// one that shrinks to nothing, each off its own middle on a ground of bars.
+fn write_turning(content: &mut ContentBuilder, writer: &mut SceneWriter<'_>, color: Color) {
+    for bar in 0..8_u32 {
+        let shade = Color::rgba(220 - 20 * bar as u8, 120, 40 + 25 * bar as u8, 255);
+        let rect = Rect::from_xywh(0.0, f64::from(bar) * 125.0, f64::from(SIDE), 125.0);
+        content.chunk(fill(10 + bar as usize, writer, rect, shade));
+    }
+    let about = |x: f64, y: f64, track: TransformTrack| {
+        Effect::from(TransformLayer::tracked(
+            Matrix4::translation(x, y, 0.0),
+            track,
+        ))
+    };
+    let scale = |track, x, y| TransformTrack::scale(track, Point::new(x, y));
+    let turn = |track, x, y| TransformTrack::rotation(track, Point::new(x, y));
+    let card = Rect::from_xywh(0.0, 0.0, 60.0, 30.0);
+
+    let inside_out = about(100.0, 100.0, scale(curve(1.3, -0.7), 20.0, 10.0));
+    content.push_effect(inside_out, RenderId::new(1), 0);
+    content.chunk(fill(20, writer, card, color));
+    content.pop_effect();
+
+    content.push_effect(
+        about(800.0, 150.0, turn(sprung(0.4, 1e-3), 30.0, 15.0)),
+        RenderId::new(2),
+        0,
+    );
+    content.chunk(fill(21, writer, card, Color::rgba(255, 240, 0, 160)));
+    content.pop_effect();
+
+    content.push_effect(
+        about(150.0, 800.0, scale(curve(1.5, 0.5), 0.0, 0.0)),
+        RenderId::new(3),
+        0,
+    );
+    content.push_effect(
+        about(10.0, 10.0, turn(curve(0.0, -0.75), 90.0, 0.0)),
+        RenderId::new(4),
+        0,
+    );
+    content.chunk(fill(22, writer, card, Color::WHITE));
+    content.pop_effect();
+    content.pop_effect();
+
+    content.push_effect(
+        about(800.0, 800.0, scale(curve(1.0, 0.0), 30.0, 15.0)),
+        RenderId::new(5),
+        0,
+    );
+    content.chunk(fill(23, writer, card, Color::BLACK));
+}
+
+fn publish(
+    owner: &mut SceneOwner,
+    node: SceneNodeId,
+    write: impl Fn(&mut ContentBuilder, &mut SceneWriter<'_>),
+) -> DamageRegion {
     let mut writer = owner.writer();
     let mut content = BoundaryContent::builder();
-    write(&mut content, &mut writer, color);
+    write(&mut content, &mut writer);
     writer.push(SceneOp::Publish {
         node,
         content: Arc::new(content.finish()),
@@ -152,6 +214,23 @@ fn draw(capture: &mut RetainedCapture, scene: &Scene, damage: DamageRegion, at: 
     capture.apply_damage(damage);
     capture.painter_mut().sample_tracks_at(at);
     capture.render_scene(scene).expect("the frame renders");
+}
+
+/// Asserts that the picture drawn tick by tick is the full frame's at `at`, and answers it.
+fn alike(ticked: &RetainedCapture, whole: &RetainedCapture, at: u64) -> Vec<u8> {
+    let (part, full) = (
+        ticked.read_rgba().expect("readback"),
+        whole.read_rgba().expect("readback"),
+    );
+    let unlike = part
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(full.as_chunks::<4>().0)
+        .position(|(part, full)| part != full)
+        .map(|at| (at % SIDE as usize, at / SIDE as usize));
+    assert_eq!(unlike, None, "at {at} ms: a pixel unlike the full frame's");
+    part
 }
 
 /// Ticks a refresh apart, one late, over a change of the scene midway and on to rest: each is a
@@ -172,7 +251,9 @@ fn a_tick_over_the_retained_image_draws_what_a_full_frame_does() {
 
     let mut owner = SceneOwner::new();
     let root = owner.current().root();
-    let _first = publish(&mut owner, root, Color::RED);
+    let _first = publish(&mut owner, root, |content, writer| {
+        write(content, writer, Color::RED);
+    });
     let mut scene = Scene::from_version(owner.current().clone());
     draw(&mut ticked, &scene, first, START);
     // The first partial frame moves the capture onto the retained image.
@@ -185,7 +266,9 @@ fn a_tick_over_the_retained_image_draws_what_a_full_frame_does() {
         .enumerate()
     {
         let damage = if tick == 4 {
-            let damage = publish(&mut owner, root, Color::GREEN);
+            let damage = publish(&mut owner, root, |content, writer| {
+                write(content, writer, Color::GREEN);
+            });
             scene = Scene::from_version(owner.current().clone());
             damage
         } else {
@@ -200,19 +283,7 @@ fn a_tick_over_the_retained_image_draws_what_a_full_frame_does() {
             "at {at} ms: {redrawn:?}"
         );
         draw(&mut whole, &scene, first, after(at));
-        let (part, full) = (
-            ticked.read_rgba().expect("readback"),
-            whole.read_rgba().expect("readback"),
-        );
-        let unlike = part
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(full.as_chunks::<4>().0)
-            .position(|(part, full)| part != full)
-            .map(|at| (at % SIDE as usize, at / SIDE as usize));
-        assert_eq!(unlike, None, "at {at} ms: a pixel unlike the full frame's");
-        pictures.push(part);
+        pictures.push(alike(&ticked, &whole, at));
     }
     for pair in pictures.windows(2) {
         assert!(pair[0] != pair[1], "every tick shows something new");
@@ -225,4 +296,42 @@ fn a_tick_over_the_retained_image_draws_what_a_full_frame_does() {
         TrackTime::REST,
     );
     assert_eq!(ticked.last_plan(), Some(FramePlan::Skip));
+}
+
+/// Scales and turns ticked a refresh apart to rest, through a scale of nothing on the way: each
+/// tick is a partial frame whose picture is the one a full frame draws at that time.
+///
+/// Red-check: leave the point of `Sweep::Around` or `Sweep::Toward` out of its bound, or take
+/// `loose` away, and a pixel of an earlier place stays.
+#[test]
+fn a_tick_of_a_scale_or_a_turn_draws_what_a_full_frame_does() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut ticked = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    let mut whole = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    let first = DamageRegion::Full(FullReason::FirstFrame);
+
+    let mut owner = SceneOwner::new();
+    let root = owner.current().root();
+    let _first = publish(&mut owner, root, |content, writer| {
+        write_turning(content, writer, Color::RED);
+    });
+    let scene = Scene::from_version(owner.current().clone());
+    draw(&mut ticked, &scene, first, START);
+    draw(&mut ticked, &scene, DamageRegion::Unchanged, after(4));
+
+    let mut before = None;
+    for at in [12, 28, 44, 60, 61, 76, 92, 108, 250, 900] {
+        draw(&mut ticked, &scene, DamageRegion::Unchanged, after(at));
+        assert!(
+            matches!(ticked.last_plan(), Some(FramePlan::RetainedPartial(_))),
+            "at {at} ms: {:?}",
+            ticked.last_plan()
+        );
+        draw(&mut whole, &scene, first, after(at));
+        let picture = Some(alike(&ticked, &whole, at));
+        assert!(before != picture, "at {at} ms: nothing moved");
+        before = picture;
+    }
 }

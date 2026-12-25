@@ -9,7 +9,8 @@ use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
 
 use crate::ScaleTransition;
-use crate::animated::implicitly_animated::{ImplicitMotion, MotionBuilder};
+use crate::animated::implicitly_animated::MotionBuilder;
+use crate::animated::tracked_motion::TrackedMotion;
 
 /// Scales its child about its center, animating to each new scale it is given.
 ///
@@ -18,6 +19,10 @@ use crate::animated::implicitly_animated::{ImplicitMotion, MotionBuilder};
 /// paint-only: the child is laid out at its own size. A non-finite first
 /// scale is shown as `1.0`; a later non-finite scale is refused and the
 /// current motion continues.
+///
+/// Under a [`spring`](MotionBuilder::spring), a cubic curve (the default) or a linear one the
+/// move is stated once as a motion track that the raster side draws with no frame from this
+/// tree, as [`AnimatedSlide`](crate::AnimatedSlide) says.
 ///
 /// ```
 /// use flui_widgets::{AnimatedScale, MotionBuilder, SizedBox};
@@ -74,7 +79,7 @@ impl std::fmt::Debug for AnimatedScale {
 /// Owns the scale motion and the stable stream the transition observes.
 #[derive(Debug)]
 pub struct AnimatedScaleState {
-    animation: ImplicitMotion<f64>,
+    motion: TrackedMotion<f64>,
     proxy: ProxyAnimation<f64>,
     child: Child,
 }
@@ -82,11 +87,11 @@ pub struct AnimatedScaleState {
 impl StatefulView for AnimatedScale {
     type State = AnimatedScaleState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        let animation = ImplicitMotion::new("AnimatedScale", self.scale, 1.0, &self.motion);
-        let proxy = ProxyAnimation::new(Rc::new(animation.stream()));
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let motion = TrackedMotion::new("AnimatedScale", self.scale, 1.0, &self.motion, ctx);
+        let proxy = ProxyAnimation::new(Rc::new(motion.stream()));
         AnimatedScaleState {
-            animation,
+            motion,
             proxy,
             child: self.child.clone(),
         }
@@ -95,23 +100,25 @@ impl StatefulView for AnimatedScale {
 
 impl ViewState<AnimatedScale> for AnimatedScaleState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.animation.bind(ctx);
+        self.motion.bind(ctx);
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.animation.bind(ctx);
+        self.motion.bind(ctx);
     }
 
     fn build(&self, _view: &AnimatedScale, _ctx: &dyn BuildContext) -> impl IntoView {
-        ScaleTransition::new(Rc::new(self.proxy.clone())).child_slot(self.child.clone())
+        ScaleTransition::new(Rc::new(self.proxy.clone()))
+            .track(self.motion.track())
+            .child_slot(self.child.clone())
     }
 
     fn did_update_view(&mut self, _old_view: &AnimatedScale, new_view: &AnimatedScale) {
         self.child = new_view.child.clone();
-        self.animation.retarget(new_view.scale, &new_view.motion);
+        self.motion.retarget(new_view.scale, &new_view.motion);
     }
 
     fn dispose(&mut self) {
-        self.animation.dispose();
+        self.motion.dispose();
     }
 }

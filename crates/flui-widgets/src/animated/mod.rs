@@ -25,6 +25,7 @@ pub(crate) mod implicitly_animated;
 mod logical_length;
 mod property_motion;
 mod ticker_mode;
+mod tracked_motion;
 
 pub use animated::{Animated, AnimatedState};
 pub use animated_align::{AnimatedAlign, AnimatedAlignState};

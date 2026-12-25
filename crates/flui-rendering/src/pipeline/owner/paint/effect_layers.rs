@@ -63,13 +63,15 @@ pub(super) fn own_effect_layers(
         layers.extend(Some(filter.layer(origin)));
     }
     if let Some(track) = effects.track {
-        // The translation the track states is in the parent's space, so it commutes with the
-        // conjugation by `origin`: the layer is the conjugated matrix moved along the track
-        // (ADR-0439 §2).
+        // The track is a motion of the node's own space, as the matrix is, so both are placed
+        // at `origin` (ADR-0439 §2).
         let base = effects.transform.map_or(Matrix4::IDENTITY, |transform| {
             conjugate(*transform.matrix(), origin)
         });
-        layers.extend(Some(Effect::from(TransformLayer::tracked(base, track))));
+        layers.extend(Some(Effect::from(TransformLayer::tracked(
+            base,
+            track.placed_at(origin),
+        ))));
     } else if let Some(transform) = effects.transform {
         // Same math and same reason as the per-child `PushTransform` fragment
         // op (RenderFlow and friends).

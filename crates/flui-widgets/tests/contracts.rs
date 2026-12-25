@@ -2535,6 +2535,14 @@ fn motion_tracks() {
                 "motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity",
                 crate::motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity,
             ),
+            (
+                "motion_tracks::a_curve_draws_the_same_as_a_track_and_as_an_animation",
+                crate::motion_tracks::a_curve_draws_the_same_as_a_track_and_as_an_animation,
+            ),
+            (
+                "motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track",
+                crate::motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track,
+            ),
         ],
     );
 }

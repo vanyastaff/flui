@@ -187,25 +187,27 @@ impl Closures {
         self.entries.push((closure, group));
     }
 
-    /// [`Closures::push_effect`] of an effect that tracks move by `sweep` on the surface, from
-    /// where `ctm` and `content` have it: what it reads and writes anywhere on its way.
-    /// `None` is a motion with no bound.
+    /// [`Closures::push_effect`] of an effect that tracks move by `sweeps` on the surface,
+    /// outermost first, from where `ctm` and `content` have it: what it reads and writes
+    /// anywhere on its way. `None` is a motion with no bound.
     pub(crate) fn push_moving(
         &mut self,
         effect: &Layer,
         ctm: &Matrix4,
         content: Rect<f64>,
-        sweep: Option<Sweep>,
+        sweeps: &[Option<Sweep>],
     ) {
         self.push_effect(effect, ctm, content);
         let Some((closure, _)) = self.entries.last_mut() else {
             return;
         };
-        if let Closure::Bounded { reads, writes } = *closure {
-            *closure = sweep.map_or(Closure::Unbounded, |sweep| Closure::Bounded {
-                reads: sweep.rect(reads),
-                writes: sweep.rect(writes),
-            });
+        for sweep in sweeps.iter().rev() {
+            if let Closure::Bounded { reads, writes } = *closure {
+                *closure = sweep.map_or(Closure::Unbounded, |sweep| Closure::Bounded {
+                    reads: sweep.rect(reads).expand(sweep.loose()),
+                    writes: sweep.rect(writes).expand(sweep.loose()),
+                });
+            }
         }
     }
 

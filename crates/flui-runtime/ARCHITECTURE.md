@@ -1517,7 +1517,8 @@ asks for (`wake_at_once`, from `UiRuntime::request_agent_frame_for`: a held act'
 frame-counting wait's frames, an owed reading), which drive a frame without marking a
 presentation's work. The runtime's half: a redraw, a scheduled frame, work a frame takes (tree
 work, due work, pointer motion) and each presentation's running animation (`Ticker`, painted or
-not) are the next turn's while frames are on, and not listed with frames off. A cause of a
+not) are the next turn's while frames are on, and not listed with frames off. A motion track the
+raster side draws is a `Ticker` of its shown window with a deadline, the time it comes to rest. A cause of a
 presentation whose dropped frame's retry is ahead is listed at that retry, and another
 presentation's retry holds nothing of it: `UiRuntime::list_for_next_turn` is that one rule, which
 the headless host's own causes follow too. A redraw, a scheduled frame, tree work and motion carry

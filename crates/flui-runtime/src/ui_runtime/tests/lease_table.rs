@@ -403,6 +403,50 @@ fn a_lease_restores_only_the_rate_it_holds() {
     );
 }
 
+/// The registry a window's tree reads says at once whether a run started now moves with the frame
+/// clock: not while a driver holds the motion clock at another rate, nor under reduced motion, nor
+/// in a muted subtree.
+///
+/// Fails if a change of the rate or of the policy does not reach the registry before the next build.
+#[test]
+fn the_registry_knows_whether_runs_move_with_the_clock() {
+    let (ui_runtime, window) = shown();
+    let id = ui_runtime.presentation_id();
+    let state = ui_runtime.presentations.get(id).expect("open");
+    let below = flui_animation::Vsync::new();
+    assert!(!below.runs_in_real_time(), "driven by nobody");
+    let _seat = state.vsync().attach_child(&below).expect("a child");
+    let real = || below.runs_in_real_time();
+    assert!(real(), "as the window begins");
+
+    let lease = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    for (rate, moves) in [(0.0, false), (1.0, true), (0.5, false)] {
+        served(
+            &ui_runtime,
+            lease
+                .call::<method::ClockSet>(clock_rate(window.id(), rate))
+                .expect("room"),
+        )
+        .expect("the rate is set");
+        assert_eq!(real(), moves, "at {rate}");
+    }
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+    assert!(real(), "the lease gave the rate back");
+
+    ui_runtime.set_motion_override(flui_animation::MotionOverride::Reduce);
+    assert!(!real(), "reduced");
+    ui_runtime.set_motion_override(flui_animation::MotionOverride::Full);
+    assert!(real(), "in full");
+    state.set_motion_override(flui_animation::MotionOverride::FollowSystem);
+    state.set_system_motion(flui_platform::MotionPreference::Reduce);
+    assert!(!real(), "reduced by the system");
+    state.set_system_motion(flui_platform::MotionPreference::NoPreference);
+
+    state.vsync().set_muted(true);
+    assert!(!real(), "below a muted registry");
+}
+
 /// The end of the lease whose build status the window draws clears it and asks for the frame
 /// that draws the window without it.
 ///

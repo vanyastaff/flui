@@ -1,5 +1,4 @@
-//! A spring an implicit widget lowers to a motion track (ADR-0439 §2), read through
-//! `Tester`: the raster side draws the track with no frame from the tree, a pointer event hits
+//! A run an implicit widget lowers to a motion track (ADR-0439 §2), read through `Tester`: the raster side draws the track with no frame from the tree, a pointer event hits
 //! the child where the track draws it at the event's time, and the report that the track came
 //! to rest reaches the render object that stated it.
 
@@ -7,8 +6,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::SpringDescription;
-use flui_foundation::geometry::{Rect, Vec2};
+use flui_animation::{Cubic, Curve, MotionOverride, SharedCurve, SpringDescription, curves};
+use flui_foundation::geometry::{Angle, Matrix4, Rect, Vec2};
 use flui_layer::{TrackTime, TransformTrack};
 use flui_objects::{RenderAnimatedTransform, TranslationFraction};
 use flui_painting::styling::Color;
@@ -16,7 +15,10 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::Tester;
 use flui_testing::scenario::gesture::tap_at;
-use flui_widgets::{AnimatedSlide, Center, ColoredBox, GestureDetector, MotionBuilder, SizedBox};
+use flui_widgets::{
+    AnimatedRotation, AnimatedScale, AnimatedSlide, Center, ColoredBox, GestureDetector,
+    MotionBuilder, RotationPath, SizedBox, TickerMode,
+};
 
 /// The button's side, in logical pixels.
 const SIDE: f64 = 100.0;
@@ -65,6 +67,11 @@ fn drawn(t: &mut Tester) -> (Option<TransformTrack>, Option<TrackTime>) {
     (*track, frame.shown_at())
 }
 
+/// How far across `track` draws the button at `at` from where it is laid out.
+fn across(track: &TransformTrack, at: TrackTime) -> f64 {
+    track.matrix_at(at).transform_point(0.0, 0.0).0
+}
+
 fn tap(t: &mut Tester, x: f64, y: f64) {
     t.perform(&tap_at(LogicalPoint::new(x, y)));
 }
@@ -84,15 +91,15 @@ pub(crate) fn a_tap_mid_flight_hits_the_button_where_its_track_draws_it() {
     let (track, shown_at) = drawn(&mut t);
     let track = track.expect("the spring is drawn as a track");
     let shown_at = shown_at.expect("the frame stated a cadence");
-    let offset = track.offset_at(shown_at);
+    let offset = across(&track, shown_at);
     // More than half a side short of rest, the centre of the drawn button lies outside the box
     // it rests in: a hit there is the track's.
     assert!(
-        -0.8 * MOVED * SIDE < offset.dx && offset.dx < -0.5 * SIDE,
+        0.2 * MOVED * SIDE < offset && offset < (MOVED - 0.5) * SIDE,
         "half way through the spring the track draws the button between start and rest, \
-         {offset:?} short of rest"
+         {offset} from the start"
     );
-    let shown = rest.translate(Vec2::new(offset.dx, offset.dy)).center();
+    let shown = start.translate(Vec2::new(offset, 0.0)).center();
     tap(&mut t, shown.x, shown.y);
     assert_eq!(taps.get(), 1, "the button is hit where the track draws it");
 
@@ -152,17 +159,196 @@ pub(crate) fn a_retarget_mid_flight_keeps_the_drawn_place_and_velocity() {
     let (after, at) = drawn(&mut t);
     let after = after.expect("the second spring is drawn as a track");
     let at = at.expect("the frame stated a cadence");
-    let place_before = MOVED * SIDE + before.offset_at(at).dx;
-    let place_after = replacement * SIDE + after.offset_at(at).dx;
+    let place_before = across(&before, at);
+    let place_after = across(&after, at);
     assert!(
         (place_after - place_before).abs() < 1e-6,
         "the button stays where it was drawn: {place_before} then {place_after}"
     );
-    let arriving = before.velocity_at(at).dx;
-    let departing = after.velocity_at(at).dx;
+    let step = Duration::from_micros(100);
+    let rate =
+        |track| (across(track, at.saturating_add(step)) - across(track, at)) / step.as_secs_f64();
+    let (arriving, departing) = (rate(&before), rate(&after));
     assert!(arriving.abs() > 1.0, "the button was moving: {arriving}");
     assert!(
         (departing - arriving).abs() <= 0.01 * arriving.abs(),
         "the button keeps its velocity: {arriving} then {departing}"
     );
+}
+
+/// A curve the raster side is not told the points of: a run eased by it stays an animation.
+#[derive(Debug)]
+pub(crate) struct Untold<C>(pub(crate) C);
+
+impl<C: Curve> Curve for Untold<C> {
+    fn transform(&self, t: f64) -> f64 {
+        self.0.transform(t)
+    }
+
+    fn slope(&self, t: f64) -> f64 {
+        self.0.slope(t)
+    }
+}
+
+/// A box that scales, turns and slides by `amount`, each its own way, along `curve`.
+fn moved_by(amount: f64, curve: &SharedCurve, duration: Duration) -> Center {
+    let slid = AnimatedSlide::new(TranslationFraction::new(amount, -0.5 * amount))
+        .duration(duration)
+        .curve(curve.clone())
+        .child(SizedBox::new(SIDE, SIDE));
+    let turned = AnimatedRotation::new(Angle::from_turns(0.3 * amount))
+        .path(RotationPath::Numeric)
+        .duration(duration)
+        .curve(curve.clone())
+        .child(slid);
+    Center::new().child(
+        AnimatedScale::new(1.0 + amount)
+            .duration(duration)
+            .curve(curve.clone())
+            .child(turned),
+    )
+}
+
+/// The tracks the three transforms carry now.
+fn tracks(t: &mut Tester) -> usize {
+    t.frame()
+        .read_all::<RenderAnimatedTransform, bool>(|node| node.drawn_track().is_some())
+        .into_iter()
+        .filter(|(_, tracked)| *tracked)
+        .count()
+}
+
+/// Every refresh of a run, one turned back, one sent on to a third place and one whose curve or
+/// duration alone changes: a curve stated as a track draws what the same curve draws as an
+/// animation on the UI thread, whatever slopes it has at its ends. So it does where only the run
+/// before the change or only the one after it is a track: neither the velocity, the shortening of a
+/// run turned back nor the time of arrival is lost between them, but for the one frame after
+/// which an idle animation starts.
+///
+/// Red-check: leave the arrival term out of `CubicBezierTrack::try_continuing_from`, or the
+/// reversal, the velocity or the time left out of `Underway::turn`.
+pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
+    // A tick of the raster side and a little: what it shows is the value of that moment.
+    const REFRESH: Duration = Duration::from_micros(16_667);
+    let long = Duration::from_millis(300);
+    let short = Duration::from_millis(180);
+    let straight = Cubic::new(0.0, 0.0, 1.0, 1.0);
+    for (first, second) in [
+        (curves::EASE_IN_OUT, curves::EASE_IN_OUT),
+        (curves::EASE_IN, curves::EASE_OUT_BACK),
+        (curves::EASE_IN_OUT_EXPO, straight),
+        (straight, curves::EASE_IN_CIRC),
+    ] {
+        // What changes four refreshes in: the target, the curve and the duration.
+        for (then, curve, duration) in [
+            (1.0, first, long),
+            (0.0, second, long),
+            (-0.4, second, short),
+            (1.0, second, long),
+            (1.0, first, short),
+        ] {
+            let make = |curve, told| {
+                if told {
+                    SharedCurve::new(curve)
+                } else {
+                    SharedCurve::new(Untold(curve))
+                }
+            };
+            // Whether the run before the change and the one after it are told as tracks.
+            let run = |before: bool, after: bool, kept: bool| {
+                let (one, other) = (make(first, before), make(curve, after));
+                // The same handle again is no change of a curve compared by identity.
+                let other = if kept { one.clone() } else { other };
+                let mut t = Tester::mount(moved_by(0.0, &one, long));
+                t.settle();
+                t.replace_root(moved_by(1.0, &one, long));
+                if !before {
+                    t.pump(); // a track starts with the build, an animation with the next tick
+                }
+                let mut shown = Vec::new();
+                for refresh in 0..24 {
+                    if refresh == 4 {
+                        t.replace_root(moved_by(then, &other, duration));
+                        if before && !after {
+                            t.pump();
+                        }
+                    }
+                    t.pump_for(REFRESH);
+                    let mut transforms = t.frame().transforms();
+                    if transforms.is_empty() {
+                        // At rest on the identity no node has a layer.
+                        transforms = vec![Matrix4::IDENTITY; 3];
+                    }
+                    shown.push((tracks(&mut t), transforms));
+                }
+                shown
+            };
+
+            for (before, after) in [(true, true), (true, false), (false, true)] {
+                let kept = first == curve && before == after;
+                let animated = run(false, false, kept);
+                let stated = run(before, after, kept);
+                for (refresh, ((tracks, stated), (none, animated))) in
+                    stated.iter().zip(&animated).enumerate()
+                {
+                    let case = format!(
+                        "{first:?} then {then} by {curve:?}, tracks {before} then {after}, refresh {refresh}"
+                    );
+                    assert_eq!(*none, 0, "{case}");
+                    let expected = match refresh {
+                        0..4 => Some(before),
+                        // A run turned back early may rest within this refresh.
+                        _ if !after || (refresh == 4 && then != 0.0) => Some(after),
+                        _ => None,
+                    };
+                    if let Some(tracked) = expected {
+                        assert_eq!(*tracks, if tracked { 3 } else { 0 }, "{case}");
+                    }
+                    assert_eq!(stated.len(), animated.len(), "{case}");
+                    for (stated, animated) in stated.iter().zip(animated) {
+                        // The first twelve are of the scale and the turn, the rest pixels.
+                        let near = |entry: usize| {
+                            let within = if entry < 12 { 1e-3 } else { 0.05 };
+                            (stated.m[entry] - animated.m[entry]).abs() < within
+                        };
+                        assert!(
+                            (0..16).all(near),
+                            "{case}: {stated:?} as a track, {animated:?} as an animation"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Reduced motion and a muted subtree are the animation's to follow: a run that
+/// starts under one of them states no track.
+pub(crate) fn a_run_that_does_not_move_with_the_clock_states_no_track() {
+    let curve = SharedCurve::new(curves::EASE_IN_OUT);
+    let run = Duration::from_millis(300);
+    let muted = |amount, enabled| TickerMode::new(moved_by(amount, &curve, run)).enabled(enabled);
+
+    let mut t = Tester::mount(muted(0.0, true));
+    t.platform().set_motion(MotionOverride::Reduce);
+    t.replace_root(muted(1.0, true));
+    t.pump();
+    assert_eq!(tracks(&mut t), 0, "reduced motion lands at once");
+    t.platform().set_motion(MotionOverride::Full);
+    t.replace_root(muted(0.0, true));
+    t.pump();
+    assert_eq!(tracks(&mut t), 3, "full motion again");
+    t.settle();
+
+    t.replace_root(muted(0.0, false));
+    t.pump();
+    t.replace_root(muted(1.0, false));
+    t.pump_for(run * 2);
+    assert_eq!(tracks(&mut t), 0, "a muted subtree draws nothing new");
+    let [_, _, slid] = t
+        .frame()
+        .transforms()
+        .try_into()
+        .unwrap_or([Matrix4::IDENTITY; 3]);
+    assert!(slid.is_identity(), "nor does it land: {slid:?}");
 }

@@ -377,6 +377,23 @@ impl MotionClock {
         self.now
     }
 
+    /// Whether a run on this clock moves with the frame clock and takes as long as it states:
+    /// the rate is [`PlaybackRate::NORMAL`], motion is not reduced, and the host scales no
+    /// duration.
+    #[must_use]
+    pub fn runs_in_real_time(&self) -> bool {
+        self.rate == PlaybackRate::NORMAL
+            && match self.preference {
+                MotionOverride::Full => true,
+                MotionOverride::Reduce => false,
+                MotionOverride::FollowSystem => match self.system {
+                    flui_platform::MotionPreference::NoPreference => true,
+                    flui_platform::MotionPreference::Scaled(scale) => scale.get() == 1.0,
+                    _ => false,
+                },
+            }
+    }
+
     /// Whether the rate stands time still (only [`step`](Self::step) moves it).
     #[must_use]
     pub fn is_paused(&self) -> bool {

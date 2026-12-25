@@ -48,7 +48,7 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
                 ctms.push((ctm, carried));
             }
             Link::Hidden | Link::Everywhere => {}
-            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
+            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
                 if let Some(map) = links.map(link) {
                     map.after(&mut ctm);
                 }
@@ -59,7 +59,7 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
     let mut out = landed(&ctm, scope, carried);
     for link in links.steps().iter().rev() {
         out = match *link {
-            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => out,
+            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => out,
             Link::Hidden => Reach::Nothing,
             Link::Everywhere => Reach::Unbounded,
             Link::Clip(_) | Link::Swept(_) | Link::Filter(..) | Link::Extent(_) => {
@@ -83,7 +83,7 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
 /// with no bound.
 fn swept(out: Reach, sweep: Option<Sweep>) -> Reach {
     match (out, sweep) {
-        (out, Some(sweep)) => out.swept(sweep),
+        (out, Some(sweep)) => out.swept(sweep).spread(sweep.loose()),
         (Reach::Rect(_), None) => Reach::Unbounded,
         (out, None) => out,
     }
@@ -96,7 +96,7 @@ enum Outer {
     /// Cut by this rect; consecutive clips are held as their intersection,
     /// which cuts as they do one after another.
     Clip(Reach),
-    /// Moved by any offset of this motion; `None` where a perspective leaves it no bound.
+    /// Swept by this motion; `None` where a perspective leaves it no bound.
     Swept(Option<Sweep>),
     /// Spread or moved by the image filter at this entry, under the map of its
     /// space. Naming the entry rather than borrowing the filter lets
@@ -167,7 +167,7 @@ impl Chain {
     pub(crate) fn extend(mut self, links: &Links<'_>, steps: &mut Steps) -> Self {
         for link in links.steps() {
             let step = match *link {
-                Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
+                Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
                     if let Some(map) = links.map(link) {
                         map.after(&mut self.ctm);
                     }

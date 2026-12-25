@@ -96,7 +96,7 @@ pub use proxy::{
     RenderPaintAnchor, RenderPhysicalModel, RenderPhysicalShape, RenderRepaintBoundary,
     RenderSemanticsAnnotations, RenderShaderMask, RenderShimmerMask, RenderSkeleton,
     RenderSliverSubtreeAnchor, RenderSubtreeAnchor, RenderVisibility, RoundedClipGeometry,
-    SubtreeAnchor, TransformMotion,
+    SubtreeAnchor, TransformMotion, ValueTrack,
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,

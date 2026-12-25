@@ -3,8 +3,9 @@
 
 use flui_foundation::geometry::{Matrix4, Rect};
 
-use super::links::{Links, Map};
+use super::links::{Link, Links, Map};
 use super::reach::{outset, widened};
+use crate::damage::sweep::Sweep;
 
 /// How far, against the length beside it, a map may lean an upright side or scale one
 /// axis past the other and pass for one that does not: no pixel shows it.
@@ -46,7 +47,27 @@ impl ToSurface {
         links
             .steps()
             .iter()
-            .fold(Self::SURFACE, |to, link| to.inside(links.map(link)))
+            .fold(Self::SURFACE, |to, link| to.within(link, links))
+    }
+
+    /// From the space inside `link`, a step of `links` in the space this one maps.
+    pub(super) fn within<'v>(self, link: &Link<'v>, links: &Links<'v>) -> Self {
+        match link {
+            Link::Swept(sweep) => self.swept(*sweep),
+            _ => self.inside(links.map(link)),
+        }
+    }
+
+    /// From a space that `sweep` moves in this one. A pixel spans no one distance there while
+    /// a track scales it or turns it, and a turn keeps no side of a rect upright. Bounds that
+    /// are stored hold under any upright scale as they are.
+    pub(super) fn swept(self, sweep: Sweep) -> Self {
+        let plane = match sweep {
+            Sweep::Offsets(_) => self.plane,
+            Sweep::Toward(_) if !self.whole => self.plane,
+            Sweep::Toward(_) | Sweep::Around { .. } => None,
+        };
+        Self { plane, ..self }
     }
 
     /// From the space inside `map`, a step of the space this one maps.
