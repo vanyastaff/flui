@@ -129,20 +129,28 @@ impl MipmapPipeline {
     }
 }
 
-/// The level before the one a draw writes.
+/// The level before the one a draw writes, and the sampler that reads it.
 fn bind_group_layout(gpu: PipelineDevice<'_>) -> GroupLayout {
     gpu.bind_group_layout(
         "FLUI Mipmap BindGroupLayout",
-        &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                multisampled: false,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+        &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    multisampled: false,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                },
+                count: None,
             },
-            count: None,
-        }],
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
     )
 }
 
@@ -151,6 +159,7 @@ pub(crate) struct GpuMipmapGenerator {
     source: PipelineSource,
     demanded: BuildCount,
     layout: GroupLayout,
+    sampler: wgpu::Sampler,
     pipelines: [OnceCell<wgpu::RenderPipeline>; MipmapPipeline::COUNT],
 }
 
@@ -159,6 +168,7 @@ impl GpuMipmapGenerator {
     pub(crate) fn new(device: &wgpu::Device, source: PipelineSource) -> Self {
         Self {
             layout: bind_group_layout(source.ahead(device)),
+            sampler: device.create_sampler(&crate::pipelines::samplers::LINEAR),
             source,
             demanded: BuildCount::default(),
             pipelines: Default::default(),
@@ -214,10 +224,16 @@ impl GpuMipmapGenerator {
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("FLUI Mipmap Level BindGroup"),
                 layout: &self.layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&views[dst_mip - 1]),
-                }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&views[dst_mip - 1]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
             });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("FLUI Mipmap Downsample Pass"),

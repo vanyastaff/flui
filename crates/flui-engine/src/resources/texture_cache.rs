@@ -65,7 +65,10 @@ use flui_foundation::IdExhausted;
 mod rows;
 mod tiles;
 
-use rows::{alpha_uploaded, append_row, opaque_pixels, premultiply_rgba8, write_in_bands};
+use rows::{
+    alpha_uploaded, append_row, opaque_pixels, premultiply_rgba8, write_in_bands,
+    write_with_repeats,
+};
 pub(crate) use tiles::{TILE_APRON, TileGrid, TileLayout};
 
 /// The texture format of an image within sRGB ([`ImagePixels::Rgba8`]).
@@ -1201,7 +1204,7 @@ impl TextureCache {
 
         let alpha = alpha_uploaded(pixels, data, premultiply);
         let row_bytes = width as usize * pixels.bytes_per_pixel();
-        if alpha == TexelAlpha::Premultiplied || is_padded {
+        if alpha == TexelAlpha::Premultiplied {
             let repeats = [0, (held_width - width) as usize];
             write_in_bands(
                 &self.queue,
@@ -1212,30 +1215,16 @@ impl TextureCache {
                     let at = row.min(height - 1) as usize * row_bytes;
                     let own = &data[at..at + row_bytes];
                     append_row(band, own, pixels.bytes_per_pixel(), repeats);
-                    if alpha == TexelAlpha::Premultiplied {
-                        premultiply_rgba8(&mut band[start..]);
-                    }
+                    premultiply_rgba8(&mut band[start..]);
                 },
             );
         } else {
-            self.queue.write_texture(
-                TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: 0,
-                    origin: Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
+            write_with_repeats(
+                &self.queue,
+                &texture,
+                pixels.bytes_per_pixel(),
                 data,
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: u32::try_from(row_bytes).ok(),
-                    rows_per_image: Some(height),
-                },
-                Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
+                [width, height],
             );
         }
 

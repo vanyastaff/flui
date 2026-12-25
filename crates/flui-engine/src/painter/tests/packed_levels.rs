@@ -493,3 +493,30 @@ fn a_line_along_the_edge_of_an_image_keeps_its_light() {
         }
     }
 }
+
+/// The last column and row of an image that lies in whole cells run to its edge when it is drawn
+/// larger: what is read past them repeats them, whether the upload wrote the image in one piece
+/// or premultiplied it by bands.
+///
+/// Red-check: leave the column or the row out of `write_with_repeats`, or the repeats out of the
+/// bands, and the edge fades to nothing.
+#[test]
+fn an_enlarged_image_keeps_its_colour_to_the_edge() {
+    let mut stage = Stage::new(SIZE);
+    for alpha in [255, 128] {
+        let image = image(300, |_, _| [200, 200, 200, alpha]);
+        let pixels = stage
+            .frame(|painter| {
+                let src = Rect::from_xywh(290.0, 290.0, 10.0, 10.0);
+                let dst = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+                draw(painter, &image, src, dst, FilterQuality::Medium);
+            })
+            .expect("the frame renders")
+            .pixels;
+        let at = |x: u32, y: u32| pixels[((y * SIZE.0 + x) * 4) as usize];
+        assert!(at(50, 50) > 0);
+        for (x, y) in [(99, 50), (50, 99), (99, 99)] {
+            assert_eq!(at(x, y), at(50, 50), "alpha {alpha}, pixel {x}, {y}");
+        }
+    }
+}

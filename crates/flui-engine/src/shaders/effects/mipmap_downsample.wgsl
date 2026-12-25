@@ -20,6 +20,10 @@
 @group(0) @binding(0)
 var source_texture: texture_2d<f32>;
 
+// Linear, clamped.
+@group(0) @binding(1)
+var source_sampler: sampler;
+
 struct Level {
     @builtin(position) position: vec4<f32>,
     // How many texels of the source level the repeats take at the end of each side.
@@ -87,9 +91,26 @@ fn row_mean(at: vec2<i32>, across: vec3<f32>, straight: bool) -> vec4<f32> {
     return sum;
 }
 
+// Whether the texel at `at` is the mean of four whole texels of the image, as all are but those
+// of an odd side and of the image's last column and row.
+fn takes_four_alike(at: vec2<i32>, size: vec2<i32>, repeats: vec2<f32>) -> bool {
+    let is_even = all((size & vec2<i32>(1)) == vec2<i32>(0));
+    return is_even && all(vec2<f32>(2 * at + vec2<i32>(2)) <= vec2<f32>(size) - repeats);
+}
+
 fn mean(level: Level, straight: bool) -> vec4<f32> {
     let size = vec2<i32>(textureDimensions(source_texture, 0));
     let at = vec2<i32>(level.position.xy);
+    if (takes_four_alike(at, size, level.repeats)) {
+        if (!straight) {
+            // One read between the four.
+            let between = vec2<f32>(2 * at + vec2<i32>(1)) / vec2<f32>(size);
+            return textureSampleLevel(source_texture, source_sampler, between, 0.0);
+        }
+        let first = 2 * at;
+        return (texel(first, true) + texel(first + vec2<i32>(1, 0), true)
+            + texel(first + vec2<i32>(0, 1), true) + texel(first + vec2<i32>(1, 1), true)) * 0.25;
+    }
     let across = reach(at.x, size.x, level.repeats.x);
     let down = reach(at.y, size.y, level.repeats.y);
     let first = vec2<i32>(across.first, down.first);

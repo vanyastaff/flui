@@ -56,6 +56,53 @@ pub(super) fn write_in_bands(
     }
 }
 
+/// Writes an image of `width` by `height` texels, `data` as it is, into level zero of `texture`,
+/// and its last column and row over the texels past it. The image goes to the queue in one piece,
+/// since nothing in it is made anew; `write_in_bands` would copy it once more.
+pub(super) fn write_with_repeats(
+    queue: &Queue,
+    texture: &Texture,
+    bytes_per_pixel: usize,
+    data: &[u8],
+    [width, height]: [u32; 2],
+) {
+    let write = |[x, y]: [u32; 2], [across, down]: [u32; 2], texels: &[u8]| {
+        queue.write_texture(
+            TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: Origin3d { x, y, z: 0 },
+                aspect: TextureAspect::All,
+            },
+            texels,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: u32::try_from(across as usize * bytes_per_pixel).ok(),
+                rows_per_image: Some(down),
+            },
+            Extent3d {
+                width: across,
+                height: down,
+                depth_or_array_layers: 1,
+            },
+        );
+    };
+    write([0, 0], [width, height], data);
+    let past = [texture.width() - width, texture.height() - height];
+    let rows = data.chunks_exact(width as usize * bytes_per_pixel);
+    let last_of = |row: &[u8]| row[row.len() - bytes_per_pixel..].repeat(past[0] as usize);
+    if past[0] > 0 {
+        let column: Vec<u8> = rows.clone().flat_map(last_of).collect();
+        write([width, 0], [past[0], height], &column);
+    }
+    if past[1] > 0
+        && let Some(row) = rows.last()
+    {
+        let row = [row, &last_of(row)].concat().repeat(past[1] as usize);
+        write([0, height], [texture.width(), past[1]], &row);
+    }
+}
+
 /// Puts `row`, of texels of `bytes_per_pixel`, at the end of `band` with its first texel repeated
 /// `before` times ahead of it and its last `after` times behind.
 pub(super) fn append_row(
