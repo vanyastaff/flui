@@ -11,6 +11,7 @@ use flui::painting::paint::{Paint, Path};
 use flui::painting::styling::{BoxDecoration, Gradient, LinearGradient};
 use flui::painting::typography::FontWeight;
 use flui::prelude::*;
+use flui::widgets::{AnimatedBuilder, CarouselItemScope, Opacity};
 
 use crate::ScreenSize;
 use crate::ink::{icon, label, surface};
@@ -63,8 +64,8 @@ impl StatelessView for Trips {
                             .spacing(8.0),
                         ),
                         SizedBox::height(212.0).child(
-                            CarouselView::builder(PLACES.len(), |_ctx, _scope, index| {
-                                place(&PLACES[index]).boxed()
+                            CarouselView::builder(PLACES.len(), |_ctx, scope, index| {
+                                place(scope, &PLACES[index]).boxed()
                             })
                             .padding(EdgeInsets::symmetric(0.0, 4.0)),
                         ),
@@ -139,7 +140,7 @@ struct Place {
     ridges: [Color; 2],
 }
 
-const PLACES: [Place; 3] = [
+static PLACES: [Place; 3] = [
     Place {
         name: "Dolomites",
         detail: "6 days, 4 huts",
@@ -175,8 +176,8 @@ const PLACES: [Place; 3] = [
     },
 ];
 
-/// A carousel card: the place's sky, ridges painted over it, and its name at the bottom left.
-fn place(place: &Place) -> impl View + Clone {
+/// A carousel card: the place's sky, ridges painted over it, and its caption at the bottom.
+fn place(scope: &CarouselItemScope, place: &'static Place) -> impl View + Clone {
     Container::new()
         .decoration(BoxDecoration::with_gradient(Gradient::Linear(
             LinearGradient::new(Alignment::TOP_CENTER, Alignment::BOTTOM_CENTER, place.sky),
@@ -187,20 +188,38 @@ fn place(place: &Place) -> impl View + Clone {
                     sun: place.sun,
                     ridges: place.ridges,
                 })
-                .child(
-                    Align::new(Alignment::BOTTOM_LEFT).child(
-                        Padding::all(18.0).child(
-                            Column::new((
-                                label(place.name, 20.0, Color::WHITE, FontWeight::BOLD),
-                                label(place.detail, 13.0, Color::WHITE, FontWeight::NORMAL),
-                            ))
-                            .cross_axis_alignment(CrossAxisAlignment::Start)
-                            .main_axis_size(MainAxisSize::Min)
-                            .spacing(2.0),
-                        ),
-                    ),
-                ),
+                .child(Align::new(Alignment::BOTTOM_LEFT).child(caption(scope, place))),
         )
+}
+
+/// The narrowest shown part of a card that holds a whole caption, logical pixels.
+const CAPTION_WHOLE: f64 = 128.0;
+/// The shown width at which a narrowing card's caption is gone, logical pixels.
+const CAPTION_GONE: f64 = 84.0;
+
+/// The place's name and detail at the start of the part of the card the carousel shows. The
+/// carousel masks a shrinking card without laying its content out again, so the caption follows
+/// the mask, and fades before the card is too narrow for it. Assistive technology reads it at any
+/// width.
+fn caption(scope: &CarouselItemScope, place: &'static Place) -> impl View + Clone {
+    let item = scope.clone();
+    AnimatedBuilder::new(scope.listenable(), move || {
+        let (start, opacity) = item.mask().map_or((0.0, 1.0), |mask| {
+            let shown = (mask.width() - CAPTION_GONE) / (CAPTION_WHOLE - CAPTION_GONE);
+            (mask.left(), shown.clamp(0.0, 1.0))
+        });
+        Padding::only(18.0 + start, 18.0, 18.0, 18.0).child(
+            Opacity::new(opacity).always_include_semantics(true).child(
+                Column::new((
+                    label(place.name, 20.0, Color::WHITE, FontWeight::BOLD),
+                    label(place.detail, 13.0, Color::WHITE, FontWeight::NORMAL),
+                ))
+                .cross_axis_alignment(CrossAxisAlignment::Start)
+                .main_axis_size(MainAxisSize::Min)
+                .spacing(2.0),
+            ),
+        )
+    })
 }
 
 /// A trip in the list: a tinted tile with the trip's icon, its place, dates and a note.

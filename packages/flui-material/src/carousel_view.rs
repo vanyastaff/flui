@@ -44,7 +44,8 @@ enum SnapChoice {
 ///
 /// A card covers the part of its item the carousel shows, inset by the padding and clipped
 /// to the shape, so a shrinking item keeps its rounded corners on what is visible. Its content
-/// stays laid out at the full item extent behind the card and does not reflow. With
+/// stays laid out at the full item extent behind the card and does not reflow, so a caption near
+/// its edge is cut as the card narrows unless it follows [`CarouselItemScope::mask`]. With
 /// [`on_tap`](Self::on_tap) each card is a button with a ripple, focus and activation; without
 /// it a card is a plain surface.
 ///
