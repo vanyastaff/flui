@@ -17,6 +17,7 @@ use flui_view::prelude::*;
 use super::lifecycle::Terminal;
 use super::navigator::{NavigatorHandle, WeakNavigatorHandle};
 use super::page_route::PopupRoute;
+use super::page_stack::stack_of;
 use super::result::RouteResult;
 use super::route::{Route, RouteId};
 
@@ -105,14 +106,26 @@ impl PageHandle {
     /// Whether a route sits below this one for a pop to return to: Flutter's
     /// `ModalRoute.impliesAppBarDismissal`, what decides an app bar's back
     /// button. `false` for a Router's last page, and once the route is gone.
+    ///
+    /// A page of a Router's run answers for the Router's one stack: the
+    /// bottom page of the run is `true` while a page lies below the shell,
+    /// and the shell answers for the run's top page. Flutter's `ShellRoute`
+    /// shows no back button there, though a system Back pops the shell
+    /// (flutter/flutter#144687).
     #[must_use]
     pub fn can_pop(&self) -> bool {
-        self.mounted()
-            .is_some_and(|navigator| navigator.route_can_pop(self.route))
+        self.mounted().is_some_and(|navigator| {
+            stack_of(&navigator, self.route).map_or_else(
+                || navigator.route_can_pop(self.route),
+                |stack| stack.can_pop(self.route),
+            )
+        })
     }
 
     /// Ask this route to pop, honouring its `PopScope`s and local history:
-    /// what a back button and the system back key do.
+    /// what a back button and the system back key do. On a page of a run and
+    /// on the run's shell it takes the run's top page and, with the last one,
+    /// the shell, each asked in turn.
     ///
     /// Returns whether the request was handled. `false` when this route is
     /// not current (a popup covers it or its host page, or it is gone), when
@@ -120,13 +133,17 @@ impl PageHandle {
     /// §3).
     pub fn maybe_pop(&self) -> bool {
         match self.current() {
-            Ok(Some(navigator)) => navigator.maybe_pop(),
+            Ok(Some(navigator)) => stack_of(&navigator, self.route).map_or_else(
+                || navigator.maybe_pop(),
+                |stack| stack.maybe_pop(self.route),
+            ),
             Ok(None) | Err(_) => false,
         }
     }
 
     /// Pop this route with no value: its [`RouteResult`] resolves to
-    /// `Ok(None)`.
+    /// `Ok(None)`. On a page of a run and on the run's shell it takes the
+    /// run's top page and, with the last one, the shell.
     ///
     /// # Errors
     ///
@@ -136,7 +153,9 @@ impl PageHandle {
     /// `Ok(false)` when the route is present but not current, or is a Router's
     /// last page; nothing is popped.
     pub fn pop(&self) -> Result<bool, PageError> {
-        Ok(self.current()?.is_some_and(|navigator| navigator.pop()))
+        Ok(self
+            .current()?
+            .is_some_and(|navigator| self.pop_on(&navigator, &mut NavigatorHandle::pop)))
     }
 
     /// Pop this route, delivering `value` to whoever awaits its
@@ -150,16 +169,29 @@ impl PageHandle {
     /// As [`pop`](Self::pop). A refused or unpopped `value` is dropped after
     /// every navigator borrow is released.
     pub fn pop_with<T: 'static>(&self, value: T) -> Result<bool, PageError> {
-        match self.current() {
-            Ok(Some(navigator)) => Ok(navigator.pop_with(value)),
-            Ok(None) => {
-                drop(value);
-                Ok(false)
+        let mut value = Some(value);
+        Ok(self.current()?.is_some_and(|navigator| {
+            self.pop_on(&navigator, &mut |navigator| {
+                value.take().is_some_and(|value| navigator.pop_with(value))
+            })
+        }))
+    }
+
+    /// Pop this route, current on `navigator`, with `pop`: through the stack
+    /// it is a page of, else on `navigator` alone.
+    fn pop_on(
+        &self,
+        navigator: &NavigatorHandle,
+        pop: &mut dyn FnMut(&NavigatorHandle) -> bool,
+    ) -> bool {
+        match stack_of(navigator, self.route) {
+            // An entry of the page's own history goes before the page.
+            Some(stack)
+                if !(stack.is_top_page(self.route) && navigator.pops_internally(self.route)) =>
+            {
+                stack.pop(self.route, pop)
             }
-            Err(refusal) => {
-                drop(value);
-                Err(refusal)
-            }
+            _ => pop(navigator),
         }
     }
 

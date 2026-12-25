@@ -48,6 +48,7 @@ pub(crate) mod observer;
 pub(crate) mod overlay_route;
 mod page_handle;
 mod page_route;
+pub(crate) mod page_stack;
 mod page_transitions;
 mod parallax_transition;
 mod pop_scope;

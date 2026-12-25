@@ -225,6 +225,18 @@ fn descend(navigator: &NavigatorHandle, act: bool) -> bool {
                 return true;
             }
         }
+        // A pop of a Router's page that is not the top entry's own, such as a
+        // shell whose `Outlet` is hidden, would take the entries it holds
+        // unasked, so the Router pops.
+        if let Some(stack) = super::page_stack::stack_of(navigator, top)
+            && !stack.is_top_page(top)
+        {
+            return if act {
+                stack.maybe_pop_top()
+            } else {
+                stack.handles_back()
+            };
+        }
     }
     if act {
         navigator.maybe_pop()

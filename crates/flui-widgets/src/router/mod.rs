@@ -26,6 +26,7 @@ mod edit;
 mod handle;
 mod nested;
 mod outlet;
+mod page_stack;
 mod placement;
 mod routable;
 #[expect(

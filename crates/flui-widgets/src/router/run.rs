@@ -26,7 +26,7 @@ use smallvec::SmallVec;
 use super::__derive::Nest;
 use super::placement::RoutedPage;
 use super::routable::Routable;
-use super::router::{RouterScope, RouterShared};
+use super::router::{RouterEntry, RouterScope, RouterShared};
 use super::stack_core::StackCore;
 use crate::navigator::lifecycle::Terminal;
 use crate::navigator::result::{Completer, RouteResult};
@@ -53,6 +53,16 @@ pub(super) enum Shown {
     Entry(EntryKey),
     /// The shell of a run, whose `Outlet` shows the run's entries.
     Shell(RunKey),
+}
+
+impl Shown {
+    /// Whether `entry` leaves the stack with the page that shows this.
+    pub(super) fn stands_for<R>(self, entry: &RouterEntry<R>) -> bool {
+        match self {
+            Self::Entry(key) => entry.key == key,
+            Self::Shell(run) => entry.runs.contains(&run),
+        }
+    }
 }
 
 /// A Router's mints of entry and run keys (ADR-0313).
@@ -451,6 +461,7 @@ impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
             return;
         };
         navigator.add_observer(observer);
+        navigator.set_page_stack(Some(shared.page_stack()));
         if navigator.is_mounted() {
             shared.sync_run(self.run);
         }

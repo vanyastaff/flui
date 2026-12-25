@@ -3849,6 +3849,51 @@ entry above the run, which would open a page of a flow the user has left.
 `an_edit_whose_route_covers_the_run_moves_nothing_more` and
 `a_nested_handles_listener_hears_of_its_run_alone`.
 
+### A page of a run goes back through the Router's stack, not its navigator's
+
+**Choice:** a navigator knows its own routes alone, so what lies below its
+bottom page, and above the page an `Outlet` is built in, is the Router's to
+answer. The Router implements the crate-private `PageStack`
+(`src/navigator/page_stack.rs`, `src/router/page_stack.rs`) and sets itself,
+weakly, on the outer navigator and on the navigator of each `Outlet` that
+shows a run. `PageHandle::can_pop`, `maybe_pop`, `pop` and `pop_with` ask it
+first for a route it placed; a popup stays its navigator's own.
+
+A page stands for its entry, a shell page for every entry of its run
+(ADR-0443 §2). `can_pop` is whether an entry lies below the topmost one the
+page stands for. A pop acts while that one is the top of the stack and takes
+it alone, on the navigator that shows it, so the shell leaves with its run's
+last entry. A navigator runs the scopes of a page it pops before the Router
+hears of the pop, and such a scope may pop again, so a pop first forgets the
+entries whose pages have left. `maybe_pop` asks the scopes of the entry's page
+first and those of the shell for the last entry. A system Back does the same:
+where the page on top of a navigator is not the top entry's own (a shell whose
+`Outlet` is hidden, an entry not placed yet), the Router pops in its place. A
+swipe over a page is admitted, at its start and at its release, while the page
+stands for one entry and the page inside its `Outlet` lets it leave; a release
+refused then settles the page back. When a run at the bottom of the stack gains its
+second entry or loses it, the outer pages build again, since the shell's back
+button follows an entry its own navigator never hears of.
+
+**Rejected:** a count of local-history entries kept on the shell's route: a
+second copy of the run's length, stale after any edit that forgets it.
+
+**Pinned by:** `tests/run_back.rs`:
+`the_runs_bottom_page_can_pop_when_back_would_pop_the_shell`,
+`each_way_back_takes_one_entry_and_the_shell_with_the_last`,
+`a_scope_of_the_shell_refuses_the_back_that_would_take_the_shell`,
+`a_result_of_the_run_is_delivered_by_a_pop_of_its_page_and_of_its_shell`,
+`an_entry_no_outlet_placed_goes_back_alone`,
+`a_page_pops_from_the_scope_of_the_page_that_leaves_above_it`,
+`a_run_pops_one_entry_from_the_scope_of_the_page_that_leaves_above_it`,
+`a_run_whose_outlet_is_hidden_goes_back_one_entry_at_a_time`,
+`a_back_asks_the_scope_of_a_page_whose_outlet_is_hidden`,
+`the_window_handles_a_back_while_a_run_that_is_the_whole_stack_has_two_entries`,
+`a_swipe_over_a_shell_whose_last_page_refuses_takes_nothing`,
+`a_swipe_whose_shell_gains_an_entry_settles_back`,
+`a_pop_of_the_runs_bottom_page_takes_an_entry_of_its_own_history_first` and
+`a_swipe_takes_one_entry_wherever_it_starts`.
+
 ### A page reaches its own route through `PageHandle`, and pushes only pageless popups
 
 **Choice:** every page on a Router's stack has a path (ADR-0330 §2), and only
@@ -3858,7 +3903,7 @@ places a crate-private inherited `PageScope` above its barrier and page, so
 that route, Flutter's `ModalRoute.of(context)`. The handle is bound to its
 route id, not to the top of the stack: `maybe_pop`, `pop` and `pop_with` act
 only while their route is current, so a callback that fires after a popup
-covered its page does not pop the popup. `can_pop` is whether a present route
+covered its page does not pop the popup. `can_pop` is, for a route no Router placed, whether a present one
 sits below the handle's and popping would not take a Router's last page.
 `push_popup` pushes a `PopupRoute` on the route's navigator; while the UI
 runtime builds, and once the route has left its navigator, it disposes the

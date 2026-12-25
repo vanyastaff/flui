@@ -858,7 +858,9 @@ pub enum PopOutcome { Popped, Refused }
   `an_outlet_takes_a_new_page_function_to_its_pages`, `an_outlet_remounted_places_its_run`,
   `a_second_outlet_for_one_run_shows_nothing`, `an_outlet_under_no_shell_shows_nothing`,
   `an_outlet_of_another_child_type_shows_nothing`, `an_outlet_reports_the_line_that_made_it`.
-  The handle per level, the levels below the first, the shell's local history and `can_pop`,
+  The shell's local history and `can_pop`: `the_runs_bottom_page_can_pop_when_back_would_pop_the_shell`,
+  `each_way_back_takes_one_entry_and_the_shell_with_the_last` and
+  `a_swipe_takes_one_entry_wherever_it_starts`. The handle per level, the levels below the first,
   popups opened from an inner page and the report of a run without an `Outlet` are confirmed by
   the tests of the change that builds each.
 - §3: `back_pops_the_innermost_entry_first` (rows: two levels, a branch, a popup open, a vetoing

@@ -18,7 +18,7 @@ use std::time::Duration;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use smallvec::smallvec;
+use smallvec::{SmallVec, smallvec};
 
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
@@ -613,6 +613,7 @@ impl<R: Routable> RouterShared<R> {
             return;
         };
         navigator.remove_observer(placement.observer());
+        navigator.set_page_stack(None);
         let ids = navigator.present_route_ids();
         let mut pages = self.pages.borrow_mut();
         for id in ids {
@@ -674,10 +675,46 @@ impl<R: Routable> RouterShared<R> {
         Ok(())
     }
 
+    /// Bring the stack and the navigators into step before a pop reads which
+    /// entry is on top.
+    pub(super) fn catch_up_top(&self) {
+        self.forget_left();
+        self.end_cut_sync();
+    }
+
+    /// Forget the pages that have left their navigator. A navigator runs the
+    /// scopes of a page it pops before the Router hears of the pop, and a
+    /// scope may pop again: the entry must be off the stack by then.
+    fn forget_left(&self) {
+        let mut present = Vec::new();
+        if let Ok(outer) = self.navigator() {
+            present = outer.present_route_ids();
+        }
+        let outlets: SmallVec<[NavigatorHandle; 2]> = self
+            .runs
+            .borrow()
+            .values()
+            .filter_map(|record| record.outlet.as_ref()?.navigator())
+            .collect();
+        for outlet in &outlets {
+            present.extend(outlet.present_route_ids());
+        }
+        let left: SmallVec<[RouteId; 2]> = self
+            .pages
+            .borrow()
+            .keys()
+            .copied()
+            .filter(|id| !present.contains(id))
+            .collect();
+        for id in left {
+            self.forget(id);
+        }
+    }
+
     /// End the sync of the top run a panic cut short, if one was. The pages
     /// it builds run route code that may navigate: the run on top then is
     /// caught up too.
-    pub(super) fn catch_up_top(&self) {
+    fn end_cut_sync(&self) {
         while let Some(run) = self.top_entry().and_then(|top| top.runs.first().copied()) {
             self.catch_up(run);
             if self.tops(run) {
@@ -698,17 +735,22 @@ impl<R: Routable> RouterShared<R> {
     /// is above its top page or it holds a page below the top entry's: a pop
     /// there takes the popup or the top entry, and leaves the shell.
     pub(super) fn inner_pop_target(&self) -> Option<NavigatorHandle> {
+        let navigator = self.top_placement()?;
+        let popup_on_top = navigator
+            .current()
+            .is_some_and(|id| !self.pages.borrow().contains_key(&id));
+        (popup_on_top || self.shown_on(&navigator).len() > 1).then_some(navigator)
+    }
+
+    /// The mounted navigator of the `Outlet` that shows the top entry.
+    pub(super) fn top_placement(&self) -> Option<NavigatorHandle> {
         let run = *self.top_entry()?.runs.first()?;
         let placement = self
             .runs
             .borrow()
             .get(&run)
             .and_then(|record| record.outlet.clone())?;
-        let navigator = placement.navigator().filter(NavigatorHandle::is_mounted)?;
-        let popup_on_top = navigator
-            .current()
-            .is_some_and(|id| !self.pages.borrow().contains_key(&id));
-        (popup_on_top || self.shown_on(&navigator).len() > 1).then_some(navigator)
+        placement.navigator().filter(NavigatorHandle::is_mounted)
     }
 
     /// Take the top entry off the stack when its run's `Outlet` has not
