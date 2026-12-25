@@ -127,6 +127,7 @@ impl GpuReplay {
             },
             opacity: 1.0,
             bounds: op.input_support,
+            content: op.input_support,
             blend: flui_painting::paint::BlendMode::SrcOver,
             filters: LayerFilterChain::default(),
             composite_clip: None,

@@ -29,7 +29,7 @@ use crate::{
 
 /// A fragment program and the draws of it a context builds pipelines for
 /// ahead of the frames: the blend modes it is drawn under, whether it
-/// fills a rectangle, a filled mesh, a stroked path mesh, or any combination,
+/// fills a rectangle, a path, the stroke of one, a vertex mesh, or any combination,
 /// and which uses (`Paint`, `Filter`, `Mask`) it serves (ADR-0456 §1,
 /// ADR-0467 §3, ADR-0481 §4).
 ///
@@ -207,7 +207,7 @@ impl ProgramDraws {
 
 /// The most programs a context keeps registered. A registered program's
 /// pipelines stay through every memory trim across its declared geometries
-/// (quad, filled mesh, stroked path mesh) and uses (`Paint`, `Filter`, `Mask`)
+/// (quad, path, stroked path, vertex mesh) and uses (`Paint`, `Filter`, `Mask`)
 /// in each format a context draws to, so the list is bounded where the cache
 /// of unregistered programs is bounded by its eviction (ADR-0456 §1,
 /// ADR-0467 §3, ADR-0481 §4).

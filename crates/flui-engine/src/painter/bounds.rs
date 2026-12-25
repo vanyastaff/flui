@@ -96,8 +96,7 @@ fn rect_to_bounds(rect: Rect<f64>) -> ContentBounds {
 }
 
 /// The box `reach` names of `item`: of the pixels it may change, those the clips
-/// it is under admit, and of its shape, all of it. A backdrop's holds what it
-/// reads, whatever clip it is under.
+/// it is under admit, and of its shape, all of it.
 fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
     let admitted = |bounds: ContentBounds, scissor: ScissorRect| match reach {
         Reach::Geometry => bounds,
@@ -117,7 +116,7 @@ fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
     };
     match item {
         DrawItem::Segment(seg) => segment_bounds(seg, reach),
-        DrawItem::OpacityLayer(layer) => composited(layer.bounds, &layer.composite_clip),
+        DrawItem::OpacityLayer(layer) => composited(layer.content, &layer.composite_clip),
         DrawItem::Filter(op) => composited(op.output_support, &op.composite_clip),
         DrawItem::AdvancedShape(op) => {
             let shape = if op.device_bounds.is_finite() {
@@ -168,34 +167,36 @@ fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
             let quad = quad_corners_aabb(corners).map_or(ContentBounds::Unbounded, box_to_bounds);
             admitted(quad, op.scissor)
         }
-        DrawItem::Backdrop(op) => {
-            if !op.output_bounds.is_finite()
-                || op.chain.iter().any(|pass| {
-                    matches!(
-                        pass,
-                        ImageFilterPass::Blur {
-                            tile_mode: TileMode::Repeat | TileMode::Mirror,
-                            ..
-                        }
-                    )
-                })
-            {
-                return ContentBounds::Unbounded;
-            }
-            if op.output_bounds.width() <= 0.0 || op.output_bounds.height() <= 0.0 {
-                return ContentBounds::Empty;
-            }
-            let Ok(read) = op
-                .chain
-                .iter()
-                .rev()
-                .try_fold(op.output_bounds, |demand, pass| pass.required_input(demand))
-            else {
-                return ContentBounds::Unbounded;
-            };
-            rect_to_bounds(op.output_bounds.union(&read))
-        }
+        DrawItem::Backdrop(op) => match reach {
+            Reach::Geometry => rect_to_bounds(op.output_bounds),
+            Reach::Ink => op.written().map_or(ContentBounds::Empty, rect_to_bounds),
+        },
     }
+}
+
+/// The box the backdrop filters among `items` read what is under them in: an
+/// attachment that is to hold `items` holds it too, and nothing is drawn there.
+pub(super) fn backdrop_reads(items: &[DrawItem]) -> ContentBounds {
+    items.iter().fold(ContentBounds::Empty, |held, item| {
+        let DrawItem::Backdrop(op) = item else {
+            return held;
+        };
+        let periodic = op.chain.iter().any(|pass| {
+            matches!(
+                pass,
+                ImageFilterPass::Blur {
+                    tile_mode: TileMode::Repeat | TileMode::Mirror,
+                    ..
+                }
+            )
+        });
+        if periodic || !op.output_bounds.is_finite() {
+            return ContentBounds::Unbounded;
+        }
+        let read = (op.chain.iter().rev())
+            .try_fold(op.output_bounds, |demand, pass| pass.required_input(demand));
+        held.union(read.map_or(ContentBounds::Unbounded, rect_to_bounds))
+    })
 }
 
 /// Union of unpadded geometric device-pixel bounds across `final_segment` and
@@ -249,35 +250,62 @@ pub(super) fn layer_content_bounds(
         })
 }
 
+/// The boxes of an offscreen layer.
+pub(super) struct OffscreenLayer {
+    /// What its texture holds and its composite covers.
+    pub(super) bounds: Rect<f64>,
+    /// The part of `bounds` its composite may change.
+    pub(super) content: Rect<f64>,
+}
+
 /// Single offscreen sizing rule within a layer's `ADR-0102 §6` `region`
 /// (already cut by ancestor clips and partial-frame damage).
 ///
 /// Modes that preserve the destination under a transparent source, with
 /// per-pixel filters that keep transparent black transparent, composite an
-/// identity outside the recorded content and shrink to `content ∩ region`.
+/// identity outside the recorded content and shrink to `content ∩ region`,
+/// with room for what a backdrop filter in the layer reads.
 /// Destructive modes and filters that turn transparent black visible keep
 /// the full `region`.
-pub(super) fn offscreen_layer_bounds(
+pub(super) fn offscreen_layer(
     region: Rect<f64>,
     composite: GroupComposite,
     filters: &LayerFilterChain,
     final_segment: &DrawSegment,
     items: &[DrawItem],
-) -> Rect<f64> {
+) -> OffscreenLayer {
+    let whole = OffscreenLayer {
+        bounds: region,
+        content: region,
+    };
     if region.width() <= 0.0 || region.height() <= 0.0 {
-        return Rect::ZERO;
+        return OffscreenLayer {
+            bounds: Rect::ZERO,
+            content: Rect::ZERO,
+        };
     }
     if composite.reaches_past_its_content()
         || filters.iter().any(LayerFilter::modifies_transparent_black)
     {
-        return region;
+        return whole;
     }
-    match layer_content_bounds(final_segment, items) {
+    let within = |bounds: ContentBounds| match bounds {
         ContentBounds::Empty => Rect::ZERO,
-        ContentBounds::Bounded(content) => content
-            .expand_to_int()
+        ContentBounds::Bounded(bounds) => (bounds.expand_to_int())
             .intersect(&region)
             .unwrap_or(Rect::ZERO),
         ContentBounds::Unbounded => region,
+    };
+    let drawn = layer_content_bounds(final_segment, items);
+    let content = within(drawn);
+    if content.is_empty() {
+        return OffscreenLayer {
+            bounds: Rect::ZERO,
+            content,
+        };
+    }
+    OffscreenLayer {
+        bounds: within(drawn.union(backdrop_reads(items))),
+        content,
     }
 }

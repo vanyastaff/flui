@@ -283,11 +283,13 @@ impl GpuReplay {
         ctx: &mut ReplayContext<'_>,
     ) -> Result<PooledTexture> {
         let dim = (sub.width.max(1), sub.height.max(1));
+        let bounds = Rect::from_xywh(0.0, 0.0, f64::from(dim.0), f64::from(dim.1));
         let mut layer = PendingOpacityLayer {
             items: sub.items,
             final_segment: sub.final_segment,
             opacity: 1.0,
-            bounds: Rect::from_xywh(0.0, 0.0, f64::from(dim.0), f64::from(dim.1)),
+            bounds,
+            content: bounds,
             blend: BlendMode::SrcOver,
             filters: LayerFilterChain::default(),
             composite_clip: None,

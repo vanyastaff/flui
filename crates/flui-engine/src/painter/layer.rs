@@ -14,7 +14,7 @@ use smallvec::smallvec;
 
 use super::{
     FramePainter,
-    bounds::offscreen_layer_bounds,
+    bounds::{OffscreenLayer, offscreen_layer},
     opacity_elision::{OpacityGroup, try_elide_opacity_segment},
 };
 use crate::{
@@ -421,7 +421,7 @@ impl FramePainter {
                         "FramePainter::restore_layer: elided disjoint SrcOver OpacityLayer"
                     );
                 } else {
-                    let bounds = offscreen_layer_bounds(
+                    let OffscreenLayer { bounds, content } = offscreen_layer(
                         composite_bounds,
                         composite,
                         &layer_filter,
@@ -464,6 +464,7 @@ impl FramePainter {
                                 final_segment: inner.final_segment,
                                 opacity: composite.alpha() as f32,
                                 bounds,
+                                content,
                                 blend: composite.blend(),
                                 filters: inner.filters,
                                 composite_clip,
@@ -475,6 +476,7 @@ impl FramePainter {
                                 final_segment: offscreen_final_segment.seal_boxed(),
                                 opacity: composite.alpha() as f32,
                                 bounds,
+                                content,
                                 blend: composite.blend(),
                                 filters: layer_filter,
                                 composite_clip,

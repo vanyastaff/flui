@@ -15,6 +15,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub(super) const SIZE: u32 = 64;
 
 pub(super) fn render(painter: &mut FramePainter, draw: impl FnOnce(&mut Canvas)) -> Vec<u8> {
+    render_with(painter, |painter| {
+        let mut canvas = Canvas::new();
+        draw(&mut canvas);
+        let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
+        crate::layers::routing::dispatch_commands(&canvas.finish(), &mut dispatcher);
+    })
+}
+
+/// The frame `record` records into `painter`.
+pub(super) fn render_with(
+    painter: &mut FramePainter,
+    record: impl FnOnce(&mut FramePainter),
+) -> Vec<u8> {
     let (device, queue) = test_device_and_queue();
     let (target, _view) = crate::tests::support::create_target(
         &device,
@@ -24,14 +37,8 @@ pub(super) fn render(painter: &mut FramePainter, draw: impl FnOnce(&mut Canvas))
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    let mut canvas = Canvas::new();
-    draw(&mut canvas);
-    let list = canvas.finish();
     painter.begin_frame().expect("mesh frame begins");
-    {
-        let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-        crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
-    }
+    record(painter);
     let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     // Rendered to the texture, not its view, so a `Multiply` paint can copy its backdrop.
     painter

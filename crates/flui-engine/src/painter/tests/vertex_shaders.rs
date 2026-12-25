@@ -103,7 +103,8 @@ fn furthest(a: &[u8], b: &[u8]) -> (u8, usize) {
 ///
 /// Red-check: read `clip_position` for `place` in `mesh_gradient.wgsl`, leave
 /// `mesh.box_and_opacity.z` out of it, or take the bounds without their room in
-/// `draw_shaded_vertices` for the origin of the places.
+/// `draw_shaded_vertices` for the origin of the places. Take the paint's own alpha for a solid shader
+/// there, and the colour of the last row fades.
 #[test]
 fn a_mesh_without_coordinates_shows_what_a_rectangle_shows() {
     let program = program(
@@ -196,8 +197,8 @@ fn a_mesh_reads_its_paint_at_the_texture_coordinates() {
 /// by the mode's formula, as `vertex_blend_mode_combines_colours_with_the_shader` holds of an
 /// image; the paint's alpha then scales the two together.
 ///
-/// Red-check: scale the paint before `blendVertexColor` in `mesh_gradient.wgsl`, or after
-/// `withVertexColor` leave the paint's alpha out in `fragment_program_host.wgsl`.
+/// Red-check: leave `mesh.box_and_opacity.z` out of `mesh_gradient.wgsl`, or the paint's alpha out
+/// after `withVertexColor` in `fragment_program_host.wgsl`.
 #[test]
 fn a_paint_combines_with_the_vertex_colours_by_the_mode() {
     let source = Color::rgba(0, 0, 255, 64);

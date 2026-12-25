@@ -1766,6 +1766,21 @@ pub(crate) struct BackdropOp {
     pub(crate) stage: Option<StageId>,
 }
 
+impl BackdropOp {
+    /// The box of the pixels the filter writes; `None` where its clips leave none.
+    pub(crate) fn written(&self) -> Option<Rect<f64>> {
+        let shown = [
+            self.scissor.map(crate::pixel_space::RootRect::bounds),
+            self.layer_clip_bounds,
+            // Replay reports a clip whose bounds are refused.
+            self.clip.chain.root_pixels().ok().flatten(),
+        ];
+        (shown.into_iter().flatten()).try_fold(self.output_bounds, |written, shown| {
+            written.intersect(&shown)
+        })
+    }
+}
+
 // ─── Opacity layer ────────────────────────────────────────────────────────────
 
 /// A pending opacity layer waiting to be rendered offscreen and composited.
@@ -1787,6 +1802,9 @@ pub(crate) struct PendingOpacityLayer {
     /// the composite quad, every pixel of which the composite writes with
     /// [`Self::blend`].
     pub(crate) bounds: Rect<f64>,
+    /// The part of [`Self::bounds`] the composite may change a pixel of: less than the whole
+    /// where the layer is wider than its content for a backdrop filter in it to read.
+    pub(crate) content: Rect<f64>,
     /// Blend mode to apply when compositing this layer onto its parent.
     ///
     /// Stored on the pending layer so the flush path can read it without

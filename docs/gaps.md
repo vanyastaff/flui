@@ -1330,7 +1330,7 @@ The limits of `flui-engine`, each stated where the code holds it:
 
 ### Image sampling limits ADR-0457 leaves
 
-> **Environments:** all · **Who it hurts:** An application that draws a panorama, a map or a long screenshot smaller than it is, or samples one through a shader or a mesh, and one that paints a vertex mesh with a gradient · **Parity:** none (the engine)
+> **Environments:** all · **Who it hurts:** An application that draws a panorama, a map or a long screenshot smaller than it is, or samples one through a shader or a mesh · **Parity:** none (the engine)
 
 - The tiles of an image past the texture side carry one level each, so `Medium` and `High` read
   level zero there (bilinear, the cubic where the draw magnifies) and alias where the draw
@@ -1349,9 +1349,6 @@ The limits of `flui-engine`, each stated where the code holds it:
 - A small image drawn both at `Low` and at `Medium` or `High` is packed twice, on a page of one level and
   on a page of five (ADR-0501 §7), and one shown at under a thirty-second of its size aliases, as a page
   has no sixth level.
-- A vertex mesh painted with a gradient or a fragment program draws its vertex colours, or the
-  paint's colour; only an image shader is sampled at the mesh's texture coordinates, where Flutter
-  samples any shader.
 - What the sampler cannot read is walked texel by texel, four to thirty-two loads a pixel (ADR-0501
   §1): a translucent image of half floats, whose multiplication on the processor costs a first frame more
   than it gives back, and one of blocks the device samples of which one holds a translucent texel.

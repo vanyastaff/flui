@@ -19,6 +19,8 @@
     for option 11, not chosen here, which it builds.
   - [ADR-0527](ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md)
     for §2 in full: which modes share a pipeline of a shape or a gradient, and by what blend state.
+- **Revised:** 2026-12-25: §1 has a use for a vertex mesh, which a program draws from a module of its own
+  (ADR-0457 §2).
 - **Revised:** 2026-12-24: §1 says what pipelines a registered program's draws ask for since ADR-0524, and §2 keeps
   what ADR-0527 leaves of it.
 - **Supersedes:** [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
@@ -169,7 +171,7 @@ by a build the frame makes and reports. ADR-0513 builds option 10 in place of §
 ### §1. An application registers its programs with the context
 
 ```rust
-pub struct ProgramDraws { /* program, blend modes, quad, mesh, stroked_mesh */ }
+pub struct ProgramDraws { /* program, blend modes, quad, mesh, stroked_mesh, vertex_mesh */ }
 
 impl ProgramDraws {
     pub fn new(program: FragmentProgram) -> Self; // SrcOver over a quad
@@ -177,6 +179,7 @@ impl ProgramDraws {
     pub fn quad(self, quad: bool) -> Self;
     pub fn mesh(self, mesh: bool) -> Self;
     pub fn stroked_mesh(self, stroked: bool) -> Self;
+    pub fn vertex_mesh(self, vertex_mesh: bool) -> Self;
 }
 
 pub const MAX_REGISTERED_PROGRAMS: usize = 32;

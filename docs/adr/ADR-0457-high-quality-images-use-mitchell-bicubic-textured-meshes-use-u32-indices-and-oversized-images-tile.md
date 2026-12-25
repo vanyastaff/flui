@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-18)
 - **Date:** 2026-12-16
+- **Revised:** 2026-12-25, a gradient, a colour and a fragment program are read at a mesh's texture
+  coordinates as an image is, and a vertex blend mode is a formula with factors (§2)
 - **Superseded-by:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
   for the taps an image draw and an image shader load one by one (option 2, §1), the colour filter on
   each (option 2, §1) and the anisotropic image sampler with its target (option 5, §1)
@@ -13,7 +15,7 @@
   `VertexBlendMode`), `crates/flui-painting/src/display_list/payload.rs` (`VertexMesh`),
   `crates/flui-engine/src/shaders/cubic.wgsl`, `crates/flui-engine/src/shaders/texture_instanced.wgsl`,
   `crates/flui-engine/src/shaders/image_shader.wgsl`, `crates/flui-engine/src/pipelines/samplers.rs`,
-  `crates/flui-engine/src/record/batches/paths.rs` (`draw_vertices`),
+  `crates/flui-engine/src/record/batches/vertices.rs` (`draw_vertices`),
   `crates/flui-engine/src/record/batches/images.rs` (`LoadedImage::append`),
   `crates/flui-engine/src/resources/texture_cache.rs` (`TileGrid`), Skia
   `SkCubicResampler::Mitchell()` (`B = 1/3, C = 1/3`), Flutter `Canvas.drawVertices`,
@@ -40,7 +42,7 @@ Targets, each held by a test in Confirmation:
 |---|---|
 | `FilterQuality::High` magnification of a high-contrast step | each pixel within `1` code of the Mitchell-Netravali (`B = C = 1/3`) 4x4 filter computed in `f64`, `0 <= rgb <= alpha`, `0` extra render passes and draws against `Low` |
 | `FilterQuality::Medium` and `High` anisotropy | `anisotropy_clamp = 4` on the decoded image's trilinear sampler, `1` on every other sampler |
-| Textured `VertexMesh` with more than 65 536 vertices | samples the paint's `Shader::Image` at interpolated texture coordinates, combined with vertex colours |
+| `VertexMesh` in a shader, of more than 65 536 vertices too | reads an image, a gradient or a program at the interpolated texture coordinates, within `1` code of a rectangle of the same paint, combined with the vertex colours |
 | Oversized image (past the texture side) | tiles with a 2-texel apron and reads back with `0` pixels more than `2` codes from the image drawn whole, at `Low` and `High` (the rasterizer snaps a part's corners apart from the whole quad's) |
 
 ## Decision drivers
@@ -136,15 +138,26 @@ Targets, each held by a test in Confirmation:
   the frame with a `Limit`. An index not below the vertex count is a
   `GeometryError::VertexIndexOutOfRange` fault of the mesh's display list, which leaves that
   list out of the frame (ADR-0463 §2).
-- A paint whose shader is `Shader::Image` draws the mesh as a shader fill of the image shader
-  (`ShaderFillGeometry::TexturedMesh`, vertex entry `vs_textured_mesh`): each vertex carries its position,
-  its texture coordinate (its position where the mesh has none, as in Flutter) and its colour,
-  premultiplied. `VertexBlendMode` combines the vertex colour (the destination) with the sample (the
-  source) per fragment; the paint's blend mode then lays the result on the canvas. With no colours
-  the sample is drawn. `VertexBlendMode` lists the Porter-Duff and arithmetic modes
-  `blend_porter_duff` evaluates, `Modulate` by default.
-- Any other paint draws the vertex colours, or the paint's colour where the mesh has none, over
-  `u32` indices.
+- A paint with a shader draws the mesh as a shader fill (`ShaderFillGeometry::TexturedMesh`,
+  vertex entry `vs_textured_mesh`), whichever the shader is: an image, a gradient, a colour or a
+  fragment program. Each vertex carries its position, its texture coordinate (its position where
+  the mesh has none, as in Flutter) and its colour, premultiplied, and the shader is read at the
+  interpolated coordinate per fragment. A gradient takes the coordinate as a point of the mesh's
+  local space and an image as a point from the corner of the mesh's bounds, each as it reads a point
+  of any shape. A program has the pixel's own `at`, as over any shape, and takes the coordinate as
+  `uv`, which is `0` to `1` over the mesh's bounds and goes past them where a coordinate does.
+- The gradient is evaluated per fragment, not at the vertices: a mesh of two triangles shows every
+  stop, and the picture does not depend on how finely the mesh is cut.
+- `VertexBlendMode` combines the vertex colour (the destination) with what is read (the source)
+  per fragment; the paint's blend mode then lays the result on the canvas. With no colours the
+  shader is drawn alone. `VertexBlendMode` lists the Porter-Duff and arithmetic modes, `Modulate` by
+  default, and each is one formula with factors in the uniforms (`VertexBlendFactors`,
+  `include/vertex_blend.wgsl`), so no fragment chooses among fourteen branches.
+- A program has two modules, one for a shape and one for a vertex mesh, since only the second reads
+  a `uv` and a colour from its vertices. `ProgramDraws::vertex_mesh` has the warm-up build the second
+  (ADR-0456 §1); a program that names no such use builds it at the first mesh it draws.
+- A paint without a shader, and one whose image is not there yet, draws the vertex colours, or the
+  paint's colour where the mesh has none, over `u32` indices.
 
 ### §3. Apron-padded tiles for oversized images
 
@@ -174,8 +187,8 @@ Targets, each held by a test in Confirmation:
 
 - **Good:** `FilterQuality::Medium` and `High` match their documents; a magnified image gains the
   Mitchell cubic in the pass it already had.
-- **Good:** `draw_vertices` draws more than 65 536 vertices, strips and fans, and samples an image
-  shader at its texture coordinates.
+- **Good:** `draw_vertices` draws more than 65 536 vertices, strips and fans, and reads any shader at
+  its texture coordinates.
 - **Good:** an oversized image draws without seams instead of failing at each frame.
 - **Bad:** `VertexMesh::indices` doubles index memory for small meshes; 2D meshes are small and
   `Mesh3d` already uses `u32`.
@@ -207,9 +220,17 @@ Targets, each held by a test in Confirmation:
     `textured_mesh_of_an_oversized_image_is_reported_not_dropped_silently`,
     `a_panicking_subscriber_at_the_refusal_leaves_the_next_frame_working` and
     `a_material_image_past_the_texture_side_is_reported` (`painter/tests/textured_vertices.rs`).
+  - `a_mesh_without_coordinates_shows_what_a_rectangle_shows`,
+    `a_mesh_reads_its_paint_at_the_texture_coordinates`,
+    `a_paint_combines_with_the_vertex_colours_by_the_mode`,
+    `a_mesh_in_a_gradient_blends_as_a_rectangle_does` and
+    `a_mesh_goes_on_in_the_next_segment_where_its_stops_find_no_room`
+    (`painter/tests/vertex_shaders.rs`);
+    `a_program_registered_for_a_vertex_mesh_builds_nothing_in_its_frame`
+    (`gpu_context/warm_up_tests.rs`).
   - `a_vertex_index_past_the_vertex_count_is_refused_at_recording`,
     `a_strip_expansion_past_the_index_limit_is_refused_before_it_is_built` and
-    `vertex_modes_expand_to_their_triangle_lists` (`record/batches/paths.rs`).
+    `vertex_modes_expand_to_their_triangle_lists` (`record/batches/vertices.rs`).
   - `oversized_image_tiles_without_seams`,
     `a_region_of_a_tiled_image_reads_as_the_region_of_the_whole`,
     `every_image_route_draws_a_tiled_image_as_the_whole`,

@@ -12,18 +12,12 @@ use flui_painting::paint::{BlendMode, CoverageClass};
 use flui_platform::SubpixelOrder;
 use smallvec::SmallVec;
 
-use crate::{
-    pixel_space::RootRect,
-    record::{
-        clip_chain::ClipForm,
-        command_ir::{
-            BackdropOp, DrawItem, DrawRun, DrawSegment, ImageFilterPass, SealedSegment,
-            spans_within,
-        },
-        ink::{PixelBox, transform_quad_aabb},
-        instancing::{GlyphInstance, RectInstance},
-        opaque_place::OpaquePlace,
-    },
+use crate::record::{
+    clip_chain::ClipForm,
+    command_ir::{DrawItem, DrawRun, DrawSegment, ImageFilterPass, SealedSegment, spans_within},
+    ink::{PixelBox, transform_quad_aabb},
+    instancing::{GlyphInstance, RectInstance},
+    opaque_place::OpaquePlace,
 };
 
 /// A part of a frame drawn anew on a cleared ground: the whole of it, or one damaged rectangle.
@@ -120,7 +114,7 @@ impl StripedText {
                 }
                 DrawItem::Backdrop(op) => {
                     // What it filtered is a copy, composited over the target it was taken from.
-                    if let Some(written) = written_by(op).filter(|_| lowers_alpha(op.blend)) {
+                    if let Some(written) = op.written().filter(|_| lowers_alpha(op.blend)) {
                         place.cut(whole_pixels(written));
                     }
                 }
@@ -159,7 +153,7 @@ fn reach_of_mixed_channels(item: &DrawItem, later: &[PixelBox]) -> Option<PixelB
                 | ImageFilterPass::Projective(_)
                 | ImageFilterPass::Program(_) => false,
             };
-            let written = written_by(op)?;
+            let written = op.written()?;
             let mixes = mixes_channels(op.blend) || !op.chain.iter().all(keeps_apart);
             if !mixes && !later.iter().any(|read| read.meets(whole_pixels(written))) {
                 return Some(PixelBox::EMPTY);
@@ -179,14 +173,6 @@ fn reach_of_mixed_channels(item: &DrawItem, later: &[PixelBox]) -> Option<PixelB
 /// The whole pixels `bounds` touches.
 fn whole_pixels(bounds: Rect<f64>) -> PixelBox {
     PixelBox::from(bounds.to_array().map(|edge| edge as f32)).rounded_out()
-}
-
-/// The pixels a backdrop filter writes; `None` where its clips leave none.
-fn written_by(op: &BackdropOp) -> Option<Rect<f64>> {
-    [op.scissor.map(RootRect::bounds), op.layer_clip_bounds]
-        .into_iter()
-        .flatten()
-        .try_fold(op.output_bounds, |written, shown| written.intersect(&shown))
 }
 
 /// Whether what is drawn in `mode` can leave an opaque destination translucent.

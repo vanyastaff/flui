@@ -8,7 +8,8 @@ use smallvec::SmallVec;
 use super::{
     FramePainter,
     bounds::{
-        ContentBounds, layer_content_bounds, layer_geometric_bounds, unclipped_geometric_bounds,
+        ContentBounds, backdrop_reads, layer_content_bounds, layer_geometric_bounds,
+        unclipped_geometric_bounds,
     },
     filter_demand::FilterDemand,
 };
@@ -329,6 +330,15 @@ impl FramePainter {
                     }
                 })
             };
+            // The frame of the input is as large as what a backdrop filter in it reads, and
+            // nothing of the content is there.
+            let read_inside = match backdrop_reads(&items) {
+                ContentBounds::Empty => Rect::ZERO,
+                ContentBounds::Bounded(read) => (read.expand_to_int())
+                    .intersect(&required)
+                    .unwrap_or(Rect::ZERO),
+                ContentBounds::Unbounded => fallback_input,
+            };
             if input_support.is_empty() && !creates_alpha {
                 return Ok(None);
             }
@@ -387,7 +397,9 @@ impl FramePainter {
                 };
                 let mut union_rect: Option<Rect<f64>> = None;
                 let held_inputs = || periodic().map(|(index, _)| &periods[index]);
-                for s in stage_supports[start..=end].iter().chain(held_inputs()) {
+                let read_inside = (start == 0).then_some(&read_inside);
+                let held = stage_supports[start..=end].iter().chain(held_inputs());
+                for s in held.chain(read_inside) {
                     if !s.is_empty() {
                         union_rect = Some(union_rect.map_or(*s, |u| u.union(s)));
                     }
@@ -435,6 +447,33 @@ impl FramePainter {
             let mut pass_frames: SmallVec<[FilterFrame; 4]> = SmallVec::new();
             let mut first_fb: Option<FilterFrame> = None;
             let mut epoch_start = 0usize;
+            // A first blur that carries the edges of its content on reads the part of it nearest to
+            // what it writes, so its input has a frame of its own, as the one of a transform: one frame
+            // over both is past any texture where they are far apart.
+            if let Some(content) = source
+                && !creates_alpha
+                && last_tiled_blur == Some(0)
+                && let blur @ ImageFilterPass::Blur {
+                    tile_mode: flui_painting::paint::TileMode::Clamp,
+                    ..
+                } = &passes[0]
+            {
+                let (across, down) = blur.support_radius().map_err(RecordError::Geometry)?;
+                let read = nearest_part(content, demands[0].shown, [across, down].map(f64::from));
+                let read = [stage_supports[0].intersect(&read), Some(read_inside)]
+                    .into_iter()
+                    .flatten()
+                    .filter(|part| !part.is_empty())
+                    .reduce(|held, part| held.union(&part))
+                    .map(|read| demands[0].held_to_a_texture(read, max_extent))
+                    .filter(|read| !read.is_empty());
+                let Some(read) = read else {
+                    return Ok(None);
+                };
+                let (origin, dim) = self.filter_fb_rect(read)?;
+                first_fb = Some(FilterFrame { origin, dim });
+                epoch_start = 1;
+            }
             for (idx, pass) in passes.iter().enumerate() {
                 if matches!(
                     pass,
@@ -512,6 +551,30 @@ impl FramePainter {
             Err(error) => self.current_segment.budget.record_error(error),
         }
     }
+}
+
+/// The part of `content` a blur that carries its edges on reads for what shows in `demand`, which
+/// holds the reach of the kernel already: what lies in it, and no less than a reach along an axis
+/// from the edge nearest to it, past which every read is of that edge.
+fn nearest_part(content: Rect<f64>, demand: Rect<f64>, reach: [f64; 2]) -> Rect<f64> {
+    let along = |content: (f64, f64), demand: (f64, f64), reach: f64| {
+        let least = reach.min(content.1 - content.0);
+        (
+            demand.0.min(content.1 - least).max(content.0),
+            demand.1.max(content.0 + least).min(content.1),
+        )
+    };
+    let (left, right) = along(
+        (content.left(), content.right()),
+        (demand.left(), demand.right()),
+        reach[0],
+    );
+    let (top, bottom) = along(
+        (content.top(), content.bottom()),
+        (demand.top(), demand.bottom()),
+        reach[1],
+    );
+    Rect::from_ltrb(left, top, right, bottom)
 }
 
 #[cfg(all(test, feature = "testing"))]
