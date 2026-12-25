@@ -61,12 +61,14 @@ application does and survives the application restarting.
    the background: then it stays until `flui drive session stop`.
 12. To turn what you did into a test, start that session with `--trace login.flui-trace --keep-text`,
    do it with `flui drive` commands (handles are fine), end it with `flui drive session stop`, and run
-   `flui drive trace codegen login.flui-trace -o tests/login.rs`. Each wait that held is an assertion,
-   so wait for what the act should show. `flui drive trace replay login.flui-trace` does it again in
-   a freshly started application and says where the answers differ. When a run failed,
-   `flui drive trace show login.flui-trace` lists its steps and marks what failed, and `--step 6` shows
-   the elements before that step and what it changed. A server started with
-   `--traces` keeps such a trace of what you do with its tools: its instructions say where.
+   `flui drive trace codegen login.flui-trace -o tests/login.rs`: a scenario of `flui::testing`, which
+   starts the application, or with `--root <function that answers its view>` runs in memory. Each wait
+   that held is an assertion, so wait for what the act should show.
+   `flui drive trace replay login.flui-trace` does it again in a freshly started application and says
+   where the answers differ. When a run failed, `flui drive trace show login.flui-trace` lists its
+   steps and marks what failed, and `--step 6` shows the elements before that step and what it
+   changed. A server started with `--traces` keeps such a trace of what you do with its tools: its
+   instructions say where.
 13. Before you call a change done, `app_explore` uses the application as nobody planned to, 30 seconds unless
    `seconds` says otherwise, and answers with what breaks, the steps to it and a Rust test that takes them.
    Keep that test: it fails until the failure is mended. Then ask again, for what comes after it. It starts

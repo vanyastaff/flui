@@ -253,7 +253,7 @@ fn refuses_to_open_again(trace: &Trace) {
     let refused = report.refused.expect("nothing says what to give");
     assert!(refused.reason.contains("redacted"), "{}", refused.reason);
     let test = trace::codegen(trace, &CodegenOptions::new("opened", "safe()")).expect("a test");
-    assert!(!test.contains(".command("), "{test}");
+    assert!(!test.contains("t.command("), "{test}");
 }
 
 /// A trace that keeps the text gives the same arguments again, and the test made of it does too.
@@ -266,8 +266,8 @@ fn a_trace_that_keeps_text_gives_the_arguments_again() {
 
     let test = trace::codegen(&trace, &CodegenOptions::new("opened", "safe()")).expect("a test");
     let call = concat!(
-        ".command(CommandCall::new(\"Open the safe\").with(\"code\", \"hunter2\")",
-        ".with(\"minutes\", 47116).with(\"quiet\", true))?;"
+        "t.command(&find::text(\"Safe\"), CommandCall::new(\"Open the safe\").with(\"code\", \"hunter2\")",
+        ".with(\"minutes\", 47116).with(\"quiet\", true));"
     );
     let written: String = test.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(written.contains(call), "{test}");

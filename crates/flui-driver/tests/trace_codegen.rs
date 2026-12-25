@@ -13,7 +13,7 @@ use flui_driver::trace::{self, CodegenOptions, Trace, TraceOptions};
 use flui_driver::{Driver, Error, Isolation, Launch, Locator, Role, TextMatch, expect};
 use serde_json::{Value, json};
 
-use crate::fixtures::{Counter, Probe};
+use crate::fixtures::{self, Counter, Probe};
 use crate::trace::{count, flat_screen, notes, record, tap_once, trace_dir};
 
 /// A trace written by hand: an app of the name `app`, its text kept or redacted as `privacy`
@@ -24,13 +24,18 @@ fn written(app: &str, privacy: &str, rows: &[Value]) -> Trace {
 
 /// As [`written`], recorded at `protocol`.
 fn written_at(protocol: &str, app: &str, privacy: &str, rows: &[Value]) -> Trace {
-    let root = tempfile::tempdir().expect("a temporary directory");
     let header = json!({
         "flui_trace": 2, "protocol": protocol, "isolation": "in_process", "started_unix_ms": 0,
         "target": { "kind": "headless", "os": "any", "app": app },
         "fidelity": { "positions": "exact" }, "privacy": privacy,
     });
-    let text = std::iter::once(&header)
+    opened(&header, rows)
+}
+
+/// The trace of `header` and `rows`.
+fn opened(header: &Value, rows: &[Value]) -> Trace {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let text = std::iter::once(header)
         .chain(rows)
         .fold(String::new(), |text, row| format!("{text}{row}\n"));
     std::fs::write(root.path().join("trace.jsonl"), text).expect("the rows");
@@ -59,6 +64,21 @@ fn ok(seq: u64, value: Value) -> Value {
     json!({ "result": { "seq": seq, "t_ms": 0, "ok": value } })
 }
 
+/// The rows of the trace in `dir`, as if recorded in a window of this width, height and scale; in none it
+/// names for null.
+fn seen_in(dir: &Path, window: &Value) -> Trace {
+    let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
+    let mut rows = rows
+        .lines()
+        .map(|row| serde_json::from_str::<Value>(row).expect("a row"));
+    let mut header = rows.next().expect("a header");
+    header["window"] = match window {
+        Value::Null => Value::Null,
+        of => json!({ "width": of[0], "height": of[1], "scale": of[2] }),
+    };
+    opened(&header, &rows.collect::<Vec<_>>())
+}
+
 /// The app's list of windows, `w5` its first and main one.
 fn windows() -> [Value; 2] {
     [
@@ -73,22 +93,27 @@ fn once(method: &str, params: Value, answer: Value) -> String {
     generate(&[list, listed, command(2, method, params), ok(2, answer)])
 }
 
-/// The lines of `test`'s body that are code.
+/// The statements of `test`'s scenario.
 fn code(test: &str) -> Vec<&str> {
     test.lines()
         .skip_while(|line| !line.starts_with("fn "))
+        .skip(1)
+        .take_while(|line| *line != "}")
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with("//"))
         .collect()
 }
 
-/// The code of a test that does nothing but launch its app.
-const LAUNCH_ALONE: [&str; 4] = [
-    "fn generated() -> flui_driver::Result<()> {",
-    "let _driver = Driver::launch(Launch::headless(app))?;",
-    "Ok(())",
-    "}",
-];
+/// The names `test` imports from the testing kit.
+fn of_the_kit(test: &str) -> &str {
+    let mut imports = test
+        .lines()
+        .filter(|line| line.starts_with("use flui::testing"));
+    imports.next().expect("the kit is imported")
+}
+
+/// The statements of a scenario that does nothing.
+const NOTHING: [&str; 0] = [];
 
 #[test]
 fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_own() {
@@ -114,7 +139,7 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
         json!({ "end": {} }),
     ]);
     assert!(
-        plain.contains("driver.main_window()?.locate(Locator::identifier(\"increment\")).tap()?;"),
+        plain.contains("t.tap(&find::id(\"increment\"));"),
         "{plain}"
     );
     assert!(
@@ -135,7 +160,10 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
     );
     assert!(!plain.contains("let window"), "no window to name: {plain}");
     assert!(
-        plain.contains("use flui_driver::{Driver, Launch, Locator};\n"),
+        plain.contains(
+            "use flui_driver::{Driver, Launch};\n\
+             use flui::testing::scenario::{Connection, Tester, WindowSpec, find};\n"
+        ),
         "only what the test uses is imported: {plain}"
     );
 
@@ -144,10 +172,10 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
         listed,
         command(
             2,
-            "input.perform_actions",
+            "input.inject",
             json!({
                 "window": "w5", "actions": { "sources": [{ "type": "text", "text": "w5" }] },
-                "notes": ["w5"], "nothing": null,
+                "nothing": null,
             }),
         ),
         ok(2, json!({})),
@@ -156,12 +184,12 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
         command(4, "pixels.check", json!({ "window": "w5", "source": "os" })),
     ]);
     assert_eq!(
-        code(&marked)[2..4],
+        code(&marked)[..2],
         [
-            "let window = driver.main_window()?.id();",
-            "driver.call_value(\"input.perform_actions\", serde_json::json!({\"actions\": \
-             {\"sources\": [{\"text\": \"w5\", \"type\": \"text\"}]}, \"notes\": [\"w5\"], \
-             \"nothing\": null, \"window\": window}))?;",
+            "let window = t.window();",
+            "call_by_name(t.connection_mut(), \"input.inject\", serde_json::json!({\"actions\": \
+             {\"sources\": [{\"text\": \"w5\", \"type\": \"text\"}]}, \
+             \"nothing\": null, \"window\": window})).expect(\"it is answered\");",
         ],
         "only the field the schema says holds a window is the test's own: {marked}"
     );
@@ -177,7 +205,10 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
         marked.contains("//! Not generated: 2 command(s)"),
         "{marked}"
     );
-    assert!(marked.contains("needs `serde_json`"), "{marked}");
+    assert!(
+        marked.contains("`flui` with its feature `testing`, `flui-driver`, `serde_json`."),
+        "{marked}"
+    );
     assert!(
         marked.contains("//! The trace was cut short"),
         "the trace has no end: {marked}"
@@ -194,9 +225,8 @@ fn codegen_writes_no_statement_the_trace_does_not_bear_out() {
         "locator": { "identifier": "total" },
         "expect": { "name": { "match": "exact", "text": "Count: 9\n" } },
     } } });
-    let statement = "driver.main_window()?.locate(Locator::identifier(\"save\")).tap()?;";
-    let assertion = "expect(driver.main_window()?.locate(Locator::identifier(\"total\")))\
-                     .to_have_name(\"Count: 9\\n\")?;";
+    let statement = "t.tap(&find::id(\"save\"));";
+    let assertion = "t.expect(&find::id(\"total\").all(), matcher::name(\"Count: 9\\n\"));";
     let [list, listed] = windows();
     let failed = |error: Value| json!({ "result": { "seq": 2, "t_ms": 0, "error": error } });
     let cases = [
@@ -270,7 +300,7 @@ fn codegen_writes_no_statement_the_trace_does_not_bear_out() {
         ];
         rows.extend(result);
         let test = generate(&rows);
-        assert_eq!(code(&test), LAUNCH_ALONE, "{reason}: {test}");
+        assert_eq!(code(&test), NOTHING, "{reason}: {test}");
         let line = test
             .lines()
             .find(|line| line.starts_with("    // not generated:"))
@@ -281,61 +311,112 @@ fn codegen_writes_no_statement_the_trace_does_not_bear_out() {
             "{reason}: {line}"
         );
         assert!(
-            test.contains("use flui_driver::{Driver, Launch};\n"),
+            of_the_kit(&test).ends_with("{Connection, Tester, WindowSpec};"),
             "a quoted statement imports nothing: {test}"
         );
     }
 
     let sent = json!({ "window": "w5", "condition": "settled" });
     let test = once("wait.until", sent, json!({ "end": "idle" }));
-    assert_eq!(code(&test), LAUNCH_ALONE, "{test}");
+    assert_eq!(code(&test), NOTHING, "{test}");
     assert!(
-        !test.contains("it would be") && !test.contains("needs `serde_json`"),
+        !test.contains("it would be") && !test.contains("`serde_json`"),
         "a statement of several lines is not quoted: {test}"
     );
 }
 
-/// A wait is an assertion whichever form it takes: the `expect` that sends it, or the condition
-/// sent as recorded and its end asserted.
+/// A wait is an expectation of the scenario whichever form it takes: the matcher that asks the same, or the
+/// condition sent as recorded and its end asserted.
 #[test]
 fn codegen_asserts_every_wait_it_writes() {
-    let met = json!({ "end": "satisfied" });
+    let met = json!({ "end": "satisfied", "observation": { "count": 1, "matched": [] } });
     let total = json!({ "identifier": "total" });
     let matches = |expect: Value| json!({ "matches": { "locator": total, "expect": expect } });
+    let text = |how: &str| json!({ "match": how, "text": "1" });
+    let one = "&find::id(\"total\")";
     let assertions = [
-        (json!({ "appears": total }), "to_appear()"),
-        (json!({ "gone": total }), "to_be_gone()"),
+        (json!({ "appears": total }), one, "exists()"),
+        (json!({ "gone": total }), one, "gone()"),
         (
-            matches(json!({ "name": { "match": "exact", "text": "1" } })),
-            "to_have_name(\"1\")",
+            matches(json!({ "name": text("exact") })),
+            one,
+            "name(\"1\")",
         ),
         (
-            matches(json!({ "value": { "match": "exact", "text": "1" } })),
-            "to_have_value(\"1\")",
+            matches(json!({ "value": text("exact") })),
+            one,
+            "value(\"1\")",
         ),
-        (matches(json!({ "count": 3 })), "to_have_count(3)"),
-        (matches(json!("focused")), "to_be_focused()"),
+        (
+            matches(json!({ "value": text("contains") })),
+            one,
+            "value_contains(\"1\")",
+        ),
+        (
+            matches(json!({ "description": text("exact") })),
+            one,
+            "description(\"1\")",
+        ),
+        (
+            matches(json!({ "count": 3 })),
+            "&find::id(\"total\").all()",
+            "count(3)",
+        ),
+        (matches(json!("focused")), one, "focused()"),
         (
             matches(json!({ "state": { "checked": true } })),
-            "to_be_checked()",
+            one,
+            "checked()",
         ),
         (
             matches(json!({ "state": { "disabled": false } })),
-            "to_be_enabled()",
+            one,
+            "enabled()",
+        ),
+        (
+            matches(json!({ "state": { "disabled": true } })),
+            one,
+            "disabled()",
         ),
     ];
-    for (condition, assertion) in assertions {
+    for (condition, find, matcher) in assertions {
         let params = json!({ "window": "w5", "condition": condition, "timeout_ms": 700 });
         let test = once("wait.until", params, met.clone());
         assert_eq!(
-            code(&test)[2..3],
-            [format!(
-                "expect(driver.main_window()?.locate(Locator::identifier(\"total\")))\
-                 .timeout(std::time::Duration::from_millis(700)).{assertion}?;"
-            )],
+            code(&test),
+            [format!("t.expect({find}, matcher::{matcher});")],
             "{test}"
         );
     }
+
+    // More than one was there, so the test does not ask for one alone; one that a pick names is one.
+    let several = json!({ "end": "satisfied", "observation": { "count": 2, "matched": [] } });
+    let first = json!({ "identifier": "total", "pick": "first" });
+    let strict = json!({ "identifier": "total", "pick": "strict" });
+    for (locator, find) in [
+        (&total, "&find::id(\"total\").all()"),
+        (&strict, "&find::id(\"total\").all()"),
+        (
+            &first,
+            "&Find::from_locator(Locator::identifier(\"total\").pick(Pick::First))",
+        ),
+    ] {
+        let params = json!({ "window": "w5", "condition": { "appears": locator } });
+        let test = once("wait.until", params, several.clone());
+        assert_eq!(
+            code(&test),
+            [format!("t.expect({find}, matcher::exists());")],
+            "{test}"
+        );
+    }
+
+    // A wait the tester would give up on before the trace did is sent with its own limit.
+    let slow = json!({ "window": "w5", "condition": { "appears": total }, "timeout_ms": 5001 });
+    let test = once("wait.until", slow, met.clone());
+    assert!(
+        code(&test)[1].contains("\"timeout_ms\": 5001") && !test.contains("t.expect("),
+        "{test}"
+    );
 
     let sent = [
         json!("settled"),
@@ -345,24 +426,19 @@ fn codegen_asserts_every_wait_it_writes() {
         matches(json!({ "name": { "match": "exact", "text": "1", "ignore_case": true } })),
         matches(json!({ "state": { "checked": false } })),
         matches(json!({ "state": { "checked": true, "disabled": false } })),
-        matches(json!({ "state": { "disabled": true } })),
     ];
     for condition in sent {
         let params = json!({ "window": "w5", "condition": condition });
         let test = once("wait.until", params, met.clone());
         let lines = code(&test);
-        assert_eq!(lines[2], "let window = driver.main_window()?.id();");
+        assert_eq!(lines[0], "let window = t.window();");
         assert!(
-            lines[3].starts_with("let answer = driver.call_value(\"wait.until\", "),
+            lines[1].starts_with("let answer = call_by_name(t.connection_mut(), \"wait.until\", "),
             "{condition}: {test}"
         );
         assert_eq!(
-            lines[4..],
-            [
-                "assert_eq!(answer[\"end\"], \"satisfied\", \"{answer}\");",
-                "Ok(())",
-                "}"
-            ],
+            lines[2..],
+            ["assert_eq!(answer[\"end\"], \"satisfied\", \"{answer}\");",],
             "{condition}: {test}"
         );
     }
@@ -373,13 +449,6 @@ fn codegen_asserts_every_wait_it_writes() {
 #[test]
 fn codegen_asserts_every_check_that_held() {
     let checks = [
-        (
-            "wait.settled",
-            json!({ "window": "w5" }),
-            "end",
-            "satisfied",
-            "idle",
-        ),
         (
             "wait.frames",
             json!({ "window": "w5", "frames": 2 }),
@@ -395,21 +464,32 @@ fn codegen_asserts_every_check_that_held() {
             "cannot_verify",
         ),
     ];
+    let settled = |end: &str| {
+        once(
+            "wait.settled",
+            json!({ "window": "w5" }),
+            json!({ "end": end }),
+        )
+    };
+    assert_eq!(code(&settled("satisfied")), ["t.wait_settled();"]);
+    assert_eq!(code(&settled("idle")), NOTHING);
     for (method, params, field, held, other) in checks {
         let test = once(method, params.clone(), json!({ field: held }));
         let lines = code(&test);
-        assert_eq!(lines[2], "let window = driver.main_window()?.id();");
+        assert_eq!(lines[0], "let window = t.window();");
         assert!(
-            lines[3].starts_with(&format!("let answer = driver.call_value({method:?}, ")),
+            lines[1].starts_with(&format!(
+                "let answer = call_by_name(t.connection_mut(), {method:?}, "
+            )),
             "{test}"
         );
         assert_eq!(
-            lines[4],
+            lines[2],
             format!("assert_eq!(answer[{field:?}], {held:?}, \"{{answer}}\");"),
             "{test}"
         );
         let test = once(method, params, json!({ field: other }));
-        assert_eq!(code(&test), LAUNCH_ALONE, "{test}");
+        assert_eq!(code(&test), NOTHING, "{test}");
         assert!(
             test.contains(&format!(
                 "// not generated: {method} (seq 2): its `{field}` was `{other}` in the trace, \
@@ -461,12 +541,12 @@ fn codegen_stops_what_the_test_started() {
     ]);
     let calls: Vec<&str> = code(&test)
         .into_iter()
-        .filter(|line| line.contains("call_value"))
+        .filter(|line| line.contains("call_by_name"))
         .collect();
     let starts = [
-        "let recording_2 = driver.call_value(\"recording.start\", ",
-        "let subscription_3 = driver.call_value(\"events.subscribe\", ",
-        "driver.call_value(\"events.subscribe\", ",
+        "let recording_2 = call_by_name(t.connection_mut(), \"recording.start\", ",
+        "let subscription_3 = call_by_name(t.connection_mut(), \"events.subscribe\", ",
+        "call_by_name(t.connection_mut(), \"events.subscribe\", ",
     ];
     for (call, start) in calls.iter().zip(starts) {
         assert!(call.starts_with(start), "{start}: {test}");
@@ -474,10 +554,10 @@ fn codegen_stops_what_the_test_started() {
     assert_eq!(
         calls[starts.len()..],
         [
-            "driver.call_value(\"recording.stop\", serde_json::json!({\"recording\": \
-             recording_2[\"recording\"], \"window\": window}))?;",
-            "driver.call_value(\"events.unsubscribe\", serde_json::json!({\"subscription\": \
-             subscription_3[\"subscription\"], \"window\": window}))?;",
+            "call_by_name(t.connection_mut(), \"recording.stop\", serde_json::json!({\"recording\": \
+             recording_2[\"recording\"], \"window\": window})).expect(\"it is answered\");",
+            "call_by_name(t.connection_mut(), \"events.unsubscribe\", serde_json::json!({\"subscription\": \
+             subscription_3[\"subscription\"], \"window\": window})).expect(\"it is answered\");",
         ],
         "{test}"
     );
@@ -503,7 +583,7 @@ fn codegen_stops_the_perf_span_the_test_started() {
     let mut rows = vec![list, listed];
     rows.extend(stop.clone());
     let test = generate(&rows);
-    assert_eq!(code(&test), LAUNCH_ALONE, "{test}");
+    assert_eq!(code(&test), NOTHING, "{test}");
     assert!(
         test.contains("// not generated: perf.stop (seq 3): it stops a recording, a subscription"),
         "{test}"
@@ -520,13 +600,13 @@ fn codegen_stops_the_perf_span_the_test_started() {
     let test = generate(&rows);
     let calls: Vec<&str> = code(&test)
         .into_iter()
-        .filter(|line| line.contains("call_value"))
+        .filter(|line| line.contains("call_by_name"))
         .collect();
     assert_eq!(
         calls,
         [
-            "driver.call_value(\"perf.start\", serde_json::json!({\"window\": window}))?;",
-            "driver.call_value(\"perf.stop\", serde_json::json!({\"window\": window}))?;",
+            "call_by_name(t.connection_mut(), \"perf.start\", serde_json::json!({\"window\": window})).expect(\"it is answered\");",
+            "call_by_name(t.connection_mut(), \"perf.stop\", serde_json::json!({\"window\": window})).expect(\"it is answered\");",
         ],
         "{test}"
     );
@@ -553,15 +633,13 @@ fn codegen_names_no_answer_the_test_does_not_use() {
         json!({ "result": { "seq": 3, "t_ms": 0, "error": { "code": "gone", "message": "it closed" } } }),
     ]);
     assert!(
-        code(&test)[3].starts_with("driver.call_value(\"recording.start\", "),
+        code(&test)[1].starts_with("call_by_name(t.connection_mut(), \"recording.start\", "),
         "{test}"
     );
     assert!(
         test.contains("// not generated: recording.stop (seq 3): it failed in the trace"),
         "{test}"
     );
-    // One statement is enough for the test to use its driver.
-    assert!(test.contains("    let mut driver = "), "{test}");
 }
 
 /// The generated test sends its input to the app unless a command says otherwise, so it says when
@@ -588,7 +666,7 @@ fn a_generated_test_says_when_input_goes_through_the_system() {
     let test = tapped("os", required);
     assert!(test.contains(needs) && !test.contains(went), "{test}");
     assert!(
-        code(&test)[2].contains("\"via\": {\"prefer\": \"os\", \"require\": true}"),
+        code(&test)[0].contains("\"via\": {\"prefer\": \"os\", \"require\": true}"),
         "it is sent as recorded: {test}"
     );
 
@@ -606,7 +684,7 @@ fn a_generated_test_says_when_input_goes_through_the_system() {
 
     // A command the test does not send says nothing of its input.
     let test = tapped("os", json!({ "target": { "element": "w5/e4" } }));
-    assert_eq!(code(&test), LAUNCH_ALONE, "{test}");
+    assert_eq!(code(&test), NOTHING, "{test}");
     assert!(!test.contains("operating system"), "{test}");
 }
 
@@ -622,11 +700,11 @@ fn a_window_named_before_the_first_list_is_the_main_one() {
         listed,
     ]);
     assert_eq!(
-        code(&test)[2..4],
+        code(&test)[..2],
         [
-            "let window = driver.main_window()?.id();",
-            "driver.call_value(\"input.release_actions\", \
-             serde_json::json!({\"window\": window}))?;",
+            "let window = t.window();",
+            "call_by_name(t.connection_mut(), \"input.release_actions\", \
+             serde_json::json!({\"window\": window})).expect(\"it is answered\");",
         ],
         "{test}"
     );
@@ -637,8 +715,7 @@ fn a_window_named_before_the_first_list_is_the_main_one() {
 #[test]
 fn a_traces_text_never_becomes_code_of_the_test() {
     let evil = "a\nfn b() { std::process::exit(1) }\r//\u{202e}\u{2028}\"";
-    let tap =
-        |locator: Value| json!({ "target": { "locator": locator }, "text": evil, "extra": evil });
+    let tap = |locator: Value| json!({ "target": { "locator": locator }, "text": evil });
     let [list, listed] = windows();
     let trace = written(
         evil,
@@ -654,7 +731,11 @@ fn a_traces_text_never_becomes_code_of_the_test() {
                 json!({ "target": { "locator": { "identifier": evil } }, "text": evil }),
             ),
             ok(3, json!({})),
-            command(4, "element.type_text", tap(json!({ "identifier": evil }))),
+            command(
+                4,
+                "element.type_text",
+                tap(json!({ "identifier": evil, "role": "button" })),
+            ),
             ok(4, json!({})),
             command(5, "element.tap", tap(json!({ "identifier": evil }))),
         ],
@@ -674,7 +755,7 @@ fn a_traces_text_never_becomes_code_of_the_test() {
     }
     assert_eq!(
         code(&test).len(),
-        7,
+        3,
         "a statement, and a call with what is asserted of it: {test}"
     );
 }
@@ -709,8 +790,8 @@ fn codegen_does_not_type_what_a_trace_redacted() {
         "the text and the keys that spell it: {test}"
     );
     assert_eq!(
-        code(&test)[2..3],
-        ["driver.main_window()?.locate(Locator::identifier(\"note\")).press_keys(&[\"Enter\"])?;"],
+        code(&test)[..1],
+        ["t.press_keys_on(&find::id(\"note\"), &[\"Enter\"]);"],
         "{test}"
     );
 }
@@ -725,7 +806,7 @@ fn codegen_types_the_mark_a_trace_kept() {
         json!({}),
     );
     assert!(
-        code(&test)[2].ends_with(&format!(".type_text({typed:?})?;")),
+        code(&test)[0].ends_with(&format!(", {typed:?});")),
         "{test}"
     );
 }
@@ -744,20 +825,21 @@ fn codegen_types_text_as_the_trace_says() {
     for mode in [None, Some("replace")] {
         let test = typed(mode);
         assert!(
-            code(&test)[2].ends_with(".type_text(\"Notes\")?;"),
+            code(&test)[0].ends_with("t.type_text(&find::id(\"save\"), \"Notes\");"),
             "{mode:?}: {test}"
         );
         assert!(!test.contains("TypeMode"), "{mode:?}: {test}");
     }
     let test = typed(Some("insert"));
     assert!(
-        code(&test)[2].ends_with(".type_text_with(\"Notes\", TypeMode::Insert)?;"),
+        code(&test)[0]
+            .ends_with("t.type_text_with(&find::id(\"save\"), \"Notes\", TypeMode::Insert);"),
         "{test}"
     );
-    assert!(test.contains("Locator, TypeMode};"), "{test}");
+    assert!(of_the_kit(&test).contains("TypeMode"), "{test}");
 }
 
-/// Every gesture the driver's API has a call for is written as that call, in the recorded window where it
+/// Every gesture the tester has a verb for is written as that verb, in the recorded window where it
 /// is the main one, and with its parameters; one with a parameter the call does not take is sent as
 /// recorded, so that nothing it asked for is lost.
 #[test]
@@ -768,47 +850,42 @@ fn codegen_writes_a_gesture_as_its_call() {
         fields.extend(more.as_object().cloned().unwrap_or_default());
         params
     };
-    let card = "locate(Locator::identifier(\"card\"))";
     for (method, params, call) in [
         (
             "element.long_press",
             on_card(json!({})),
-            format!("{card}.long_press(None)"),
+            "long_press(&find::id(\"card\"))",
         ),
         (
             "element.swipe",
             on_card(json!({ "direction": "left" })),
-            format!("{card}.swipe(Direction::Left)"),
+            "swipe(&find::id(\"card\"), Direction::Left)",
         ),
         (
             "element.fling",
             on_card(json!({ "direction": "down", "via": {} })),
-            format!("{card}.fling(Direction::Down)"),
+            "fling(&find::id(\"card\"), Direction::Down)",
         ),
         (
             "element.drag_to",
             on_card(json!({ "to": { "locator": { "identifier": "bin" } } })),
-            format!("{card}.drag_to(Locator::identifier(\"bin\"))"),
+            "drag(&find::id(\"card\"), &find::id(\"bin\"))",
         ),
         (
             "element.press_keys",
             json!({ "keys": ["Tab", "\""] }),
-            "press_keys(&[\"Tab\", \"\\\"\"])".to_owned(),
+            "press_keys(&[\"Tab\", \"\\\"\"])",
         ),
-        // As `Window::press_keys` sends it.
+        // As the driver sends it.
         (
             "element.press_keys",
             json!({ "window": "w5", "keys": ["Tab"], "via": {} }),
-            "press_keys(&[\"Tab\"])".to_owned(),
+            "press_keys(&[\"Tab\"])",
         ),
     ] {
         let test = once(method, params, json!({}));
-        assert_eq!(
-            code(&test)[2],
-            format!("driver.main_window()?.{call}?;"),
-            "{test}"
-        );
-        let imports_direction = test.contains("use flui_driver::{Direction, ");
+        assert_eq!(code(&test)[0], format!("t.{call};"), "{test}");
+        let imports_direction = of_the_kit(&test).contains("Direction");
         assert_eq!(imports_direction, call.contains("Direction::"), "{test}");
     }
     for (method, params) in [
@@ -824,7 +901,7 @@ fn codegen_writes_a_gesture_as_its_call() {
     ] {
         let test = once(method, params, json!({}));
         assert!(
-            test.contains(&format!("driver.call_value(\"{method}\", ")),
+            test.contains(&format!("call_by_name(t.connection_mut(), \"{method}\", ")),
             "{test}"
         );
     }
@@ -877,7 +954,7 @@ fn codegen_sends_no_handle_of_the_recorded_run() {
     ];
     for (method, params, answer) in foreign {
         let test = once(method, params.clone(), answer);
-        assert_eq!(code(&test), LAUNCH_ALONE, "{params}: {test}");
+        assert_eq!(code(&test), NOTHING, "{params}: {test}");
         assert!(
             test.contains(&format!(
                 "// not generated: {method} (seq 2): it names an element or a window by the \
@@ -902,8 +979,8 @@ fn codegen_sends_no_handle_of_the_recorded_run() {
         command(5, "element.tap", tap("w5")),
         ok(5, json!({})),
     ]);
-    let statement = "driver.main_window()?.locate(Locator::identifier(\"save\")).tap()?;";
-    assert_eq!(code(&test)[2..], [statement, statement, "Ok(())", "}"]);
+    let statement = "t.tap(&find::id(\"save\"));";
+    assert_eq!(code(&test), [statement, statement]);
     assert!(test.contains("// not generated: element.tap (seq 5)"));
 }
 
@@ -941,18 +1018,15 @@ fn codegen_names_an_element_by_the_locator_its_trace_holds() {
         json!({ "target": { "element": "w5/e4" }, "via": {} }),
         json!({ "/target": button("Save") }),
     );
-    assert_eq!(
-        code(&test)[2],
-        "driver.main_window()?.locate(Locator::role(Role::Button).name(\"Save\")).tap()?;"
-    );
+    assert_eq!(code(&test)[0], "t.tap(&find::button(\"Save\"));");
     let test = kept(
         "element.drag_to",
         json!({ "target": { "element": "w5/e4" }, "to": { "element": "w5/e7" } }),
         json!({ "/target": button("Card"), "/to": { "identifier": "bin" } }),
     );
     assert_eq!(
-        code(&test)[2],
-        "driver.main_window()?.locate(Locator::role(Role::Button).name(\"Card\")).drag_to(Locator::identifier(\"bin\"))?;"
+        code(&test)[0],
+        "t.drag(&find::button(\"Card\"), &find::id(\"bin\"));"
     );
 
     let by_handle = "it names an element or a window by the recorded run's handle";
@@ -988,41 +1062,46 @@ fn codegen_names_an_element_by_the_locator_its_trace_holds() {
         ),
     ];
     for (test, reason) in marked {
-        assert_eq!(code(&test), LAUNCH_ALONE, "{test}");
+        assert_eq!(code(&test), NOTHING, "{test}");
         assert!(test.contains(reason), "{reason}: {test}");
     }
 }
 
-/// A locator is written with the builder that makes it, criterion for criterion.
+/// An element is found by the function of `find` that says its locator, and by the locator's builder where
+/// none does, criterion for criterion.
 #[test]
-fn codegen_writes_a_locator_as_its_builder() {
+fn codegen_writes_a_locator_as_the_find_that_says_it() {
     let exact = |text: &str| json!({ "match": "exact", "text": text });
     let written = [
-        (json!({ "identifier": "a" }), "Locator::identifier(\"a\")"),
-        (json!({ "name": exact("Save") }), "Locator::named(\"Save\")"),
+        (json!({ "identifier": "a" }), "find::id(\"a\")"),
+        (json!({ "name": exact("Save") }), "find::text(\"Save\")"),
+        (
+            json!({ "role": "button", "name": exact("Save"), "window": "w5" }),
+            "find::button(\"Save\")",
+        ),
+        (json!({ "role": "list" }), "find::role(Role::List)"),
+        (json!({ "root": true }), "find::root()"),
         (
             json!({ "name": { "match": "prefix", "text": "Count:" } }),
-            "Locator::default().name_matching(TextMatch::prefix(\"Count:\"))",
+            "Find::from_locator(Locator::default().name_matching(TextMatch::prefix(\"Count:\")))",
         ),
         (
             json!({ "identifier": "a", "name": exact("Save"), "window": "w5" }),
-            "Locator::identifier(\"a\").name(\"Save\")",
+            "Find::from_locator(Locator::identifier(\"a\").name(\"Save\"))",
         ),
         (
             json!({ "role": "button", "name": { "match": "contains", "text": "ave", "ignore_case": true } }),
-            "Locator::role(Role::Button).name_matching(TextMatch::contains(\"ave\").ignoring_case())",
+            "Find::from_locator(Locator::role(Role::Button)\
+             .name_matching(TextMatch::contains(\"ave\").ignoring_case()))",
         ),
         (
             json!({ "value": exact("1"), "description": exact("one") }),
-            "Locator::default().value(TextMatch::exact(\"1\")).description(TextMatch::exact(\"one\"))",
-        ),
-        (
-            json!({ "role": "button", "pick": "first" }),
-            "Locator::role(Role::Button).pick(Pick::First)",
+            "Find::from_locator(Locator::default()\
+             .value(TextMatch::exact(\"1\")).description(TextMatch::exact(\"one\")))",
         ),
         (
             json!({ "role": "button", "pick": { "nth": 2 } }),
-            "Locator::role(Role::Button).pick(Pick::Nth(2))",
+            "Find::from_locator(Locator::role(Role::Button).pick(Pick::Nth(2)))",
         ),
         (
             json!({
@@ -1030,8 +1109,13 @@ fn codegen_writes_a_locator_as_its_builder() {
                 "within": { "root": true },
                 "has": { "name": exact("Save"), "pick": "last" },
             }),
-            "Locator::role(Role::Button).within(Locator::root())\
-             .has(Locator::named(\"Save\").pick(Pick::Last))",
+            "find::role(Role::Button).within(find::root())\
+             .has(Find::from_locator(Locator::named(\"Save\").pick(Pick::Last)))",
+        ),
+        // The whole of what no find says is one locator, its relations among it.
+        (
+            json!({ "role": "button", "pick": "first", "within": { "root": true } }),
+            "Find::from_locator(Locator::role(Role::Button).within(Locator::root()).pick(Pick::First))",
         ),
     ];
     let tap = |locator: &Value| {
@@ -1041,21 +1125,16 @@ fn codegen_writes_a_locator_as_its_builder() {
             json!({}),
         )
     };
-    for (locator, builder) in &written {
+    for (locator, find) in &written {
         let test = tap(locator);
-        assert_eq!(
-            code(&test)[2..3],
-            [format!("driver.main_window()?.locate({builder}).tap()?;")],
-            "{test}"
-        );
-        for name in ["Locator", "Pick", "Role", "TextMatch"] {
-            let imports = test
-                .lines()
-                .find(|line| line.starts_with("use "))
-                .expect("the imports");
+        assert_eq!(code(&test), [format!("t.tap(&{find});")], "{test}");
+        let imports: Vec<&str> = of_the_kit(&test)
+            .split(|c: char| !c.is_alphanumeric())
+            .collect();
+        for name in ["Find", "Locator", "Pick", "Role", "TextMatch", "find"] {
             assert_eq!(
-                imports.contains(name),
-                builder.contains(&format!("{name}::")),
+                imports.contains(&name),
+                find.contains(&format!("{name}::")),
                 "{name} is imported when it is used: {test}"
             );
         }
@@ -1067,19 +1146,156 @@ fn codegen_writes_a_locator_as_its_builder() {
         json!({ "identifier": "a", "role": "button" }),
         json!({ "root": true, "identifier": "a" }),
         json!({ "role": "button", "within": { "state": { "checked": true } } }),
-        json!({ "identifier": "a", "a_later_criterion": 1 }),
     ];
     for locator in &sent {
         let test = tap(locator);
         assert!(
-            code(&test)[2].starts_with("let answer = driver.call_value(\"element.tap\", "),
+            code(&test)[0]
+                .starts_with("let answer = call_by_name(t.connection_mut(), \"element.tap\", "),
             "{locator}: {test}"
         );
         assert!(
-            test.contains("use flui_driver::{Driver, Launch};\n"),
+            test.contains("use flui_driver::{Driver, Launch, call_by_name};\n")
+                && of_the_kit(&test).ends_with("{Connection, Tester, WindowSpec};"),
             "{locator}: {test}"
         );
     }
+}
+
+/// A field another version of the protocol has would be passed over as the test sends it, and the element found,
+/// or what is done to it, would be another: the command is marked, wherever in it the field is.
+#[test]
+fn codegen_sends_no_field_the_protocol_does_not_have() {
+    let target = json!({ "locator": { "identifier": "a" } });
+    let later = json!({ "locator": { "identifier": "a", "a_later_criterion": 1 } });
+    let text = json!([{ "type": "text", "text": "x", "later": true }]);
+    for (method, params) in [
+        ("element.tap", json!({ "target": later })),
+        ("element.tap", json!({ "target": target, "later": 1 })),
+        (
+            "element.tap",
+            json!({ "target": { "locator": { "identifier": "a" }, "later": 1 } }),
+        ),
+        (
+            "element.tap",
+            json!({ "target": { "locator": {
+                "name": { "match": "exact", "text": "Save", "later": 1 },
+            } } }),
+        ),
+        (
+            "element.tap",
+            json!({ "target": target, "via": { "prefer": "synthetic", "later": 1 } }),
+        ),
+        // A field of another kind of source than the one it is given for.
+        (
+            "input.inject",
+            json!({ "window": "w5", "actions": { "sources": [
+                { "type": "text", "text": "x", "id": "k" },
+            ] } }),
+        ),
+        (
+            "wait.until",
+            json!({ "window": "w5", "condition": { "appears": later["locator"] } }),
+        ),
+        (
+            "input.inject",
+            json!({ "window": "w5", "actions": { "sources": text } }),
+        ),
+    ] {
+        let test = once(method, params.clone(), json!({ "end": "satisfied" }));
+        assert_eq!(code(&test), NOTHING, "{params}: {test}");
+        assert!(
+            test.contains("a field of its parameters is not this protocol's"),
+            "{params}: {test}"
+        );
+    }
+}
+
+/// The scenario is fixed to the window the trace was recorded in, and the file says so where the trace names
+/// none, or one that cannot be.
+#[test]
+fn a_generated_test_asks_for_the_window_of_its_trace() {
+    let ratio =
+        |scale: &str| format!(".scale(DevicePixelRatio::try_new({scale}).expect(\"a ratio\"))");
+    let usual = "WindowSpec::new(800, 600)".to_owned();
+    let table = [
+        (
+            json!([390, 844, 3]),
+            format!("WindowSpec::new(390, 844){}", ratio("3.0")),
+            true,
+        ),
+        (
+            json!([640.4, 480, 1]),
+            "WindowSpec::new(640, 480)".to_owned(),
+            true,
+        ),
+        (json!([640, 480, 0]), usual.clone(), false),
+        (json!([640, 480, 100]), usual.clone(), false),
+        (json!([0, 480, 1]), usual.clone(), false),
+        (json!([640, 70_000, 1]), usual.clone(), false),
+        (Value::Null, usual, false),
+    ];
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "shown");
+    let mut driver =
+        Driver::launch(Launch::headless(fixtures::counter)).expect("the counter starts");
+    record(&mut driver, &dir, TraceOptions::new(&dir), tap_once);
+    for (window, spec, is_named) in table {
+        let trace = seen_in(&dir, &window);
+        for options in [
+            CodegenOptions::new("shown", "app()"),
+            CodegenOptions::mounted("shown", "app"),
+        ] {
+            let test = trace::codegen(&trace, &options).expect("a test");
+            assert!(test.contains(&format!("{spec},\n")), "{window}: {test}");
+            assert_eq!(
+                test.contains("//! The trace names no window a test can ask for"),
+                !is_named,
+                "{window}: {test}"
+            );
+            assert_eq!(
+                of_the_kit(&test).contains("DevicePixelRatio"),
+                spec.contains("DevicePixelRatio"),
+                "{test}"
+            );
+        }
+    }
+}
+
+/// A test in memory has no operating system to send input through: what requires it is marked, and nothing
+/// tells of a lane it cannot be given.
+#[test]
+fn a_test_in_memory_sends_nothing_through_the_system() {
+    let [list, listed] = windows();
+    let tap = |seq: u64, via: Value| {
+        let target = json!({ "locator": { "identifier": "save" } });
+        command(seq, "element.tap", json!({ "target": target, "via": via }))
+    };
+    let trace = written(
+        "counter",
+        "keep_text",
+        &[
+            list,
+            listed,
+            tap(2, json!({ "prefer": "os", "require": true })),
+            ok(2, json!({ "via": "os" })),
+            tap(3, json!({ "prefer": "os" })),
+            ok(3, json!({ "via": "os" })),
+        ],
+    );
+    let options = CodegenOptions::mounted("saves", "app");
+    let test = trace::codegen(&trace, &options).expect("a test");
+    assert!(
+        test.contains("element.tap (seq 2): it requires the operating system's input"),
+        "{test}"
+    );
+    assert_eq!(code(&test), ["t.tap(&find::id(\"save\"));"], "{test}");
+    assert!(
+        !test.contains("lane") && test.contains("//! 1 of its command(s) went through"),
+        "{test}"
+    );
+    let launched = generated(&trace);
+    assert!(launched.contains("Driver::with_lane"), "{launched}");
 }
 
 /// Codegen writes a call that does not repeat and leaves out one that does (ADR-0421 §4): a
@@ -1093,7 +1309,7 @@ fn codegen_writes_a_call_that_does_not_repeat() {
         json!({}),
     );
     assert!(
-        test.contains("driver.call_value(\"recording.start\""),
+        test.contains("call_by_name(t.connection_mut(), \"recording.start\""),
         "a start, which does not repeat, is written: {test}"
     );
     assert!(
@@ -1114,9 +1330,12 @@ fn codegen_imports_only_what_the_test_names() {
         } } }),
         json!({ "end": "satisfied" }),
     );
-    assert!(test.contains("driver.call_value(\"wait.until\""), "{test}");
     assert!(
-        test.contains("use flui_driver::{Driver, Launch};\n"),
+        test.contains("call_by_name(t.connection_mut(), \"wait.until\""),
+        "{test}"
+    );
+    assert!(
+        of_the_kit(&test).ends_with("{Connection, Tester, WindowSpec};"),
         "{test}"
     );
 }
@@ -1136,7 +1355,7 @@ fn codegen_writes_a_long_drag_and_a_large_number_as_rust_that_compiles() {
         let test = once("input.perform_actions", params, json!({}));
         let call = code(&test)
             .into_iter()
-            .find(|line| line.contains("call_value"));
+            .find(|line| line.contains("call_by_name"));
         call.unwrap_or_else(|| panic!("it is sent: {test}"))
             .to_owned()
     };
@@ -1192,11 +1411,12 @@ fn codegen_marks_a_call_nested_deeper_than_the_macro_takes() {
     };
     let test = tap(4);
     assert!(
-        code(&test)[2].starts_with("let answer = driver.call_value(\"element.tap\", "),
+        code(&test)[0]
+            .starts_with("let answer = call_by_name(t.connection_mut(), \"element.tap\", "),
         "{test}"
     );
     let test = tap(16);
-    assert_eq!(code(&test), LAUNCH_ALONE, "{test}");
+    assert_eq!(code(&test), NOTHING, "{test}");
     assert!(
         test.contains(
             "// not generated: element.tap (seq 2): its parameters are nested deeper or wider \
@@ -1236,7 +1456,7 @@ fn codegen_does_not_send_a_call_whose_recorded_parameters_are_not_this_protocols
     );
     assert_eq!(
         code(&test),
-        LAUNCH_ALONE,
+        NOTHING,
         "parameters this protocol does not read are not sent: {test}"
     );
     for marked in ["recording.start (seq 3)", "wait.until (seq 4)"] {
@@ -1266,10 +1486,13 @@ fn codegen_writes_a_label_for_the_action_that_reads_one() {
     };
     let [command, other] = ["command", "invoke"].map(done);
     let done_or_fails = "assert_ne!(answer[\"effect\"][\"kind\"], \"declined\", \"{answer}\");";
-    assert!(command.contains(".command(\"Archive\")"), "{command}");
-    assert!(!other.contains(".command("), "{other}");
     assert!(
-        other.contains("let answer = driver.call_value(\"element.perform_action\"")
+        command.contains("t.command(&find::id(\"row\"), \"Archive\");"),
+        "{command}"
+    );
+    assert!(!other.contains("t.command("), "{other}");
+    assert!(
+        other.contains("let answer = call_by_name(t.connection_mut(), \"element.perform_action\"")
             && other.contains(done_or_fails),
         "{other}"
     );
@@ -1278,7 +1501,7 @@ fn codegen_writes_a_label_for_the_action_that_reads_one() {
         json!({ "target": target, "via": { "prefer": "semantic", "require": true } });
     let tapped = once("element.tap", by_its_action, json!({ "via": "semantic" }));
     assert!(
-        tapped.contains("let answer = driver.call_value(\"element.tap\"")
+        tapped.contains("let answer = call_by_name(t.connection_mut(), \"element.tap\"")
             && tapped.contains(done_or_fails),
         "{tapped}"
     );
@@ -1297,6 +1520,9 @@ fn a_generated_tests_name_is_one_a_function_can_have() {
         "gen",
         "naïve",
         "expect",
+        "call_by_name",
+        "each",
+        "t",
     ] {
         let refused = trace::codegen(&trace, &CodegenOptions::new(name, "x"));
         assert!(
@@ -1304,9 +1530,35 @@ fn a_generated_tests_name_is_one_a_function_can_have() {
             "`{name}`: {refused:?}"
         );
     }
-    for name in ["_1", "tap_1", "union", "Fn"] {
+    let named_app = [
+        (CodegenOptions::mounted("app", "app"), false),
+        (CodegenOptions::mounted("app", "self::app"), false),
+        (CodegenOptions::new("app", "Launch::headless(app)"), false),
+        (
+            CodegenOptions::new("app", "Launch::headless(|| app())"),
+            false,
+        ),
+        (CodegenOptions::mounted("app", "shop::app"), true),
+        (CodegenOptions::mounted("app", "my_app"), true),
+        (
+            CodegenOptions::new("app", "Launch::cargo_example(\"app\")"),
+            true,
+        ),
+        (
+            CodegenOptions::new("app", "Launch::headless(shop::app)"),
+            true,
+        ),
+    ];
+    for (options, may) in named_app {
+        let test = trace::codegen(&trace, &options);
+        assert_eq!(test.is_ok(), may, "{options:?}: {test:?}");
+    }
+    for name in ["_1", "tap_1", "union", "Fn", "app"] {
         let test = trace::codegen(&trace, &CodegenOptions::new(name, "x")).expect(name);
-        assert!(test.contains(&format!("fn {name}() ->")), "{test}");
+        assert!(
+            test.contains(&format!("fn {name}<C: Connection>(")),
+            "{test}"
+        );
         assert!(
             test.contains("use flui_driver::Driver;\n"),
             "it launches with no `Launch`: {test}"
@@ -1323,7 +1575,8 @@ fn codegen_writes_the_checked_in_test_from_a_trace() {
         Launch::headless(|| Counter {
             probe: Probe::default(),
         })
-        .name("counter"),
+        .name("counter")
+        .window_size(640, 480),
     )
     .expect("the headless app starts")
     .with_lane(lane.screen(flat_screen))
@@ -1388,19 +1641,33 @@ fn codegen_writes_the_checked_in_test_from_a_trace() {
                 .map(drop)
         },
     );
-    let options = CodegenOptions::new(
-        "a_generated_test_taps_the_counter",
-        "Launch::headless(|| crate::fixtures::Counter { probe: crate::fixtures::Probe::default() })",
-    );
-    let written = trace::codegen(&trace, &options).expect("a test");
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/trace_generated.rs");
-    if std::env::var_os("FLUI_OVERWRITE").is_some() {
-        std::fs::write(&golden, &written).expect("the generated test");
+    // The same scenario, in the app the driver launches and in the test's own process.
+    let name = "a_generated_test_taps_the_counter";
+    // Each in a window that is not the usual one, whose size and scale it has to say.
+    let phone = seen_in(&dir, &json!([390, 844, 3]));
+    let launch = "Launch::headless(crate::fixtures::counter).window_size(640, 480)";
+    for (trace, options, file) in [
+        (
+            &trace,
+            CodegenOptions::new(name, launch),
+            "tests/trace_generated.rs",
+        ),
+        (
+            &phone,
+            CodegenOptions::mounted(name, "crate::fixtures::counter"),
+            "tests/trace_generated_mounted.rs",
+        ),
+    ] {
+        let written = trace::codegen(trace, &options.kit("flui_testing")).expect("a test");
+        let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+        if std::env::var_os("FLUI_OVERWRITE").is_some() {
+            std::fs::write(&golden, &written).expect("the generated test");
+        }
+        let expected = std::fs::read_to_string(&golden).expect("the generated test");
+        assert_eq!(
+            written, expected,
+            "{file} is this trace's codegen, compiled and run as a test of this suite; \
+             FLUI_OVERWRITE=1 rewrites it"
+        );
     }
-    let expected = std::fs::read_to_string(&golden).expect("the generated test");
-    assert_eq!(
-        written, expected,
-        "tests/trace_generated.rs is this trace's codegen, compiled and run as a test of this \
-         suite; FLUI_OVERWRITE=1 rewrites it"
-    );
 }

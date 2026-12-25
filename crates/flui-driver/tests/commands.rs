@@ -316,7 +316,8 @@ fn codegen_writes_a_command() {
     });
     let test = trace::codegen(&trace, &CodegenOptions::new("archives", "inbox()"));
     let test = test.expect("a test");
-    assert!(test.contains(".command(\"Archive Alice\")"), "{test}");
+    let done = "t.command(&find::text(\"Alice\"), \"Archive Alice\");";
+    assert!(test.contains(done), "{test}");
     let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
     assert!(
         !rows.contains("Archive Bob"),

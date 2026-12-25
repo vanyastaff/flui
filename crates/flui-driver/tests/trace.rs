@@ -1691,7 +1691,7 @@ fn an_app_launch_row_is_skipped_by_a_replay_and_written_as_no_call_by_codegen() 
     )
     .expect("a test");
     assert!(
-        !generated.contains("driver.call_value(\"app.launch\""),
+        !generated.contains("call_by_name("),
         "no call for the launch: {generated}"
     );
     assert!(

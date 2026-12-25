@@ -100,8 +100,9 @@ pub(in crate::commands) fn say_kept(trace: &TraceSummary) -> io::Result<()> {
 pub(super) enum TraceTask {
     /// Write a Rust test that does what a trace did
     ///
-    /// Each act is written against `flui-driver`, on the element it was done to, and each check that
-    /// held is an assertion. What cannot be written is a comment that says why.
+    /// The test is a scenario of `flui::testing`: each act is done to the element it was done to, and each
+    /// check that held is an assertion. With `--root` it runs in memory, else on the application it
+    /// starts. What cannot be written is a comment that says why.
     Codegen(Codegen),
     /// Show what a trace did, step by step
     ///
@@ -132,6 +133,10 @@ pub(super) struct Codegen {
     /// `Launch::cargo_example("gallery")` (default: this package's binary)
     #[arg(long, value_name = "EXPR")]
     launch: Option<String>,
+    /// Run the test in memory, with no window and no waiting for real time, on the view this function
+    /// answers, by its Rust path, such as `shop::app`
+    #[arg(long, value_name = "PATH", conflicts_with = "launch")]
+    root: Option<String>,
     /// The new file the test goes to, such as `tests/login.rs` (default: standard output)
     #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
@@ -187,12 +192,13 @@ impl Codegen {
             Some(name) => name,
             None => named_after(&self.trace)?,
         };
-        let launch = match self.launch {
-            Some(launch) => launch,
-            None => this_binary()?,
+        let options = match (self.root, self.launch) {
+            (Some(root), _) => CodegenOptions::mounted(&name, root),
+            (None, Some(launch)) => CodegenOptions::new(&name, launch),
+            (None, None) => CodegenOptions::new(&name, this_binary()?),
         };
-        let source = trace::codegen(&trace, &CodegenOptions::new(&name, launch))
-            .map_err(|error| CliError::Usage(printable(&error)))?;
+        let source =
+            trace::codegen(&trace, &options).map_err(|error| CliError::Usage(printable(&error)))?;
         let left_out = source
             .lines()
             .filter(|line| line.trim_start().starts_with("// not generated:"))
@@ -203,7 +209,7 @@ impl Codegen {
             event["file"] = ui::path(file).into();
             ui::emit("drive.test", &event);
             ui::success(format!(
-                "Wrote `{name}` to {}. It needs `flui-driver` as a dev-dependency",
+                "Wrote `{name}` to {}. Its first lines name the dev-dependencies it needs",
                 file.display()
             ))?;
         } else if ui::is_json() {
@@ -282,8 +288,8 @@ fn this_binary() -> CliResult<String> {
         .block_on(cargo::select_target(&here, &BuildUnit::DefaultBinary))
         .map_err(|error| {
             CliError::Usage(format!(
-                "say how the test starts the app, such as `--launch 'Launch::headless(|| App)'`: \
-                 {error}"
+                "say how the test starts the app, such as `--root shop::app` or \
+                 `--launch 'Launch::headless(|| App)'`: {error}"
             ))
         })?;
     Ok(format!(
