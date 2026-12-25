@@ -1134,7 +1134,6 @@ pub(super) struct AnnounceOnExit<'a, R: Routable>(&'a RouterShared<R>);
 impl<R: Routable> Drop for AnnounceOnExit<'_, R> {
     fn drop(&mut self) {
         self.0.refresh_first_shell();
-        self.0.look_again();
         self.0.announce();
     }
 }

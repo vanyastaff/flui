@@ -219,13 +219,15 @@ impl<R: Routable> RouterShared<R> {
             .borrow_mut()
             .get_mut(&run)
             .map(|record| record.awaiting.replace(Rc::clone(scope)));
-        if known.is_some() {
+        // One look at a time: a look that finds the shell not laid out yet
+        // looks again itself.
+        if let Some(None) = known {
             self.look_for_outlet(run);
         }
         drop(known);
     }
 
-    /// Look at the end of the frame for the `Outlet` that `run` awaits.
+    /// Look at the end of the next frame for the `Outlet` that `run` awaits.
     fn look_for_outlet(&self, run: RunKey) {
         let post_frame = self.navigator().ok().and_then(|it| it.post_frame_handle());
         let Some(post_frame) = post_frame else {
@@ -241,23 +243,11 @@ impl<R: Routable> RouterShared<R> {
         });
     }
 
-    /// [`look_for_outlet`](Self::look_for_outlet) again for the top run, when
-    /// an edit uncovered its shell before that was laid out.
-    pub(super) fn look_again(&self) {
-        let awaiting = self.stack.try_borrow().ok().and_then(|stack| {
-            let run = *stack.last()?.runs.first()?;
-            let runs = self.runs.try_borrow().ok()?;
-            runs.get(&run)?.awaiting.is_some().then_some(run)
-        });
-        if let Some(run) = awaiting {
-            self.look_for_outlet(run);
-        }
-    }
-
     /// Report that the shell of `run` mounted no `Outlet`: the entries stay on
     /// the stack with no page to show them. A shell not laid out yet, under a
-    /// page that covers it, say, is asked again later: a `LayoutBuilder` in it
-    /// has built nothing.
+    /// page that covers it or the Router, say, is looked at again after the
+    /// next frame: a `LayoutBuilder` in it has built nothing. That asks for
+    /// no frame, so it costs nothing while the application is idle.
     fn report_missing_outlet(&self, run: RunKey) {
         if !self.mounted.get() {
             return;
@@ -266,8 +256,12 @@ impl<R: Routable> RouterShared<R> {
             .runs
             .borrow()
             .get(&run)
-            .is_some_and(|record| record.outlet.is_none());
+            .map(|record| record.outlet.is_none());
+        let Some(missing) = missing else {
+            return;
+        };
         if missing && !self.is_laid_out(run) {
+            self.look_for_outlet(run);
             return;
         }
         let looked = self
