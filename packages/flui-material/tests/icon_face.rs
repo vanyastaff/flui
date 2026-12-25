@@ -22,6 +22,7 @@ fn glyphs_of(text: &str) -> Vec<u16> {
         .shape(&ParagraphSpec {
             font_weight_adjustment: 0,
             spans: &spans,
+            inline_boxes: &[],
             default_style: Some(&style),
             font_size: 24.0,
             max_width: None,

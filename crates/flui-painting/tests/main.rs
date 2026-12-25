@@ -432,6 +432,8 @@ fn scene3d_contract() {
         ],
     );
 }
+#[path = "inline_boxes.rs"]
+mod inline_boxes;
 #[path = "placeholder_spans.rs"]
 mod placeholder_spans;
 #[path = "shape_cache.rs"]

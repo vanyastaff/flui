@@ -176,6 +176,7 @@ pub(crate) fn draw_label(
         .shape(&ParagraphSpec {
             font_weight_adjustment: 0,
             spans: &spans,
+            inline_boxes: &[],
             default_style: None,
             font_size,
             max_width: None,
@@ -330,6 +331,7 @@ mod tests {
             text.shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: None,
                 font_size: 11.0,
                 max_width: None,

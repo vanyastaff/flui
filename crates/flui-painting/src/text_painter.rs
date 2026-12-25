@@ -28,9 +28,11 @@ mod long_text;
 mod measure;
 mod measurement;
 mod paint;
+mod placeholders;
 mod probe;
 mod sizing;
 
+use placeholders::PlaceholderRects;
 use probe::NextShaping;
 
 pub use constraints::TextConstraints;
@@ -150,6 +152,8 @@ pub(super) struct TextLayoutCache {
     /// for the current text: a paint-only `set_text` replaces them with the
     /// layout kept. `None` when the text paints neither.
     pub(super) decor: Option<Box<decor::SpanDecor>>,
+    /// Where the lines have the measured placeholders of the text.
+    placeholders: PlaceholderRects,
 }
 
 impl TextLayoutCache {
@@ -173,6 +177,7 @@ impl TextLayoutCache {
         self.size = metrics.size;
         if moved == Moved::Lines {
             self.paragraph = OnceLock::new();
+            self.placeholders = PlaceholderRects::default();
             if let Some(decor) = &mut self.decor {
                 decor.lines_moved();
             }

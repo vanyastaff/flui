@@ -87,6 +87,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: None,
                 font_size: 20.0,
                 max_width: None,

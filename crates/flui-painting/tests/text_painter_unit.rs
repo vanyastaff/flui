@@ -298,6 +298,7 @@ pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights()
     let inherited = TextContext::new(&fonts)
         .shape(&flui_painting::parley_text::ParagraphSpec {
             spans: &spans,
+            inline_boxes: &[],
             default_style: Some(&default_style),
             font_size: 16.0,
             font_weight_adjustment: 237,
@@ -719,6 +720,7 @@ pub(crate) mod parley_measurement {
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: None,
                 font_size: SIZE as f32,
                 max_width: None,
@@ -776,6 +778,7 @@ pub(crate) mod parley_measurement {
                 .shape(&ParagraphSpec {
                     font_weight_adjustment: 0,
                     spans: &spans,
+                    inline_boxes: &[],
                     default_style: root,
                     font_size: SIZE as f32,
                     max_width: None,
@@ -945,10 +948,10 @@ fn a_recolor_asks_the_heap_only_for_what_the_layout_keeps() {
     }
 }
 
-/// A placeholder root is shaped as the one object replacement character a
-/// text root holding that character is shaped as.
+/// A placeholder that is the whole text reserves its own box on a line of the default style, not
+/// the glyph of the character it stands for.
 #[test]
-fn a_placeholder_root_lays_out_as_an_object_replacement_character() {
+fn a_placeholder_root_lays_out_as_its_box() {
     use flui_painting::typography::{InlineSpan, PlaceholderAlignment, PlaceholderSpan};
 
     let fonts = FontCollection::new();
@@ -961,16 +964,15 @@ fn a_placeholder_root_lays_out_as_an_object_replacement_character() {
             .expect("valid fixture lays out");
         painter.size()
     };
-    let placeholder = laid_out(InlineSpan::from(PlaceholderSpan::fixed(
-        4.0,
-        4.0,
-        PlaceholderAlignment::Middle,
-    )));
-    assert!(placeholder.width > 0.0, "{placeholder:?}");
-    assert_eq!(
-        placeholder,
-        laid_out(InlineSpan::from(TextSpan::new("\u{FFFC}")))
-    );
+    let boxed = |width, height| {
+        let alignment = PlaceholderAlignment::Baseline;
+        laid_out(PlaceholderSpan::fixed(width, height, alignment).into())
+    };
+    let line = laid_out(TextSpan::new("a").into()).height;
+    let small = boxed(4.0, 4.0);
+    assert_eq!((small.width, small.height), (4.0, line));
+    let tall = boxed(30.0, 100.0);
+    assert!(tall.width == 30.0 && tall.height > 100.0, "{tall:?}");
 }
 
 /// A dry measure of a warm paragraph asks the heap for nothing, under exact

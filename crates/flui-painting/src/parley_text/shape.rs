@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::caret::PlacedLines;
 use super::glyph_fills::GlyphFills;
+use super::inline_box::{self, InlineBoxSpec};
 use super::line_ends::{Lines, lines_reach};
 use super::shape_cache::{Held, KeptShaping, LentParagraph, Made, Shaping};
 use super::stable_widths::{StableWidths, break_lines, steps_back};
@@ -25,7 +26,7 @@ use crate::typography::{FontStyle, OpenTypeTag, TextAlign, TextOverflow, TextSty
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Rect;
 use parley::fontique::{Collection, FamilyId};
-use parley::layout::PositionedLayoutItem;
+use parley::layout::{PositionedInlineBox, PositionedLayoutItem};
 use parley::setting::{FontFeature, FontVariation, Tag};
 use parley::style::{
     FontFamily, FontFamilyName, FontFeatures, FontStyle as ParleyFontStyle, FontVariations,
@@ -37,10 +38,12 @@ use smallvec::SmallVec;
 use crate::text_layout::font_resolve::{Family, resolve_families};
 use crate::text_layout::{SPARE_SPAN_TEXT, TextContext, TextLayoutError, TextLayoutResult};
 
+mod box_rects;
 mod cutting;
 mod display;
 mod kept_line;
 mod label;
+mod line_boxes;
 mod shown;
 mod text_box;
 mod widths;
@@ -59,6 +62,9 @@ pub struct ParagraphSpec<'a> {
     /// The styled spans, in order; their texts concatenate to the paragraph.
     /// Each span's style is already merged over its ancestors'.
     pub spans: &'a [(String, Option<TextStyle>)],
+    /// The boxes the text holds, in text order: each stands at a U+FFFC of a span, which has the
+    /// style it is aligned against.
+    pub inline_boxes: &'a [InlineBoxSpec],
     /// The style applied where a span sets nothing of its own.
     pub default_style: Option<&'a TextStyle>,
     /// The paragraph's font size, in logical pixels.
@@ -399,9 +405,12 @@ impl ParagraphLayout {
         }
     }
 
-    /// Whether the shaping is of `paragraph`'s spans, span by span.
+    /// Whether the shaping is of `paragraph`'s spans, span by span, with a box where each of its
+    /// boxes stands.
     fn holds_whole(&self, paragraph: &ParagraphSpec<'_>) -> bool {
-        self.shaping.spans.len() == paragraph.spans.len()
+        self.shaping
+            .has_boxes_at_the_places_of(paragraph.inline_boxes)
+            && self.shaping.spans.len() == paragraph.spans.len()
             && self
                 .shaping
                 .spans
@@ -415,6 +424,16 @@ impl ParagraphLayout {
                     rest.strip_prefix(text.as_str())
                 })
                 .is_some_and(str::is_empty)
+    }
+
+    /// Whether the boxes in its text are `boxes`, each where that stands, as large and aligned
+    /// as it is.
+    pub(crate) fn has_the_boxes(&self, boxes: &[InlineBoxSpec]) -> bool {
+        self.shaping.has_boxes_at_the_places_of(boxes)
+            && self
+                .shaping
+                .layout()
+                .is_none_or(|layout| inline_box::are_as(layout, boxes))
     }
 
     pub(super) fn visible_line_width(line: &parley::layout::Line<'_, Unpainted>) -> f32 {
@@ -549,10 +568,14 @@ impl ParagraphLayout {
             (Some(layout), _) => layout,
             (None, label) => return label.map_or(0.0, |label| label.drop),
         };
-        // A line has its runs as they are seen; the first of the text may be another.
-        let first = layout
-            .lines()
-            .find_map(|line| line.runs().min_by_key(|run| run.text_range().start));
+        // A line has its runs as they are seen; the first of the text may be another. A box is a
+        // run that no face draws.
+        let is_drawn = |start| !inline_box::is_at(layout, &self.shaping.text, start);
+        let first = layout.lines().find_map(|line| {
+            line.runs()
+                .filter(|run| is_drawn(run.text_range().start))
+                .min_by_key(|run| run.text_range().start)
+        });
         first
             .zip(layout.root_span_metrics())
             .map_or(0.0, |(run, line)| {
@@ -584,9 +607,13 @@ impl ParagraphLayout {
                 let (site, face) = match shows {
                     Shows::Cluster(cluster) => {
                         let text = cluster.text_range();
+                        let text_start = text.start;
                         let span = ends.at(text.start).filter(|_| text.start < trailing);
                         let site = span.map(|span| ClusterSite { span, text });
-                        (site, Some(cluster.face_at_size()))
+                        // No line is drawn through a box, which has no face to say where.
+                        let face =
+                            (!self.shaping.has_box_at(text_start)).then(|| cluster.face_at_size());
+                        (site, face)
                     }
                     Shows::Ellipsis(hidden) => {
                         let site = ClusterSite {
@@ -882,8 +909,11 @@ fn summed_height(line_heights: impl Iterator<Item = f32>) -> f32 {
 /// Whether no span of `paragraph` gives the line it is on a box of its own but by the
 /// font of its glyphs: they set one line height, and one that holds hard breaks alone,
 /// which have no glyph, is laid out as the nearest one before it that has some or as any
-/// after it.
+/// after it. A text with a box of its own in it does not: that is as tall as it is.
 fn set_one_line_box(paragraph: &ParagraphSpec<'_>) -> bool {
+    if !paragraph.inline_boxes.is_empty() {
+        return false;
+    }
     let height = |style: Option<&TextStyle>| {
         let of = |style: Option<&TextStyle>| style.and_then(TextStyle::height);
         of(style).or_else(|| of(paragraph.default_style))
@@ -1034,8 +1064,8 @@ enum Start {
     },
     /// A layout of it in another box.
     Lines(ParagraphLayout),
-    /// A layout of its text whose lines are ended or placed by other rules than its own, so
-    /// that it takes the shaping alone.
+    /// A layout of its text whose lines are ended or placed by other rules than its own, or
+    /// around boxes of other sizes, so that it takes the shaping alone.
     Shaping(ParagraphLayout),
 }
 
@@ -1056,8 +1086,10 @@ impl Start {
             Some(Dropped::Shaping(layout)) if layout.holds_whole(paragraph) => {
                 if layout.is_label() {
                     Self::AGAIN
-                } else {
+                } else if layout.has_the_boxes(paragraph.inline_boxes) {
                     Self::Lines(layout)
+                } else {
+                    Self::Shaping(layout)
                 }
             }
             Some(Dropped::Shaping(layout)) => Self::spans(Some(layout.shaping)),
@@ -1144,6 +1176,7 @@ fn sets_closer(paragraph: &ParagraphSpec<'_>) -> bool {
 }
 
 fn validate_request(paragraph: &ParagraphSpec<'_>) -> Result<(), TextLayoutError> {
+    inline_box::validate(paragraph.inline_boxes, paragraph.spans)?;
     crate::text_layout::error::font_size(f64::from(paragraph.font_size))?;
     crate::text_layout::error::width(f64::from(paragraph.min_width))?;
     if let Some(width) = paragraph.max_width {
@@ -1236,11 +1269,12 @@ fn validate_lines(paragraph: &ParagraphLayout) -> Result<(), TextLayoutError> {
         .ok_or(TextLayoutError::NonFiniteGeometry)
 }
 
-/// Refuses a layout that places a glyph nowhere finite. Asked of a new shaping alone:
-/// breaking it again moves the clusters between the lines and shapes only the ones at
+/// Refuses a layout that places a glyph or a box nowhere finite. Asked of a new shaping, and of
+/// one whose boxes have other sizes, alone: breaking it again moves the clusters between the
+/// lines and shapes only the ones at
 /// a line's edge anew, in the same faces and sizes, and [`validate_lines`] still
 /// refuses a line whose advance or place is not finite.
-fn validate_glyphs(paragraph: &ParagraphLayout) -> Result<(), TextLayoutError> {
+fn validate_items(paragraph: &ParagraphLayout) -> Result<(), TextLayoutError> {
     let finite = paragraph
         .shaping
         .laid_out()
@@ -1254,7 +1288,16 @@ fn validate_glyphs(paragraph: &ParagraphLayout) -> Result<(), TextLayoutError> {
                         glyph.x.is_finite() && glyph.y.is_finite() && glyph.advance.is_finite()
                     })
             }
-            PositionedLayoutItem::InlineBox(_) => true,
+            PositionedLayoutItem::InlineBox(placed) => {
+                let PositionedInlineBox {
+                    x,
+                    y,
+                    width,
+                    height,
+                    ..
+                } = placed;
+                [x, y, width, height].into_iter().all(f32::is_finite)
+            }
         });
     finite
         .then_some(())
@@ -1372,6 +1415,9 @@ impl TextContext {
         let mut broken = None;
         let mut cutting = None;
         let shaped_anew = matches!(start, Start::Spans { .. });
+        // Whether the boxes in the text have other sizes than the layout this one is made from has,
+        // and the ellipsis that one is cut beside.
+        let (mut has_new_boxes, mut ellipsis) = (false, None);
         // How many lines of the layout this one is made from end inside a word.
         let mut parted = 0;
         // Whether the text has had more than one line that stand in no layout.
@@ -1396,26 +1442,41 @@ impl TextContext {
                 before.shaping
             }
             Start::Shaping(kept) => {
-                #[cfg(any(test, feature = "testing"))]
-                {
-                    self.rebroken += 1;
-                }
-                let mut shaping = kept.shaping;
-                parted = shaping.words_parted();
-                let shaped = Arc::make_mut(&mut shaping);
-                if paragraph.overflow.is_ellipsis() && kept.cutting.is_none() {
+                let ParagraphLayout {
+                    shaping: mut held,
+                    cutting: kept_cutting,
+                    ..
+                } = kept;
+                parted = held.words_parted();
+                let shaped = Arc::make_mut(&mut held);
+                if paragraph.overflow.is_ellipsis() && kept_cutting.is_none() {
                     // Read without the units an ellipsis may hide.
                     shaped.ends = OnceLock::new();
                 }
+                has_new_boxes = shaped.take_boxes(paragraph.inline_boxes)?;
+                // The same text is cut beside the same ellipsis.
+                ellipsis = kept_cutting.map(|cutting| (cutting.ellipsis, cutting.ellipsis_width));
                 // As `shape_spans` leaves it.
                 let layout = shaped.layout_mut();
                 layout.set_alignment(Alignment::Start, AlignmentOptions::default());
-                layout.break_all_lines(paragraph.shaped_width());
-                shaping
+                // Wrapped lines are broken where they are cut, and what the cut reads of them
+                // before is the same of any lines.
+                if paragraph.ends_lines_at_breaks_alone() || !paragraph.overflow.is_ellipsis() {
+                    #[cfg(any(test, feature = "testing"))]
+                    {
+                        self.rebroken += 1;
+                    }
+                    layout.break_all_lines(paragraph.shaped_width());
+                }
+                held
             }
         };
         if paragraph.overflow.is_ellipsis() && cutting.is_none() {
-            cutting = Some(Box::new(self.cutting(paragraph, &shaping)?));
+            let (ellipsis, width) = match ellipsis {
+                Some(ellipsis) => ellipsis,
+                None => self.ellipsis(paragraph)?,
+            };
+            cutting = Some(Box::new(Cutting::new(paragraph, &shaping, ellipsis, width)));
         }
         // One that others share stays with them as it is.
         let is_own = Arc::strong_count(&shaping) == 1;
@@ -1511,8 +1572,8 @@ impl TextContext {
             read: AtomicBool::new(false),
         };
         validate_lines(&layout)?;
-        if shaped_anew {
-            validate_glyphs(&layout)?;
+        if shaped_anew || has_new_boxes {
+            validate_items(&layout)?;
         }
         let shaped = Arc::make_mut(&mut layout.shaping);
         shaped.has_broken |= was_counted;
@@ -1535,16 +1596,15 @@ impl TextContext {
         Ok(layout)
     }
 
-    /// What cuts `paragraph`, shaped as `shaped` by [`shape_spans`](Self::shape_spans): its
-    /// ellipsis is a paragraph of its own, in the paragraph's own style, which every text of
-    /// that style shares through the shape cache.
-    fn cutting(
+    /// The ellipsis that cuts `paragraph` and how wide it is: a paragraph of its own, in the
+    /// paragraph's own style, which every text of that style shares through the shape cache.
+    fn ellipsis(
         &mut self,
         paragraph: &ParagraphSpec<'_>,
-        shaped: &Shaping,
-    ) -> Result<Cutting, TextLayoutError> {
+    ) -> Result<(Arc<Shaping>, f32), TextLayoutError> {
         let ellipsis = self.shape(&ParagraphSpec {
             spans: &[(ELLIPSIS.to_owned(), None)],
+            inline_boxes: &[],
             max_width: None,
             min_width: 0.0,
             max_height: None,
@@ -1556,12 +1616,7 @@ impl TextContext {
             ..*paragraph
         })?;
         let width = ellipsis.reach();
-        Ok(Cutting::new(
-            paragraph,
-            shaped,
-            Arc::clone(&ellipsis.shaping),
-            width,
-        ))
+        Ok((Arc::clone(&ellipsis.shaping), width))
     }
 
     /// Shapes `paragraph`'s spans. Lines that an ellipsis cuts, or that end at hard breaks
@@ -1804,6 +1859,7 @@ impl TextContext {
         drop(properties);
         self.style_scratch = style_scratch;
         self.span_scratch = span_scratch;
+        inline_box::push(&mut builder, paragraph.inline_boxes, &text);
         // It clears what the layout held, and allocates only past its capacity.
         builder.build_into(into.layout_mut(), &breaks);
         // Reject overflow before the line breaker consumes derived advances.
@@ -2277,6 +2333,7 @@ mod tests {
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: None,
                 font_size: 16.0,
                 max_width: Some(WIDTH),
@@ -2361,6 +2418,7 @@ mod tests {
                 .shape(&ParagraphSpec {
                     font_weight_adjustment: 0,
                     spans: &spans,
+                    inline_boxes: &[],
                     default_style: None,
                     font_size: 16.0,
                     max_width: None,
@@ -2394,6 +2452,7 @@ mod tests {
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: None,
                 font_size: 16.0,
                 max_width: Some(60.0),
@@ -2448,6 +2507,7 @@ mod tests {
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: None,
                 font_size: 16.0,
                 max_width: Some(96.0),
@@ -2491,6 +2551,7 @@ mod tests {
             .shape(&ParagraphSpec {
                 font_weight_adjustment: 0,
                 spans: &spans,
+                inline_boxes: &[],
                 default_style: None,
                 font_size: 16.0,
                 max_width: None,
@@ -2622,6 +2683,7 @@ mod relayout_tests {
         ParagraphSpec {
             font_weight_adjustment: 0,
             spans,
+            inline_boxes: &[],
             default_style: None,
             font_size: 16.0,
             max_width: Some(max_width),
@@ -2719,6 +2781,7 @@ mod relayout_tests {
                 let layout = ctx
                     .shape(&ParagraphSpec {
                         spans: &spans,
+                        inline_boxes: &[],
                         default_style: None,
                         font_size: 16.0,
                         font_weight_adjustment: 0,

@@ -1,0 +1,1138 @@
+//! The boxes a text's placeholders reserve on its lines: where each stands, what makes a line
+//! break beside it, and what a box of another size costs (ADR-0452 §3, §4).
+
+use flui_foundation::TextDirection;
+use flui_foundation::geometry::{Offset, Rect};
+use flui_painting::testing::{text_context_rebreaks, text_context_shapings};
+use flui_painting::typography::{
+    FontWeight, InlineSpan, PlaceholderAlignment, PlaceholderDimensions, PlaceholderOrdinal,
+    PlaceholderSpan, TextAlign, TextBaseline, TextOverflow, TextPosition, TextSpan, TextStyle,
+};
+use flui_painting::{
+    LongTextPainter, TextConstraints, TextContext, TextLayoutError, TextMeasurement,
+    TextMeasurementError, TextPainter, TextSizing,
+};
+
+use skrifa::MetadataProvider;
+
+use crate::text_rewrap::{NARROW, PROSE, WIDE, fonts, keeping_nothing, painted, painter};
+
+const SIZE: f64 = 16.0;
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.02
+}
+
+fn context() -> TextContext {
+    TextContext::new(&fonts())
+}
+
+fn styled(text: &str, size: f64) -> TextSpan {
+    TextSpan::styled(text, TextStyle::new().with_font_size(size))
+}
+
+/// Text in the font size of these tests.
+fn root(text: &str) -> TextSpan {
+    styled(text, SIZE)
+}
+
+fn measured() -> PlaceholderSpan {
+    PlaceholderSpan::measured(PlaceholderAlignment::Baseline)
+}
+
+const fn sized(width: f64, height: f64) -> PlaceholderDimensions {
+    PlaceholderDimensions {
+        width,
+        height,
+        baseline_offset: None,
+    }
+}
+
+fn lay_out(
+    painter: &mut TextPainter,
+    context: &mut TextContext,
+    width: f64,
+    boxes: &[PlaceholderDimensions],
+) -> Result<(), TextMeasurementError> {
+    TextMeasurement::new(context, &TextSizing::fixed())
+        .placeholders(boxes)
+        .layout(painter, TextConstraints::of_width(0.0, width))
+}
+
+/// `text` laid out in a box `width` wide with `boxes` for its measured placeholders.
+fn laid_out(
+    text: impl Into<InlineSpan>,
+    width: f64,
+    boxes: &[PlaceholderDimensions],
+) -> TextPainter {
+    let mut painter = painter(text);
+    lay_out(&mut painter, &mut context(), width, boxes).expect("lays out");
+    painter
+}
+
+/// How many shapings and how many breakings.
+type Costs = (u64, u64);
+
+/// What `work` costs in `context`.
+fn costs(context: &mut TextContext, work: impl FnOnce(&mut TextContext)) -> Costs {
+    let before = (
+        text_context_shapings(context),
+        text_context_rebreaks(context),
+    );
+    work(context);
+    (
+        text_context_shapings(context) - before.0,
+        text_context_rebreaks(context) - before.1,
+    )
+}
+
+fn caret(painter: &TextPainter, offset: usize) -> Offset<f64> {
+    painter.offset_for_caret(TextPosition::downstream(offset))
+}
+
+fn baseline(painter: &TextPainter) -> f64 {
+    painter.compute_distance_to_actual_baseline(TextBaseline::Alphabetic)
+}
+
+fn glyphs(painter: &TextPainter) -> usize {
+    painted(painter).runs().map(|run| run.glyphs().len()).sum()
+}
+
+fn only_rect(painter: &TextPainter) -> Rect<f64> {
+    match painter.placeholder_rects() {
+        [Some(rect)] => *rect,
+        rects => panic!("one box is shown: {rects:?}"),
+    }
+}
+
+/// The ordinals of `text`'s measured placeholders.
+fn ordinals(text: &InlineSpan) -> Vec<PlaceholderOrdinal> {
+    let offsets = text.placeholder_offsets();
+    offsets.into_iter().filter_map(|(_, at)| at).collect()
+}
+
+/// A caret stands before a box and after it and nowhere in it, a tap goes to the nearer side,
+/// a selection of its character is as wide as it, and it is a word of its own.
+#[test]
+fn a_placeholder_takes_one_text_position() {
+    let text: InlineSpan = root("ab")
+        .with_child(measured())
+        .with_child(TextSpan::new("cd"))
+        .into();
+    assert_eq!(text.to_plain_text(), "ab\u{FFFC}cd");
+    let painter = laid_out(text, WIDE, &[sized(40.0, 10.0)]);
+    let rect = only_rect(&painter);
+    assert!(near(rect.width(), 40.0) && near(rect.height(), 10.0));
+    let (before, after) = (2, 2 + '\u{FFFC}'.len_utf8());
+    assert!(near(caret(&painter, before).dx, rect.left()));
+    assert!(near(caret(&painter, after).dx, rect.right()));
+    let y = rect.center().y;
+    for (x, offset) in [(rect.left() + 5.0, before), (rect.right() - 5.0, after)] {
+        let position = painter.position_for_offset(Offset::new(x, y));
+        assert_eq!(position.offset, offset, "a tap at {x}");
+    }
+    match &painter.boxes_for_selection(before, after)[..] {
+        [selected] => assert!(near(selected.rect.width(), 40.0), "{selected:?}"),
+        boxes => panic!("a character is selected in one box: {boxes:?}"),
+    }
+    let word = painter.word_boundary(TextPosition::downstream(before));
+    assert_eq!((word.start, word.end), (before, after));
+}
+
+/// The box moves what stands after it by its width, no glyph is drawn for its character, and
+/// each box of a tree is found at its own place whichever span holds it.
+#[test]
+fn a_nested_placeholder_reserves_its_box_on_the_line() {
+    let text = |boxed: bool| {
+        let nested = TextSpan::new("bb");
+        let nested = if boxed {
+            nested.with_child(measured())
+        } else {
+            nested
+        };
+        root("aa ")
+            .with_child(nested)
+            .with_child(TextSpan::new("cc"))
+    };
+    let boxes = [sized(30.0, 12.0)];
+    let (with, without) = (
+        laid_out(text(true), WIDE, &boxes),
+        laid_out(text(false), WIDE, &[]),
+    );
+    let rect = only_rect(&with);
+    assert!(near(rect.left(), caret(&without, 5).dx));
+    assert!(near(rect.width(), 30.0) && near(rect.height(), 12.0));
+    assert!(near(with.width(), without.width() + 30.0));
+    let object = '\u{FFFC}'.len_utf8();
+    assert!(near(
+        caret(&with, 5 + object).dx,
+        caret(&without, 5).dx + 30.0
+    ));
+    assert_eq!(glyphs(&with), glyphs(&without));
+}
+
+/// A box in a span of another font size stands against that span's font, not the paragraph's.
+#[test]
+fn a_nested_placeholder_is_aligned_against_the_span_that_holds_it() {
+    let boxes = [sized(20.0, 6.0)];
+    // How far above the baseline a box aligned with the top of its text starts.
+    let over = |text: TextSpan| {
+        let painter = laid_out(text, WIDE, &boxes);
+        baseline(&painter) - only_rect(&painter).top()
+    };
+    let top = PlaceholderSpan::measured(PlaceholderAlignment::Top);
+    let in_text = |size| over(styled("Ag", size).with_child(top.clone()));
+    let (small, large) = (in_text(12.0), in_text(24.0));
+    assert!(large > small + 5.0, "{large} over {small}");
+    let nested = over(styled("Ag", 12.0).with_child(styled("Ag", 24.0).with_child(top.clone())));
+    assert!(near(nested, large), "{nested}, {large} in its own size");
+    // Its span holds nothing else.
+    let alone = over(styled("Ag", 12.0).with_child(
+        TextSpan::with_children(vec![top]).with_style(TextStyle::new().with_font_size(24.0)),
+    ));
+    assert!(near(alone, large), "{alone}, {large} beside text");
+}
+
+/// A U+FFFC an application writes in a span's text is a character: a glyph is drawn for it, it
+/// asks for no box and has none.
+#[test]
+fn an_object_replacement_character_in_a_spans_text_is_shaped_as_text() {
+    let painter = laid_out(root("a\u{FFFC}b"), WIDE, &[]);
+    assert_eq!(painter.placeholder_rects(), []);
+    assert_eq!(
+        glyphs(&painter),
+        glyphs(&laid_out(root("a b"), WIDE, &[])),
+        "three characters, three glyphs"
+    );
+    // Beside a box it stays one.
+    let beside = root("a\u{FFFC}b").with_child(measured());
+    let painter = laid_out(beside, WIDE, &[sized(20.0, 10.0)]);
+    let object = '\u{FFFC}'.len_utf8();
+    let rect = only_rect(&painter);
+    assert!(near(rect.left(), caret(&painter, 2 + object).dx));
+    assert_eq!(glyphs(&painter), 3);
+}
+
+/// The boxes a measurement gives are those of the measured placeholders alone, and so are the
+/// rectangles it answers: a fixed box takes its size from its span and no ordinal.
+#[test]
+fn a_measured_placeholder_after_a_fixed_one_is_found_at_its_own_ordinal() {
+    let text: InlineSpan = root("a")
+        .with_child(PlaceholderSpan::fixed(
+            50.0,
+            8.0,
+            PlaceholderAlignment::Baseline,
+        ))
+        .with_child(measured())
+        .with_child(TextSpan::new(" b "))
+        .with_child(measured())
+        .into();
+    let ordinals = ordinals(&text);
+    let painter = laid_out(text, WIDE, &[sized(20.0, 10.0), sized(30.0, 12.0)]);
+    let rects: Vec<_> = ordinals
+        .iter()
+        .map(|&at| painter.placeholder_rect(at).expect("is shown"))
+        .collect();
+    assert_eq!(
+        painter.placeholder_rects(),
+        [Some(rects[0]), Some(rects[1])]
+    );
+    assert!(near(rects[0].width(), 20.0) && near(rects[1].width(), 30.0));
+    assert!(near(rects[0].left(), caret(&painter, 1).dx + 50.0));
+    assert!(rects[1].left() > rects[0].right());
+    assert_eq!(
+        laid_out(root("no box"), WIDE, &[]).placeholder_rect(ordinals[1]),
+        None,
+        "an ordinal the text does not hold"
+    );
+}
+
+/// A box that is cut, by a line limit or behind an ellipsis, has no rectangle, and the others
+/// keep theirs at their own ordinals: also one that stands after the hidden stretch.
+#[test]
+fn a_hidden_placeholder_has_no_rect_and_the_others_keep_theirs() {
+    let words = "one two three four five six seven";
+    // Three boxes: at the start, in the middle and at the end.
+    let text = || -> InlineSpan {
+        root("")
+            .with_child(measured())
+            .with_child(TextSpan::new(words))
+            .with_child(measured())
+            .with_child(TextSpan::new(words))
+            .with_child(measured())
+            .into()
+    };
+    let boxes = [sized(20.0, 10.0), sized(21.0, 11.0), sized(22.0, 12.0)];
+    let rows = [
+        (TextOverflow::Clip, [true, false, false]),
+        (TextOverflow::Ellipsis, [true, false, false]),
+        (TextOverflow::StartEllipsis, [false, false, true]),
+        (TextOverflow::MiddleEllipsis, [true, false, true]),
+    ];
+    for (overflow, shown) in rows {
+        let mut painter = painter(text())
+            .with_max_lines(Some(1))
+            .with_overflow(overflow);
+        lay_out(&mut painter, &mut context(), 160.0, &boxes).expect("lays out");
+        let rects = painter.placeholder_rects().to_vec();
+        let are_shown: Vec<bool> = rects.iter().map(Option::is_some).collect();
+        assert_eq!(are_shown, shown, "{overflow:?}: {rects:?}");
+        for (rect, size) in rects.iter().zip(&boxes) {
+            let Some(rect) = rect else { continue };
+            assert!(near(rect.width(), size.width) && near(rect.height(), size.height));
+            assert!(
+                rect.left() >= -0.01 && rect.right() <= 160.01,
+                "{overflow:?}: {rect:?} is in the box"
+            );
+        }
+        if let (TextOverflow::StartEllipsis, Some(last)) = (overflow, rects[2]) {
+            // It ends the line, behind the ellipsis and the text that is kept.
+            assert!(near(last.right(), painter.width()), "{last:?}");
+            assert!(last.left() > 100.0, "{last:?}");
+        }
+    }
+}
+
+/// A line is as tall as a box it shows, and a tall box an ellipsis hides gives its line no
+/// height.
+#[test]
+fn a_line_is_as_tall_as_the_boxes_it_shows() {
+    let plain = laid_out(root("words"), WIDE, &[]).height();
+    let tall = [sized(10.0, 80.0)];
+    let text = || root("words that are cut before the ").with_child(measured());
+    let whole = laid_out(text(), 1000.0, &tall);
+    assert!(whole.height() > 80.0, "{}", whole.height());
+    assert!(near(only_rect(&whole).bottom(), baseline(&whole)));
+    for limited_by_height in [false, true] {
+        let mut cut = painter(text()).with_overflow(TextOverflow::Ellipsis);
+        if !limited_by_height {
+            cut.set_max_lines(Some(1));
+        }
+        TextMeasurement::new(&mut context(), &TextSizing::fixed())
+            .placeholders(&tall)
+            .layout(
+                &mut cut,
+                TextConstraints {
+                    max_height: if limited_by_height {
+                        plain
+                    } else {
+                        f64::INFINITY
+                    },
+                    ..TextConstraints::of_width(0.0, 100.0)
+                },
+            )
+            .expect("lays out");
+        assert_eq!(cut.placeholder_rects(), [None]);
+        assert!(near(cut.height(), plain), "{} of {plain}", cut.height());
+    }
+    // One it shows makes the cut line as tall.
+    let mut cut = painter(
+        root("a ")
+            .with_child(measured())
+            .with_child(TextSpan::new(" and a text that is cut")),
+    )
+    .with_overflow(TextOverflow::Ellipsis)
+    .with_max_lines(Some(1));
+    lay_out(&mut cut, &mut context(), 100.0, &tall).expect("lays out");
+    assert!(near(only_rect(&cut).height(), 80.0));
+    assert!(cut.height() > 80.0);
+    assert!(near(only_rect(&cut).bottom(), baseline(&cut)));
+}
+
+/// Each alignment puts the box where it says against the text of its span.
+#[test]
+fn every_placeholder_alignment_places_its_box_against_its_span() {
+    use PlaceholderAlignment as Align;
+
+    const HEIGHT: f64 = 6.0;
+    let rect_of = |alignment, baseline_offset| {
+        let text = root("Agx").with_child(PlaceholderSpan::measured(alignment));
+        let painter = laid_out(
+            text,
+            WIDE,
+            &[PlaceholderDimensions {
+                baseline_offset,
+                ..sized(10.0, HEIGHT)
+            }],
+        );
+        let rect = only_rect(&painter);
+        // From the baseline, down.
+        (
+            rect.top() - baseline(&painter),
+            rect.bottom() - baseline(&painter),
+        )
+    };
+    let shaped = painted(&laid_out(root("Agx"), WIDE, &[]));
+    let run = shaped.runs().next().expect("a run");
+    let bytes = run.face().blob().bytes();
+    let font = skrifa::FontRef::new((**bytes).as_ref()).expect("a face");
+    let size = skrifa::instance::Size::new(run.font_size());
+    let metrics = font.metrics(size, skrifa::instance::LocationRef::default());
+    let (ascent, descent) = (f64::from(metrics.ascent), f64::from(-metrics.descent));
+    let x_height = f64::from(metrics.x_height.expect("the face says how high an x is"));
+    for (alignment, own, top) in [
+        (Align::Baseline, Some(4.0), -4.0),
+        (Align::Baseline, None, -HEIGHT),
+        (Align::AboveBaseline, Some(4.0), -HEIGHT),
+        (Align::BelowBaseline, Some(4.0), 0.0),
+        (Align::Top, Some(4.0), -ascent),
+        (Align::Bottom, Some(4.0), descent - HEIGHT),
+        (Align::Middle, Some(4.0), -(x_height + HEIGHT) / 2.0),
+    ] {
+        let rect = rect_of(alignment, own);
+        assert!(
+            near(rect.0, top) && near(rect.1, top + HEIGHT),
+            "{alignment:?}, {own:?}: {rect:?}, its top at {top}"
+        );
+    }
+}
+
+/// The baseline a measured box has stands on the text's, however much of the box is below it.
+#[test]
+fn a_baseline_placeholder_sits_on_the_baseline() {
+    let without = laid_out(root("Agx"), WIDE, &[]);
+    for (height, own) in [(10.0, 7.0), (60.0, 45.0), (60.0, 0.0), (60.0, 60.0)] {
+        let painter = laid_out(
+            root("Agx").with_child(measured()),
+            WIDE,
+            &[PlaceholderDimensions {
+                baseline_offset: Some(own),
+                ..sized(20.0, height)
+            }],
+        );
+        let rect = only_rect(&painter);
+        assert!(
+            near(rect.top() + own, baseline(&painter)),
+            "{height} high, its baseline at {own}: {rect:?} beside {}",
+            baseline(&painter)
+        );
+        assert!(rect.top() > -0.51 && rect.bottom() < painter.height() + 0.51);
+        assert!(painter.height() >= without.height());
+    }
+}
+
+/// A box takes the direction of the text around it: it stands where its character is seen.
+#[test]
+fn placeholders_in_right_to_left_text_are_ordered_with_their_runs() {
+    let boxes = [sized(20.0, 10.0), sized(30.0, 10.0)];
+    let laid = |text: TextSpan| {
+        let mut painter = painter(text).with_text_direction(TextDirection::Rtl);
+        lay_out(&mut painter, &mut context(), WIDE, &boxes).expect("lays out");
+        let [Some(first), Some(second)] = *painter.placeholder_rects() else {
+            panic!("both are shown: {:?}", painter.placeholder_rects());
+        };
+        (painter, first, second)
+    };
+    let hebrew = "\u{5D0}\u{5D1}";
+    let (painter, first, second) = laid(
+        root(hebrew)
+            .with_child(measured())
+            .with_child(TextSpan::new(hebrew))
+            .with_child(measured()),
+    );
+    assert!(second.right() < first.left(), "{first:?}, {second:?}");
+    // The text before a box is on its right.
+    assert!(near(caret(&painter, hebrew.len()).dx, first.right()));
+    assert!(near(second.left(), 0.0), "{second:?} ends the line");
+
+    // Among letters that read from the left the boxes do too.
+    let (_, first, second) = laid(
+        root(hebrew)
+            .with_child(TextSpan::new(" ab"))
+            .with_child(measured())
+            .with_child(TextSpan::new("cd"))
+            .with_child(measured())
+            .with_child(TextSpan::new("ef")),
+    );
+    assert!(first.right() < second.left(), "{first:?}, {second:?}");
+}
+
+/// A justified line spreads its spaces, and the boxes behind them go along.
+#[test]
+fn a_justified_line_moves_its_placeholders() {
+    let boxes = [sized(20.0, 10.0), sized(20.0, 10.0)];
+    let text = || {
+        root("aa ")
+            .with_child(measured())
+            .with_child(TextSpan::new(" bb "))
+            .with_child(measured())
+            .with_child(TextSpan::new(" ccccccccccccccc"))
+    };
+    let rects = |align| {
+        let mut painter = painter(text()).with_text_align(align);
+        TextMeasurement::new(&mut context(), &TextSizing::fixed())
+            .placeholders(&boxes)
+            .layout(&mut painter, TextConstraints::of_width(130.0, 130.0))
+            .expect("lays out");
+        assert_eq!(painter.line_metrics().len(), 2);
+        let [Some(first), Some(second)] = *painter.placeholder_rects() else {
+            panic!("both are shown: {:?}", painter.placeholder_rects());
+        };
+        assert!(near(first.left(), caret(&painter, 3).dx), "at its caret");
+        (first, second)
+    };
+    let (start, justified) = (rects(TextAlign::Start), rects(TextAlign::Justify));
+    let (by_first, by_second) = (
+        justified.0.left() - start.0.left(),
+        justified.1.left() - start.1.left(),
+    );
+    assert!(by_first > 1.0, "{by_first}");
+    assert!(by_second > by_first + 1.0, "{by_first}, then {by_second}");
+    assert!(near(justified.0.width(), 20.0), "its size is its own");
+    assert!(near(justified.1.right(), 130.0), "{:?}", justified.1);
+}
+
+/// A line breaks beside a box as beside the character it stands for: a mark that closes stays
+/// with the box before it and an opening one with the box after it, and a space or a letter
+/// leaves the break.
+#[test]
+fn a_box_keeps_the_punctuation_beside_it_on_its_line() {
+    const BOX: f64 = 40.0;
+    let widths = |text: &str| laid_out(root(text), 1000.0, &[]).width();
+    let object = '\u{FFFC}'.len_utf8();
+    let forms: [(&str, PlaceholderSpan, &[PlaceholderDimensions]); 2] = [
+        (
+            "fixed",
+            PlaceholderSpan::fixed(BOX, 10.0, PlaceholderAlignment::Baseline),
+            &[],
+        ),
+        ("measured", measured(), &[sized(BOX, 10.0)]),
+    ];
+    for (form, placeholder, boxes) in forms {
+        let laid = |before: &str, after: &str, width: f64| {
+            let text = root(before)
+                .with_child(placeholder.clone())
+                .with_child(TextSpan::new(after));
+            laid_out(text, width, boxes)
+        };
+        let line_of = |painter: &TextPainter, at| painter.line_of(TextPosition::downstream(at));
+        for mark in [",", ".", ")"] {
+            // Room for the word and the box, and not for the mark: both go down.
+            let width = widths("aa a") - widths("a") + BOX + 1.0;
+            let painter = laid("aa ", &format!("{mark} bb"), width);
+            let at = "aa ".len();
+            assert_eq!(line_of(&painter, 0), 0);
+            assert_eq!(line_of(&painter, at), 1, "{form}, {mark}: the box");
+            assert_eq!(line_of(&painter, at + object), 1, "{form}, {mark}");
+            // Room for the box with its mark, and not for the next word.
+            let width = BOX + widths(mark) + 1.0;
+            let painter = laid(
+                "",
+                &format!("{mark} bbbbbb"),
+                width.max(widths("bbbbbb") + 1.0),
+            );
+            assert_eq!(line_of(&painter, object), 0, "{form}, {mark}");
+            assert_eq!(line_of(&painter, object + 2), 1, "{form}, the word after");
+        }
+        // An opening bracket that has room and whose box has not goes down with it.
+        let painter = laid("aa (", " bb", widths("aa (") + BOX / 2.0);
+        assert_eq!(line_of(&painter, 1), 0);
+        assert_eq!(line_of(&painter, "aa ".len()), 1, "{form}, the bracket");
+        assert_eq!(line_of(&painter, "aa (".len()), 1, "{form}, its box");
+        // A letter before a box does not, and neither does a word after a space.
+        let painter = laid("aaa", " bbb", BOX + 1.0);
+        assert_eq!(line_of(&painter, 0), 0);
+        assert_eq!(line_of(&painter, "aaa".len()), 1, "{form}, after a letter");
+        assert_eq!(
+            line_of(&painter, "aaa".len() + object + 1),
+            2,
+            "{form}, after a space"
+        );
+    }
+}
+
+/// A text whose weight is synthesized is built twice: the box and the cluster of a U+FFFC with
+/// no box are in the layout that stays, once.
+#[test]
+fn a_box_in_a_text_with_a_synthesized_weight_is_placed_once() {
+    // A mark behind the character, which UAX #29 has in its cluster.
+    let words = "\u{FFFC}\u{301} bold";
+    let text = TextSpan::with_children(vec![
+        InlineSpan::from(TextSpan::new(words)),
+        measured().into(),
+        TextSpan::new(" text").into(),
+    ])
+    .with_style(
+        TextStyle::new()
+            .with_font_size(SIZE)
+            .with_font_weight(FontWeight::W900),
+    );
+    let painter = laid_out(text, WIDE, &[sized(40.0, 10.0)]);
+    let shaped = painted(&painter);
+    let is_bolder = |run: flui_painting::ShapedRun<'_>| run.synthesis().embolden_weight > 0;
+    assert!(shaped.runs().all(is_bolder), "{shaped:?}");
+    let rect = only_rect(&painter);
+    assert!(near(rect.left(), caret(&painter, words.len()).dx));
+    let after = words.len() + '\u{FFFC}'.len_utf8();
+    assert!(near(caret(&painter, after).dx, rect.right()));
+    let characters: Vec<_> = painter.line_layouts()[0]
+        .runs
+        .iter()
+        .flat_map(|run| {
+            run.characters
+                .iter()
+                .map(|character| character.range.clone())
+        })
+        .collect();
+    let object = '\u{FFFC}'.len_utf8();
+    assert_eq!(characters[..2], [0..object, object..object + 2]);
+}
+
+/// A label is shaped again where its box breaks it, and a text with a table of its lines' ends
+/// is broken by sums; one with a box in it is broken by Parley from its first shaping on.
+#[test]
+fn a_text_with_a_box_is_no_label_and_has_no_table_of_line_ends() {
+    let boxes = [sized(20.0, 10.0)];
+    // What a layout and two narrower ones cost.
+    let moved = |text: InlineSpan, boxes: &[PlaceholderDimensions], widths: [f64; 3]| {
+        let mut painter = painter(text);
+        let mut context = context();
+        widths.map(|width| {
+            costs(&mut context, |context| {
+                lay_out(&mut painter, context, width, boxes).expect("lays out");
+            })
+        })
+    };
+    let short = "a short text";
+    let one_line = [WIDE, 60.0, 50.0];
+    assert_eq!(
+        moved(root(short).into(), &[], one_line),
+        [(1, 0), (1, 0), (0, 1)]
+    );
+    let text = root(short).with_child(measured()).into();
+    assert_eq!(moved(text, &boxes, one_line), [(1, 0), (0, 1), (0, 1)]);
+
+    // Where the lines may end is read at the second width that moves them.
+    let lines = [WIDE, NARROW, 180.0];
+    assert_eq!(
+        moved(root(PROSE).into(), &[], lines),
+        [(1, 0), (0, 1), (0, 0)]
+    );
+    let text = root(PROSE).with_child(measured()).into();
+    assert_eq!(moved(text, &boxes, lines), [(1, 0), (0, 1), (0, 1)]);
+}
+
+fn given<'a>(
+    context: &'a mut TextContext,
+    sizing: &'a TextSizing,
+    boxes: &'a [PlaceholderDimensions],
+) -> TextMeasurement<'a> {
+    TextMeasurement::new(context, sizing).placeholders(boxes)
+}
+
+/// A measurement gives one box for each measured placeholder, and one that does not is refused
+/// with both numbers, by every question and by both painters.
+#[test]
+fn a_painter_without_a_placeholders_dimensions_returns_an_error() {
+    let text = || root("a").with_child(measured()).with_child(measured());
+    let three = [sized(1.0, 1.0); 3];
+    for supplied in [0, 1, 3] {
+        let boxes = &three[..supplied];
+        let mut painter = painter(text());
+        lay_out(&mut painter, &mut context(), WIDE, &three[..2]).expect("lays out");
+        let mut long = LongTextPainter::new("", TextStyle::new(), TextDirection::Ltr);
+        let _ = long.set_text("a\u{FFFC}\u{FFFC}", &[1, 4]);
+        let mut context = context();
+        let sizing = TextSizing::fixed();
+
+        let errors = [
+            given(&mut context, &sizing, boxes)
+                .dry_size(&painter, TextConstraints::of_width(0.0, WIDE))
+                .err(),
+            given(&mut context, &sizing, boxes)
+                .min_intrinsic_width(&painter)
+                .err(),
+            given(&mut context, &sizing, boxes)
+                .layout(&mut painter, TextConstraints::of_width(0.0, WIDE))
+                .err(),
+            long.dry_size(&mut given(&mut context, &sizing, boxes), 0.0, WIDE)
+                .err(),
+            long.layout(&mut given(&mut context, &sizing, boxes), 0.0, WIDE)
+                .err(),
+        ];
+        for (question, error) in errors.iter().enumerate() {
+            let is_count = matches!(
+                error,
+                Some(TextMeasurementError::Layout(TextLayoutError::PlaceholderCount {
+                    measured: 2,
+                    supplied: given,
+                })) if *given == supplied
+            );
+            assert!(is_count, "question {question}, {supplied} boxes: {error:?}");
+        }
+        let message = errors[0].as_ref().expect("an error").to_string();
+        assert!(
+            message.contains('2') && message.contains(&supplied.to_string()),
+            "{message}"
+        );
+        assert!(!painter.has_layout() && !long.has_layout());
+    }
+}
+
+/// A box no line can hold is refused, whoever states its size, and the painter has no layout
+/// until it is given another.
+#[test]
+fn a_placeholder_size_that_is_not_finite_is_refused() {
+    let refused = |error: Result<(), TextMeasurementError>| {
+        matches!(
+            error,
+            Err(TextMeasurementError::Layout(
+                TextLayoutError::InvalidPlaceholderSize { .. }
+            ))
+        )
+    };
+    let with_baseline = |offset| PlaceholderDimensions {
+        baseline_offset: Some(offset),
+        ..sized(1.0, 1.0)
+    };
+    for bad in [
+        sized(f64::NAN, 1.0),
+        sized(1.0, f64::INFINITY),
+        sized(-1.0, 1.0),
+        sized(1.0, 1e300),
+        with_baseline(f64::NAN),
+        with_baseline(-1.0),
+    ] {
+        let mut painter = painter(root("a").with_child(measured()));
+        let mut context = context();
+        let laid = lay_out(&mut painter, &mut context, WIDE, &[bad]);
+        assert!(refused(laid), "{bad:?}");
+        assert!(!painter.has_layout());
+        let laid = lay_out(&mut painter, &mut context, WIDE, &[sized(1.0, 1.0)]);
+        assert!(laid.is_ok(), "after {bad:?}: {laid:?}");
+        if bad.baseline_offset.is_none() {
+            let span = PlaceholderSpan::fixed(bad.width, bad.height, PlaceholderAlignment::Top);
+            let mut fixed = self::painter(root("a").with_child(span));
+            assert!(refused(lay_out(&mut fixed, &mut context, WIDE, &[])));
+        }
+    }
+    // A size each `f32` holds, and a line of two that no `f32` does.
+    let mut painter = painter(root("a").with_child(measured()).with_child(measured()));
+    let laid = lay_out(&mut painter, &mut context(), WIDE, &[sized(3e38, 1.0); 2]);
+    assert!(
+        matches!(
+            laid,
+            Err(TextMeasurementError::Layout(
+                TextLayoutError::NonFiniteGeometry
+            ))
+        ),
+        "{laid:?}"
+    );
+    // An offset of a long text where it has no U+FFFC, and two at one.
+    for offsets in [&[0][..], &[2], &[9], &[1, 1], &[4, 1]] {
+        let mut long = LongTextPainter::new("", TextStyle::new(), TextDirection::Ltr);
+        let _ = long.set_text("a\u{FFFC}\u{FFFC}", offsets);
+        let boxes = [sized(1.0, 1.0); 2];
+        let mut context = context();
+        let laid = long.layout(
+            &mut TextMeasurement::new(&mut context, &TextSizing::fixed())
+                .placeholders(&boxes[..offsets.len()]),
+            0.0,
+            WIDE,
+        );
+        assert!(
+            matches!(
+                laid,
+                Err(TextMeasurementError::Layout(
+                    TextLayoutError::InvalidPlaceholderOffset { .. }
+                ))
+            ),
+            "{offsets:?}: {laid:?}"
+        );
+    }
+}
+
+/// A box of another size costs one breaking of its text and no shaping, whatever the text is,
+/// and lays it out as a fresh shaping does.
+#[test]
+fn a_changed_placeholder_size_breaks_lines_again_without_shaping() {
+    let text = |style: TextStyle| {
+        TextSpan::with_children(vec![
+            InlineSpan::from(TextSpan::new(PROSE)),
+            measured().into(),
+            TextSpan::new(PROSE).into(),
+        ])
+        .with_style(style.with_font_size(SIZE))
+    };
+    let wrapped = painter(text(TextStyle::new()));
+    let cut = painter(text(TextStyle::new()))
+        .with_max_lines(Some(9))
+        .with_overflow(TextOverflow::Ellipsis);
+    let bold = painter(text(TextStyle::new().with_font_weight(FontWeight::W900)));
+    for (name, mut painter) in [("wrapped", wrapped), ("cut", cut), ("bold", bold)] {
+        let mut context = context();
+        lay_out(&mut painter, &mut context, NARROW, &[sized(20.0, 10.0)]).expect("lays out");
+        let other = [sized(50.0, 40.0)];
+        let cost = costs(&mut context, |context| {
+            lay_out(&mut painter, context, NARROW, &other).expect("lays out");
+        });
+        assert_eq!(cost, (0, 1), "{name}: shapings and breakings");
+        let rect = only_rect(&painter);
+        assert!(near(rect.width(), 50.0) && near(rect.height(), 40.0));
+
+        let fonts = fonts();
+        let mut fresh = self::painter(painter.text().cloned().expect("a text"))
+            .with_max_lines(painter.max_lines())
+            .with_overflow(painter.overflow());
+        lay_out(&mut fresh, &mut keeping_nothing(&fonts), NARROW, &other).expect("lays out");
+        assert_eq!(painter.placeholder_rects(), fresh.placeholder_rects());
+        assert_eq!(painter.size(), fresh.size(), "{name}");
+        assert_eq!(painter.line_layouts(), fresh.line_layouts(), "{name}");
+        let min = |painter: &TextPainter| {
+            TextMeasurement::new(&mut self::context(), &TextSizing::fixed())
+                .placeholders(&other)
+                .min_intrinsic_width(painter)
+                .expect("measures")
+        };
+        assert!(near(min(&painter), min(&fresh)), "{name}");
+    }
+}
+
+/// `count` numbered lines, enough of them for many blocks.
+fn numbered(count: usize) -> Vec<String> {
+    let line = |index| format!("line {index} of a text that is long\n");
+    (0..count).map(line).collect()
+}
+
+/// `lines` with a box in front of each of the lines `at`, and the bytes the boxes stand at.
+fn with_boxes(lines: &[String], at: &[usize]) -> (String, Vec<usize>) {
+    let (mut text, mut offsets) = (String::new(), Vec::new());
+    for (index, line) in lines.iter().enumerate() {
+        if at.contains(&index) {
+            offsets.push(text.len());
+            text.push('\u{FFFC}');
+        }
+        text.push_str(line);
+    }
+    (text, offsets)
+}
+
+fn lay_out_long(
+    long: &mut LongTextPainter,
+    context: &mut TextContext,
+    boxes: &[PlaceholderDimensions],
+) {
+    long.layout(
+        &mut TextMeasurement::new(context, &TextSizing::fixed()).placeholders(boxes),
+        0.0,
+        WIDE,
+    )
+    .expect("lays out");
+}
+
+fn long_painter() -> LongTextPainter {
+    let style = TextStyle::new().with_font_size(SIZE);
+    LongTextPainter::new("", style, TextDirection::Ltr)
+}
+
+/// A box of a long text that changes its size has its own block broken again, once, and no
+/// block shaped.
+#[test]
+fn a_changed_placeholder_size_lays_out_its_block_alone() {
+    let lines = numbered(600);
+    let (text, offsets) = with_boxes(&lines, &[2, 300, 599]);
+    let mut context = context();
+    let mut long = long_painter();
+    let _ = long.set_text(&text, &offsets);
+    let mut boxes = [sized(20.0, 10.0); 3];
+    lay_out_long(&mut long, &mut context, &boxes);
+    assert!(long.line_layouts().count() > 3, "a text of several blocks");
+    let height = long.size().height;
+    boxes[1] = sized(30.0, 100.0);
+    let cost = costs(&mut context, |context| {
+        lay_out_long(&mut long, context, &boxes);
+    });
+    assert_eq!(cost, (0, 1), "shapings and breakings");
+    let ordinal = ordinals(&spans_of(&text, &offsets))[1];
+    let rect = long.placeholder_rect(ordinal).expect("is in the text");
+    assert!(near(rect.height(), 100.0), "{rect:?}");
+    assert!(long.size().height > height + 70.0);
+    let same = costs(&mut context, |context| {
+        lay_out_long(&mut long, context, &boxes);
+    });
+    assert_eq!(same, (0, 0), "nothing has changed");
+}
+
+/// `text` with a measured placeholder at each of `offsets`, as the spans of one paragraph.
+fn spans_of(text: &str, offsets: &[usize]) -> InlineSpan {
+    let mut spans = root("");
+    let mut from = 0;
+    for &offset in offsets {
+        spans = spans
+            .with_child(TextSpan::new(&text[from..offset]))
+            .with_child(measured());
+        from = offset + '\u{FFFC}'.len_utf8();
+    }
+    spans.with_child(TextSpan::new(&text[from..])).into()
+}
+
+/// The boxes of a long text stand where one paragraph has them, in whichever block they are,
+/// and an edit takes one along to another. A character that becomes a box, and a box that
+/// becomes one, is laid out again.
+#[test]
+fn a_long_text_places_a_box_in_the_block_that_holds_it() {
+    let lines = numbered(600);
+    let mut long = long_painter();
+    let mut context = context();
+    let boxes = [sized(20.0, 30.0), sized(25.0, 10.0), sized(30.0, 40.0)];
+    let mut lay_out_as_one = |text: &str, offsets: &[usize], what: &str| {
+        let _ = long.set_text(text, offsets);
+        let boxes = &boxes[..offsets.len()];
+        lay_out_long(&mut long, &mut context, boxes);
+        let spans = spans_of(text, offsets);
+        let ordinals = ordinals(&spans);
+        let one = laid_out(spans, WIDE, boxes);
+        for &ordinal in &ordinals {
+            let rects = [
+                long.placeholder_rect(ordinal).expect("is in the text"),
+                one.placeholder_rect(ordinal).expect("is in the text"),
+            ];
+            let sides = rects.map(|rect| [rect.left(), rect.top(), rect.right(), rect.bottom()]);
+            assert!(
+                (0..4).all(|side| (sides[0][side] - sides[1][side]).abs() < 0.1),
+                "{what}, {ordinal:?}: {sides:?}"
+            );
+        }
+        assert!((long.size().height - one.height()).abs() < 0.1, "{what}");
+        assert_eq!(long.placeholder_rect(after(&ordinals)), None, "{what}");
+    };
+    // The first block, a middle one and the last.
+    let (text, offsets) = with_boxes(&lines, &[0, 300, 599]);
+    lay_out_as_one(&text, &offsets, "three boxes");
+    let (moved, there) = with_boxes(&lines, &[0, 450, 599]);
+    lay_out_as_one(&moved, &there, "a box moved to another block");
+    let longer = format!("{}{moved}", numbered(40).concat());
+    let shifted: Vec<usize> = there
+        .iter()
+        .map(|at| at + longer.len() - moved.len())
+        .collect();
+    lay_out_as_one(&longer, &shifted, "text before the boxes");
+    lay_out_as_one(&longer, &shifted[1..], "a box that became a character");
+    lay_out_as_one(&longer, &shifted, "a character that became a box");
+    lay_out_as_one(&longer, &[], "no box");
+}
+
+/// An ordinal behind all of `held`.
+fn after(held: &[PlaceholderOrdinal]) -> PlaceholderOrdinal {
+    let more = (0..=held.len()).fold(root(""), |text, _| text.with_child(measured()));
+    ordinals(&more.into())[held.len()]
+}
+
+/// The boxes are an input of the layout: with others the same painter in the same box, fonts and
+/// sizing is laid out again, and its rectangles are the new ones.
+#[test]
+fn a_layout_asked_again_with_other_boxes_is_laid_out_again() {
+    let mut painter = painter(root("aa ").with_child(measured()).with_child(root(" bb")));
+    let mut context = context();
+    let small = [sized(20.0, 10.0)];
+    lay_out(&mut painter, &mut context, WIDE, &small).expect("lays out");
+    let (width, height) = (painter.width(), painter.height());
+    assert!(near(only_rect(&painter).width(), 20.0));
+    let again = costs(&mut context, |context| {
+        lay_out(&mut painter, context, WIDE, &small).expect("lays out");
+    });
+    assert_eq!(again, (0, 0), "the same boxes");
+    lay_out(&mut painter, &mut context, WIDE, &[sized(50.0, 90.0)]).expect("lays out");
+    assert!(near(only_rect(&painter).width(), 50.0));
+    assert!(near(painter.width(), width + 30.0));
+    assert!(painter.height() > height + 70.0);
+    // A box that only its baseline moves.
+    let lower = PlaceholderDimensions {
+        baseline_offset: Some(45.0),
+        ..sized(50.0, 90.0)
+    };
+    lay_out(&mut painter, &mut context, WIDE, &[lower]).expect("lays out");
+    assert!(near(only_rect(&painter).top() + 45.0, baseline(&painter)));
+}
+
+/// The same text with a box where it had a character, or the other way round, is another text
+/// to the shaper.
+#[test]
+fn a_placeholder_that_became_a_character_is_shaped_again() {
+    let as_box = || root("aa").with_child(measured());
+    let as_character = || root("aa").with_child(TextSpan::new("\u{FFFC}"));
+    let boxes = [sized(70.0, 10.0)];
+    let mut context = context();
+    let mut painter = painter(as_box());
+    lay_out(&mut painter, &mut context, WIDE, &boxes).expect("lays out");
+    let width = painter.width();
+    let cost = costs(&mut context, |context| {
+        let _ = painter.set_text(Some(as_character().into()));
+        lay_out(&mut painter, context, WIDE, &[]).expect("lays out");
+    });
+    assert_eq!(cost.0, 1, "a character is shaped");
+    assert_eq!(painter.placeholder_rects(), []);
+    assert_eq!(glyphs(&painter), 3);
+    assert!(painter.width() < width);
+    // Shaped once more each, both are kept, and each is found by its own key.
+    let mut shown = |painter: &mut TextPainter, text: TextSpan, boxes: &[PlaceholderDimensions]| {
+        let _ = painter.set_text(Some(text.into()));
+        lay_out(painter, &mut context, WIDE, boxes).expect("lays out");
+    };
+    shown(&mut painter, as_box(), &boxes);
+    shown(&mut painter, as_character(), &[]);
+    let cost = costs(&mut context, |context| {
+        let _ = painter.set_text(Some(as_box().into()));
+        lay_out(&mut painter, context, WIDE, &boxes).expect("lays out");
+    });
+    assert_eq!(cost.0, 0, "found among the kept ones");
+    assert!(near(only_rect(&painter).width(), 70.0));
+    assert!(near(painter.width(), width));
+}
+
+fn widths(
+    painter: &TextPainter,
+    context: &mut TextContext,
+    [least, most]: [&[PlaceholderDimensions]; 2],
+) -> (f64, f64) {
+    let sizing = TextSizing::fixed();
+    let mut asked = |boxes| {
+        let mut measurement = TextMeasurement::new(context, &sizing).placeholders(boxes);
+        (
+            measurement.min_intrinsic_width(painter).expect("measures"),
+            measurement.max_intrinsic_width(painter).expect("measures"),
+        )
+    };
+    (asked(least).0, asked(most).1)
+}
+
+/// The narrowest and the widest width are asked with the children's own narrowest and widest,
+/// after the text is laid out around others: none of it is shaped.
+#[test]
+fn an_intrinsic_width_asked_with_other_boxes_shapes_nothing() {
+    let mut painter = painter(root("aa bb ").with_child(measured()));
+    let mut context = context();
+    lay_out(&mut painter, &mut context, WIDE, &[sized(60.0, 10.0)]).expect("lays out");
+    let cost = costs(&mut context, |context| {
+        for _ in 0..2 {
+            let (least, most) = widths(
+                &painter,
+                context,
+                [&[sized(40.0, 10.0)], &[sized(200.0, 10.0)]],
+            );
+            assert!(near(least, 40.0), "{least}");
+            assert!(most > 200.0, "{most}");
+        }
+    });
+    assert_eq!(cost.0, 0, "shapings");
+}
+
+/// The first question about a text shapes it, and the ones after it and the layout, each with
+/// boxes of other sizes, start from that shaping.
+#[test]
+fn an_intrinsic_width_asked_first_shapes_once() {
+    let mut painter = painter(root("aa bb ").with_child(measured()));
+    let mut context = context();
+    let cost = costs(&mut context, |context| {
+        let _ = widths(
+            &painter,
+            context,
+            [&[sized(40.0, 10.0)], &[sized(200.0, 10.0)]],
+        );
+        lay_out(&mut painter, context, WIDE, &[sized(60.0, 10.0)]).expect("lays out");
+    });
+    assert_eq!(cost.0, 1, "shapings");
+    assert!(near(only_rect(&painter).width(), 60.0));
+}
+
+/// An intrinsic width and a dry size are of the boxes the question brings, and the layout the
+/// painter shows is as it was.
+#[test]
+fn an_intrinsic_width_reads_the_boxes_it_is_asked_with() {
+    let text = || root("aa bb ").with_child(measured());
+    let mut painter = painter(text());
+    let mut context = context();
+    let committed = [sized(60.0, 10.0)];
+    lay_out(&mut painter, &mut context, WIDE, &committed).expect("lays out");
+    let (size, rect) = (painter.size(), only_rect(&painter));
+    for width in [30.0, 150.0, 60.0] {
+        let boxes = [sized(width, 50.0)];
+        let fresh = laid_out(text(), WIDE, &boxes);
+        let (least, most) = widths(&painter, &mut context, [&boxes, &boxes]);
+        assert!(
+            near(least, width.max(widths_of_a_word())),
+            "{width}: {least}"
+        );
+        assert!(near(most, fresh.width()), "{width}: {most}");
+        let dry = TextMeasurement::new(&mut context, &TextSizing::fixed())
+            .placeholders(&boxes)
+            .dry_size(&painter, TextConstraints::of_width(0.0, WIDE))
+            .expect("measures");
+        assert_eq!(dry, fresh.size(), "{width}");
+        assert_eq!((painter.size(), only_rect(&painter)), (size, rect));
+    }
+}
+
+fn widths_of_a_word() -> f64 {
+    laid_out(root("bb"), WIDE, &[]).width()
+}
+
+/// Two paragraphs of one text share its shaping until one has a box of another size: each keeps
+/// its own rectangles.
+#[test]
+fn a_shared_shaping_is_copied_before_a_box_is_edited() {
+    let text = || root(PROSE).with_child(measured());
+    let mut context = context();
+    let (first, second) = ([sized(20.0, 10.0)], [sized(70.0, 30.0)]);
+    // A text is kept from its second shaping on.
+    lay_out(&mut painter(text()), &mut context, NARROW, &first).expect("lays out");
+    let mut one = painter(text());
+    lay_out(&mut one, &mut context, NARROW, &first).expect("lays out");
+    let mut two = painter(text());
+    let cost = costs(&mut context, |context| {
+        lay_out(&mut two, context, NARROW, &first).expect("lays out");
+        lay_out(&mut two, context, NARROW, &second).expect("lays out");
+    });
+    assert_eq!(cost.0, 0, "it is shaped once for both");
+    assert!(near(only_rect(&one).width(), 20.0));
+    assert!(near(only_rect(&two).width(), 70.0));
+    for (painter, boxes) in [(&one, &first), (&two, &second)] {
+        let fonts = fonts();
+        let mut fresh = self::painter(text());
+        lay_out(&mut fresh, &mut keeping_nothing(&fonts), NARROW, boxes).expect("lays out");
+        assert_eq!(only_rect(painter), only_rect(&fresh));
+        assert_eq!(painter.line_layouts(), fresh.line_layouts());
+    }
+    // A third is found as the first was.
+    let mut three = painter(text());
+    let cost = costs(&mut context, |context| {
+        lay_out(&mut three, context, NARROW, &first).expect("lays out");
+    });
+    assert_eq!(cost, (0, 0));
+    assert_eq!(only_rect(&three), only_rect(&one));
+}
+
+/// A text with no box in it costs what it does where no text can hold one: a label is shaped again
+/// for the first box that breaks it, a text of several lines has them added up from the second
+/// width that moves them on, and a cut one is laid out from the shaping it has. An empty list of
+/// boxes is no list.
+#[test]
+fn text_without_placeholders_shapes_as_before() {
+    let label = ("a label", TextOverflow::Visible, 30.0);
+    let lines = (PROSE, TextOverflow::Visible, NARROW);
+    let cut = (PROSE, TextOverflow::Ellipsis, NARROW);
+    let rows: [(_, [Costs; 4]); 3] = [
+        (label, [(1, 0), (1, 0), (0, 1), (0, 1)]),
+        (lines, [(1, 0), (0, 1), (0, 0), (0, 0)]),
+        (cut, [(2, 0), (0, 1), (0, 0), (0, 0)]),
+    ];
+    for ((words, overflow, narrow), expected) in rows {
+        let text = || {
+            painter(root(words))
+                .with_overflow(overflow)
+                .with_max_lines(Some(3))
+        };
+        let (mut given, mut plain) = (text(), text());
+        let (mut context, mut other) = (context(), context());
+        let spent = [WIDE, narrow, WIDE - 1.0, narrow + 1.0].map(|width| {
+            let cost = costs(&mut context, |context| {
+                lay_out(&mut given, context, width, &[]).expect("lays out");
+            });
+            plain.layout(&mut other, 0.0, width).expect("lays out");
+            assert_eq!(given.line_layouts(), plain.line_layouts());
+            assert_eq!(given.size(), plain.size());
+            cost
+        });
+        assert_eq!(spent, expected, "{words}, {overflow:?}");
+    }
+}

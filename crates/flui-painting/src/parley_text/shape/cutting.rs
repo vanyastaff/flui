@@ -10,18 +10,16 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::Arc;
 
-use parley::layout::PositionedLayoutItem;
-use parley::{Layout, SpanMetrics};
+use parley::Layout;
 use smallvec::SmallVec;
 
-use super::{
-    ParagraphSpec, ShapedSpan, SpanEnds, Unpainted, break_above, set_one_line_box, trim_hard_breaks,
-};
+use super::line_boxes::{LineBox, LineBoxes};
+use super::{ParagraphSpec, Unpainted, break_above, trim_hard_breaks};
 use crate::parley_text::cut::{Unit, fit, hard_lines, units_of};
 use crate::parley_text::line_ends::{LineEnds, Lines, hangs, lines_reach};
 use crate::parley_text::shape_cache::Shaping;
 use crate::parley_text::stable_widths::{all_fit, steps_back_by};
-use crate::typography::{TextOverflow, TextStyle};
+use crate::typography::TextOverflow;
 
 /// How far a text may stand past its box and be in it, in logical pixels: a box as
 /// high as its parent worked out for three lines holds three.
@@ -39,9 +37,9 @@ pub(in crate::parley_text) struct Cutting {
     pub(super) ellipsis_width: f32,
     /// The text's units, where all its lines end at hard breaks alone.
     units: Option<Arc<[Unit]>>,
-    /// The box each style of the shaping gives its line, by the style's index, the root's first;
-    /// `None` where they are one.
-    boxes: Option<Arc<[LineBox]>>,
+    /// What makes its lines high, where they are not all as high as the root; `None` where they
+    /// are.
+    boxes: Option<LineBoxes>,
     /// The kept lines that run to their hard breaks: the last ones.
     pub(super) lines: SmallVec<[CutLine; 1]>,
     /// How far back the clusters of a line move the pen at most, all of them together, where letters
@@ -74,37 +72,6 @@ pub(super) struct Hidden {
     pub(super) carriage_return: Option<usize>,
 }
 
-/// How far a line's box reaches from its baseline.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct LineBox {
-    pub(super) over: f32,
-    pub(super) under: f32,
-}
-
-impl LineBox {
-    /// The box of a span whose font has `metrics`, in lines `height` tall, as Parley makes it.
-    fn of(metrics: SpanMetrics, height: f32) -> Self {
-        let leading = height - (metrics.ascent + metrics.descent);
-        let over = metrics.ascent + leading / 2.0;
-        Self {
-            over,
-            under: height - over,
-        }
-    }
-
-    pub(super) fn height(self) -> f32 {
-        self.over + self.under
-    }
-
-    /// The box that holds both.
-    fn around(self, other: Self) -> Self {
-        Self {
-            over: self.over.max(other.over),
-            under: self.under.max(other.under),
-        }
-    }
-}
-
 impl Cutting {
     /// What cuts `paragraph`, shaped as `shaped` with no line wrapped, beside `ellipsis`, which
     /// is `ellipsis_width` wide.
@@ -129,7 +96,7 @@ impl Cutting {
                 }
                 units.into()
             }),
-            boxes: line_boxes(paragraph, layout, &shaped.spans),
+            boxes: LineBoxes::of(paragraph, layout, &shaped.spans),
             lines: SmallVec::new(),
             back: if hard {
                 steps_back_by(layout.lines())
@@ -184,7 +151,7 @@ impl Cutting {
     pub(in crate::parley_text) fn held_bytes(&self) -> usize {
         size_of::<Self>()
             + self.units.as_deref().map_or(0, size_of_val)
-            + self.boxes.as_deref().map_or(0, size_of_val)
+            + self.boxes.as_ref().map_or(0, LineBoxes::held_bytes)
     }
 
     /// The lines of `text`, laid out as `layout`, that a box `width` wide keeps, where all of them
@@ -324,15 +291,13 @@ impl Cutting {
                 carriage_return: (to_break < to).then_some(to_break),
             }
         });
-        let line_box = fitted
-            .hidden
-            .and_then(|units| Some((units, self.boxes.as_deref()?)))
-            .map(|(units, boxes)| {
-                let shown = line[..units.start].iter().chain(&line[units.end..length]);
-                shown
-                    .filter_map(|unit| boxes.get(usize::from(unit.style())))
-                    .fold(boxes[0], |around, unit| around.around(*unit))
-            });
+        let line_box = fitted.hidden.and_then(|units| {
+            let shown = [
+                (&line[..units.start], byte(0)..byte(units.start)),
+                (&line[units.end..length], byte(units.end)..byte(length)),
+            ];
+            Some(self.boxes.as_ref()?.around(shown))
+        });
         lines.kept += 1;
         lines.total += 1;
         lines.reach = lines.reach.max(fitted.shown);
@@ -374,7 +339,7 @@ impl Cutting {
     /// The lines that end within it stay as they are, and the one after them may be lower once it
     /// is the last: what makes it high may be what its ellipsis hides.
     fn fewer(&self, layout: &Layout<Unpainted>, count: usize) -> Option<usize> {
-        let (height, boxes) = (self.max_height?, self.boxes.as_deref()?);
+        let (height, boxes) = (self.max_height?, self.boxes.as_ref()?);
         let height = f64::from(height) + PAST_THE_BOX;
         let (mut within, mut bottom) = (0, 0.0);
         for line in super::shown::standing(layout, count, &self.lines) {
@@ -388,7 +353,8 @@ impl Cutting {
         if within == count || count == 1 {
             return None;
         }
-        let may_be_lower = within + 1 < count && bottom + f64::from(boxes[0].height()) <= height;
+        let may_be_lower =
+            within + 1 < count && bottom + f64::from(boxes.root().height()) <= height;
         Some(if may_be_lower {
             within + 1
         } else {
@@ -421,68 +387,4 @@ fn before_carriage_return(text: &str, end: usize) -> usize {
         Some(b"\r\n") => end - 1,
         _ => end,
     }
-}
-
-/// The box each style of `layout`, the layout of `paragraph`'s `spans`, gives its line, by its
-/// index; `None` where every line has the root's. A break alone in its style has the root's box here
-/// and its own in `layout`: what a cut line shows holds no break.
-fn line_boxes(
-    paragraph: &ParagraphSpec<'_>,
-    layout: &Layout<Unpainted>,
-    spans: &[ShapedSpan],
-) -> Option<Arc<[LineBox]>> {
-    if spans.len() < 2 {
-        return None;
-    }
-    let height = |span: Option<usize>| {
-        let style = span.and_then(|span| paragraph.spans.get(span)?.1.as_ref());
-        line_height(paragraph, style)
-    };
-    // The root takes the box of the first text (`shape_spans`).
-    let first = spans.iter().position(|span| span.len > 0);
-    let root = LineBox::of(layout.root_span_metrics()?, height(first));
-    let ends = SpanEnds::of(spans);
-    let mut boxes = vec![root; layout.styles().len()];
-    // A run of glyphs is of one style, and each of its clusters says of which span.
-    let mut span_of: Vec<Option<usize>> = vec![None; boxes.len()];
-    for run in layout.lines().flat_map(|line| line.runs()) {
-        for cluster in run.clusters() {
-            if let Some(span @ None) = span_of.get_mut(usize::from(cluster.style_index())) {
-                *span = ends.at(cluster.text_range().start);
-            }
-        }
-    }
-    for item in layout.lines().flat_map(|line| line.items()) {
-        let PositionedLayoutItem::GlyphRun(run) = item else {
-            continue;
-        };
-        let style = usize::from(run.style_index());
-        if let (Some(of_style), Some(span)) = (boxes.get_mut(style), span_of.get(style)) {
-            *of_style = LineBox::of(run.span_metrics(), height(*span));
-        }
-    }
-    let of_root = |of_style: &LineBox| *of_style == root;
-    let one = set_one_line_box(paragraph) && boxes.iter().all(of_root);
-    (!one).then(|| boxes.into())
-}
-
-/// How tall the lines are that a span of `paragraph` styled `style` makes, as `shape_spans` has
-/// Parley set them.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "f64 style values narrow to Parley's f32 layout space"
-)]
-fn line_height(paragraph: &ParagraphSpec<'_>, style: Option<&TextStyle>) -> f32 {
-    let own = |of: fn(&TextStyle) -> Option<f64>| {
-        let default = || paragraph.default_style.and_then(of);
-        style
-            .and_then(of)
-            .or_else(default)
-            .map(|value| value as f32)
-    };
-    let size = own(TextStyle::font_size).unwrap_or(paragraph.font_size);
-    own(TextStyle::height).map_or_else(
-        || paragraph.line_height.unwrap_or(size * 1.2),
-        |height| height * size,
-    )
 }

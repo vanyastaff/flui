@@ -133,14 +133,26 @@ impl InlineSpan {
             .collect()
     }
 
+    /// The placeholders of this span tree in document order, each with the byte offset of its
+    /// character in [`Self::to_plain_text`].
+    pub(crate) fn placeholders(&self) -> impl Iterator<Item = (usize, &PlaceholderSpan)> {
+        let mut end = 0;
+        DocumentOrder::of(self).filter_map(move |span| {
+            let offset = end;
+            end += plain_piece(span).len();
+            match span {
+                Self::Text(_) => None,
+                Self::Placeholder(placeholder) => Some((offset, &**placeholder)),
+            }
+        })
+    }
+
     /// How many measured placeholders the tree holds: one box is given for each
     /// ([`TextMeasurement::placeholders`](crate::TextMeasurement::placeholders)).
     #[must_use]
     pub fn measured_placeholders(&self) -> usize {
-        DocumentOrder::of(self)
-            .filter(
-                |span| matches!(span, Self::Placeholder(placeholder) if placeholder.is_measured()),
-            )
+        self.placeholders()
+            .filter(|(_, placeholder)| placeholder.is_measured())
             .count()
     }
 
@@ -148,20 +160,13 @@ impl InlineSpan {
     /// order, with the ordinal of each measured one; `None` for a fixed one.
     #[must_use]
     pub fn placeholder_offsets(&self) -> Vec<(usize, Option<PlaceholderOrdinal>)> {
-        let mut offsets = Vec::new();
-        let mut offset = 0;
         let mut ordinals = PlaceholderOrdinal::in_order();
-        for span in DocumentOrder::of(self) {
-            match span {
-                Self::Text(span) => offset += span.text.as_deref().map_or(0, str::len),
-                Self::Placeholder(placeholder) => {
-                    let ordinal = placeholder.is_measured().then(|| ordinals.next()).flatten();
-                    offsets.push((offset, ordinal));
-                    offset += OBJECT_REPLACEMENT.len();
-                }
-            }
-        }
-        offsets
+        self.placeholders()
+            .map(|(offset, placeholder)| {
+                let ordinal = placeholder.is_measured().then(|| ordinals.next()).flatten();
+                (offset, ordinal)
+            })
+            .collect()
     }
 }
 
@@ -579,7 +584,7 @@ impl PlaceholderSpan {
         }
     }
 
-    fn is_measured(&self) -> bool {
+    pub(crate) fn is_measured(&self) -> bool {
         matches!(self.size, PlaceholderSize::Measured)
     }
 }
@@ -609,6 +614,11 @@ impl PlaceholderOrdinal {
     /// The ordinals from the first on.
     pub(crate) fn in_order() -> impl Iterator<Item = Self> {
         (0..=u32::MAX).map(Self)
+    }
+
+    /// Its place in a list with one entry for each measured placeholder.
+    pub(crate) fn index(self) -> usize {
+        usize::try_from(self.0).unwrap_or(usize::MAX)
     }
 }
 

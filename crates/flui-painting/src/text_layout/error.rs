@@ -40,6 +40,28 @@ pub enum TextLayoutError {
         /// The requested letter or word spacing.
         spacing: f64,
     },
+    /// The measurement does not give one set of dimensions for each measured placeholder.
+    #[error("the text has {measured} measured placeholders, and {supplied} were given dimensions")]
+    PlaceholderCount {
+        /// How many placeholders of the text its caller measures.
+        measured: usize,
+        /// How many dimensions the measurement gave.
+        supplied: usize,
+    },
+    /// A length of a placeholder's box is negative or has no finite value in the backend.
+    #[error("invalid placeholder size: {width} by {height}")]
+    InvalidPlaceholderSize {
+        /// The width given.
+        width: f64,
+        /// The height given.
+        height: f64,
+    },
+    /// A paragraph names a box where its text has no U+FFFC, or out of the order of the text.
+    #[error("no placeholder can stand at byte {offset} of the text")]
+    InvalidPlaceholderOffset {
+        /// The byte named.
+        offset: usize,
+    },
     /// Shaping or subsequent metric arithmetic produced nonfinite geometry.
     #[error("text layout produced nonfinite geometry")]
     NonFiniteGeometry,

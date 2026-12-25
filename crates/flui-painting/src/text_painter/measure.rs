@@ -11,6 +11,7 @@ use flui_foundation::geometry::Size;
 
 use super::constraints::ShapedBox;
 use super::decor::SpanDecor;
+use super::placeholders::{Boxes, PlaceholderRects};
 use super::probe::NextShaping;
 use super::{LayoutMetrics, TextBaseline, TextConstraints, TextLayoutCache, TextPainter};
 use crate::parley_text::{Dropped, GlyphFills, Purpose};
@@ -87,6 +88,7 @@ impl TextPainter {
             layout,
             fills,
             decor,
+            placeholders: PlaceholderRects::default(),
         });
         text_ctx.keep_spans(resolved.spans);
         Ok(())
@@ -108,6 +110,7 @@ impl TextPainter {
         crate::parley_text::ParagraphSpec {
             font_weight_adjustment: self.font_weight_adjustment,
             spans: &text.spans,
+            inline_boxes: &text.inline_boxes,
             default_style: text.default_style.as_ref(),
             font_size: text.font_size,
             max_width: shaped.max_width,
@@ -346,6 +349,8 @@ pub(super) use crate::text_layout::AuthoredSpans;
 /// It never replaces the painter's authored span tree or crosses measurements.
 pub(super) struct ResolvedText {
     pub(super) spans: AuthoredSpans,
+    /// The boxes that stand in the text of the spans.
+    pub(super) inline_boxes: Boxes,
     pub(super) default_style: Option<TextStyle>,
     pub(super) font_size: f32,
     pub(super) answers: super::sizing::ResolvedSizes,

@@ -106,7 +106,7 @@ impl ParagraphLayout {
     }
 }
 
-fn box_from(left: f32, top: f32, right: f32, bottom: f32) -> Rect<f64> {
+pub(super) fn box_from(left: f32, top: f32, right: f32, bottom: f32) -> Rect<f64> {
     Rect::from_ltrb(
         f64::from(left),
         f64::from(top),

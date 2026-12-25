@@ -1,7 +1,7 @@
 //! The blocks of a long text: how much text each holds, where it lies and its
 //! layout.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
@@ -25,6 +25,8 @@ pub(super) struct LaidBlock {
     /// The left and the right side of the box around its text, once a gradient over the
     /// whole text has asked.
     sides: OnceLock<Option<(f64, f64)>>,
+    /// Where the lines have the boxes in its text, once one is asked for.
+    boxes: OnceCell<Box<[Option<Rect<f64>>]>>,
 }
 
 /// A block's glyphs with its first line `lead` below their top.
@@ -41,6 +43,7 @@ impl LaidBlock {
             glyphs: RefCell::new(None),
             decor: OnceLock::new(),
             sides: OnceLock::new(),
+            boxes: OnceCell::new(),
         }
     }
 
@@ -48,6 +51,7 @@ impl LaidBlock {
     fn lines_moved(&mut self) {
         self.glyphs = RefCell::new(None);
         self.sides = OnceLock::new();
+        self.boxes = OnceCell::new();
         if let Some(Some(decor)) = self.decor.get_mut() {
             decor.lines_moved();
         }
@@ -60,6 +64,12 @@ impl LaidBlock {
         *self
             .sides
             .get_or_init(|| self.layout.box_of_text().map(of_text))
+    }
+
+    /// Where the block's lines have each box of its text, in text order, `None` for one they
+    /// do not show.
+    pub(super) fn box_rects(&self) -> &[Option<Rect<f64>>] {
+        self.boxes.get_or_init(|| self.layout.box_rects().into())
     }
 
     /// The block's glyphs with its first line `lead` below their top, built again

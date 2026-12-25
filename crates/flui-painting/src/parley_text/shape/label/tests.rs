@@ -226,6 +226,7 @@ fn a_label_answers_as_its_lines_do() {
             for wrap in [true, false] {
                 let spec = |(min_width, max_width)| ParagraphSpec {
                     spans: &case.spans,
+                    inline_boxes: &[],
                     default_style: None,
                     font_size: 16.0,
                     font_weight_adjustment: 0,
@@ -285,6 +286,7 @@ fn a_label_answers_as_its_lines_do() {
 fn on_the_left(spans: &[(String, Option<TextStyle>)], max_width: f32) -> ParagraphSpec<'_> {
     ParagraphSpec {
         spans,
+        inline_boxes: &[],
         default_style: None,
         font_size: 16.0,
         font_weight_adjustment: 0,

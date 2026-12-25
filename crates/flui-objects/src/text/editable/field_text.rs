@@ -100,7 +100,7 @@ impl FieldText {
                 } else {
                     lines.set_style(style.clone())
                 };
-                lines.set_text(text).max(styled)
+                lines.set_text(text, &[]).max(styled)
             }
         }
     }

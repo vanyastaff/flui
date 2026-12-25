@@ -14,9 +14,9 @@
 //! In a box that ends the lines elsewhere the kept layout is a start ([`Held`]). Its lines
 //! are added up at the new width (`shape::widths`), or a copy of its shaping is broken by
 //! Parley, as Skia breaks the runs it finds; a paragraph of another alignment, line limit,
-//! wrapping or ellipsis takes a copy of the shaping alone. A layout made so is kept beside
-//! the first the second time it is asked for, and shared from then on, for as many boxes as one
-//! text is kept in ([`KeptText`]). The text is found, and
+//! wrapping or ellipsis, or around boxes of other sizes, takes a copy of the shaping alone. A
+//! layout made so is kept beside the first the second time it is asked for, and shared from then
+//! on, for as many boxes as one text is kept in ([`KeptText`]). The text is found, and
 //! not shaped, while any of its layouts is kept.
 //!
 //! A text on one line that a label can stand for (`shape::label`, ADR-0533) is kept as its glyphs:
@@ -54,6 +54,7 @@ use parley::layout::BreakReason;
 use smallvec::SmallVec;
 
 use super::glyph_fills::SpanFill;
+use super::inline_box::{self, InlineBoxSpec};
 use super::line_ends::LineEnds;
 use super::once_bool::OnceBool;
 use super::shape::{
@@ -61,6 +62,7 @@ use super::shape::{
 };
 use crate::display_list::{PlacedGradient, ShapedParagraph};
 use crate::styling::Gradient;
+use crate::text_layout::TextLayoutError;
 use crate::typography::{TextAlign, TextFill, TextOverflow, TextStyle};
 
 use charge::{Charge, KeptTotals};
@@ -114,6 +116,9 @@ const GAP_BYTES: usize = 8;
 /// `RunData` (68), rounded up for the font instance and the per-run settings
 /// beside them.
 const RUN_BYTES: usize = 320;
+
+/// What Parley 0.14 keeps per box in the text: its `LayoutInlineBox`.
+const INLINE_BOX_BYTES: usize = 64;
 
 /// What Parley 0.14 keeps per line: its `LineData`.
 const LINE_BYTES: usize = 112;
@@ -299,6 +304,36 @@ impl Shaping {
         (*ink, *overhang) = (OnceLock::new(), OnceLock::new());
     }
 
+    /// Whether the boxes in the text stand where `boxes` do. A label has none.
+    pub(super) fn has_boxes_at_the_places_of(&self, boxes: &[InlineBoxSpec]) -> bool {
+        self.layout().map_or(boxes.is_empty(), |layout| {
+            inline_box::stand_as(layout, boxes)
+        })
+    }
+
+    /// Whether a box stands at byte `at` of the text.
+    pub(super) fn has_box_at(&self, at: usize) -> bool {
+        self.layout()
+            .is_some_and(|layout| inline_box::is_at(layout, &self.text, at))
+    }
+
+    /// Gives the boxes in the text the sizes and alignments of `boxes`, which stand where they
+    /// do. Whether any differed: the lines are then those of the sizes before until they are
+    /// broken again.
+    pub(super) fn take_boxes(&mut self, boxes: &[InlineBoxSpec]) -> Result<bool, TextLayoutError> {
+        if boxes.is_empty() || !inline_box::edit(self.layout_mut(), boxes) {
+            return Ok(false);
+        }
+        let widths = self.layout_mut().calculate_content_widths();
+        if !widths.min.is_finite() || !widths.max.is_finite() {
+            return Err(TextLayoutError::NonFiniteGeometry);
+        }
+        self.content_widths = (widths.min, widths.max);
+        // A box is spaced as a letter is, and closer than it is wide where it is narrow.
+        self.steps_back = OnceBool::new();
+        Ok(true)
+    }
+
     pub(super) fn is_rtl(&self) -> bool {
         self.layout().is_some_and(Layout::is_rtl)
     }
@@ -396,8 +431,8 @@ pub(super) enum Held {
     Paragraph(ParagraphLayout),
     /// Its text with lines ended and placed by the same rules, in another box.
     InAnotherBox(ParagraphLayout),
-    /// Its text with lines ended or placed by other rules, so that only the shaping is the
-    /// paragraph's.
+    /// Its text with lines ended or placed by other rules or around boxes of other sizes, so that
+    /// only the shaping is the paragraph's.
     ByOtherRules(ParagraphLayout),
 }
 
@@ -411,7 +446,8 @@ pub(super) struct SpecHashes {
 }
 
 /// What a text is shaped from, owned: its spans' lengths and styles, and what they are
-/// laid over. Their text is the kept shaping's, so it is held once.
+/// laid over. Their text, and where boxes stand in it, are the kept shaping's, so they are held
+/// once.
 struct TextKey {
     spans: SmallVec<[(usize, Option<TextStyle>); 1]>,
     default_style: Option<TextStyle>,
@@ -450,6 +486,9 @@ impl TextKey {
             font_weight_adjustment,
             line_height,
             direction,
+            // Where they stand is told by the kept shaping, as the text is ([`KeptParagraph::is_of`]),
+            // and their sizes by its layout ([`KeptParagraph::is_by`]).
+            inline_boxes: _,
             // [`LineRules`] and [`BoxSides`] read these: every field is named, so that one added
             // to the spec does not compile until it is found by.
             text_align: _,
@@ -606,6 +645,9 @@ impl SpecHashes {
     fn of(spec: &ParagraphSpec<'_>) -> Self {
         let mut hasher = rustc_hash::FxHasher::default();
         hasher.write_usize(spec.spans.len());
+        for placed in spec.inline_boxes {
+            hasher.write_usize(placed.offset);
+        }
         for (text, style) in spec.spans {
             hasher.write_usize(text.len());
             hasher.write(text.as_bytes());
@@ -618,6 +660,19 @@ impl SpecHashes {
         hasher.write_u8(spec.direction as u8);
         let text = hasher.finish();
         LineRules::of(spec).hash(&mut hasher);
+        for placed in spec.inline_boxes {
+            let InlineBoxSpec {
+                offset: _,
+                width,
+                height,
+                baseline_offset,
+                alignment,
+            } = placed;
+            [Some(*width), Some(*height), *baseline_offset]
+                .map(|length| length.map(f32::to_bits))
+                .hash(&mut hasher);
+            alignment.hash(&mut hasher);
+        }
         BoxSides::of(spec).hash(&mut hasher);
         Self {
             text,
@@ -707,6 +762,7 @@ impl SetLines {
             + layout.len() * LINE_BYTES
             + doubled * reshaped
             + (shaping.spans.len() + 1) * STYLE_BYTES
+            + layout.inline_boxes().len() * INLINE_BOX_BYTES
             + LineEnds::bytes_for(&shaping.text, paragraph.cutting.is_some());
         Self {
             glyphs,
@@ -1067,6 +1123,7 @@ mod tests {
     fn spec(spans: &[(String, Option<TextStyle>)]) -> ParagraphSpec<'_> {
         ParagraphSpec {
             spans,
+            inline_boxes: &[],
             default_style: None,
             font_size: 16.0,
             font_weight_adjustment: 0,
