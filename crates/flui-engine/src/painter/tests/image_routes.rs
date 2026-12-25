@@ -339,6 +339,7 @@ fn a_chained_image_takes_whole_cells_within_the_devices_side() {
         ([511, 40], [512, 48]),
         ([599, 40], [599, 48]),
         ([300, 599], [304, 599]),
+        ([300, 1], [304, 16]),
     ] {
         let bytes = vec![255; width as usize * height as usize * 4];
         let image = Image::from_rgba8(width, height, bytes);
@@ -357,6 +358,15 @@ fn a_chained_image_takes_whole_cells_within_the_devices_side() {
             width.max(height).ilog2() + 1
         );
     }
+    // One texel has no level after it, so nothing is repeated.
+    let texel = crate::tests::support::half_float_image(1, 1, &[255; 4]);
+    let cached = cache
+        .load_admitted(
+            TextureKey::drawn(&texel, true),
+            &mut MemoryLedger::default(),
+        )
+        .expect("the image uploads");
+    assert_eq!(cached.view.texture().width(), 1);
 }
 
 /// A draw at a scale between two levels shows each by its share, over the levels a `KTX2` image

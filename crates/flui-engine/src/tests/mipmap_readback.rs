@@ -318,13 +318,20 @@ fn a_generated_level_is_the_area_mean_of_the_one_before() {
         ([32, 16], [17, 11]),
         ([48, 80], [35, 69]),
     ];
-    for (size @ [width, height], image) in cases {
+    for ((size @ [width, height], image), straight) in cases
+        .into_iter()
+        .flat_map(|case| [(case, false), (case, true)])
+    {
         let texel = |x: u32, y: u32| {
             let (x, y) = (x.min(image[0] - 1), y.min(image[1] - 1));
             ((x * 89 + y * 151 + x * y * 37) % 256) as u8
         };
         let texels: Vec<u8> = (0..width * height)
-            .flat_map(|at| [texel(at % width, at / width), 0, 0, 255])
+            .flat_map(|at| {
+                let (x, y) = (at % width, at / width);
+                let alpha = if straight { texel(y, x).max(1) } else { 255 };
+                [texel(x, y), 0, 0, alpha]
+            })
             .collect();
         let make = |[width, height]: [u32; 2], mip_level_count| {
             device.create_texture(&wgpu::TextureDescriptor {
@@ -366,7 +373,7 @@ fn a_generated_level_is_the_area_mean_of_the_one_before() {
                 texture: texture.clone(),
                 image,
                 levels,
-                straight: false,
+                straight,
             },
         );
         queue.submit(encoder.finish());
@@ -411,23 +418,24 @@ fn a_generated_level_is_the_area_mean_of_the_one_before() {
                 let (column, row) = (at % across, at / across);
                 let along = shares(column, across, from_width, 0);
                 let down = shares(row, down, from_height, 1);
-                let mean: f64 = before
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .enumerate()
-                    .map(|(from, texel)| {
-                        along[from % from_width as usize]
+                // Sums of the red weighed by its alpha, and of the alpha.
+                let (red, alpha) = before.as_chunks::<4>().0.iter().enumerate().fold(
+                    (0.0, 0.0),
+                    |(red, alpha), (from, texel)| {
+                        let share = along[from % from_width as usize]
                             * down[from / from_width as usize]
-                            * f64::from(texel[0])
-                    })
-                    .sum();
-                let shown = f64::from(read[at as usize * 4]);
-                assert!(
-                    (shown - mean).abs() <= 1.0,
-                    "{image:?} in {size:?}, level {level}, texel {column}, {row}: {shown}, not \
-                     {mean:.2}"
+                            * f64::from(texel[3]);
+                        (red + share * f64::from(texel[0]), alpha + share)
+                    },
                 );
+                let shown = &read[at as usize * 4..][..4];
+                for (shown, mean) in [(shown[0], red / alpha), (shown[3], alpha)] {
+                    assert!(
+                        (f64::from(shown) - mean).abs() <= 1.0,
+                        "{image:?} in {size:?}, straight {straight}, level {level}, texel \
+                         {column}, {row}: {shown}, not {mean:.2}"
+                    );
+                }
             }
             before = read;
         }

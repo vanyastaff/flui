@@ -171,11 +171,14 @@ impl TextureKey {
         }
     }
 
-    /// Whether a draw's texture with a chain has texels past `image`'s own.
+    /// Whether a draw's texture with a chain has texels past `image`'s own. One texel has no
+    /// level after it.
     fn is_padded(image: &Image) -> bool {
+        let sides = [image.width(), image.height()];
         matches!(image.content(), ImageContent::Pixels { .. })
             && matches!(image.range(), ImageRange::Sdr)
-            && [image.width(), image.height()] != [image.width(), image.height()].map(whole_cells)
+            && sides != [1, 1]
+            && sides != sides.map(whole_cells)
     }
 
     /// The key of the texture a draw reads that lets the sampler tile `image`: the texels of

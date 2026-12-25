@@ -90,16 +90,22 @@ pub(super) fn write_with_repeats(
     write([0, 0], [width, height], data);
     let past = [texture.width() - width, texture.height() - height];
     let rows = data.chunks_exact(width as usize * bytes_per_pixel);
-    let last_of = |row: &[u8]| row[row.len() - bytes_per_pixel..].repeat(past[0] as usize);
+    let mut strip = Vec::new();
     if past[0] > 0 {
-        let column: Vec<u8> = rows.clone().flat_map(last_of).collect();
-        write([width, 0], [past[0], height], &column);
+        for row in rows.clone() {
+            let last = &row[row.len() - bytes_per_pixel..];
+            append_row(&mut strip, last, bytes_per_pixel, [0, past[0] as usize - 1]);
+        }
+        write([width, 0], [past[0], height], &strip);
     }
     if past[1] > 0
-        && let Some(row) = rows.last()
+        && let Some(last) = rows.last()
     {
-        let row = [row, &last_of(row)].concat().repeat(past[1] as usize);
-        write([0, height], [texture.width(), past[1]], &row);
+        strip.clear();
+        for _ in 0..past[1] {
+            append_row(&mut strip, last, bytes_per_pixel, [0, past[0] as usize]);
+        }
+        write([0, height], [texture.width(), past[1]], &strip);
     }
 }
 
