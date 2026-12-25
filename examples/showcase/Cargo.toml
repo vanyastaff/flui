@@ -1,0 +1,35 @@
+[package]
+name = "flui-showcase"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "The screens the README shows, built with FLUI and held as goldens"
+# The suites compile as modules of one binary (`tests/main.rs`).
+autotests = false
+
+[lib]
+name = "flui_showcase"
+
+[[bin]]
+name = "flui-showcase"
+path = "src/main.rs"
+
+[[test]]
+name = "showcase_it"
+path = "tests/main.rs"
+required-features = ["golden"]
+
+[features]
+# The goldens draw through the engine's headless renderer; `cargo test` without it builds nothing.
+golden = ["flui/golden"]
+
+[dependencies]
+flui = { path = "../..", features = ["material", "cupertino"] }
+
+[lints]
+workspace = true
+
+[package.metadata.flui]
+tier-kind = "tool"

@@ -686,12 +686,13 @@ jobs:
     # scenarios (`tests/perf.rs`), whose session document encodes a `Revision`,
     # and with it the serde feature, and serde tests, of every crate the facade
     # forwards it to.
-    # `flui/golden` builds the facade's goldens and turns on its `testing`.
+    # `flui/golden` builds the facade's goldens and turns on its `testing`, and
+    # `flui-showcase/golden` the README's pictures (`examples/showcase`).
     # The facade with no feature is linted by
     # `feature-matrix`, and the doctests run it without `native`.
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: 0
-      TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde,flui/golden
+      TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde,flui/golden,flui-showcase/golden
       # What the GPU steps run, as nextest filtersets, and the workspace step leaves to them
       # (nightly-platforms.yml names the suites of GPU_SUITES by package):
       # the engine's readbacks and unit tests with its path-recording allocations, and the
@@ -703,7 +704,7 @@ jobs:
         | (binary_id(flui::facade_it)
         & test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/))
       GPU_COVERAGE: binary_id(flui-engine::engine_it) & test(/^thin_shape_coverage::/)
-      GOLDENS: binary_id(flui-engine::golden) | binary_id(flui::golden)
+      GOLDENS: binary_id(flui-engine::golden) | binary_id(flui::golden) | binary_id(flui-showcase::showcase_it)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -966,7 +967,8 @@ jobs:
       # on Vulkan with one rasteriser thread and a 256-bit vector width, held
       # exactly against `crates/flui-engine/tests/goldens/` (the engine's render
       # domains) and `tests/goldens/` (frames a `Tester` holds through the
-      # facade's `golden` feature). A frame that
+      # facade's `golden` feature; `examples/showcase/tests/goldens/` holds
+      # the README's pictures the same way). A frame that
       # differs writes its actual, expected and diff images, and a frame drawn
       # on an adapter other than the one `goldens.toml` names fails
       # (`FLUI_REQUIRE_GOLDENS`) and writes its actual: the candidate a
