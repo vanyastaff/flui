@@ -11,7 +11,6 @@ use std::rc::Rc;
 
 use flui_platform::capability::{AppLinkRefused, AppLinks, ProviderContext, Resolver};
 use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
-use rustc_hash::FxHashMap;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast as _, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -25,7 +24,11 @@ use crate::notifications::{
 
 /// The notifications of the runtime the browser shows now: only what posted
 /// one can take it down.
-type Shown = RefCell<FxHashMap<NotificationId, web_sys::Notification>>;
+#[expect(
+    clippy::disallowed_types,
+    reason = "an application makes the ids of what it is sent"
+)]
+type Shown = RefCell<std::collections::HashMap<NotificationId, web_sys::Notification>>;
 
 /// A page's notifications.
 pub(crate) struct WebNotifications {
@@ -117,7 +120,7 @@ impl WebNotifications {
 }
 
 fn target(event: &web_sys::Event) -> Option<web_sys::Notification> {
-    event.target().map(wasm_bindgen::JsCast::unchecked_into)
+    event.target()?.dyn_into().ok()
 }
 
 fn permission(said: Said) -> NotificationPermission {

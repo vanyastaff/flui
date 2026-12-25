@@ -43,7 +43,7 @@ error[E0277]: `OutsideWindow` cannot implement `HostWindow`: the trait is sealed
 help: the trait `flui_native::host_window::sealed::Sealed` is not implemented for `OutsideWindow`
    --> tests/ui/platform_and_host_window_are_sealed.rs:97:1
     |
- 93 | struct OutsideWindow;
+ 97 | struct OutsideWindow;
     | ^^^^^^^^^^^^^^^^^^^^
     = note: only the windows the core host builds implement `HostWindow` (inside `flui-native`, a new window adds `impl CoreHostWindow for` it); a test double implements `PlatformWindow`, which stays open (ADR-0151 §5)
     = note: `OutsideWindow` implements similarly named trait `unicode_width::private::Sealed`, but not `flui_native::host_window::sealed::Sealed`

@@ -56,12 +56,15 @@ impl Toasts {
         if runs_packaged() {
             return ToastNotificationManager::CreateToastNotifier();
         }
-        self.write_name()?;
         ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(self.app.as_str()))
     }
 
-    /// Name the application to the user in its toasts and in the settings.
+    /// Name the application to the user in its toasts and in the settings,
+    /// where it has no package that does.
     fn write_name(&self) -> windows::core::Result<()> {
+        if runs_packaged() {
+            return Ok(());
+        }
         let key = wide(format!(
             r"Software\Classes\AppUserModelId\{}",
             self.app.as_str()
@@ -105,6 +108,7 @@ fn failed(error: &windows::core::Error) -> NotificationError {
 impl NotificationCentre for Toasts {
     async fn post(&self, id: &NotificationId, notification: Notification) -> NotificationChange {
         let xml = toast(&notification);
+        self.write_name().map_err(|error| failed(&error))?;
         let notifier = self.notifier().map_err(|error| failed(&error))?;
         if setting(&notifier)? != NotificationPermission::Granted {
             return Err(NotificationError::Denied);

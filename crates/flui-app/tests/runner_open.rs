@@ -343,7 +343,8 @@ pub(crate) fn a_link_past_the_bound_is_refused() {
         Err(flui_platform::capability::AppLinkRefused::Full)
     );
     turns(&run, 2);
-    assert!(built_page(&built, "main", &Page::Note { id: 15 }));
+    let last = built.borrow().last().cloned();
+    assert_eq!(last, Some(("main", Page::Note { id: 15 })), "in order");
     assert_eq!(open(17), Ok(()), "the owner's turn made room");
     drop(run);
 }
