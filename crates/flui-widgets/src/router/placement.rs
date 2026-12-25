@@ -180,17 +180,17 @@ impl<R: Routable> RouterShared<R> {
             child_name: site.child_type_name(),
             level: site.level(self.this.clone(), run, Rc::clone(&shell)),
             scope: site.scope(),
-            awaited: Cell::new(false),
+            looked: Cell::new(false),
             mismatched: Cell::new(false),
         });
         let label = Rc::clone(&shell);
         let builder = Terminal::new(Rc::clone(&self.page));
-        let (shared, awaited) = (self.this.clone(), Rc::clone(&scope));
+        let (shared, scoped) = (self.this.clone(), Rc::clone(&scope));
         let content: PageContent = Rc::new(move |ctx: &dyn BuildContext| {
             let page = builder.borrow().clone();
             let content = page(&shell.show(), ctx);
             if let Some(shared) = shared.upgrade() {
-                shared.await_outlet(run, &awaited);
+                shared.await_outlet(run, &scoped);
             }
             content
         });
@@ -208,42 +208,106 @@ impl<R: Routable> RouterShared<R> {
         )
     }
 
-    /// Look for an `Outlet` of `run` at the end of the frame that first builds
-    /// its shell, and report once that none mounted: the entries stay on the
-    /// stack with no page to show them.
+    /// The shell of `run` built under `scope`: look, once, whether it mounts
+    /// an `Outlet` of the run.
     fn await_outlet(&self, run: RunKey, scope: &Rc<RunScopeData>) {
-        if scope.awaited.get() {
+        if scope.looked.get() {
             return;
         }
-        let Some(post_frame) = self
-            .navigator()
-            .ok()
-            .and_then(|outer| outer.post_frame_handle())
-        else {
+        let known = self
+            .runs
+            .borrow_mut()
+            .get_mut(&run)
+            .map(|record| record.awaiting.replace(Rc::clone(scope)));
+        if known.is_some() {
+            self.look_for_outlet(run);
+        }
+        drop(known);
+    }
+
+    /// Look at the end of the frame for the `Outlet` that `run` awaits.
+    fn look_for_outlet(&self, run: RunKey) {
+        let post_frame = self.navigator().ok().and_then(|it| it.post_frame_handle());
+        let Some(post_frame) = post_frame else {
             return;
         };
-        let (shared, looked) = (self.this.clone(), Rc::clone(scope));
-        let scheduled = post_frame.schedule(move |_timing| {
-            let lacks_one = shared.upgrade().is_some_and(|shared| {
-                shared
-                    .runs
-                    .borrow()
-                    .get(&run)
-                    .is_some_and(|record| record.outlet.is_none() && record.waiting.is_empty())
-            });
-            if lacks_one && !looked.mismatched.get() {
-                tracing::error!(
-                    variant = looked.variant,
-                    child = looked.child_name,
-                    "the shell of a Router's run of `{}` mounted no `Outlet<{}>`: the run's pages \
-                     are on the stack and none is shown",
-                    looked.variant,
-                    looked.child_name,
-                );
+        let shared = self.this.clone();
+        // Refused only once the scheduler has closed: no frame will show the
+        // shell.
+        let _ = post_frame.schedule(move |_timing| {
+            if let Some(shared) = shared.upgrade() {
+                shared.report_missing_outlet(run);
             }
         });
-        // A build with no frame to follow it leaves the next one to look.
-        scope.awaited.set(scheduled.is_ok());
+    }
+
+    /// [`look_for_outlet`](Self::look_for_outlet) again for the top run, when
+    /// an edit uncovered its shell before that was laid out.
+    pub(super) fn look_again(&self) {
+        let awaiting = self.stack.try_borrow().ok().and_then(|stack| {
+            let run = *stack.last()?.runs.first()?;
+            let runs = self.runs.try_borrow().ok()?;
+            runs.get(&run)?.awaiting.is_some().then_some(run)
+        });
+        if let Some(run) = awaiting {
+            self.look_for_outlet(run);
+        }
+    }
+
+    /// Report that the shell of `run` mounted no `Outlet`: the entries stay on
+    /// the stack with no page to show them. A shell not laid out yet, under a
+    /// page that covers it, say, is asked again later: a `LayoutBuilder` in it
+    /// has built nothing.
+    fn report_missing_outlet(&self, run: RunKey) {
+        if !self.mounted.get() {
+            return;
+        }
+        let missing = self
+            .runs
+            .borrow()
+            .get(&run)
+            .is_some_and(|record| record.outlet.is_none());
+        if missing && !self.is_laid_out(run) {
+            return;
+        }
+        let looked = self
+            .runs
+            .borrow_mut()
+            .get_mut(&run)
+            .and_then(|record| record.awaiting.take());
+        let Some(scope) = looked else {
+            return;
+        };
+        scope.looked.set(true);
+        if missing && !scope.mismatched.get() {
+            tracing::error!(
+                variant = scope.variant,
+                child = scope.child_name,
+                "the shell of a Router's run of `{}` mounted no `Outlet<{}>`: the run's pages are \
+                 on the stack and none is shown",
+                scope.variant,
+                scope.child_name,
+            );
+        }
+    }
+
+    /// Whether the shell page of `run` has been laid out.
+    fn is_laid_out(&self, run: RunKey) -> bool {
+        let page = self
+            .pages
+            .borrow()
+            .iter()
+            .find(|(_, shown)| **shown == Shown::Shell(run))
+            .map(|(id, _)| *id);
+        let Ok(outer) = self.navigator() else {
+            return false;
+        };
+        page.and_then(|page| outer.route_subtree(page))
+            .zip(outer.render_tree())
+            .is_some_and(|(subtree, tree)| {
+                tree.with(|owner| owner.box_size(subtree.render_id))
+                    .is_some()
+            })
     }
 
     /// What the navigator of `level` (`None`: the outer one) shows when the

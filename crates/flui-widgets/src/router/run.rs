@@ -112,6 +112,9 @@ pub(super) struct RunRecord<R: Routable> {
     /// and did not end: a page's user code panicked in it. The next push or
     /// pop ends it first, since both take the navigator to be in step.
     pub(super) behind: bool,
+    /// The scope of the shell page that was built and may yet mount no
+    /// `Outlet`, until that has been looked for.
+    pub(super) awaiting: Option<Rc<RunScopeData>>,
 }
 
 impl<R: Routable> RunRecord<R> {
@@ -123,6 +126,7 @@ impl<R: Routable> RunRecord<R> {
             unplaced: Vec::new(),
             waiting: Vec::new(),
             behind: false,
+            awaiting: None,
         }
     }
 }
@@ -626,9 +630,9 @@ pub(super) struct RunScopeData {
     pub(super) level: Rc<dyn Any>,
     /// Builds the shell under this scope and that of `C`'s handle.
     pub(super) scope: ShellScope,
-    /// Whether the end of the frame that first built the shell looks, or has
-    /// looked, for an `Outlet` of the run.
-    pub(super) awaited: Cell<bool>,
+    /// Whether the `Outlet` of the run has been looked for, once the shell
+    /// was laid out.
+    pub(super) looked: Cell<bool>,
     /// Whether an `Outlet` of another child type reported that it shows
     /// nothing here: the shell mounts one, so the lack of one is no news.
     pub(super) mismatched: Cell<bool>,

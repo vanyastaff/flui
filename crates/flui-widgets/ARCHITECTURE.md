@@ -3742,8 +3742,9 @@ the entries as they are then, so a deep link opens the shell and its run in one
 frame (a level below the first is not built: `docs/gaps.md`), and
 an edit made before that build moves entries alone. An `Outlet` of
 another child type or under no shell shows nothing and is reported once
-with `tracing::error!`; so is a shell that mounts no `Outlet` by the end of the
-frame that first builds it, whose run stays on the stack. A second `Outlet` for a run shows nothing and waits
+with `tracing::error!`; so is a shell that mounts no `Outlet` at all by the end of the
+frame that first lays it out (a covered shell is not laid out, and a
+`LayoutBuilder` in it has built nothing), whose run stays on the stack. A second `Outlet` for a run shows nothing and waits
 in the run's record: when the `Outlet` that shows the run leaves, the run
 passes to the newest one still mounted, whose next build mounts its navigator.
 
@@ -3799,6 +3800,7 @@ run does not pop itself.
 `an_outlet_of_another_child_type_shows_nothing`,
 `an_edit_before_a_waiting_outlet_mounts_moves_the_runs_entries`,
 `a_shell_that_mounts_no_outlet_is_reported_once`,
+`a_covered_shell_is_asked_for_its_outlet_once_uncovered`,
 `an_outlet_whose_page_fails_to_build_hands_its_run_back`,
 `an_outlet_moved_to_another_shell_shows_that_run_alone`,
 `a_popup_that_navigates_as_an_edit_dismisses_it_is_followed`,
