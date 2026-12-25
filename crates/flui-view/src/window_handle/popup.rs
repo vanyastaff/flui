@@ -72,7 +72,12 @@ impl WindowPopup {
         shared
             .control
             .submit(WindowCommand::Popup(PopupCommand::Show(Box::new(show))))
-            .inspect_err(|_| self.entry.stage.set(before))?;
+            .inspect_err(|_| {
+                // Unless the window took the popup away inside the call.
+                if self.entry.stage.get() == Stage::Asked(generation) {
+                    self.entry.stage.set(before);
+                }
+            })?;
         Ok(())
     }
 }

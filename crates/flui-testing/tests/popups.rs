@@ -41,10 +41,11 @@ fn a_window_with_a_screen_shows_popups_and_reports_of_them() {
     let area = PopupArea::Screen(
         WorkAreas::try_new([Rect::from_ltrb(-100.0, -100.0, 900.0, 700.0)]).expect("an area"),
     );
-    let host = HeadlessHost::new(HeadlessWindow::new(40, 40).with_popups(area.clone()));
+    let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40).with_popups(area.clone()));
     let window = Rc::new(RefCell::new(None::<WindowHandle>));
     host.attach(&Root(Rc::clone(&window)))
         .expect("a fresh host has no root");
+    let _ = host.pump(std::time::Duration::from_millis(16));
     let handle = window.borrow().clone().expect("the root has a window");
     assert_eq!(handle.state().expect("open").popup_area, area);
 
