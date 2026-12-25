@@ -64,6 +64,7 @@ mod inherited_dependency;
 mod inspect_reentry;
 mod interrupted_lazy_service;
 mod interrupted_reconcile;
+mod lazy_items_in_walks;
 #[path = "lazy_keyed_residents.rs"]
 mod lazy_keyed_residents;
 #[path = "lazy_update_containment.rs"]

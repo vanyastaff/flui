@@ -9,7 +9,7 @@ use flui_layer::{BoundaryContent, EntryIndex, SceneNodeId, SceneVersion, SceneWr
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::super::PipelineOwner;
+use super::super::{AppliedScene, PipelineOwner};
 use super::{
     AnchorFrame,
     effect_layers::{EffectSlots, conjugate},
@@ -218,14 +218,11 @@ impl PipelineOwner {
     /// staged still, drops every record, and repaints from the root, as it
     /// does after a refused patch renews the owner's lineage (ADR-0304 §10).
     ///
-    /// Returns the version the watches held before, which the caller drops
-    /// once it holds no borrow of this owner: its annotations are user
-    /// values whose `Drop` is user code.
-    #[must_use = "the version this one replaces drops its annotations, user code: drop it once no pipeline borrow is held"]
-    pub fn scene_applied(
-        &mut self,
-        version: &flui_layer::SceneVersion,
-    ) -> Option<flui_layer::SceneVersion> {
+    /// Returns what is left to do once no borrow of this owner is held, since it
+    /// runs code the owner does not own: [`AppliedScene::announce`]. `None` when no
+    /// patch was staged.
+    #[must_use = "announce it once no borrow of the pipeline is held"]
+    pub fn scene_applied(&mut self, version: &flui_layer::SceneVersion) -> Option<AppliedScene> {
         let staged = self.staged_scene.take()?;
         let StagedScene {
             mut records,
@@ -352,19 +349,20 @@ impl PipelineOwner {
                 }
             }
         }
-        // Queued, not run: listeners run in the post-frame lane. A scene is
-        // applied only after the root's layout, so the root has a size. The
-        // empty window that stands in otherwise leaves every leader the clip
-        // `Rect::ZERO`: nothing of it is read as shown until a frame with a
-        // laid-out root. A resize lays the root out again, and the paint that
-        // relayout commits (`layout_batch` marks each relaid root) stages the
-        // patch that brings the watches here with the new window.
+        // A scene is applied only after the root's layout, so the root has a
+        // size. The empty window that stands in otherwise leaves every leader
+        // the clip `Rect::ZERO`: nothing of it is read as shown until a frame
+        // with a laid-out root. A resize lays the root out again, and the paint
+        // that relayout commits (`layout_batch` marks each relaid root) stages
+        // the patch that brings the watches here with the new window.
         let window = self
             .root_id()
             .and_then(|root| self.render_tree.get(root)?.laid_out_size())
             .unwrap_or(flui_foundation::geometry::Size::ZERO);
-        self.leader_watches
-            .check(version, self.device_pixel_ratio(), window)
+        Some(
+            self.leader_watches
+                .check(version, self.device_pixel_ratio(), window),
+        )
     }
 
     /// Gives up a patch that was never applied: its contents go to `writer`,
