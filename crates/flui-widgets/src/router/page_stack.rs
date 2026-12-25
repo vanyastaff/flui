@@ -72,7 +72,7 @@ impl<R: Routable> PageStack for RouterShared<R> {
         let Some(places) = self.places_of(route) else {
             return false;
         };
-        if places.start() != places.end() {
+        if places.start() != places.end() || Some(*places.end()) != self.top_place() {
             return false;
         }
         let shown = self.pages.borrow().get(&route).copied();

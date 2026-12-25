@@ -913,7 +913,7 @@ impl<R: Routable> RouterShared<R> {
             for &run in &top.runs {
                 self.catch_up(run);
             }
-            if top.runs.iter().all(|&run| self.tops(run)) {
+            if self.top_key() == Some(top.key) {
                 return;
             }
         }

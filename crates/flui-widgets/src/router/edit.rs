@@ -91,7 +91,7 @@ impl<R: Routable> RouterShared<R> {
     }
 
     /// The key of the top entry.
-    fn top_key(&self) -> Option<EntryKey> {
+    pub(super) fn top_key(&self) -> Option<EntryKey> {
         self.stack.borrow().last().map(|top| top.key)
     }
 
