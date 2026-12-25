@@ -121,7 +121,8 @@ impl<R: Routable> RouterHandle<R> {
         let navigator = self.shared.navigator()?;
         let _told = self.shared.announce_on_exit();
         let below = self.shared.top_entry();
-        let runs = self.shared.runs_for(&route, below.as_ref());
+        let mut started = StartedRuns::new();
+        let runs = self.shared.runs_for(&route, below.as_ref(), &mut started);
         let continued = below
             .as_ref()
             .and_then(|below| below.runs.first().copied())
@@ -145,12 +146,18 @@ impl<R: Routable> RouterHandle<R> {
         let ((), result) = navigator.push_page(page, |id| {
             self.shared.pages.borrow_mut().insert(id, shown);
             self.shared.stack.borrow_mut().push(entry);
+            self.shared.runs.borrow_mut().extend(started);
         });
         Ok(result)
     }
 
     /// Replace the top page with `route`, running the entrance transition. Popups
     /// above the top page are popped first.
+    ///
+    /// The value continues the run of the entry below the one it replaces,
+    /// as a [`push`](Self::push) continues the top run. A replaced entry
+    /// that was its run's bottom takes its shell with it: the value starts a
+    /// run of its own, whose shell is built from it.
     ///
     /// # Errors
     ///
@@ -162,27 +169,25 @@ impl<R: Routable> RouterHandle<R> {
         let _told = self.shared.announce_on_exit();
         self.dismiss_popups(&navigator);
         self.mounted()?;
-        // The value continues the run of the entry it replaces, else of the
-        // entry below it.
         let entries = self.shared.entries();
-        let replaced = entries.0.len().checked_sub(1);
-        let runs = {
-            let candidates = replaced
-                .map(|top| entries.0[top.saturating_sub(1)..].iter().rev())
-                .into_iter()
-                .flatten();
-            self.shared.runs_joining(&route, candidates)
-        };
+        let below = entries.0.len().checked_sub(2).map(|index| &entries.0[index]);
+        let mut started = StartedRuns::new();
+        let runs = self.shared.runs_for(&route, below, &mut started);
         let entry = RouterEntry {
             key: self.shared.keys.entry(),
             route: Rc::new(route),
             runs,
         };
-        let mut next = entries.0.clone();
-        next.pop();
-        next.push(entry);
-        let retired = self.shared.commit(next);
-        let synced = self.shared.sync();
+        let mut next = RouterRetiredValues(entries.0.clone());
+        next.0.pop();
+        next.0.push(entry);
+        // Every page is built before the commit: user code that panics
+        // while one is built leaves the stack and the navigators as they
+        // were.
+        let mut prepared = self.shared.prepare(&next.0);
+        let retired = self.shared.commit(std::mem::take(&mut next.0), started);
+        let synced = self.shared.sync(&mut prepared);
+        drop(prepared);
         drop(retired);
         drop(entries);
         synced
