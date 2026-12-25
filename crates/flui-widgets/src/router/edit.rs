@@ -114,47 +114,56 @@ impl<R: Routable> RouterShared<R> {
         let _told = self.announce_on_exit();
         self.require_current(within)?;
         let mut started = StartedRuns::new();
-        // The runs of the new entry, and the top run when it continues that.
-        let place = |started: &mut StartedRuns<R>| -> (RunPath, Option<RunKey>) {
-            if let Some(Within { run, .. }) = within {
-                return (smallvec![run], Some(run));
-            }
-            let below = self.top_entry();
-            let runs = self.runs_for(&route, below.as_ref(), started);
-            let continued = below
-                .as_ref()
-                .and_then(|below| below.runs.first().copied())
-                .filter(|run| runs.first() == Some(run));
-            (runs, continued)
-        };
-        let (mut runs, mut continued) = place(&mut started);
-        // A page of the run goes on its `Outlet`'s navigator, under every
-        // popup of the Router's: those go first, as `replace` dismisses them.
-        // Their observers may navigate, so the top is read again.
-        if continued.is_some() && self.popup_on_top(&navigator) {
-            self.dismiss_popups(&navigator);
-            self.require_current(within)?;
-            started.clear();
-            (runs, continued) = place(&mut started);
-        }
         let mut entry = RouterEntry {
             key: self.keys.entry(),
             route: Rc::new(route),
-            runs,
+            runs: RunPath::new(),
         };
-        // A value that continues the top run is a page of the run's
-        // `Outlet`; the shell stays (ADR-0443 §2).
-        if let Some(run) = continued {
+        let mut dismissed = false;
+        let mut given_back = 0;
+        loop {
+            // A value whose own code moves the stack each time its page is
+            // built starts a run of its own rather than being placed for
+            // ever.
+            let below = if within.is_some() || given_back < 2 {
+                self.top_entry()
+            } else {
+                None
+            };
+            started.clear();
+            entry.runs = if let Some(Within { run, .. }) = within {
+                smallvec![run]
+            } else {
+                self.runs_for(&entry.route, below.as_ref(), &mut started)
+            };
+            let continued = below
+                .as_ref()
+                .and_then(|below| below.runs.first().copied())
+                .filter(|run| entry.runs.first() == Some(run));
+            // A value that continues the top run is a page of the run's
+            // `Outlet`; the shell stays (ADR-0443 §2).
+            let Some(run) = continued else {
+                break;
+            };
+            // That page goes under every popup of the Router's: those go
+            // first, as `replace` dismisses them. Their observers may
+            // navigate, so the top is read again.
+            if !dismissed && self.popup_on_top(&navigator) {
+                dismissed = true;
+                drop(below);
+                self.dismiss_popups(&navigator);
+                self.require_current(within)?;
+                continue;
+            }
             entry = match self.push_into_run(run, entry, pushed) {
                 Ok(()) => return Ok(()),
                 Err(entry) => entry,
             };
-            // The run left, or was covered, while the value's own code ran.
-            // An edit within the run is then refused; the outer Router's
-            // starts a run of its own.
+            // Given back: the run left, or was covered, while the value's own
+            // code ran. An edit within the run is then refused; the outer
+            // Router's is placed over what the stack holds now.
             self.require_current(within)?;
-            started.clear();
-            entry.runs = self.runs_for(&entry.route, None, &mut started);
+            given_back += 1;
         }
         let shown = entry
             .runs

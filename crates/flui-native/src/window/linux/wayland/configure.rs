@@ -266,6 +266,7 @@ pub(crate) fn capabilities(
     } else {
         on_this_device
     };
+    capabilities.popups = Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST);
     // xdg-shell has no levels, resize steps or proportion, so those stay
     // the platform's absence. The icon (`icon_reported`), the cursor image and
     // the grabs are the compositor's to offer (`pointer_reported`).
@@ -1034,6 +1035,7 @@ mod tests {
                 requests_attention: Emulated,
                 excludes_from_capture: WindowCapability::NOT_ON_THIS_PLATFORM,
                 keeps_screen_on: WindowCapability::NOT_ON_THIS_PLATFORM,
+                popups: WindowCapability::Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST),
                 reports_presentation: WindowCapability::NOT_ON_THIS_PLATFORM,
                 reports_keyboard_inset: WindowCapability::NOT_ON_THIS_PLATFORM,
                 reports_system_gestures: WindowCapability::NOT_ON_THIS_PLATFORM,

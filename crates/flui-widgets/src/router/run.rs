@@ -245,6 +245,10 @@ pub(super) trait RunPlacement<R> {
     /// this placement's navigator makes.
     fn observer(&self) -> &Rc<dyn NavigatorObserver>;
 
+    /// Build the `Outlet` again: its navigator has not mounted, and the build
+    /// that mounts it seeds the run's pages.
+    fn rebuild(&self);
+
     /// Whether `parts` are this placement's.
     fn is(&self, parts: &Rc<dyn Any>) -> bool;
 
@@ -290,6 +294,7 @@ impl<C: Routable> Drop for OutletParts<C> {
 /// is `M`.
 struct OutletBinding<R, M> {
     parts: Rc<dyn Any>,
+    rebuild: RebuildHandle,
     /// Keeps the Router's stack in step with the pops this `Outlet`'s
     /// navigator makes.
     observer: Rc<dyn NavigatorObserver>,
@@ -311,6 +316,10 @@ impl<R: Nest<M>, M: 'static> RunPlacement<R> for OutletBinding<R, M> {
 
     fn observer(&self) -> &Rc<dyn NavigatorObserver> {
         &self.observer
+    }
+
+    fn rebuild(&self) {
+        self.rebuild.schedule(RebuildReason::StateChange);
     }
 
     fn is(&self, parts: &Rc<dyn Any>) -> bool {
@@ -368,6 +377,10 @@ pub(super) trait RunLevel<C: Routable>: StackCore<C> {
     /// for it.
     fn unregister(&self, parts: &Rc<OutletParts<C>>);
 
+    /// Seed the run's pages on the `Outlet`'s navigator, in the build that
+    /// mounts it; nothing once it has mounted.
+    fn seed(&self);
+
     /// Whether the run's pages are placed on `parts.navigator`.
     fn holds(&self, parts: &Rc<OutletParts<C>>) -> bool;
 }
@@ -385,8 +398,14 @@ pub(super) struct NestLevel<R: Routable, M> {
 
 impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
     /// Bind `parts` to the run, whose record holds no `Outlet`: observe its
-    /// navigator and bring that navigator to the run's entries.
-    fn bind(&self, shared: &RouterShared<R>, parts: Rc<OutletParts<R::Child>>) {
+    /// navigator and, when that is mounted, bring it to the run's entries.
+    /// One that is not is seeded by the build that mounts it.
+    fn bind(
+        &self,
+        shared: &RouterShared<R>,
+        parts: Rc<OutletParts<R::Child>>,
+        rebuild: RebuildHandle,
+    ) {
         let observer = shared.observer();
         let navigator = parts.navigator.upgrade();
         let erased: Rc<dyn Any> = parts;
@@ -394,6 +413,7 @@ impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
             let mut runs = shared.runs.borrow_mut();
             runs.get_mut(&self.run).map(|record| {
                 record.outlet = Some(Rc::new(OutletBinding::<R, M> {
+                    rebuild,
                     parts: erased,
                     observer: Rc::clone(&observer),
                     _variant: PhantomData,
@@ -403,10 +423,13 @@ impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
         if bound.is_none() {
             return;
         }
-        if let Some(navigator) = navigator {
-            navigator.add_observer(observer);
+        let Some(navigator) = navigator else {
+            return;
+        };
+        navigator.add_observer(observer);
+        if navigator.is_mounted() {
+            shared.sync_run(self.run);
         }
-        shared.sync_run(self.run);
     }
 }
 
@@ -418,32 +441,32 @@ impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
     ) -> Result<(), OutletRefusal> {
         let shared = self.shared.upgrade().ok_or(OutletRefusal::NoRun)?;
         let erased: Rc<dyn Any> = Rc::clone(parts) as Rc<dyn Any>;
+        let free = {
+            let runs = shared.runs.borrow();
+            let record = runs.get(&self.run).ok_or(OutletRefusal::NoRun)?;
+            match &record.outlet {
+                Some(outlet) if outlet.is(&erased) => return Ok(()),
+                outlet => outlet.is_none(),
+            }
+        };
+        if free {
+            self.bind(&shared, Rc::clone(parts), rebuild);
+            return Ok(());
+        }
+        let parts = Rc::downgrade(&erased);
         let replaced = {
             let mut runs = shared.runs.borrow_mut();
             let record = runs.get_mut(&self.run).ok_or(OutletRefusal::NoRun)?;
-            match &record.outlet {
-                Some(outlet) if outlet.is(&erased) => return Ok(()),
-                Some(_) => {
-                    let replaced = record
-                        .waiting
-                        .iter()
-                        .position(|waiter| waiter.parts.ptr_eq(&Rc::downgrade(&erased)))
-                        .map(|index| record.waiting.remove(index));
-                    record.waiting.push(RunWaiter {
-                        parts: Rc::downgrade(&erased),
-                        rebuild,
-                    });
-                    Some(replaced)
-                }
-                None => None,
-            }
+            let replaced = record
+                .waiting
+                .iter()
+                .position(|waiter| waiter.parts.ptr_eq(&parts))
+                .map(|index| record.waiting.remove(index));
+            record.waiting.push(RunWaiter { parts, rebuild });
+            replaced
         };
-        if let Some(replaced) = replaced {
-            drop(replaced);
-            return Err(OutletRefusal::Waiting);
-        }
-        self.bind(&shared, Rc::clone(parts));
-        Ok(())
+        drop(replaced);
+        Err(OutletRefusal::Waiting)
     }
 
     fn unregister(&self, parts: &Rc<OutletParts<R::Child>>) {
@@ -497,10 +520,15 @@ impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
         shared.release_placement(&*binding);
         drop(binding);
         if let Some((parts, waiter)) = successor {
-            // Scheduled first: a page's user code that panics while the run is
-            // placed leaves a successor that still builds its navigator.
+            // Its next build mounts its navigator and seeds the pages.
             waiter.rebuild.schedule(RebuildReason::StateChange);
-            self.bind(&shared, parts);
+            self.bind(&shared, parts, waiter.rebuild);
+        }
+    }
+
+    fn seed(&self) {
+        if let Some(shared) = self.shared.upgrade() {
+            shared.seed_run(self.run);
         }
     }
 

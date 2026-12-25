@@ -146,7 +146,7 @@ impl GpuReplay {
     /// `ctx.viewport_size` its caller bound.
     ///
     /// This is the primitive building block used by both:
-    /// - `render_filter_input` in `layers/image_filter.rs` (an image filter's input),
+    /// - `render_filter_input` in `replay/image_filter.rs` (an image filter's input),
     /// - [`Self::flush_advanced_shape`] for a
     ///   [`DrawItem::AdvancedShape`](crate::record::command_ir::DrawItem::AdvancedShape)
     ///   (its foreground texture).

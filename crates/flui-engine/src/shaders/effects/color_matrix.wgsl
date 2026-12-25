@@ -43,8 +43,8 @@
 //   vec4<f32>    →  16 bytes (align 16)
 // Total: 80 bytes (multiple of 16 ✓).
 //
-// Rust side: `ColorMatrixUniform { m: [[f32;4];4], offset: [f32;4] }` = 80 bytes.
-// `m[i]` is COLUMN i of the weight matrix M (see `ColorMatrixUniform::from_values`).
+// Rust side: the generated `ColorMatrixUniforms { m: [[f32; 4]; 4], offset: [f32; 4] }`.
+// `m[i]` is COLUMN i of the weight matrix M (see `color_matrix_uniform_from_values`).
 // Because WGSL `mat4x4<f32>` is column-major, the Rust `[[f32;4];4]` blocks are
 // read as columns.  Packing column i of M into m[i] means WGSL's `u.m` equals M,
 // and `u.m * straight` computes the correct row dot-products.

@@ -1421,7 +1421,7 @@ panic reaches the caller. Unmounting the area removes its route.
 
 The menu hangs from the pointer, or from the area's bounds for a key or
 assistive technology, growing towards the reading direction's trailing side
-and down. The overlay's `PopupPlacement` places it: inside the overlay
+and down. `PopupPlacement` places it: inside the overlay
 less the keyboard and the safe area (`PlacementArea::of`), from the anchor's
 trailing edge where it would run past the area, over the anchor where there
 is no room under it, and, with room on neither side, at its full size on the
@@ -3736,14 +3736,14 @@ The outer navigator places one page per entry in no run and one shell per
 run, built from the run's bottom entry by the Router's page function under a
 crate-private inherited `RunScope`. An `Outlet<C>` registers for the run of
 the nearest `RunScope` in `init_state`, and again in
-`did_change_dependencies` when the scope names another run; the Router then
-seeds one page per entry of the run on the `Outlet`'s navigator before it
-mounts, so a deep link opens every level in one frame. An `Outlet` of
+`did_change_dependencies` when the scope names another run; the build that
+mounts the `Outlet`'s navigator seeds one page per entry of the run on it, from
+the entries as they are then, so a deep link opens every level in one frame and
+an edit made before that build moves entries alone. An `Outlet` of
 another child type or under no shell shows nothing and is reported once
 with `tracing::error!`. A second `Outlet` for a run shows nothing and waits
 in the run's record: when the `Outlet` that shows the run leaves, the run
-passes to the newest one still mounted, which places the run's pages and
-rebuilds.
+passes to the newest one still mounted, whose next build mounts its navigator.
 
 An edit builds every page it adds first, then commits the entries, then
 brings each navigator to what they say it shows (`src/router/placement.rs`):

@@ -1,50 +1,41 @@
-# FLUI Engine
+# flui-engine
 
-GPU-accelerated compositor for FLUI. Consumes a `flui_layer::Scene` and lowers
-it to wgpu draw calls (Vulkan / Metal / DX12 / WebGPU).
+The GPU compositor of FLUI: it turns a `flui_layer::Scene` into wgpu draw calls on Vulkan, Metal,
+Direct3D 12, WebGPU, OpenGL ES and WebGL2, for every window and offscreen target of a process.
+
+An application does not call this crate. It builds widgets, or draws through a `CustomPaint`, and
+`flui-app` drives the engine. You need it to embed FLUI's rendering in a host of your own, or to turn
+a scene into an image.
 
 ## Entry points
 
+| You are | Use |
+|---|---|
+| presenting windows | `RasterExecutor` over one `GpuContext`: each window is a slot of one device, and the `SurfaceFactory` that `GpuContext::bootstrap` returns makes its surface |
+| rendering without a window: a test, a screenshot, a thumbnail | `HeadlessRenderer::try_new`, which draws a scene to RGBA8 bytes |
+
+Both draw a `Scene`: record on a `flui_painting::Canvas`, put the display list into a picture layer,
+and hand the scene over. Nothing below the scene is public.
+
 ```text
-Scene (flui-layer)                    built by the widget tree's Canvas
-    |
-    v
-RasterExecutor (flui-engine)          renders every slot of one GpuContext
-    |                                 (instance, adapter, device, queue); a
-    |                                 window's slot holds its surface
-    v
-Scene walk -> LayerDispatcher -> FramePainter
-    |                                 record: batched Command IR (record/command_ir.rs)
-    v
-GpuReplay                             replay: Command IR -> wgpu draw calls
-    v
-GPU (wgpu)
+Scene (flui-layer)
+  ▼
+RasterExecutor or HeadlessRenderer    a slot of a GpuContext
+  ▼
+the scene's walk ▶ LayerDispatcher ▶ FramePainter    records the Command IR
+  ▼
+GpuReplay                             replays it into wgpu passes
 ```
 
-- `RasterExecutor` over one `GpuContext` — presents every window of an
-  application, each window a slot of one device (ADR-0305).
-  `GpuContext::bootstrap` makes the context and the `SurfaceFactory` the owner
-  makes each window's surface with; the `RasterBackend` parameter lets a
-  GPU-free test double stand in for the context. `flui-app`'s runners drive
-  it; an application does not.
-- `HeadlessRenderer::try_new()`, rasterizes a scene to RGBA8 without a window.
-
-What either draws is a `Scene`: draw calls recorded on a `flui_painting::Canvas`,
-its display list in a picture layer. There is no public painter below the
-scene. An application draws through a `CustomPaint`, as `examples/painting_demo`
-does, and `flui-app`'s runners present its scenes; an embedder that wants a
-scene's whole path reads those runners or starts from `HeadlessRenderer`.
-
-The context and headless constructors are `async` — wgpu's adapter and device
-requests are, so the library does not choose a blocking strategy on the
-caller's behalf.
+The constructors are `async`, as wgpu's adapter and device requests are; the caller chooses how to
+wait. A frame is synchronous. An embedder that presents to windows can read `flui-app`'s runners for
+the whole path.
 
 ## Documentation
 
-- `ARCHITECTURE.md` — wgpu API mapping, the record/replay boundary, mapping
-  decisions, friction log.
-- `CONTRIBUTING.md` — build, test, debug, and the invariant list for this
-  crate.
+- [`ARCHITECTURE.md`](ARCHITECTURE.md): the stages of a frame, who owns each state, recovery, caches,
+  and the decisions behind them.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): how to build, test and debug the crate.
 - [`docs/agents/render.md`](../../docs/agents/render.md): the rules of the render pipeline crates.
 
 ## License

@@ -341,7 +341,9 @@ impl<R: Routable> RouterShared<R> {
         self.sync_run_with(run, &mut PreparedPages::default());
     }
 
-    /// [`sync_run`](Self::sync_run), placing the pages `prepared` holds.
+    /// [`sync_run`](Self::sync_run), placing the pages `prepared` holds. An
+    /// `Outlet` whose navigator has not mounted yet builds again instead, and
+    /// [seeds](Self::seed_run) the entries as they are then.
     fn sync_run_with(&self, run: RunKey, prepared: &mut PreparedPages) {
         let placement = self
             .runs
@@ -351,10 +353,61 @@ impl<R: Routable> RouterShared<R> {
         let Some(placement) = placement else {
             return;
         };
-        if let Some(navigator) = placement.navigator() {
-            self.set_behind(run, true);
-            self.sync_level(&navigator, Some((run, &*placement)), prepared);
-            self.set_behind(run, false);
+        let Some(navigator) = placement.navigator() else {
+            return;
+        };
+        if !navigator.is_mounted() {
+            placement.rebuild();
+            return;
+        }
+        self.set_behind(run, true);
+        self.sync_level(&navigator, Some((run, &*placement)), prepared);
+        self.set_behind(run, false);
+    }
+
+    /// Seed the entries of `run` on its `Outlet`'s navigator, which flushes
+    /// them once when it mounts. The `Outlet` calls it in the build that
+    /// mounts the navigator, so no edit comes between: until then the pages
+    /// map holds none of them, and a pop or a replacement moves entries
+    /// alone. Every page is built before the first is seeded, so a route's
+    /// code that panics leaves nothing seeded.
+    pub(super) fn seed_run(&self, run: RunKey) {
+        let placement = self
+            .runs
+            .borrow()
+            .get(&run)
+            .and_then(|record| record.outlet.clone());
+        let Some(placement) = placement else {
+            return;
+        };
+        let Some(navigator) = placement
+            .navigator()
+            .filter(|navigator| !navigator.is_mounted())
+        else {
+            return;
+        };
+        let desired = self.desired(Some(run));
+        let current = self.shown_on(&navigator);
+        if !current
+            .iter()
+            .map(|(_, shown)| shown)
+            .eq(desired.iter().take(current.len()).map(|(shown, _)| shown))
+        {
+            return;
+        }
+        let pages: Vec<(Shown, PageRoute<()>)> = desired[current.len()..]
+            .iter()
+            .map(|(shown, route)| {
+                (
+                    *shown,
+                    self.level_page(Some(&*placement), *shown, route)
+                        .into_route(),
+                )
+            })
+            .collect();
+        for (shown, page) in pages {
+            let id = navigator.seed_page(page);
+            self.pages.borrow_mut().insert(id, shown);
         }
     }
 
@@ -376,44 +429,49 @@ impl<R: Routable> RouterShared<R> {
         }
     }
 
-    /// Bring `navigator`, the outer one or the one `level` placed, to what
-    /// the entries say it shows, taking each page from `prepared` and
-    /// building one it lacks there: a page observers asked for after the
-    /// edit prepared. Before it mounts, the pages it lacks on top are
-    /// seeded; it flushes them once when it mounts.
+    /// Whether `level` still places its run: another `Outlet` may have taken
+    /// the run over, or the run left, while user code ran.
+    fn places(&self, level: Option<(RunKey, &dyn RunPlacement<R>)>) -> bool {
+        let Some((run, placement)) = level else {
+            return true;
+        };
+        self.runs.borrow().get(&run).is_some_and(|record| {
+            record
+                .outlet
+                .as_ref()
+                .is_some_and(|outlet| std::ptr::addr_eq(&raw const **outlet, placement))
+        })
+    }
+
+    /// Bring `navigator`, mounted, the outer one or the one `level` placed,
+    /// to what the entries say it shows, taking each page from `prepared` and
+    /// building one it lacks there: a page observers asked for after the edit
+    /// prepared.
+    ///
+    /// Building a page and dismissing a popup run user code, which may
+    /// navigate: after either, the entries and the pages are read again, so
+    /// the change made last is the one shown.
     fn sync_level(
         &self,
         navigator: &NavigatorHandle,
         level: Option<(RunKey, &dyn RunPlacement<R>)>,
         prepared: &mut PreparedPages,
     ) {
-        let desired = self.desired(level.map(|(run, _)| run));
-        if desired.is_empty() {
-            return;
-        }
-        let mut page = |shown: Shown, route: &Rc<R>| -> PageRoute<()> {
-            prepared.remove(&shown).unwrap_or_else(|| {
-                self.level_page(level.map(|(_, placement)| placement), shown, route)
-                    .into_route()
-            })
-        };
         let mut dismissed = false;
         loop {
+            if !navigator.is_mounted() || !self.places(level) {
+                return;
+            }
+            let desired = self.desired(level.map(|(run, _)| run));
+            if desired.is_empty() {
+                return;
+            }
             let current = self.shown_on(navigator);
             let common = current
                 .iter()
                 .zip(&desired)
                 .take_while(|((_, have), (want, _))| have == want)
                 .count();
-            if !navigator.is_mounted() {
-                if common == current.len() {
-                    for (shown, route) in &desired[common..] {
-                        let id = navigator.seed_page(page(*shown, route));
-                        self.pages.borrow_mut().insert(id, *shown);
-                    }
-                }
-                return;
-            }
             if common == desired.len() {
                 if common < current.len() {
                     let keep = current[common - 1].0;
@@ -421,28 +479,46 @@ impl<R: Routable> RouterShared<R> {
                 }
                 return;
             }
-            if common == current.len() && desired.len() == common + 1 {
-                let (shown, route) = &desired[common];
-                let shown = *shown;
-                let ((), result) = navigator.push_page(page(shown, route), |id| {
+            let added = &desired[common..];
+            let mut built = false;
+            for (shown, route) in added {
+                if !prepared.contains_key(shown) {
+                    let page =
+                        self.level_page(level.map(|(_, placement)| placement), *shown, route);
+                    prepared.insert(*shown, page.into_route());
+                    built = true;
+                }
+            }
+            if built {
+                continue;
+            }
+            let mut page = |shown: Shown| {
+                prepared
+                    .remove(&shown)
+                    .expect("BUG: every page added was built above")
+            };
+            // A navigator that shows none of the Router's pages may hold
+            // those of a run its `Outlet` left: the replacement below takes
+            // them.
+            if common == current.len() && added.len() == 1 && common > 0 {
+                let shown = added[0].0;
+                let ((), result) = navigator.push_page(page(shown), |id| {
                     self.pages.borrow_mut().insert(id, shown);
                 });
                 drop(result);
                 return;
             }
-            if !dismissed {
+            if !dismissed && !current.is_empty() {
                 // The popups above the level's top page belong to it: they
-                // go before any page does. Their observers may navigate, so
-                // the pages are read again.
+                // go before any page does.
                 dismissed = true;
                 navigator.pop_until(|id| self.pages.borrow().contains_key(&id));
                 continue;
             }
-            if current.len() == common + 1 && desired.len() == common + 1 {
+            if current.len() == common + 1 && added.len() == 1 {
                 let target = current[common].0;
-                let (shown, route) = &desired[common];
-                let shown = *shown;
-                navigator.push_replacement_page(target, page(shown, route), |id| {
+                let shown = added[0].0;
+                navigator.push_replacement_page(target, page(shown), |id| {
                     let mut pages = self.pages.borrow_mut();
                     pages.remove(&target);
                     pages.insert(id, shown);
@@ -450,14 +526,11 @@ impl<R: Routable> RouterShared<R> {
                 return;
             }
             let keep = common.checked_sub(1).map(|index| current[index].0);
-            let (top_shown, top_route) = desired.last().expect("BUG: desired is not empty");
-            let below: Vec<PageRoute<()>> = desired[common..desired.len() - 1]
-                .iter()
-                .map(|(shown, route)| page(*shown, route))
-                .collect();
-            let top = page(*top_shown, top_route);
+            let (top, below) = added.split_last().expect("BUG: `added` is not empty");
+            let below: Vec<PageRoute<()>> = below.iter().map(|(shown, _)| page(*shown)).collect();
+            let top = page(top.0);
             let leaving: Vec<RouteId> = current[common..].iter().map(|(id, _)| *id).collect();
-            let added: Vec<Shown> = desired[common..].iter().map(|(shown, _)| *shown).collect();
+            let added: Vec<Shown> = added.iter().map(|(shown, _)| *shown).collect();
             navigator.replace_tail(keep, below, top, |ids| {
                 let mut pages = self.pages.borrow_mut();
                 for id in &leaving {

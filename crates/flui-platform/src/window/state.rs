@@ -34,6 +34,7 @@
 use flui_foundation::geometry::{Size, WindowMetrics};
 
 use crate::window::capabilities::Publication;
+use crate::window::popup::{PopupArea, PopupCommand};
 use crate::{
     Attention, CapabilityParts, CursorGrab, DisplayId, InvalidGeometry, NormalGeometry,
     Unsupported, WindowCapabilities, WindowCapability, WindowExecutionState, WindowExtent,
@@ -470,6 +471,13 @@ pub struct WindowState {
     /// window opened on, or one an extension set. A window whose frames clear
     /// to transparent shows it (ADR-0469 §1). `false` where the host draws none.
     pub backdrop: bool,
+    /// Where a popup of the window may go ([`WindowCommand::Popup`]): on the
+    /// monitors around it, on the output its compositor places it on, or
+    /// nowhere but inside it. Always [`PopupArea::Inside`] for a window whose
+    /// [`popups`](WindowCapabilities::popups) are absent, which
+    /// [`hold_popup_area`](Self::hold_popup_area) holds. The areas are measured from the
+    /// window's content, so they change as the window moves.
+    pub popup_area: PopupArea,
     /// Which commands the window honours. A change in what it honours (a
     /// compositor revising what it allows) is a state change like any other.
     pub capabilities: WindowCapabilities,
@@ -479,8 +487,8 @@ impl WindowState {
     /// A visible, unoccluded, inactive, unhovered, running, resizable,
     /// system-framed window in normal mode at revision zero, with no title, limits, display,
     /// metrics or insets, a light theme, an interaction the host cannot
-    /// tell, no grab, the normal level, no backdrop, and capabilities that
-    /// honour nothing.
+    /// tell, no grab, the normal level, no backdrop, popups inside alone, and
+    /// capabilities that honour nothing.
     #[must_use]
     pub fn new(outer: WindowGeometry, content_size: WindowExtent) -> Self {
         Self {
@@ -506,6 +514,7 @@ impl WindowState {
             cursor_grab: CursorGrab::None,
             level: WindowLevel::Normal,
             backdrop: false,
+            popup_area: PopupArea::Inside,
             capabilities: WindowCapabilities::NONE,
         }
     }
@@ -645,6 +654,13 @@ impl WindowState {
         self
     }
 
+    /// Set where a popup of the window may go.
+    #[must_use]
+    pub fn with_popup_area(mut self, popup_area: PopupArea) -> Self {
+        self.popup_area = popup_area;
+        self
+    }
+
     /// Set which commands the window honours.
     #[must_use]
     pub fn with_capabilities(mut self, capabilities: WindowCapabilities) -> Self {
@@ -662,6 +678,17 @@ impl WindowState {
         self.visible && self.mode != WindowMode::Minimized && !self.occluded
     }
 
+    /// Offer no area for a popup where the window shows none:
+    /// [`popup_area`](Self::popup_area) is [`PopupArea::Inside`] while
+    /// [`popups`](WindowCapabilities::popups) are absent.
+    /// [`successor`](Self::successor) does it; a host that publishes a snapshot
+    /// by another way, or takes capabilities from one, calls it.
+    pub fn hold_popup_area(&mut self) {
+        if !self.capabilities.popups().is_available() {
+            self.popup_area = PopupArea::Inside;
+        }
+    }
+
     /// The snapshot that follows this one with `sample`: this very value when
     /// `sample` differs from it in nothing but the revision, otherwise
     /// `sample` at the next revision. The revision `sample` carries is
@@ -677,6 +704,8 @@ impl WindowState {
     /// grab ends with the focus. And a sample whose outer position names a
     /// display is on that display ([`display`](Self::display)): the position
     /// is measured on the display the window is on, so the two are one fact.
+    /// A sample of a window that shows no popups offers no area for one
+    /// ([`popup_area`](Self::popup_area)).
     ///
     /// The capabilities' publication and their own
     /// [`revision`](WindowCapabilities::revision) are this function's to
@@ -726,6 +755,7 @@ impl WindowState {
         if let Some(position) = sample.outer.position() {
             sample.display = Some(position.display());
         }
+        sample.hold_popup_area();
         if sample == *self {
             return Ok(sample);
         }
@@ -735,6 +765,8 @@ impl WindowState {
             sample.capabilities = sample
                 .capabilities
                 .changed_from(&self.capabilities, next, mint);
+            // Capabilities the process could not publish are withdrawn.
+            sample.hold_popup_area();
         }
         Ok(sample)
     }
@@ -855,6 +887,12 @@ pub enum WindowCommand {
     /// user's own hand is stronger: a lock, a closed lid or a power button is not
     /// held up. Not a fact of the snapshot.
     KeepScreenOn(bool),
+    /// Show, move or take away a popup of the window: a surface of its own
+    /// past the window's edge (ADR-0536). A popup goes where the snapshot's
+    /// [`popup_area`](WindowState::popup_area) says it may, and leaves the
+    /// screen with the window. Not a
+    /// fact of the snapshot.
+    Popup(PopupCommand),
 }
 
 impl WindowCommand {
@@ -863,18 +901,22 @@ impl WindowCommand {
     ///
     /// The command carries the types a snapshot holds ([`WindowPosition`],
     /// [`WindowExtent`], [`SizeConstraints`]), so a number that is not finite
-    /// cannot be asked for at all; what is checked here is what those types
-    /// do not say, and the refusal carries the numbers.
+    /// cannot be asked for at all there; what is checked here is what those types
+    /// do not say, and the plain points of a popup, and the refusal carries the
+    /// numbers.
     ///
     /// # Errors
     /// [`AdmissionError::InvalidGeometry`] for a size, a limit or a resize
-    /// step that encloses no area, or constraints whose minimum exceeds their
+    /// step, or a popup, that encloses no area, a popup whose corner or anchor is
+    /// not finite, constraints whose minimum
+    /// exceeds their
     /// maximum in either dimension.
     pub fn validate(&self) -> Result<(), AdmissionError> {
         match self {
             Self::SetSize(size) => size.area().map(drop),
             Self::SetConstraints(constraints) => constraints.asked().map(drop),
             Self::SetResizeIncrements(step) => step.map_or(Ok(()), |step| step.area().map(drop)),
+            Self::Popup(PopupCommand::Show(show)) => show.validate(),
             Self::SetPosition(_)
             | Self::SetTitle(_)
             | Self::SetResizable(_)
@@ -891,7 +933,8 @@ impl WindowCommand {
             | Self::SetIcon(_)
             | Self::RequestAttention(_)
             | Self::ExcludeFromCapture(_)
-            | Self::KeepScreenOn(_) => Ok(()),
+            | Self::KeepScreenOn(_)
+            | Self::Popup(PopupCommand::Close(_)) => Ok(()),
         }
         .map_err(AdmissionError::InvalidGeometry)
     }
@@ -1249,6 +1292,8 @@ pub struct WindowStateParts {
     pub level: WindowLevel,
     /// [`WindowState::backdrop`].
     pub backdrop: bool,
+    /// [`WindowState::popup_area`].
+    pub popup_area: PopupArea,
     /// [`WindowState::capabilities`], taken apart.
     pub capabilities: CapabilityParts,
 }
@@ -1280,6 +1325,7 @@ impl WindowState {
             cursor_grab,
             level,
             backdrop,
+            popup_area,
             capabilities,
         } = self;
         WindowStateParts {
@@ -1304,6 +1350,7 @@ impl WindowState {
             cursor_grab,
             level,
             backdrop,
+            popup_area,
             capabilities: capabilities.into_parts(),
         }
     }
@@ -1337,6 +1384,7 @@ impl WindowStateParts {
             cursor_grab,
             level,
             backdrop,
+            popup_area,
             capabilities,
         } = self;
         WindowState {
@@ -1362,6 +1410,7 @@ impl WindowStateParts {
             cursor_grab,
             level,
             backdrop,
+            popup_area,
             capabilities: capabilities.into_capabilities(),
         }
     }
