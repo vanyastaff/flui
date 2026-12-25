@@ -1,5 +1,5 @@
 //! A presentation's one Back root and the descent from it (ADR-0443 §3),
-//! through a headless host: a system Back reaches the Router that owns the
+//! as the platform reports it: a system Back reaches the Router that owns the
 //! URL, which asks the Routers built in its top page before it pops its own.
 //!
 //! # Scenarios
@@ -13,21 +13,18 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
 use flui_foundation::ChangeNotifier;
-use flui_foundation::geometry::Offset;
 use flui_interaction::focus::FocusNode;
-use flui_testing::host::{HeadlessHost, HeadlessWindow};
-use flui_testing::replay::PointerScript;
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::navigation::{NavigationIntent, NavigationOp, RoutePath};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     AnimatedBuilder, CustomScrollView, Focus, IndexedStack, Offstage, Row, SizedBox,
     SliverToBoxAdapter, SliverVisibility, Visibility, WidgetsApp,
 };
-
-const FRAME: Duration = Duration::from_millis(50);
 
 #[derive(Routable, Debug, Clone, PartialEq)]
 enum AppRoute {
@@ -48,10 +45,16 @@ enum SideRoute {
 /// The handle of a Router, captured from the pages it builds.
 type Captured<R> = Rc<RefCell<Option<RouterHandle<R>>>>;
 
-fn settle(host: &mut HeadlessHost) {
-    for _ in 0..10 {
-        let _ = host.pump(FRAME);
-    }
+/// `view` in a window of `width` by `height`, at rest.
+fn mount(view: impl IntoView, width: u32, height: u32) -> Tester {
+    let window = TestWindow::new(WindowSpec::new(width, height));
+    let mut t = Tester::mount_in(view, window);
+    settle(&mut t);
+    t
+}
+
+fn settle(t: &mut Tester) {
+    let _ = t.settle();
 }
 
 fn stack<R: Routable>(captured: &Captured<R>) -> Vec<R> {
@@ -100,15 +103,13 @@ fn app(outer: &Captured<AppRoute>, home: impl Fn() -> BoxedView + 'static) -> Ro
     )
 }
 
-fn tap(host: &mut HeadlessHost, x: f64, y: f64) {
-    host.run_script(&PointerScript::tap(Offset::new(x, y)));
-    settle(host);
+fn tap(t: &mut Tester, x: f64, y: f64) {
+    t.perform(&tap_at(LogicalPoint::new(x, y)));
+    settle(t);
 }
 
 #[test]
 fn back_without_focus_enters_the_last_activated_local_router() {
-    let mut host = HeadlessHost::new(HeadlessWindow::new(600, 400));
-    let window = host.primary_window();
     let outer = Captured::<AppRoute>::default();
     let left = Captured::<SideRoute>::default();
     let right = Captured::<SideRoute>::default();
@@ -124,61 +125,58 @@ fn back_without_focus_enters_the_last_activated_local_router() {
             Row::new(vec![side(&left, false), side(&right, false), field]).boxed()
         })
     };
-    host.attach(&app).expect("a fresh window");
-    settle(&mut host);
+    let mut t = mount(app, 600, 400);
     assert!(
-        !host.simulate_system_back(window),
+        !t.platform().system_back(),
         "no Router can pop: the Back leaves the application"
     );
 
     // The page a push opens takes the focus, so the Router pushed last
     // takes the Back.
     push(&left, SideRoute::Second);
-    settle(&mut host);
+    settle(&mut t);
     push(&right, SideRoute::Second);
-    settle(&mut host);
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    settle(&mut t);
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(stack(&left), [SideRoute::First, SideRoute::Second]);
     assert_eq!(stack(&right), [SideRoute::First]);
 
     // With the focus outside both, the one a pointer touched last takes it.
     push(&right, SideRoute::Second);
-    settle(&mut host);
+    settle(&mut t);
     let _ = field.request_focus();
-    settle(&mut host);
-    tap(&mut host, 100.0, 200.0);
+    settle(&mut t);
+    tap(&mut t, 100.0, 200.0);
     assert!(
-        host.simulate_system_back(window),
+        t.platform().system_back(),
         "the left Router was touched last"
     );
-    settle(&mut host);
+    settle(&mut t);
     assert_eq!(stack(&left), [SideRoute::First]);
     assert_eq!(stack(&right), [SideRoute::First, SideRoute::Second]);
 
     // A Router with nothing to pop is passed over for the next.
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(stack(&right), [SideRoute::First]);
 
     // With neither able to pop, the outer Router pops its own page.
     let about = NavigationIntent::new(NavigationOp::Push(
         RoutePath::parse("/about").expect("a valid location"),
     ));
-    assert_eq!(host.navigate(window, about), Ok(()));
-    settle(&mut host);
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    assert_eq!(t.platform().navigate(about), Ok(()));
+    settle(&mut t);
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(stack(&outer), [AppRoute::Home]);
-    assert!(!host.simulate_system_back(window));
+    assert!(!t.platform().system_back());
 }
 
 /// A page keeps which of its Routers was touched last while another page
 /// covers it.
 #[test]
 fn a_page_uncovered_sends_back_where_it_went_before() {
-    let mut host = HeadlessHost::new(HeadlessWindow::new(600, 400));
-    let window = host.primary_window();
     let outer = Captured::<AppRoute>::default();
     let left = Captured::<SideRoute>::default();
     let right = Captured::<SideRoute>::default();
@@ -192,28 +190,25 @@ fn a_page_uncovered_sends_back_where_it_went_before() {
             Row::new(vec![side_on_second(&left), side_on_second(&right), field]).boxed()
         })
     };
-    host.attach(&app).expect("a fresh window");
-    settle(&mut host);
-    tap(&mut host, 100.0, 200.0);
+    let mut t = mount(app, 600, 400);
+    tap(&mut t, 100.0, 200.0);
 
     push(&outer, AppRoute::About);
-    settle(&mut host);
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    settle(&mut t);
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(stack(&outer), [AppRoute::Home]);
 
     let _ = field.request_focus();
-    settle(&mut host);
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    settle(&mut t);
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(stack(&left), [SideRoute::First], "touched last");
     assert_eq!(stack(&right), [SideRoute::First, SideRoute::Second]);
 }
 
 #[test]
 fn back_enters_the_focused_local_router_of_two() {
-    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
-    let window = host.primary_window();
     let outer = Captured::<AppRoute>::default();
     let left = Captured::<SideRoute>::default();
     let right = Captured::<SideRoute>::default();
@@ -223,26 +218,25 @@ fn back_enters_the_focused_local_router_of_two() {
             Row::new(vec![side(&left, true), side(&right, false)]).boxed()
         })
     };
-    host.attach(&app).expect("a fresh window");
-    settle(&mut host);
+    let mut t = mount(app, 400, 400);
     push(&right, SideRoute::Second);
     push(&left, SideRoute::Second);
-    settle(&mut host);
+    settle(&mut t);
     // The right Router is touched last, but the focus is in the left one's
     // page, which took it with `autofocus`.
-    tap(&mut host, 300.0, 200.0);
+    tap(&mut t, 300.0, 200.0);
 
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(stack(&left), [SideRoute::First]);
     assert_eq!(stack(&right), [SideRoute::First, SideRoute::Second]);
 
     // A `NavigationOp::Pop` takes the same descent as a system Back.
     push(&left, SideRoute::Second);
-    settle(&mut host);
+    settle(&mut t);
     let pop = NavigationIntent::new(NavigationOp::Pop);
-    assert_eq!(host.navigate(window, pop), Ok(()));
-    settle(&mut host);
+    assert_eq!(t.platform().navigate(pop), Ok(()));
+    settle(&mut t);
     assert_eq!(stack(&left), [SideRoute::First]);
     assert_eq!(stack(&right), [SideRoute::First, SideRoute::Second]);
 }
@@ -260,8 +254,6 @@ enum Hiding {
 }
 
 fn a_hidden_router_takes_no_back_until_shown(hiding: Hiding) {
-    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
-    let window = host.primary_window();
     let outer = Captured::<AppRoute>::default();
     let inner = Captured::<SideRoute>::default();
     let shown = Rc::new(Cell::new(true));
@@ -309,23 +301,19 @@ fn a_hidden_router_takes_no_back_until_shown(hiding: Hiding) {
             .boxed()
         })
     };
-    host.attach(&app).expect("a fresh window");
-    settle(&mut host);
+    let mut t = mount(app, 400, 400);
     push(&inner, SideRoute::Second);
-    settle(&mut host);
-    assert!(
-        host.window().system_navigation_state().handles_back,
-        "{hiding:?}"
-    );
+    settle(&mut t);
+    assert!(t.platform().handles_back(), "{hiding:?}");
 
     shown.set(false);
     toggle.notify_listeners();
-    settle(&mut host);
+    settle(&mut t);
     assert!(
-        !host.window().system_navigation_state().handles_back,
+        !t.platform().handles_back(),
         "{hiding:?}: a hidden Router is not asked"
     );
-    assert!(!host.simulate_system_back(window), "{hiding:?}");
+    assert!(!t.platform().system_back(), "{hiding:?}");
     assert_eq!(
         stack(&inner),
         [SideRoute::First, SideRoute::Second],
@@ -334,9 +322,9 @@ fn a_hidden_router_takes_no_back_until_shown(hiding: Hiding) {
 
     shown.set(true);
     toggle.notify_listeners();
-    settle(&mut host);
-    assert!(host.simulate_system_back(window), "{hiding:?}: shown again");
-    settle(&mut host);
+    settle(&mut t);
+    assert!(t.platform().system_back(), "{hiding:?}: shown again");
+    settle(&mut t);
     assert_eq!(stack(&inner), [SideRoute::First], "{hiding:?}");
 }
 
@@ -363,8 +351,6 @@ fn back_never_enters_a_local_router_in_an_unselected_tab() {
 
 #[test]
 fn selecting_a_tab_activates_its_local_router() {
-    let mut host = HeadlessHost::new(HeadlessWindow::new(600, 400));
-    let window = host.primary_window();
     let outer = Captured::<AppRoute>::default();
     let left = Captured::<SideRoute>::default();
     let right = Captured::<SideRoute>::default();
@@ -397,27 +383,24 @@ fn selecting_a_tab_activates_its_local_router() {
             .boxed()
         })
     };
-    host.attach(&app).expect("a fresh window");
-    settle(&mut host);
+    let mut t = mount(app, 600, 400);
     let _ = field.request_focus();
-    settle(&mut host);
+    settle(&mut t);
 
     // A tap stamps the right Router; selecting the tab then stamps the left
     // one after it.
-    tap(&mut host, 300.0, 200.0);
+    tap(&mut t, 300.0, 200.0);
     selected.set(true);
     toggle.notify_listeners();
-    settle(&mut host);
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    settle(&mut t);
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(stack(&left), [SideRoute::First]);
     assert_eq!(stack(&right), [SideRoute::First, SideRoute::Second]);
 }
 
 #[test]
 fn a_home_navigator_moved_by_the_app_builder_stays_the_back_root() {
-    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
-    let window = host.primary_window();
     let inner = Captured::<SideRoute>::default();
     let wide = Rc::new(Cell::new(false));
     let toggle = Rc::new(ChangeNotifier::new());
@@ -445,17 +428,16 @@ fn a_home_navigator_moved_by_the_app_builder_stays_the_back_root() {
             .boxed()
         })
     };
-    host.attach(&app).expect("a fresh window");
-    settle(&mut host);
+    let mut t = mount(app, 400, 400);
 
     wide.set(true);
     toggle.notify_listeners();
-    settle(&mut host);
+    settle(&mut t);
     push(&inner, SideRoute::Second);
-    settle(&mut host);
-    assert!(host.window().system_navigation_state().handles_back);
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    settle(&mut t);
+    assert!(t.platform().handles_back());
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(stack(&inner), [SideRoute::First]);
 }
 
@@ -475,8 +457,6 @@ fn side_on_second(captured: &Captured<SideRoute>) -> BoxedView {
 
 #[test]
 fn back_before_any_activation_enters_the_last_mounted_local_router() {
-    let mut host = HeadlessHost::new(HeadlessWindow::new(600, 400));
-    let window = host.primary_window();
     let outer = Captured::<AppRoute>::default();
     let left = Captured::<SideRoute>::default();
     let right = Captured::<SideRoute>::default();
@@ -490,44 +470,38 @@ fn back_before_any_activation_enters_the_last_mounted_local_router() {
             Row::new(vec![side_on_second(&left), side_on_second(&right), field]).boxed()
         })
     };
-    host.attach(&app).expect("a fresh window");
-    settle(&mut host);
+    let mut t = mount(app, 600, 400);
     let _ = field.request_focus();
-    settle(&mut host);
+    settle(&mut t);
 
     // Tree order is mount order: the right Router mounted last.
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(stack(&left), [SideRoute::First, SideRoute::Second]);
     assert_eq!(stack(&right), [SideRoute::First]);
 }
 
 #[test]
 fn a_home_app_takes_back_through_its_root_navigator() {
-    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
-    let window = host.primary_window();
     let inner = Captured::<SideRoute>::default();
     let app = WidgetsApp::new(side(&inner, false));
-    host.attach(&app).expect("a fresh window");
-    settle(&mut host);
-    assert!(!host.window().system_navigation_state().handles_back);
+    let mut t = mount(app, 400, 400);
+    assert!(!t.platform().handles_back());
 
     push(&inner, SideRoute::Second);
-    settle(&mut host);
-    assert!(host.window().system_navigation_state().handles_back);
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    settle(&mut t);
+    assert!(t.platform().handles_back());
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(stack(&inner), [SideRoute::First]);
     assert!(
-        !host.simulate_system_back(window),
+        !t.platform().system_back(),
         "the home page is the last: the Back leaves the application"
     );
 }
 
 #[test]
 fn a_second_back_root_waits_until_the_first_leaves() {
-    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
-    let window = host.primary_window();
     let first = Captured::<AppRoute>::default();
     let second = Captured::<AppRoute>::default();
     let both = Rc::new(Cell::new(true));
@@ -553,39 +527,30 @@ fn a_second_back_root_waits_until_the_first_leaves() {
             },
         )
     };
-    host.attach(&app).expect("a fresh window");
-    settle(&mut host);
+    let mut t = mount(app, 400, 400);
     push(&first, AppRoute::About);
     push(&second, AppRoute::About);
-    settle(&mut host);
+    settle(&mut t);
 
-    assert!(
-        host.simulate_system_back(window),
-        "the first root takes the Back"
-    );
-    settle(&mut host);
+    assert!(t.platform().system_back(), "the first root takes the Back");
+    settle(&mut t);
     assert_eq!(stack(&first), [AppRoute::Home]);
     assert_eq!(stack(&second), [AppRoute::Home, AppRoute::About]);
     assert!(
-        !host.simulate_system_back(window),
+        !t.platform().system_back(),
         "the second root waits while the first is mounted"
     );
 
     both.set(false);
     toggle.notify_listeners();
-    settle(&mut host);
-    assert!(
-        host.simulate_system_back(window),
-        "the second root took over"
-    );
-    settle(&mut host);
+    settle(&mut t);
+    assert!(t.platform().system_back(), "the second root took over");
+    settle(&mut t);
     assert_eq!(stack(&second), [AppRoute::Home]);
 }
 
 #[test]
 fn a_home_navigator_outliving_a_global_keyed_layout_keeps_its_pages_and_back() {
-    let mut host = HeadlessHost::new(HeadlessWindow::new(400, 400));
-    let window = host.primary_window();
     let inner = Captured::<SideRoute>::default();
     let wide = Rc::new(Cell::new(false));
     let toggle = Rc::new(ChangeNotifier::new());
@@ -617,17 +582,16 @@ fn a_home_navigator_outliving_a_global_keyed_layout_keeps_its_pages_and_back() {
             .boxed()
         })
     };
-    host.attach(&app).expect("a fresh window");
-    settle(&mut host);
+    let mut t = mount(app, 400, 400);
 
     wide.set(true);
     toggle.notify_listeners();
-    settle(&mut host);
+    settle(&mut t);
     push(&inner, SideRoute::Second);
-    settle(&mut host);
-    assert!(host.window().system_navigation_state().handles_back);
-    assert!(host.simulate_system_back(window));
-    settle(&mut host);
+    settle(&mut t);
+    assert!(t.platform().handles_back());
+    assert!(t.platform().system_back());
+    settle(&mut t);
     assert_eq!(stack(&inner), [SideRoute::First]);
 }
 

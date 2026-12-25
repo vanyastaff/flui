@@ -17,6 +17,7 @@ use flui_platform::{
     SystemNotice, SystemPreferences, WindowExecutionState, WindowInsets,
 };
 use flui_view::CloseReason;
+use flui_view::navigation::{NavigationIntent, NavigationRefused};
 
 use super::headless::Headless;
 use super::target::Target;
@@ -216,6 +217,38 @@ where
         self.query("platform.is_closed", |host| {
             let window = host.primary_window();
             host.is_closed(window)
+        })
+    }
+
+    /// The user goes back with the system's own gesture or button (Android's Back, a browser's),
+    /// answering whether the window took it: where it did not, the system leaves the application.
+    /// The page it pops is built by the next frame.
+    #[track_caller]
+    pub fn system_back(&mut self) -> bool {
+        self.query("platform.system_back", |host| {
+            host.simulate_system_back(host.primary_window())
+        })
+    }
+
+    /// Whether the window has told the platform that it takes the next Back, which decides whose
+    /// preview a predictive Back shows.
+    #[track_caller]
+    pub fn handles_back(&mut self) -> bool {
+        self.query("platform.handles_back", |host| {
+            host.window().system_navigation_state().handles_back
+        })
+    }
+
+    /// Hand `intent` to the window's URL owner, the outermost `Router` of its tree, as the
+    /// platform does for its own navigation (ADR-0330 §5). The next frame builds what it changed.
+    ///
+    /// # Errors
+    ///
+    /// [`NavigationRefused`]: the tree has no `Router`, the window closed, or the Router refused.
+    #[track_caller]
+    pub fn navigate(&mut self, intent: NavigationIntent) -> Result<(), NavigationRefused> {
+        self.query("platform.navigate", |host| {
+            host.navigate(host.primary_window(), intent)
         })
     }
 
