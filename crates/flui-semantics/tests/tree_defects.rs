@@ -2,13 +2,15 @@
 //! neither logs it: both run with the pipeline borrowed, and a `tracing` subscriber is code FLUI
 //! does not own.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_protocol::tree::ReadQuery;
-use flui_semantics::{SemanticsDiagnostic, TreeDefect, WireReadError};
+use flui_semantics::{SemanticsDiagnostic, SemanticsNode, TreeDefect, TreeUpdate, WireReadError};
 
-use crate::fixture::{Fixture, placement};
+use crate::fixture::{Fixture, placement, render_id};
 
 /// Counts the events raised while it is the thread's subscriber.
 struct Events(Arc<AtomicUsize>);
@@ -151,7 +153,7 @@ fn an_installed_callback_queues_what_its_first_publication_finds() {
         f.flush();
         (case.break_it)(&mut f);
         let (events, findings) = events_of(|| {
-            f.owner.set_callback(std::rc::Rc::new(|_| {}));
+            f.owner.set_callback(Rc::new(|_| {}));
             f.owner.flush();
             f.owner.take_diagnostics()
         });
@@ -177,6 +179,8 @@ fn a_defect_that_lasts_is_queued_once_and_again_when_it_returns() {
             root.config_mut().set_label(text);
         };
         label(&mut f, "Renamed");
+        f.flush();
+        // With nothing changed, and then with the whole tree asked for anew.
         f.flush();
         f.owner.schedule_full_publish();
         f.flush();
@@ -224,4 +228,52 @@ fn a_defect_that_returns_after_the_tree_went_is_queued_again() {
         f.flush();
         assert_eq!(f.owner.take_diagnostics(), [case.finding], "{}", case.what);
     }
+}
+
+/// A root with no identity cannot be published, which is no defect of the tree: nothing is
+/// delivered and nothing is reported.
+#[test]
+fn a_root_with_no_identity_is_no_finding() {
+    let mut f = Fixture::new();
+    let root = f.owner.insert(SemanticsNode::new());
+    f.owner.set_root(Some(root));
+    assert_eq!(f.owner.flush(), 0);
+    assert_eq!(f.owner.take_diagnostics(), []);
+    assert!(f.owner.to_accesskit_tree_update(None).is_none());
+}
+
+/// A node given its sibling's identity through a borrow, which the tree's index does not see, is
+/// listed once by their parent: an adapter's tree takes the update.
+#[test]
+fn an_identity_repeated_through_a_borrow_is_listed_once() {
+    let mut f = sound();
+    f.add(Some(2), 6, (60.0, 0.0, 50.0, 20.0), |_| {});
+    let received = Rc::new(RefCell::new(Vec::<TreeUpdate>::new()));
+    let sink = Rc::clone(&received);
+    f.owner.set_callback(Rc::new(move |update| {
+        sink.borrow_mut().push(update.clone());
+    }));
+    f.flush();
+
+    let (parent, twin) = (f.id_of(2), f.id_of(6));
+    let twin = f.owner.tree_mut().get_mut(twin).expect("a live node");
+    *twin = SemanticsNode::new().with_source_render_id(render_id(4, 5));
+    twin.set_parent(Some(parent));
+    let parent = f.owner.tree_mut().get_mut(parent).expect("a live node");
+    parent.config_mut().set_label("Renamed");
+    f.flush();
+
+    let received = received.borrow();
+    let sent = received.iter().flat_map(|update| &update.nodes);
+    for (id, node) in sent {
+        let mut listed = node.children().to_vec();
+        listed.sort_unstable();
+        listed.dedup();
+        assert_eq!(
+            listed.len(),
+            node.children().len(),
+            "{id:?} lists a child twice"
+        );
+    }
+    assert!(received.len() > 1, "the change was delivered");
 }
