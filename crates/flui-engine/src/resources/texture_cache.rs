@@ -65,10 +65,7 @@ use flui_foundation::IdExhausted;
 mod rows;
 mod tiles;
 
-use rows::{
-    alpha_uploaded, append_row, opaque_pixels, premultiply_rgba8, write_in_bands,
-    write_with_repeats,
-};
+use rows::{alpha_uploaded, append_row, premultiply, write_in_bands, write_with_repeats};
 pub(crate) use tiles::{TILE_APRON, TileGrid, TileLayout};
 
 /// The texture format of an image within sRGB ([`ImagePixels::Rgba8`]).
@@ -155,17 +152,22 @@ impl TextureKey {
         Self::drawn(image, false)
     }
 
-    /// The key of the texture a draw of `image` reads: its `RGBA8` pixels premultiplied, so
-    /// that the sampler interpolates them. A `KTX2` image has one texture, with the levels it
-    /// carries; a decoded image has a one-level texture and, once `mip_chain` asks for it, a
-    /// separate one with a chain, on an atlas page of levels or of its own.
+    /// The key of the texture a draw of `image` reads: its texels premultiplied, so that the
+    /// sampler interpolates them. A `KTX2` image has one texture, with the levels it carries,
+    /// and is premultiplied but where the device samples its blocks; a decoded image has a
+    /// one-level texture and, once `mip_chain` asks for it, a separate one with a chain, on an
+    /// atlas page of levels or of its own.
     ///
     /// A chained one lies in whole cells ([`whole_cells`]), as on a page of levels: each of its
     /// first levels is then whole texels of level zero, and a crop has its own texels there.
     pub(crate) fn drawn(image: &Image, mip_chain: bool) -> Self {
         Self {
-            premultiplied: image.pixels() == ImagePixels::Rgba8
-                && matches!(image.content(), ImageContent::Pixels { .. }),
+            premultiplied: match image.content() {
+                #[cfg(test)]
+                _ if crate::tests::support::is_walked(image) => false,
+                ImageContent::Ktx2(ktx2) => !ktx2.is_opaque(),
+                _ => true,
+            },
             own: false,
             ..Self::as_given(image, mip_chain)
         }
@@ -185,7 +187,8 @@ impl TextureKey {
     /// [`Self::drawn`] with none past the image's, which a wrapped read would take.
     pub(crate) fn standalone(image: &Image, mip_chain: bool) -> Self {
         let drawn = Self::drawn(image, mip_chain);
-        let is_packed = drawn.premultiplied
+        let is_packed = image.pixels() == ImagePixels::Rgba8
+            && matches!(image.content(), ImageContent::Pixels { .. })
             && matches!(image.range(), ImageRange::Sdr)
             && fits_in_atlas(image.width(), image.height());
         Self {
@@ -198,8 +201,8 @@ impl TextureKey {
     /// that weighs their alpha itself or reads other data than a colour from them: a
     /// fragment program and a 3D material.
     ///
-    /// It is the key of [`Self::drawn`] too where nothing is premultiplied at the upload: a
-    /// `KTX2` image, and an image wider than sRGB whose chain needs no texel past its own.
+    /// It is the key of [`Self::drawn`] too for an opaque `KTX2` image, which says so before its
+    /// texels are read.
     pub(crate) fn as_given(image: &Image, mip_chain: bool) -> Self {
         Self {
             image: image.clone_handle(),
@@ -247,9 +250,14 @@ pub(crate) enum TexelAlpha {
 }
 
 impl TexelAlpha {
-    /// The alpha of texels uploaded as the image gives them.
-    const fn of_straight(opaque: bool) -> Self {
-        if opaque { Self::Opaque } else { Self::Straight }
+    /// The alpha of an image's texels once they are uploaded, which multiplies them where
+    /// `premultiplied`.
+    const fn uploaded(is_opaque: bool, premultiplied: bool) -> Self {
+        match (is_opaque, premultiplied) {
+            (true, _) => Self::Opaque,
+            (false, true) => Self::Premultiplied,
+            (false, false) => Self::Straight,
+        }
     }
 }
 
@@ -860,7 +868,7 @@ impl TextureCache {
                     return Err(TextureLoadError::Refused(error));
                 }
                 self.cache_misses += 1;
-                match self.upload_ktx2_texture(ktx2, ledger) {
+                match self.upload_ktx2_texture(ktx2, key.premultiplied, ledger) {
                     Ok(mut cached) => {
                         cached.record_use(self.now);
                         self.standalone_bytes =
@@ -1091,7 +1099,7 @@ impl TextureCache {
                 let alpha = alpha_uploaded(ImagePixels::Rgba8, data, id.premultiplied);
                 let mut texels = Cow::Borrowed(data);
                 if alpha == TexelAlpha::Premultiplied {
-                    premultiply_rgba8(texels.to_mut());
+                    premultiply(ImagePixels::Rgba8, texels.to_mut());
                 }
                 atlas.upload_image(&self.queue, image_id, &texels);
                 let (atlas_w, atlas_h) = atlas.dimensions();
@@ -1142,11 +1150,11 @@ impl TextureCache {
         let TextureKey {
             image,
             mipmapped: mip_chain,
-            premultiplied: premultiply,
+            premultiplied,
             own,
             tile: _,
         } = key;
-        let (mip_chain, premultiply) = (*mip_chain, *premultiply);
+        let (mip_chain, premultiplied) = (*mip_chain, *premultiplied);
         let (width, height) = (image.width(), image.height());
         let pixels = image.pixels();
         let format = match pixels {
@@ -1206,7 +1214,7 @@ impl TextureCache {
             texture_binding_view_dimension: None,
         });
 
-        let alpha = alpha_uploaded(pixels, data, premultiply);
+        let alpha = alpha_uploaded(pixels, data, premultiplied);
         let row_bytes = width as usize * pixels.bytes_per_pixel();
         if alpha == TexelAlpha::Premultiplied {
             let repeats = [0, (held_width - width) as usize];
@@ -1219,7 +1227,7 @@ impl TextureCache {
                     let at = row.min(height - 1) as usize * row_bytes;
                     let own = &data[at..at + row_bytes];
                     append_row(band, own, pixels.bytes_per_pixel(), repeats);
-                    premultiply_rgba8(&mut band[start..]);
+                    premultiply(pixels, &mut band[start..]);
                 },
             );
         } else {
@@ -1263,6 +1271,7 @@ impl TextureCache {
     fn upload_ktx2_texture(
         &mut self,
         ktx2: &Ktx2Image,
+        premultiplied: bool,
         ledger: Option<&mut crate::resources::memory::MemoryLedger>,
     ) -> Result<CachedTexture, TextureLoadError> {
         if ktx2.width() == 0 || ktx2.height() == 0 || ktx2.levels().is_empty() {
@@ -1314,12 +1323,18 @@ impl TextureCache {
             });
 
             let block_bytes = ktx2.format().block_bytes();
+            // A device samples blocks as they are; plain texels are ours to multiply.
+            let alpha = TexelAlpha::uploaded(ktx2.is_opaque(), premultiplied && (bw, bh) == (1, 1));
             let mut total_bytes = 0usize;
             for (mip_idx, level) in levels.iter().enumerate() {
                 let phys_w = level.width().div_ceil(bw) * bw;
                 let phys_h = level.height().div_ceil(bh) * bh;
                 let blocks_x = phys_w / bw;
                 let blocks_y = phys_h / bh;
+                let mut texels = Cow::Borrowed(level.bytes());
+                if alpha == TexelAlpha::Premultiplied {
+                    premultiply(ImagePixels::Rgba8, texels.to_mut());
+                }
                 self.queue.write_texture(
                     TexelCopyTextureInfo {
                         texture: &texture,
@@ -1327,7 +1342,7 @@ impl TextureCache {
                         origin: Origin3d::ZERO,
                         aspect: wgpu::TextureAspect::All,
                     },
-                    level.bytes(),
+                    &texels,
                     TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(blocks_x * block_bytes),
@@ -1350,7 +1365,7 @@ impl TextureCache {
                 true,
                 generation,
             )
-            .with_alpha(block_alpha(ktx2)));
+            .with_alpha(alpha));
         }
 
         // Software fallback for adapters lacking hardware block compression.
@@ -1396,12 +1411,15 @@ impl TextureCache {
 
         let mut first = Some(first);
         let mut total_bytes = 0usize;
-        let mut opaque = true;
+        let alpha = TexelAlpha::uploaded(ktx2.is_opaque(), premultiplied);
         for (mip_idx, level) in levels.iter().enumerate() {
-            let rgba = match first.take() {
+            let mut rgba = match first.take() {
                 Some(rgba) => rgba,
                 None => self.decode_ktx2_level(ktx2, mip_idx)?,
             };
+            if alpha == TexelAlpha::Premultiplied {
+                premultiply(ImagePixels::Rgba8, &mut rgba);
+            }
             self.queue.write_texture(
                 TexelCopyTextureInfo {
                     texture: &texture,
@@ -1421,14 +1439,13 @@ impl TextureCache {
                     depth_or_array_layers: 1,
                 },
             );
-            opaque &= opaque_pixels(ImagePixels::Rgba8, &rgba);
             total_bytes = total_bytes.saturating_add(rgba.len());
         }
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Ok(
             CachedTexture::new_standalone(view, total_bytes, mip_count, mip_count > 1, generation)
-                .with_alpha(TexelAlpha::of_straight(opaque)),
+                .with_alpha(alpha),
         )
     }
 
@@ -1688,21 +1705,6 @@ impl MemoryHolder for TextureCache {
     }
 }
 
-/// The alpha of `ktx2`'s texels as the device samples its blocks: by its format, or by its
-/// bytes where they are plain `RGBA8`. A block format with an alpha channel answers
-/// [`TexelAlpha::Straight`]: its blocks are not read for the alpha they hold.
-fn block_alpha(ktx2: &Ktx2Image) -> TexelAlpha {
-    let opaque = match ktx2.format() {
-        Ktx2Format::Bc1RgbUnorm | Ktx2Format::Bc1RgbSrgb | Ktx2Format::Bc5RgUnorm => true,
-        Ktx2Format::Rgba8Unorm | Ktx2Format::Rgba8Srgb => ktx2
-            .levels()
-            .iter()
-            .all(|level| opaque_pixels(ImagePixels::Rgba8, level.bytes())),
-        _ => false,
-    };
-    TexelAlpha::of_straight(opaque)
-}
-
 /// The texture format `ktx2`'s blocks upload to unchanged on a device with `features`, or
 /// `None` where they decode to `RGBA8` on the CPU. An sRGB format uploads to its linear twin:
 /// image textures hold sRGB-encoded bytes and sample them as such
@@ -1781,7 +1783,7 @@ mod tests {
                 .flat_map(|channel| [channel, 255 - channel, channel ^ 0x55, alpha])
                 .collect();
             let straight = texels.clone();
-            premultiply_rgba8(&mut texels);
+            premultiply(ImagePixels::Rgba8, &mut texels);
             for (given, texel) in straight.as_chunks::<4>().0.iter().zip(texels.as_chunks().0) {
                 let expected = [0, 1, 2].map(|at| {
                     let product = f64::from(given[at]) * f64::from(alpha);
@@ -1789,6 +1791,56 @@ mod tests {
                 });
                 let [red, green, blue, kept] = *texel;
                 assert_eq!(([red, green, blue], kept), (expected, alpha), "{given:?}");
+            }
+        }
+    }
+
+    /// A premultiplied half is the nearest one to its product with the alpha, for every finite
+    /// half of either sign under alphas from none to one, and the alpha stays. Under an alpha of
+    /// one each half stays as it is.
+    ///
+    /// Red-check: leave out the rounding constant, or the two powers of two, and a half differs.
+    #[test]
+    fn a_premultiplied_half_is_the_nearest_one() {
+        const ONE: u16 = 0x3C00;
+        const INFINITY: u16 = 0x7C00;
+        let value = |half: u16| {
+            let [exponent, mantissa] = [(half >> 10) & 0x1F, half & 0x03FF].map(f64::from);
+            let magnitude = if exponent == 0.0 {
+                mantissa * 2_f64.powi(-24)
+            } else {
+                (1024.0 + mantissa) * 2_f64.powi(exponent as i32 - 25)
+            };
+            if half & 0x8000 == 0 {
+                magnitude
+            } else {
+                -magnitude
+            }
+        };
+        // None, the least half, the least normal one, a code of 255, a third, a half, the last
+        // before one, and one.
+        for alpha in [0, 1, 0x0400, 0x1C04, 0x3555, 0x3800, 0x3BFF, ONE] {
+            let halves: Vec<u16> = (0..INFINITY)
+                .flat_map(|half| [half, half | 0x8000, INFINITY - 1 - half, alpha])
+                .collect();
+            let mut texels: Vec<u8> = halves.iter().flat_map(|half| half.to_le_bytes()).collect();
+            // A texel fewer than the runs of the loop hold, so that its last one is short.
+            texels.truncate(texels.len() - 8);
+            premultiply(ImagePixels::Rgba16Float, &mut texels);
+            let scaled = texels.as_chunks().0.iter().copied().map(u16::from_le_bytes);
+            for (at, (given, scaled)) in halves.iter().copied().zip(scaled).enumerate() {
+                if at % 4 == 3 || alpha == ONE {
+                    assert_eq!(scaled, given, "alpha {alpha:#06x}");
+                    continue;
+                }
+                let product = value(given) * value(alpha);
+                let step = value((scaled & 0x7FFF) + 1) - value(scaled & 0x7FFF);
+                // A product under the least normal half is rounded twice, first to 1/8192 of a
+                // step.
+                assert!(
+                    (value(scaled) - product).abs() <= step * (0.5 + 1.0 / 8192.0),
+                    "{given:#06x} under {alpha:#06x}: {scaled:#06x}"
+                );
             }
         }
     }

@@ -8,7 +8,7 @@ use wgpu::{
     Device, Extent3d, Queue, TextureDescriptor, TextureDimension, TextureUsages, TextureView,
 };
 
-use super::rows::{append_row, premultiply_rgba8, write_in_bands};
+use super::rows::{append_row, premultiply, write_in_bands};
 use super::{IMAGE_TEXTURE_FORMAT, TexelAlpha, WIDE_IMAGE_TEXTURE_FORMAT};
 
 /// The texels each tile of a tiled image carries past its own on every side: two, the
@@ -212,7 +212,7 @@ impl TileGrid {
                         ..own + to as usize * bytes_per_pixel];
                     append_row(band, own, bytes_per_pixel, [before, after]);
                     if alpha == TexelAlpha::Premultiplied {
-                        premultiply_rgba8(&mut band[start..]);
+                        premultiply(pixels, &mut band[start..]);
                     }
                 });
                 size_bytes = size_bytes

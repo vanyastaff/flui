@@ -265,7 +265,7 @@ pub(super) fn on_route(texels: &Texels, route: TexelRoute) -> Image {
         TexelRoute::Walked => {
             let mut rgba = texels.rgba.clone();
             rgba[0][3] = rgba[0][3].min(254);
-            Texels { rgba, ..*texels }.half_floats()
+            crate::tests::support::walked(Texels { rgba, ..*texels }.half_floats())
         }
     }
 }

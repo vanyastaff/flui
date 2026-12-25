@@ -10,6 +10,9 @@
 
 use std::sync::Arc;
 
+mod astc;
+mod opacity;
+
 /// Khronos `KTX 2.0` 12-byte file identifier (`«KTX 20»\r\n\x1A\n`).
 pub const KTX2_MAGIC: [u8; 12] = [
     0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
@@ -311,6 +314,7 @@ pub struct Ktx2Image {
     width: u32,
     height: u32,
     levels: Vec<Ktx2MipLevel>,
+    is_opaque: bool,
 }
 
 impl Ktx2Image {
@@ -417,11 +421,15 @@ impl Ktx2Image {
             });
         }
 
+        let is_opaque = levels
+            .iter()
+            .all(|level| opacity::is_opaque(format, &level.bytes));
         Ok(Self {
             format,
             width,
             height,
             levels,
+            is_opaque,
         })
     }
 
@@ -615,6 +623,14 @@ impl Ktx2Image {
         &self.levels
     }
 
+    /// Whether every texel of every level is opaque, as far as its blocks tell without being
+    /// decoded: `true` is certain, and `false` may stand for a block whose translucent colour no
+    /// texel of the image shows. It is read once, as the image is parsed.
+    #[must_use]
+    pub const fn is_opaque(&self) -> bool {
+        self.is_opaque
+    }
+
     /// Decodes mip `level` into tightly packed straight `RGBA8` (`width * height * 4` bytes)
     /// when [`Ktx2Format::supports_cpu_decode`] is `true`. Each call decodes anew: the image
     /// keeps no decoded copy.
@@ -681,7 +697,8 @@ fn decode_with_texture2ddecoder(
             texture2ddecoder::decode_etc2_rgba8(blocks, width, height, &mut texels)
         }
         Ktx2Format::Astc4x4RgbaUnorm | Ktx2Format::Astc4x4RgbaSrgb => {
-            texture2ddecoder::decode_astc(blocks, width, height, 4, 4, &mut texels)
+            let blocks = astc::with_errors_shown(blocks);
+            texture2ddecoder::decode_astc(&blocks, width, height, 4, 4, &mut texels)
         }
         _ => return None,
     };

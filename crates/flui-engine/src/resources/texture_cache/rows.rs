@@ -126,23 +126,74 @@ pub(super) fn append_row(
     }
 }
 
-/// The alpha of an image's `bytes`, stored as `pixels`, once they are uploaded: `RGBA8` texels
-/// are premultiplied where `premultiply` asks and one of them is translucent, and any others stay
+/// The alpha of an image's `bytes`, stored as `pixels`, once they are uploaded: they are
+/// premultiplied where `premultiply` asks and one of them is translucent, and any others stay
 /// as they are.
 pub(super) fn alpha_uploaded(pixels: ImagePixels, bytes: &[u8], premultiply: bool) -> TexelAlpha {
-    if opaque_pixels(pixels, bytes) {
-        TexelAlpha::Opaque
-    } else if premultiply && pixels == ImagePixels::Rgba8 {
-        TexelAlpha::Premultiplied
-    } else {
-        TexelAlpha::Straight
+    TexelAlpha::uploaded(opaque_pixels(pixels, bytes), premultiply)
+}
+
+/// Multiplies the colour of each of `texels`, stored as `pixels`, by its alpha.
+pub(super) fn premultiply(pixels: ImagePixels, texels: &mut [u8]) {
+    match pixels {
+        ImagePixels::Rgba8 => premultiply_rgba8(texels),
+        ImagePixels::Rgba16Float => premultiply_rgba16f(texels),
+        _ => debug_assert!(
+            false,
+            "BUG: {pixels:?} pixels are refused before they are read"
+        ),
+    }
+}
+
+/// Multiplies the colour of each texel of half floats by its alpha, rounded to the nearest half,
+/// ties to even; infinities and the halves too small to be normal pass through as they are under
+/// an alpha of one. A half is a float of the same bits but for the offset of its exponent, which
+/// a product with a power of two moves: no branch, so the compiler takes a vector at once.
+fn premultiply_rgba16f(texels: &mut [u8]) {
+    const RUN: usize = 16;
+    let (runs, rest) = texels.as_chunks_mut::<{ RUN * 8 }>();
+    let of_run = |run: &mut [u8; RUN * 8]| {
+        /// `2^112`, between the exponents' offsets of a half and of a float.
+        const WIDER: f32 = f32::from_bits(0x7780_0000);
+        const NARROWER: f32 = f32::from_bits(0x0780_0000);
+        let halves = run.as_chunks_mut::<2>().0;
+        let mut channels = [0_u32; RUN * 4];
+        for (channel, half) in channels.iter_mut().zip(&*halves) {
+            *channel = u32::from(u16::from_le_bytes(*half));
+        }
+        let wide = |half: u32| f32::from_bits((half & 0x7FFF) << 13) * WIDER;
+        let mut factors = [0.0_f32; RUN * 4];
+        for (factors, texel) in factors
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(channels.as_chunks::<4>().0)
+        {
+            let alpha = wide(texel[3]);
+            *factors = [alpha, alpha, alpha, 1.0];
+        }
+        for (channel, factor) in channels.iter_mut().zip(&factors) {
+            let product = (wide(*channel) * factor * NARROWER).to_bits();
+            let rounded = (product + 0x0FFF + ((product >> 13) & 1)) >> 13;
+            *channel = (*channel & 0x8000) | rounded;
+        }
+        for (half, channel) in halves.iter_mut().zip(&channels) {
+            *half = (*channel as u16).to_le_bytes();
+        }
+    };
+    runs.iter_mut().for_each(of_run);
+    if !rest.is_empty() {
+        let mut last = [0; RUN * 8];
+        last[..rest.len()].copy_from_slice(rest);
+        of_run(&mut last);
+        rest.copy_from_slice(&last[..rest.len()]);
     }
 }
 
 /// Multiplies the colour of each `RGBA8` texel by its alpha, rounded to the nearest code. Two
 /// channels share a word, sixteen bits each, which no product of two bytes overflows: the
 /// compiler then takes a vector of texels at once.
-pub(super) fn premultiply_rgba8(texels: &mut [u8]) {
+fn premultiply_rgba8(texels: &mut [u8]) {
     const PAIR: u32 = 0x00FF_00FF;
     for texel in texels.as_chunks_mut::<4>().0 {
         let word = u32::from_le_bytes(*texel);

@@ -749,9 +749,8 @@ impl tracing::Subscriber for EventCounter {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
-/// The straight `RGBA8` texels `bytes` as an image of half floats, which no upload
-/// premultiplies: with a translucent texel in it, an image draw walks its texels where the
-/// sampler reads the same picture in bytes (ADR-0501 §1).
+/// The straight `RGBA8` texels `bytes` as an image of half floats, whose draws read them in a
+/// texture of its own.
 #[cfg(feature = "testing")]
 pub(crate) fn half_float_image(
     width: u32,
@@ -775,6 +774,25 @@ pub(crate) fn half_float_image(
         flui_painting::paint::ImagePixels::Rgba16Float,
     )
     .expect("finite half floats")
+}
+
+thread_local! {
+    /// The images [`walked`] was given, held so that no later one takes a buffer of theirs.
+    static WALKED: std::cell::RefCell<Vec<flui_painting::paint::Image>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `image`, which every draw on this thread uploads with its texels as they are given. With a
+/// translucent texel in it, a draw then walks them, as it does those of translucent blocks the
+/// device samples, over texels a test chooses one by one (ADR-0501 §1).
+pub(crate) fn walked(image: flui_painting::paint::Image) -> flui_painting::paint::Image {
+    WALKED.with_borrow_mut(|walked| walked.push(image.clone()));
+    image
+}
+
+/// Whether `image` is a [`walked`] one.
+pub(crate) fn is_walked(image: &flui_painting::paint::Image) -> bool {
+    WALKED.with_borrow(|walked| walked.iter().any(|one| one.data_ptr() == image.data_ptr()))
 }
 
 /// `ramp` blended in the encoded sRGB channels with straight alpha, for an oracle

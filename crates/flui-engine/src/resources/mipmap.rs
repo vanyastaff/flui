@@ -63,15 +63,18 @@ pub(crate) enum MipmapPipeline {
     /// [`IMAGE_TEXTURE_FORMAT`] with straight alpha: an image a shader or a material reads
     /// as it is given.
     Straight,
-    /// [`WIDE_IMAGE_TEXTURE_FORMAT`], whose texels are never premultiplied; opaque ones
-    /// average alike either way.
+    /// [`WIDE_IMAGE_TEXTURE_FORMAT`] with opaque or premultiplied texels: what the image draws
+    /// need.
     Wide,
+    /// [`WIDE_IMAGE_TEXTURE_FORMAT`] with straight alpha: a translucent image a 3D material
+    /// reads as it is given. No warm-up builds it.
+    WideStraight,
     /// `R8Unorm`: a single-channel gain map drawn with a mip chain. No warm-up builds it.
     Single,
 }
 
 impl MipmapPipeline {
-    const COUNT: usize = 4;
+    const COUNT: usize = 5;
 
     /// The pipelines a warm-up builds beside [`Self::Plain`]; [`Self::Wide`] only where the
     /// adapter renders and filters its format.
@@ -85,7 +88,8 @@ impl MipmapPipeline {
         match (format, straight) {
             (IMAGE_TEXTURE_FORMAT, false) => Some(Self::Plain),
             (IMAGE_TEXTURE_FORMAT, true) => Some(Self::Straight),
-            (WIDE_IMAGE_TEXTURE_FORMAT, _) => Some(Self::Wide),
+            (WIDE_IMAGE_TEXTURE_FORMAT, false) => Some(Self::Wide),
+            (WIDE_IMAGE_TEXTURE_FORMAT, true) => Some(Self::WideStraight),
             (wgpu::TextureFormat::R8Unorm, _) => Some(Self::Single),
             _ => None,
         }
@@ -96,7 +100,8 @@ impl MipmapPipeline {
         let (format, entry_point) = match self {
             Self::Plain => (IMAGE_TEXTURE_FORMAT, "fs_plain"),
             Self::Straight => (IMAGE_TEXTURE_FORMAT, "fs_straight"),
-            Self::Wide => (WIDE_IMAGE_TEXTURE_FORMAT, "fs_straight"),
+            Self::Wide => (WIDE_IMAGE_TEXTURE_FORMAT, "fs_plain"),
+            Self::WideStraight => (WIDE_IMAGE_TEXTURE_FORMAT, "fs_straight"),
             Self::Single => (wgpu::TextureFormat::R8Unorm, "fs_plain"),
         };
         let layout = gpu.pipeline_layout(
