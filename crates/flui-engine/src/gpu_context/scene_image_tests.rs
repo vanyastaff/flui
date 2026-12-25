@@ -13,7 +13,7 @@ use flui_foundation::{FrameStamp, GpuFault, MemoryHolderKind};
 use flui_layer::{DamageRegion, FullReason, Scene, SceneBuilder, TrackTime};
 use flui_painting::{
     Canvas,
-    paint::{Image, Paint},
+    paint::{Image, Ktx2Format, Ktx2Image, Paint},
     scene3d::{
         Camera3d, Card3d, CardScene3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial,
         Projection3d, Scene3d, SurfaceContent,
@@ -329,9 +329,11 @@ fn an_unwound_frame_keys_nothing() {
 fn an_incomplete_render_is_never_kept() {
     let (mut context, _factory) = noop_context();
     // A frame buffer of one mebibyte holds fewer than 16 385 instances of 64 bytes.
+    // A `KTX2` file is at most 8192 texels wide, more than a texture here.
     let adapter = context.adapter.clone();
     let limits = wgpu::Limits {
         max_buffer_size: 1 << 20,
+        max_texture_dimension_2d: 2048,
         ..wgpu::Limits::default()
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -342,8 +344,12 @@ fn an_incomplete_render_is_never_kept() {
     let _refused = context.install(adapter, device, queue);
     let mut mint = SlotMint::default();
 
+    // Of one level, which no texture of the device holds.
     let side = context.domain.device().limits().max_texture_dimension_2d + 1;
-    let oversized = Image::from_rgba8(side, 1, vec![255; side as usize * 4]);
+    let texels = vec![255; side as usize * 4];
+    let oversized =
+        Ktx2Image::encode(Ktx2Format::Rgba8Unorm, side, 1, &[&texels]).expect("a level encodes");
+    let oversized = Image::from_ktx2_bytes(&oversized).expect("the file parses");
     let material = || PbrMaterial::from_color(Color::WHITE, 0.4);
     let mesh = Mesh3d::quad(1.5, 1.5);
     let too_many = (0..=(1 << 20) / 64).fold(Scene3d::new(camera(0.0)), |scene, _| {
