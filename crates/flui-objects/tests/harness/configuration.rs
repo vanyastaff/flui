@@ -277,6 +277,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderPaintAnchor", || {
         box_node(Mounted::new(RenderPaintAnchor)).child(leaf())
     }),
+    ("RenderPopup", || {
+        let id = flui_foundation::IdMint::new()
+            .next()
+            .expect("a fresh mint issues");
+        box_node(Mounted::new(RenderPopup::new(id))).child(leaf())
+    }),
     ("RenderSkeleton", || {
         box_node(RenderSkeleton::new(
             Color::rgb(200, 200, 200),

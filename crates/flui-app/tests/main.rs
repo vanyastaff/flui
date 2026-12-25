@@ -165,6 +165,15 @@ mod headless_storage;
 #[path = "native_window.rs"]
 mod native_window;
 
+// The reports of a window's popups, through the same headless kit.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "popups.rs"]
+mod popups;
+
 #[cfg(all(
     feature = "native",
     not(target_os = "android"),

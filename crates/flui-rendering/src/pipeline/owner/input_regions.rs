@@ -88,7 +88,8 @@ impl PipelineOwner {
         };
         // The paint walk's own gates: nothing of this subtree is drawn. A
         // follower the last composite resolved to hidden draws nothing either.
-        if !self.paint_walk_draws(id, node) {
+        // A popup draws on a surface of its own, whose presses are not the window's.
+        if !self.paint_walk_draws(id, node) || node.is_popup_boundary() {
             return;
         }
         let Some(size) = node.laid_out_size() else {

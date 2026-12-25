@@ -217,6 +217,7 @@ support = [
     "NoFit",
     "ObservedGeometry",
     "ObservedVisibility",
+    "OutletState",
     "OverflowIndicator",
     "OverlayEntry",
     "OverlayEntryId",
@@ -469,8 +470,6 @@ navigator = ["Hero", "HeroControllerScope", "HeroMode", "PageTransitions", "PopS
 overlay = ["Overlay"]
 
 reorderable = ["ReorderableGrid", "ReorderableList"]
-
-router = ["Router"]
 
 scroll = [
     "AnchoredDrag",

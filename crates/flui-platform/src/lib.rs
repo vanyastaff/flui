@@ -142,7 +142,6 @@ pub mod menu;
 mod notice;
 mod opened;
 mod owner_wait;
-pub mod popup;
 mod preferences;
 pub mod sandbox;
 mod storage;
@@ -156,6 +155,15 @@ pub mod text;
 pub mod transfer;
 mod unsupported;
 pub mod window;
+
+/// Popups past a window's edge (ADR-0536): where one goes beside its anchor,
+/// where a window says one may go, and what a window is asked of one.
+pub mod popup {
+    pub use crate::window::popup::{
+        NoFit, Placed, PlacementAlignment, PlacementSide, PopupArea, PopupCommand, PopupDismissal,
+        PopupEvent, PopupGeneration, PopupPage, PopupPlacement, PopupShow, ShownPopups, WorkAreas,
+    };
+}
 
 pub use backoff::Backoff;
 /// The system cursor shapes a [`Cursor::Icon`] names: the

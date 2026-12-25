@@ -88,7 +88,7 @@ pub struct FrameEncoder {
     /// ADR-0459 §4) appended at the end of [`Self::finish`] once validated.
     trailing: Option<wgpu::CommandBuffer>,
     work: GpuWork,
-    /// The debug groups open on the live encoder (`frame::debug_group`).
+    /// The debug groups open on the live encoder (`device::debug_group`).
     groups: DebugGroups,
     /// The stamps each pass takes a pair of while the frame is timed
     /// (ADR-0516).
@@ -125,7 +125,7 @@ impl FrameEncoder {
     /// Runs `encode` inside a debug group named `name`, closed on every exit
     /// of `encode` that returns. A capture tool shows the passes `encode`
     /// begins under it; a build without debug groups names nothing
-    /// (`frame::debug_group::ENABLED`).
+    /// (`device::debug_group::ENABLED`).
     pub(crate) fn with_debug_group<R>(
         &mut self,
         name: impl std::fmt::Display,

@@ -10,7 +10,9 @@
   state what is built: a blend group is isolated in every mode, and the audit marks a group's clips only
   for a mode that reaches them.
 - **Date:** 2026-12-14
-- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md));
+  2026-12-25 (a clip's edge is one unit under every map, so §6's margin has a measure everywhere,
+  [ADR-0539](ADR-0539-a-clip-hides-what-lies-more-than-a-unit-past-it-whatever-map-stands-above.md))
 - **Supersedes:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   §4 for the kernel a filter adds and §6 for the closures of a filter only;
   [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) §1, §2
@@ -253,6 +255,7 @@ impl ImageFilter { pub fn is_identity(&self) -> bool; }
 |---|---|
 | `ColorFilter::Matrix` | the identity matrix (the one filter for which `ColorFilterLayer` had such a test) |
 | `ColorFilter::Mode` | a mode and a colour that return the destination: a transparent colour under a mode that keeps the destination under a transparent source, and `Dst` |
+| `ColorFilter::ModeThenMatrix` | its blend and its matrix both identities |
 | The two gamma filters | never |
 | `ImageFilter::Blur` | both sigmas zero with `TileMode::Decal`: a blur of any other mode extends its input past the edges at a sigma of zero too |
 | `ImageFilter::Dilate`, `Erode` | a zero radius |
@@ -670,7 +673,7 @@ A `Compose` is its stages. A program draws inside the device box around its inpu
 Under a turn that box holds pixels the input's own box does not, which is what its pixel says: a clip
 over a scope with a kernel bounds the scope by itself, and not by what it shares with the input's box
 (ADR-0304 §4). On `main` a program adds no kernel. A clip that misses its input's box, between it and
-a turn, leaves of the bound a strip of the clip where the turn is above the content (ADR-0517), and
+a turn, leaves of a bound that is stored a strip of the clip (ADR-0517), and
 nothing where the whole chain is known, while the program draws over more of the clip than that.
 
 The renderer's reach is not linear in the sigma: it is `2^h · r + 3 · (2^h - 1)` device pixels for
@@ -763,8 +766,8 @@ under, the reach the walk returns, and what of the node shows under the cull abo
   clip once a blur spreads it or a transform moves it, and a program reads it. Where the cull
   above is `Shut` no clip leaves room for anything, whatever an effect does, so it stays `Shut`
   below. A tint that fills its clip needs less than an open cull, and one rule for every class
-  above `Ink` keeps the walk's cull a single compare. The `Edge` rule is unchanged: only a
-  transform leaves it unmeasured.
+  above `Ink` keeps the walk's cull a single compare. A clip's edge is the same under each of
+  them (ADR-0539).
 - **A node under a `Near` effect is one part.** ADR-0490 §3 judges a subtree by its parts, since
   the box around two runs on either side of a clip lies in the clip where neither run does. A
   filter draws one group over one box, so for it the whole is the part. The answer still does
@@ -821,11 +824,11 @@ the node and decides by the reach that paint returns (ADR-0490 §3): a row whose
 halo reaches the clip comes into the content.
 
 **A node that inks under a `Decal` blur of its own has a bounded reach** (option 14). `Near`
-grows the ink's reach on every side by `ReachStep::margin` of the walk's edge (`Edge`). A row with a
+grows the ink's reach on every side by `ReachStep::margin` of a clip's edge, one unit (ADR-0539). A row with a
 blur of sigma 4, whose two lengths sum to 40 units and whose step is 64, is left out where its ink
-lies more than 64 logical pixels and three edges from a list's clip: its reach is kept, and a clean
-row is not walked. A row nearer than that is painted, since its halo may reach in. Where the edge has
-no measure, or the step is past what an `f64` holds, the reach is `Unbounded`.
+lies more than 64 units and three edges from a list's clip: its reach is kept, and a clean
+row is not walked. A row nearer than that is painted, since its halo may reach in. Where the step is
+past what an `f64` holds, the reach is `Unbounded`.
 
 - **What the margin covers.** The reach is kept in the content's space, and the clips it is
   tested against are in that space too. A map above the content carries both, so the test
@@ -834,16 +837,14 @@ no measure, or the step is past what an `f64` holds, the reach is `Unbounded`.
   Under a turn of an even scale `s` a device box with the half sides `p` and `q` maps back
   inside a square of half side `√(p² + q²) / s`, and with §5's device sigmas that is 5 times
   `√(σx² + σy²)`, at most the sum of the two lengths. A morphology's box under an eighth of a
-  turn maps back to `2·r`, the sum exactly. A device pixel maps back inside `√2` edges.
-- **What it does not cover.** Under a map above the content that shears, or that turns an
-  uneven scale, §5 draws a kernel wider than the stated one, and the margin is measured from
-  the stated one. A row whose stated kernel misses the clip is left out while the drawn one
-  reaches into it. The walk cannot see a map the scene applies above a content (ADR-0490 §3),
-  which is the reason its edge is too narrow under an ancestor's scale below 1. The entry of
-  `docs/gaps.md` for that case
-  ([gaps.md](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)) holds
-  this one too, and both close when a content's paint is
-  given the map above it.
+  turn maps back to `2·r`, the sum exactly. At a scale of 1 or more a device pixel maps back inside `√2`
+  edges. Below it the pixels a kernel is rounded up to can reach past the margin, by at most one for each
+  stage of the chain, which the clip owes nothing (ADR-0539).
+- **What it does not cover.** Under a map that shears, or that turns an uneven scale, §5 draws a
+  kernel wider than the stated one, and the margin is measured from the stated one. A row whose
+  stated kernel misses the clip is left out while the drawn one would reach into it, wherever the
+  map stands (ADR-0539). The miss goes with the oblique pass that draws the stated kernel
+  ([gaps.md](../gaps.md#the-engines-limits-its-code-does-not-lift-yet)).
 
 **The scene's footprint (ADR-0304 §4).**
 
@@ -1301,7 +1302,7 @@ This record supersedes these clauses:
 | ADR-0490 §2 | "Inside a transform scope, under a node's own transform effect and inside a pinned scope a cull that is not `Shut` is `Open` again: no transform shows what no clip leaves room for" | Also under a node whose own effects hold one whose `effect_reach` is not `Ink`, and `Shut` stays shut under every class (§6) |
 | ADR-0490 §2 | "An update of a node's own effects can bring or take a transform and so open or close the cull below it" | So can one that takes an effect to another class. It is refused like a change of layer kind, and the paint in its place records the chunks below the node again (§6) |
 | ADR-0490 §3 | "The parts decide, and not the reach of the whole" | A node under a `Near` effect of its own is one part: the filter draws one group over one box (§6) |
-| ADR-0490 §3 | "A scale the scene applies above the content is the one case the walk cannot see" | A shear or a turned uneven scale above the content is another, for a node under a blur of its own (§6) |
+| ADR-0490 §3 | "A scale the scene applies above the content is the one case the walk cannot see" | The walk reads no map (ADR-0539). A shear or a turned uneven scale widens the kernel drawn for a node under a blur of its own past the stated one, which the walk answers by (§6) |
 | ADR-0490 §7 | "Three things keep the two equal" | A fourth: an update is settled as a patch or a paint before any boundary is served, so a paint reaches every boundary it places (§6) |
 | ADR-0321 §1 | `opacity`: "its own, every ancestor's and their paint scopes', multiplied" | Each factor is the composite's `shown_alpha` (§3): a subtree drawn under a mode that shows no colour of its source is presented at 0 |
 | ADR-0468 §1, as decided on 2026-12-16 | "Any other kernel is refused with `TURNED_KERNEL`, never drawn along snapped axes, until ADR-0447 §5's bounding kernel is built" | It is drawn by the kernel that bounds it (§5). §1 states this rule now |
@@ -1362,8 +1363,8 @@ The changes that build each section rewrite these, by path:
 - `docs/gaps.md`: the entry "No widget filters its subtree's colours or pixels" closes with
   the filter field. Two entries open: the oblique pass that draws a turned or sheared kernel
   as stated (§5), and the fold of a node's composite, clip and colour filter into one saved
-  layer (§7). The entry "A clip in a node's own content under an ancestor's scale below 1"
-  gains the blurred node under an ancestor's shear or turned uneven scale (§6), and "A hidden row
+  layer (§7). The entry on the engine's limits
+  gains the blurred node under a shear or a turned uneven scale (§6), and "A hidden row
   that holds a repaint boundary or a transform is painted to learn its reach" gains the row with a
   filter of its own around the boundary (§6).
 
@@ -1446,8 +1447,8 @@ Four changes build this record, the filter first.
 - Bad, because a filtered row that holds a repaint boundary is not measured, so it is painted into the
   content however far it is from the clip, as a transformed one is. `docs/gaps.md` has the entry (§6).
 - Bad, because the paint walk leaves out a blurred row whose drawn kernel reaches its clip,
-  under an ancestor in another content that shears or turns an uneven scale (§6). The miss
-  is recorded in `docs/gaps.md` with the walk's edge under a scale below 1.
+  under a map that shears or turns an uneven scale (§6). The miss is recorded in `docs/gaps.md` with
+  the kernel the engine draws there.
 - Bad, because a blur whose tile mode is not `Decal` is never left out by the cull, and
   damage that meets it takes all its clips allow.
 - Bad, because an author writes `FilterLength::new(4.0)` where `main` takes `4.0`, and a
@@ -1831,9 +1832,8 @@ draws under it (ADR-0463 §2).
   walk measures no halo of its own.
 - Good, because a sigma animates on the update-only path between the steps of its reach, in both
   directions, and the record of a boundary is written by its paint alone (§6).
-- Bad, because the walk cannot see a map above a content, and under one that shears or turns
-  an uneven scale the kernel §5 draws is wider than the margin (§6). The miss joins the one
-  `docs/gaps.md` holds for the walk's edge.
+- Bad, because the walk reads no map, and under one that shears or turns an uneven scale the kernel §5
+  draws is wider than the margin (§6). The miss goes with that kernel.
 - Bad, because the margin over-reports: 64 logical pixels for a sigma of 4, where the stored bound
   has 20.
 - Bad, because an animated blur paints its boundary at each step it crosses, and the content that

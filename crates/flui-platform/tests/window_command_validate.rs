@@ -319,7 +319,7 @@ fn admits(
 }
 
 fn admit_refuses_exactly_when_the_capability_is_unavailable() {
-    let rows: [(WindowCommand, Capability); 30] = [
+    let rows: [(WindowCommand, Capability); 32] = [
         (
             WindowCommand::RequestAttention(Some(Attention::Once)),
             |c| &mut c.requests_attention,
@@ -331,6 +331,8 @@ fn admit_refuses_exactly_when_the_capability_is_unavailable() {
         (WindowCommand::ExcludeFromCapture(true), |c| {
             &mut c.excludes_from_capture
         }),
+        (popup_shown(), |c| &mut c.popups),
+        (popup_closed(), |c| &mut c.popups),
         (WindowCommand::KeepScreenOn(true), |c| {
             &mut c.keeps_screen_on
         }),
@@ -1600,4 +1602,27 @@ fn a_refusal_answers_the_reason_the_capability_holds() {
     let parts = capabilities.into_parts();
     assert_eq!(parts.material, capabilities.material());
     assert_eq!(parts.into_capabilities(), capabilities);
+}
+
+fn popup_shown() -> WindowCommand {
+    use flui_platform::popup::{PlacementSide, PopupCommand, PopupPage, PopupPlacement, PopupShow};
+    WindowCommand::Popup(PopupCommand::Show(Box::new(PopupShow::new(
+        popup_id(),
+        PopupPage::new(
+            flui_platform::WindowExtent::try_new(flui_foundation::geometry::Size::new(10.0, 10.0))
+                .expect("an extent"),
+            flui_foundation::geometry::Rect::from_ltrb(0.0, 0.0, 10.0, 10.0),
+            PopupPlacement::new(PlacementSide::Below),
+        ),
+    ))))
+}
+
+fn popup_closed() -> WindowCommand {
+    WindowCommand::Popup(flui_platform::popup::PopupCommand::Close(popup_id()))
+}
+
+fn popup_id() -> flui_foundation::PopupId {
+    flui_foundation::IdMint::new()
+        .next()
+        .expect("a fresh mint issues")
 }

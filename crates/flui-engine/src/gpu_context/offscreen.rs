@@ -105,6 +105,12 @@ impl OffscreenSlot {
         self.frame.counters()
     }
 
+    /// Whether the image the slot drew last lacks a glyph its next frame draws
+    /// (ADR-0511 §2).
+    pub(crate) const fn owes_glyphs(&self) -> bool {
+        self.frame.owes_glyphs()
+    }
+
     /// Marks a full repaint owed after a late browser WebGPU error-scope
     /// answer reports a fault for an already settled frame (ADR-0460 §1, §3).
     pub(crate) fn reset_after_late_fault(&mut self) {

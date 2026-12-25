@@ -169,7 +169,7 @@ impl GpuReplay {
 
         // Step 2: Declare and compile the 3D pass DAG in `RenderGraph`
         // (`Shadow` -> `PBR` -> `WBOIT Accum` -> `WBOIT Resolve`).
-        // Only the first 4 lights are uploaded to `SceneUniforms`; scanning past
+        // Only the first 4 directional lights are uploaded to `Scene3dUniforms`; scanning past
         // index 3 would encode a 1024x1024 shadow pass that no light samples.
         let shadow_light = scene
             .lights()

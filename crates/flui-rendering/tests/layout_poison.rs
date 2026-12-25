@@ -17,13 +17,15 @@
 //!   value the node would produce if re-attempted right now. The retention
 //!   half is pinned near the end of this file.
 
-use parking_lot::Mutex;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use flui_foundation::geometry::{Matrix4, Offset, Size};
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{Leaf, RenderId, Single, Variable};
 use flui_objects::{
     RenderConstrainedBox, RenderFlex, RenderPadding, RenderStack, RenderViewport, StackFit,
@@ -515,7 +517,7 @@ pub(crate) fn a_failed_dirty_root_keeps_the_rest_of_its_batch() {
 struct RetainingLeaf {
     calls: Arc<AtomicUsize>,
     panic: Arc<AtomicBool>,
-    size_on_success: Arc<Mutex<Size>>,
+    size_on_success: Rc<Cell<Size>>,
 }
 
 impl flui_foundation::inspect::Inspect for RetainingLeaf {
@@ -536,7 +538,7 @@ impl RenderObject<BoxProtocol> for RetainingLeaf {
             !self.panic.load(Ordering::Relaxed),
             "RetainingLeaf: deliberate layout panic",
         );
-        let size = *self.size_on_success.lock();
+        let size = self.size_on_success.get();
         Ok(ctx.constraints().constrain(size))
     }
 
@@ -602,7 +604,7 @@ pub(crate) fn a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero() 
 
     let calls = Arc::new(AtomicUsize::new(0));
     let panic = Arc::new(AtomicBool::new(false));
-    let size_on_success = Arc::new(Mutex::new(s1));
+    let size_on_success = Rc::new(Cell::new(s1));
 
     let mut run = RenderTester::mount(
         box_node(RenderPadding::all(5.0)).label("root").child(
@@ -610,7 +612,7 @@ pub(crate) fn a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero() 
                 box_node(RetainingLeaf {
                     calls: Arc::clone(&calls),
                     panic: Arc::clone(&panic),
-                    size_on_success: Arc::clone(&size_on_success),
+                    size_on_success: Rc::clone(&size_on_success),
                 })
                 .label("leaf"),
             ),
@@ -633,7 +635,7 @@ pub(crate) fn a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero() 
     // parent's child-layout callback, which hands the parent `Size::ZERO`
     // and records the failure against the leaf's retry budget.
     panic.store(true, Ordering::Relaxed);
-    *size_on_success.lock() = s2;
+    size_on_success.set(s2);
     run.owner_mut().mark_needs_layout(leaf);
     run.pump();
     assert_eq!(
@@ -689,7 +691,7 @@ fn retaining_leaf() -> (RetainingLeaf, LeafHandles) {
     let leaf = RetainingLeaf {
         calls: Arc::clone(&calls),
         panic: Arc::clone(&panic),
-        size_on_success: Arc::new(Mutex::new(Size::new(40.0, 40.0))),
+        size_on_success: Rc::new(Cell::new(Size::new(40.0, 40.0))),
     };
     (leaf, LeafHandles { calls, panic })
 }
@@ -1341,7 +1343,7 @@ impl RenderSliver for Misconstrains {
 
 /// Keeps the fields of every error event.
 #[derive(Clone, Default)]
-struct ErrorLog(Arc<Mutex<String>>);
+struct ErrorLog(Arc<CrossThreadMutex<String>>);
 
 impl tracing::Subscriber for ErrorLog {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
@@ -1488,7 +1490,7 @@ impl RenderBox for Offers {
 
 /// Lays its child out under its own constraints, then fails while its handle holds an error.
 #[derive(Debug)]
-struct FailsAfterItsChild(Arc<Mutex<Option<FailMode>>>);
+struct FailsAfterItsChild(Rc<Cell<Option<FailMode>>>);
 
 impl flui_foundation::inspect::Inspect for FailsAfterItsChild {
     fn kind(&self) -> &'static str {
@@ -1507,7 +1509,7 @@ impl RenderBox for FailsAfterItsChild {
         ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
     ) -> RenderResult<Size> {
         let size = ctx.layout_child(0, *ctx.constraints())?;
-        let mode = *self.0.lock();
+        let mode = self.0.get();
         match mode {
             None => Ok(size),
             Some(FailMode::Structural) => Err(RenderError::contract_violation(
@@ -1530,10 +1532,10 @@ impl RenderBox for FailsAfterItsChild {
 pub(crate) fn a_failed_layout_is_not_served_from_the_one_before_it() {
     for mode in [FailMode::Retriable, FailMode::Structural] {
         let width = Arc::new(AtomicUsize::new(30));
-        let failing = Arc::new(Mutex::new(None));
+        let failing = Rc::new(Cell::new(None));
         let mut run = RenderTester::mount(
             box_node(Offers(Arc::clone(&width))).label("root").child(
-                box_node(FailsAfterItsChild(Arc::clone(&failing)))
+                box_node(FailsAfterItsChild(Rc::clone(&failing)))
                     .child(box_node(RenderPadding::all(1.0)).label("leaf")),
             ),
         )
@@ -1542,13 +1544,13 @@ pub(crate) fn a_failed_layout_is_not_served_from_the_one_before_it() {
         let (root, leaf) = (run.id("root"), run.id("leaf"));
         assert_eq!(run.box_geometry(leaf), Size::new(30.0, 10.0));
 
-        *failing.lock() = Some(mode);
+        failing.set(Some(mode));
         width.store(20, Ordering::Relaxed);
         run.owner_mut().mark_needs_layout(root);
         run.pump();
         assert_eq!(run.box_geometry(leaf), Size::new(20.0, 10.0), "{mode:?}");
 
-        *failing.lock() = None;
+        failing.set(None);
         width.store(30, Ordering::Relaxed);
         run.owner_mut().mark_needs_layout(root);
         run.pump();

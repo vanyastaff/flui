@@ -27,6 +27,7 @@ mod layer_walk_readback;
 mod mesh_surface_readback;
 mod painter_reports;
 mod paragraph_readback;
+mod popup_readback;
 mod stroke_width_readback;
 mod subtree_filter_readback;
 #[cfg(feature = "testing")]

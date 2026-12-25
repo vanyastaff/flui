@@ -26,6 +26,7 @@ use static_assertions::assert_not_impl_any;
 
 use flui_platform::input::capabilities::{InputCapabilities, PointerKindSet};
 use flui_platform::input::pointer::PointerEvent;
+use flui_platform::popup::PopupEvent;
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
     WindowHandler,
@@ -215,6 +216,7 @@ enum Delivery {
     CloseRequest(Option<DeferredClose>),
     Surface(SurfaceChange),
     BackRequested,
+    Popup(flui_foundation::PopupId, PopupEvent),
     /// A deferred [`WindowDelivery::clear`]: queued instead of run inline
     /// when the window's FIFO is already draining (a close issued from inside
     /// one of its handler's methods), so every delivery queued ahead of it,
@@ -947,6 +949,9 @@ impl WindowDelivery {
                 handler.back_requested();
             })
             .or_resume(()),
+            Delivery::Popup(id, event) => {
+                call(&self.handler(), |handler| handler.popup(id, event)).or_resume(());
+            }
             Delivery::Clear(_) | Delivery::Diagnostic(_) => {
                 unreachable!("BUG: a clear or a diagnostic was delivered above")
             }
@@ -1138,6 +1143,11 @@ impl WindowDelivery {
     /// causal FIFO (ADR-0254 §4).
     pub(crate) fn dispatch_back_requested(&self) {
         self.drain(Delivery::BackRequested);
+    }
+
+    /// Deliver what became of popup `id` of the window (ADR-0536 §4, §9).
+    pub(crate) fn dispatch_popup(&self, id: flui_foundation::PopupId, event: PopupEvent) {
+        self.drain(Delivery::Popup(id, event));
     }
 }
 

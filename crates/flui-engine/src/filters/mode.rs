@@ -3,7 +3,7 @@
 //! blend modes.
 //!
 //! The only entry point is `apply_mode`, called by `fold_layer_filter_chain`
-//! in `layers/offscreen.rs` when a
+//! in `replay/offscreen.rs` when a
 //! [`crate::record::command_ir::LayerFilter::Mode`] is present on a pending layer.
 //!
 //! ## Correctness contract

@@ -7,7 +7,8 @@
   record states their rule whole, with §4 new: a hidden subtree that owes a paint is no longer
   painted to learn that a clip hides it.
 - **Superseded-by:** [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
-  §8 for §3's edge at a content's root and the Consequences bullet on a scale below 1 only;
+  §8, and [ADR-0539](ADR-0539-a-clip-hides-what-lies-more-than-a-unit-past-it-whatever-map-stands-above.md) in its place, for §3's edge, with
+  the field `edge` of `Learned` in §4 and the Consequences bullet on a scale below 1 only;
   [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) §6 for
   what a node's own effects make of its reach and of the cull below it (§1, §2, §3), the maps above a
   node blurred by its own filter (§3) and when a refused patch is known (§7) only
@@ -16,13 +17,14 @@
   [ADR-0406](ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
   (a retained result equals its recomputation),
   [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
-  §8 (the scale above a content, which §3's edge does not know yet),
+  §8 (the scale above a content, which it gave §3's edge),
   [ADR-0441](ADR-0441-a-viewport-is-a-repaint-boundary.md) (a viewport is a repaint boundary),
   [ADR-0478](ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md)
   (a paint that panics; a measure is one)
 - **Revised:** 2026-12-23: a painter may state the bound of a drawing around the drawing itself, which a
   measure takes in place of running it (§4, options 10 to 16, the third driver); and §4 names the paragraph
-  whose lines no layout holds yet among the ones a measure answers a larger box for (ADR-0491 §4)
+  whose lines no layout holds yet among the ones a measure answers a larger box for (ADR-0491 §4). 2026-12-25: a
+  repaint steps over hidden children by blocks of 16 (§5)
 - **Sources:** `chromium/chromium@d3196b84`
   `third_party/blink/renderer/platform/graphics/paint/cull_rect.cc:49-70` (a cull rect is kept
   until a scroll moves it far enough, and is expanded by twice that distance) and
@@ -420,6 +422,26 @@ beside the type) up to the highest slot a reach was kept for. An entry names its
 slot of a node that left the tree answers nothing for the node that took it; the vector is not
 pruned.
 
+A parent of many children does not ask the cache for each on every repaint. Its children fall into
+blocks of 16 neighbours (`BLOCK`, `paint/child_blocks.rs`), and a block of which every child has a
+kept reach holds the union of them. Where the clips hide the union the walk steps over the block: it
+takes one mark, records the slots as painted in their order, as it does for a child left out, and
+answers its parent with the union. Every other block is looked at child by child, as above, and
+learned again.
+
+A block is a second copy of what §3 keeps, so it is read only while its source stands:
+
+| What changes | What the block does |
+|---|---|
+| The parent is laid out, or has another number of children | the blocks are of one layout generation and one count; under another they are empty |
+| A mark for paint at the parent or below it, or a reach forgotten below it (§3's table) | both pass through the parent, and each of its blocks then asks its children once whether their kept reaches stand: when a paint next comes to that block, which need not be the next paint of the parent |
+| The parent is painted elsewhere | the union moves with it; the sums that place it round otherwise than a child's do, so one that comes within 1/1024 of the clip, or past 2³², is looked at child by child |
+| A measure of the parent | the blocks are dropped |
+| A paint of the parent that panics | the blocks stay, and ask their children once the parent is painted again, which takes a mark of its own |
+| The pixel ratio, a pass that fails or unwinds | dropped with the reaches |
+
+The blocks lie beside the reaches, by parent, and leave with a parent that leaves the tree.
+
 ### §6 A hidden repaint boundary is left out past a cache extent
 
 Each committed boundary record keeps how far what shows of its content reaches, in its own space
@@ -480,6 +502,10 @@ painted again. Three things keep the two equal:
   1 000 orders takes 1,493M instructions, the mount of the orders before it included, where it took 1,538M.
 - Good, because the frame after a hover over one of 3 000 rows takes 0.9 ms on the port of the
   gui-bench workbench ADR-0411 measured (37 ms when every row was walked and composed).
+- Good, because a repaint of a long column grows little with the rows it hides (§5). Over the dashboard's
+  3 000 orders the frames of a click that compares two charts take 3.5 ms together where they took 7.1, those
+  of a hover over a row 0.39 where they took 0.78 and those of a wheel notch 3.9 where they took 6.3 (release,
+  headless); over 300 orders the click takes 2.8 ms.
 - Good, because a render object's author, a third party included, does nothing for it, and one whose drawing is
   costly to build may state a rect around it.
 - Good, because a page of 300 cards that opens with ten in view measures the rest without a decoration, a bar or
@@ -513,9 +539,7 @@ painted again. Three things keep the two equal:
 - Bad, because a scale below 1 that the scene applies above the content (a transform of a
   boundary above this one) is not known to a paint. Under one the edge is narrower than a device
   pixel, a child up to `1/scale` units past a clip is left out, and the pixel the clip's antialiased
-  edge shares with it lacks the child's part in every frame
-  ([gaps](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)). ADR-0425 §8
-  decides where the edge then comes from.
+  edge shares with it lacks the child's part in every frame.
 - Bad, because a child that holds anything pinned is painted and stays in the content on every repaint
   of its boundary: a leader (a visibility or a geometry observer mounts one, a text field's handles
   follow one), a follower, an annotated region, a shader mask, a backdrop filter or a paint that
@@ -549,8 +573,8 @@ Tests of `flui-rendering` (`tests/paint_reach.rs` where no other file is named, 
   `a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again`;
 - §3: `a_child_a_clip_hides_is_left_out_of_the_scene_and_of_the_next_paint`,
   `a_scroll_brings_in_what_was_left_out_and_leaves_out_what_it_hides`,
-  `ink_within_a_device_pixel_of_a_clip_is_not_left_out`,
-  `a_clip_under_a_transform_hides_by_the_device_pixel_there`,
+  `a_clip_hides_what_is_a_unit_past_it_at_every_pixel_ratio`,
+  `a_map_above_a_clip_changes_none_of_the_children_it_hides`,
   `a_clip_hides_through_a_group_that_keeps_the_reach_of_what_it_skipped`,
   `a_child_left_out_at_one_place_is_painted_with_its_effect_at_another`,
   `a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_view`,
@@ -560,7 +584,7 @@ Tests of `flui-rendering` (`tests/paint_reach.rs` where no other file is named, 
   `a_layout_that_fails_below_a_hidden_child_still_owes_its_paint`,
   `a_paint_that_unwinds_forgets_every_reach`,
   `a_reach_kept_among_siblings_is_forgotten_by_a_paint_as_an_only_child`; in
-  `tests/left_out_children.rs`, `a_transform_that_shrinks_lets_a_clean_child_reach_farther`,
+  `tests/left_out_children.rs`, `a_transform_that_shrinks_leaves_out_the_same_clean_child`,
   `between_clips_that_share_no_point_a_transform_shows_nothing`,
   `a_child_that_holds_an_empty_boundary_below_a_transform_stays`,
   `a_child_taken_out_at_one_place_leaves_no_count_behind`;
@@ -621,6 +645,17 @@ Tests of `flui-rendering` (`tests/paint_reach.rs` where no other file is named, 
   configuration table, which names the types drawn out of view;
 - §5: `only_a_parent_of_several_children_leaves_one_out`,
   `a_parent_under_no_clip_seals_no_run_for_a_child`;
+- §5's blocks: in `tests/hidden_blocks.rs`,
+  `a_repaint_of_a_long_column_looks_at_the_rows_of_the_blocks_in_view` (3 000 rows, by the count
+  `PipelineProbes::children_looked_at`), `a_row_that_changes_as_a_measure_of_its_column_panics_shows`,
+  `a_row_measured_with_its_column_out_of_view_shows_when_it_is_back`,
+  `a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is`,
+  `a_column_that_stepped_over_its_rows_still_reaches_them` and
+  `a_row_a_new_pixel_ratio_brings_into_view_shows`; the unit tests of
+  `paint/child_blocks.rs`, `a_run_of_slots_is_painted_as_each_of_them_in_turn` and
+  `a_run_is_recorded_as_its_children_painted_in_turn`; and the runs of
+  `a_retained_scene_is_a_fresh_one_after_random_edits` over a column of 40 subtrees, painted once, twice, in
+  scopes, in part and in reverse;
 - §6 and §7: `a_hidden_repaint_boundary_is_left_out_with_its_layer`,
   `a_change_inside_a_hidden_repaint_boundary_is_painted_by_the_parent`,
   `a_boundary_left_out_at_one_place_is_placed_at_another`,

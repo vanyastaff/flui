@@ -43,12 +43,12 @@
 //   vec4<f32>    →  16 bytes (align 16)
 // Total: 80 bytes (multiple of 16 ✓).
 //
-// Rust side: `ColorMatrixUniform { m: [[f32;4];4], offset: [f32;4] }` = 80 bytes.
-// `m[i]` is COLUMN i of the weight matrix M (see `ColorMatrixUniform::from_values`).
+// Rust side: the generated `ColorMatrixUniforms { m: [[f32; 4]; 4], offset: [f32; 4] }`.
+// `m[i]` is COLUMN i of the weight matrix M (see `color_matrix_uniform_from_values`).
 // Because WGSL `mat4x4<f32>` is column-major, the Rust `[[f32;4];4]` blocks are
 // read as columns.  Packing column i of M into m[i] means WGSL's `u.m` equals M,
 // and `u.m * straight` computes the correct row dot-products.
-import package::color_filter::filter_matrix;
+import package::color_filter::{filter_matrix, straightened};
 
 struct ColorMatrixUniforms {
     /// Columns 0..3 of the 4×4 weight matrix M.
@@ -88,7 +88,5 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let t = textureSample(src_texture, src_sampler, in.uv);
-    var rgb = vec3<f32>(0.0);
-    if t.a > 0.0 { rgb = t.rgb / t.a; }
-    return filter_matrix(vec4<f32>(rgb, t.a), u.m, u.offset);
+    return filter_matrix(straightened(t), u.m, u.offset);
 }

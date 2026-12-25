@@ -44,6 +44,7 @@ mod tests {
     use crate::constraints::BoxConstraints;
     use crate::context::BoxLayoutContext;
     use crate::parent_data::BoxParentData;
+    use crate::pipeline::owner::tree_edit::KEPT_REMOVED;
     use crate::pipeline::{PipelineCell, PipelineOwner};
     use crate::protocol::BoxProtocol;
     use crate::traits::{RenderBox, RenderObject};
@@ -130,10 +131,10 @@ mod tests {
         ]
     }
 
-    /// An owner a page of `rows` rows just left.
-    fn left_by_a_page(rows: usize) -> PipelineCell {
+    /// `owner`, which a page of `rows` rows just left.
+    fn left_by_a_page(owner: PipelineOwner, rows: usize) -> PipelineCell {
         let holder = || Box::new(Holder) as Box<dyn RenderObject<BoxProtocol>>;
-        let cell = PipelineCell::new(PipelineOwner::new(TextContextHandle::standalone()));
+        let cell = PipelineCell::new(owner);
         let page = cell.with_mut(|owner| {
             let root = owner.insert(holder());
             let rows = (0..rows).map(|_| {
@@ -153,35 +154,40 @@ mod tests {
 
     #[test]
     fn the_buffers_a_removal_grew_are_given_back() {
-        let cell = left_by_a_page(100);
+        let owner = PipelineOwner::new(TextContextHandle::standalone());
+        let cell = left_by_a_page(owner, 100);
         let room = cell.with(removal_room);
         assert!(room.iter().all(|&room| room > 100), "{room:?}");
         assert!(cell.reclaim(MemoryPressureLevel::Moderate));
         assert_eq!(cell.with(removal_room), [0; 3]);
     }
 
-    /// A page of thousands leaves once: the room its render objects took to be destroyed does not
-    /// stay, however large the page.
+    /// The room the render objects of a page took to be destroyed does not stay past what is kept,
+    /// however large the page: here the buffer has the room a page of thousands left it with.
     #[test]
     fn a_large_page_leaves_no_more_room_for_objects_than_a_screen() {
-        let [_, _, room] = left_by_a_page(5_000).with(removal_room);
-        assert_eq!(room, crate::pipeline::owner::tree_edit::KEPT_REMOVED);
+        let mut owner = PipelineOwner::new(TextContextHandle::standalone());
+        owner.removed_nodes.reserve_exact(5 * KEPT_REMOVED);
+        let [_, _, room] = left_by_a_page(owner, 4).with(removal_room);
+        assert_eq!(room, KEPT_REMOVED);
     }
 
     /// The child lists a layout keeps for the next one go too.
     #[test]
     fn the_child_lists_of_a_layout_are_given_back() {
+        const ROWS: usize = 100;
+
         let mut owner = PipelineOwner::new(TextContextHandle::standalone());
         let holder = || Box::new(Holder) as Box<dyn RenderObject<BoxProtocol>>;
         let root = owner.set_root_render_object(holder());
-        for _ in 0..5_000 {
+        for _ in 0..ROWS {
             owner
                 .insert_child_render_object(root, holder())
                 .expect("the root is in the tree");
         }
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(10.0, 10.0))));
         owner.layout_pass().run_layout().expect("the tree lays out");
-        assert!(owner.layout_buffers.room_bytes() > 5_000 * 24);
+        assert!(owner.layout_buffers.room_bytes() > ROWS * 24);
         owner.reclaim(MemoryPressureLevel::Moderate);
         assert_eq!(owner.layout_buffers.room_bytes(), 0);
     }

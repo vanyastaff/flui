@@ -260,7 +260,7 @@ impl RasterSlot {
         }
         self.give_back(drained);
         // A report of a scene come to rest is drained in every wake, as the settlements are.
-        caught.absorb(self.settle_tracks(ui_runtime));
+        caught.absorb(self.settle_picture(ui_runtime));
         // After the settlements, which commit what a dead executor never
         // will: the runtime learns of the death once.
         let _dead = caught.contain(|| self.settle_death(ui_runtime));
@@ -312,14 +312,16 @@ impl RasterSlot {
         (any, caught)
     }
 
-    /// Hand `ui_runtime` the executor's report of how the ticks of the window's scene ended,
-    /// with no borrow of the host held: the render objects it tells are not ours. A scene that
-    /// came to rest is settled (`UiRuntime::settle_tracks`, ADR-0439 §6). One whose tick could
-    /// not be drawn is owed a frame, which moves its tracks on or is tried again as any frame
-    /// that was not shown (§3). A host that is turning keeps the report for the next wake.
-    /// Run after each frame of an inline executor, whose turn draws the ticks, and in each
-    /// wake a raster thread's report brings. Answers the first panic of the code it ran.
-    pub(crate) fn settle_tracks(
+    /// Hand `ui_runtime` what the executor reports of the picture the window shows, beside its
+    /// frames' settlements, with no borrow of the host held: the render objects it tells are not
+    /// ours. A scene whose ticks came to rest is settled (`UiRuntime::settle_tracks`, ADR-0439
+    /// §6). One whose tick could not be drawn is owed a frame, which moves its tracks on or is
+    /// tried again as any frame that was not shown (§3). A picture that lacks glyphs the next
+    /// draw has is owed that draw (`UiRuntime::redraw_primary_scene`, ADR-0511 §2). A host that
+    /// is turning keeps the report for the next wake. Run after each frame of an inline executor
+    /// and in each wake a raster thread's report brings. Answers the first panic of the code it
+    /// ran.
+    pub(crate) fn settle_picture(
         &self,
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
     ) -> FirstPanic {
@@ -337,6 +339,10 @@ impl RasterSlot {
         let cut = (self.host.try_read(|host| host.take_tracks_cut(address))).unwrap_or(false);
         if cut {
             caught.contain(|| ui_runtime.mark_primary_needs_full_repaint());
+        }
+        let owed = (self.host.try_read(|host| host.take_redraw_owed(address))).unwrap_or(false);
+        if owed {
+            caught.contain(|| ui_runtime.redraw_primary_scene());
         }
         caught
     }
@@ -359,7 +365,10 @@ impl RasterSlot {
     /// settled: the window's pacing then waits for their settlement, which
     /// wakes it, instead of arming its fallback.
     #[cfg_attr(
-        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        all(
+            any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+            not(all(test, feature = "testing"))
+        ),
         expect(dead_code, reason = "only the desktop loop turns a raster thread")
     )]
     pub(crate) fn has_pending(&self) -> bool {
@@ -425,7 +434,7 @@ impl RasterSlot {
     /// already turning defers the change until that turn ends.
     ///
     /// Tracks on their way in a window that hides are owed a frame
-    /// ([`settle_tracks`](Self::settle_tracks)), which waits in `ui_runtime` until the window is
+    /// ([`settle_picture`](Self::settle_picture)), which waits in `ui_runtime` until the window is
     /// seen: nothing else would ask for one then.
     pub(crate) fn show(&self, ui_runtime: &mut crate::app::ui_runtime::UiRuntime, shown: bool) {
         if shown {
@@ -434,7 +443,7 @@ impl RasterSlot {
         } else {
             self.host
                 .set_visibility(self.address, SlotVisibility::Hidden);
-            self.settle_tracks(ui_runtime).resume();
+            self.settle_picture(ui_runtime).resume();
         }
     }
 
@@ -536,7 +545,7 @@ impl RasterSlot {
 
         // Before the report, so a hook's panic is resumed with the frame's: an inline turn of
         // the frame drew the tick the report came with.
-        first.absorb(self.settle_tracks(ui_runtime));
+        first.absorb(self.settle_picture(ui_runtime));
         first.contain(|| {
             let _drained = self.host.try_with(|host| host.drain_snapshots(address));
         });

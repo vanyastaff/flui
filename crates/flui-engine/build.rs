@@ -2,12 +2,11 @@
 //!
 //! ## Generated filter bindings
 //!
-//! Generates Rust bindings for the transfer-filter shaders (gamma, blur,
-//! morphology, resample, color_matrix) and the WESL-composed shaders (mode,
-//! advanced_blend), plus decoded-image source filters, into `OUT_DIR`. The
-//! consumer includes each generated file and owns its runtime pipeline.
-//!
-//! ## Covered shaders (this file)
+//! `wgsl_bindgen` writes Rust bindings of the filter shaders, the advanced
+//! blend and the decoded-image source filter into `OUT_DIR`. The engine includes
+//! each file once, in the `generated.rs` of its filter or in
+//! `record/image_source.rs`, takes the uniform struct and the bind-group layout
+//! from it, and builds the pipeline itself.
 //!
 //! | Shader              | OUT_DIR file                  | Uniform size | Imports        |
 //! |---------------------|-------------------------------|--------------|----------------|
@@ -34,9 +33,6 @@
 //!   itself. Its workspace root for `effects/mode.wgsl` is the composed
 //!   `effects/`, so the generated module is named `mode`, not `effects::mode`.
 //!
-//! Only the uniform structs + bind-group layout are taken from the generated
-//! bindings.
-//!
 //! ## Shader text for the binary
 //!
 //! A pipeline hands WGSL text to the GPU API, so the text is linked into every
@@ -46,15 +42,6 @@
 //! include those copies through the constants of `shaders`, never a source file.
 //! It empties the directory it writes first, so the copy of a shader that was
 //! renamed or deleted does not outlive it.
-//!
-//! ## Inner-attribute post-processing
-//!
-//! `wgsl_bindgen` 0.22 emits `#![allow(...)]` at the top of the generated file.
-//! That form is only valid when `include!`d at the root of a Rust file, not
-//! inside an inline `mod { }` block.  We strip the line after generation so the
-//! `include!` compiles cleanly inside the `<name>_gen` inline module
-//! (where suppression is applied via the wrapping `#[allow(...)]` attribute on
-//! the `mod` item).
 
 // Shared with the crate, whose tests are where it is tested.
 #[path = "src/shaders/stripped.rs"]
@@ -102,7 +89,7 @@ struct BindingOverrides {
     sampler_type: SamplerType,
 }
 
-/// All-nearest overrides shared by every shader except blur.
+/// The overrides of a shader that reads its source through a nearest sampler.
 const NEAREST_SRC: BindingOverrides = BindingOverrides {
     texture_regex: "src_texture",
     texture_filterable: false,

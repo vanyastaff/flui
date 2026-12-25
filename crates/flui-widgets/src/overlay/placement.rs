@@ -154,7 +154,7 @@ impl PlacementArea {
     }
 }
 
-/// The layout delegate that places its child by an [`PopupPlacement`]
+/// The layout delegate that places its child by a [`PopupPlacement`]
 /// inside the [`PlacementArea`] of its own size: it limits the child to
 /// [`PopupPlacement::limit`], places it with the side its
 /// [`PlacementMemory`] holds as the current one, and remembers the side it

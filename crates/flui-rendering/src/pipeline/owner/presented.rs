@@ -7,8 +7,9 @@
 //! the product of the shown alpha ([`GroupComposite::shown_alpha`](flui_layer::GroupComposite::shown_alpha))
 //! of the scopes a parent painted the child in and of the
 //! [`PaintEffects::opacity`](crate::traits::PaintEffects::opacity) of the node and its ancestors: 0 under a
-//! mode that shows no colour of its group. A motion track of a node, of its transform or its alpha,
-//! is read at the time the walk is asked about (ADR-0439 §2).
+//! mode that shows no colour of its group. The page of a popup is on a surface of its own, so clips,
+//! alphas and scales above it say nothing of it (ADR-0536 §5). A motion track of a node, of its
+//! transform or its alpha, is read at the time the walk is asked about (ADR-0439 §2).
 //! The hooks it calls are the render objects' own and answer from `(self, size)` as it is now, so
 //! a property that changed since the paint is already the new one, and one that panics unwinds out
 //! of the walk. A node whose paint panicked is asked for no effect, transform or clip: it is the
@@ -58,11 +59,13 @@ pub struct PresentedNode {
     /// (`RenderObject::drawn_transform`), mapped into the window: the bounding box of its four
     /// corners.
     pub rect: Rect,
-    /// The part of [`Self::rect`] inside every ancestor's clip and the window, `None` when it
+    /// The part of [`Self::rect`] inside every ancestor's clip and the window, or under a popup
+    /// inside its page and the clips below that, past the window too. `None` when it
     /// covers no area.
     pub visible: Option<Rect>,
     /// The opacity the node is drawn at, `0.0..=1.0`: the shown alpha of its own group
-    /// times every ancestor's, 0 under a mode that shows no colour of its group.
+    /// times every ancestor's, up to the popup it is on, 0 under a mode that shows no colour of its
+    /// group.
     pub opacity: f64,
 }
 
@@ -203,7 +206,12 @@ impl PipelineOwner {
                     parent: Some(id),
                     slot,
                     placement,
-                    opacity: opacity * scope_opacity,
+                    // The ancestors of a popup fade nothing on its surface.
+                    opacity: if child.is_popup_boundary() {
+                        1.0
+                    } else {
+                        opacity * scope_opacity
+                    },
                     at: inherited.at,
                 },
                 out,

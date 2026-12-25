@@ -31,6 +31,7 @@ use crate::collection::{Collection, SetSize, SortDirection};
 use crate::configuration::SemanticsConfiguration;
 use crate::identity::AccessibilityNodeId;
 use crate::node::SemanticsNode;
+use crate::owner::TreeDefect;
 use crate::relation::{SemanticsAnchor, SemanticsRelation};
 use crate::role::{LiveSetting, SemanticsRole};
 use crate::states::{AutoComplete, Current, HasPopup, Invalid, States, Toggled};
@@ -1318,20 +1319,25 @@ fn labelling_text(labelled_by: &[&AnchorTarget]) -> Option<String> {
     (!text.is_empty()).then(|| text.join(" "))
 }
 
-/// The node declaring itself focused, if exactly one does.
+/// A whole tree translated for an adapter or a reader.
+pub(crate) struct Translation {
+    pub(crate) update: TreeUpdate,
+    /// More than one published node claims focus: unless its caller named a
+    /// node, the update has focus on the root.
+    pub(crate) focus_is_ambiguous: bool,
+}
+
+/// Why a tree has no update an adapter could apply.
 ///
-/// Two nodes claiming focus is a malformed tree, and guessing between them
-/// would make the published focus depend on arena order. Reporting `None` sends
-/// focus to the root, which is at least a node the adapter has definitely seen.
-fn focused_node(
-    mut claiming: impl Iterator<Item = flui_foundation::SemanticsId>,
-) -> Option<flui_foundation::SemanticsId> {
-    let first = claiming.next()?;
-    if claiming.next().is_some() {
-        tracing::warn!("semantics tree has more than one focused node; publishing the root");
-        return None;
-    }
-    Some(first)
+/// The translation logs neither reason: a read runs with the pipeline borrowed,
+/// and a `tracing` subscriber is code FLUI does not own. The publication queues
+/// a defect as a [`SemanticsDiagnostic`](crate::owner::SemanticsDiagnostic).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Untranslatable {
+    /// The tree has no root yet, or one with no stable identity.
+    NoRoot,
+    /// The rooted nodes are no tree by AccessKit's contract.
+    Defect(TreeDefect),
 }
 
 /// Translate a whole [`SemanticsTree`](crate::tree::SemanticsTree) into one
@@ -1379,8 +1385,9 @@ fn focused_node(
 /// in the published set: AccessKit requires a valid target, and pointing at a
 /// node the adapter has never seen is worse than pointing at the root.
 ///
-/// Returns `None` for a tree whose root is missing or unaddressable, which
-/// cannot produce an applicable update.
+/// Returns `None` for a tree that cannot produce an applicable update: its
+/// root is missing or unaddressable, or it has a [`TreeDefect`], which the
+/// publication of the tree reports.
 ///
 /// # Units
 ///
@@ -1393,17 +1400,19 @@ pub fn tree_to_update(
     tree: &crate::tree::SemanticsTree,
     focus: Option<flui_foundation::SemanticsId>,
 ) -> Option<TreeUpdate> {
-    tree_to_scaled_update(tree, focus, 1.0, |node| tree.publish_view(node))
+    translate_tree(tree, focus, 1.0, |node| tree.publish_view(node))
+        .ok()
+        .map(|translation| translation.update)
 }
 
 /// [`tree_to_update`] with the root scaled from logical to physical pixels, and
-/// each node as `view` has it.
-pub(crate) fn tree_to_scaled_update<'t>(
+/// each node as `view` has it, and what the publication is to report of it.
+pub(crate) fn translate_tree<'t>(
     tree: &'t crate::tree::SemanticsTree,
     focus: Option<flui_foundation::SemanticsId>,
     device_pixel_ratio: f64,
     view: impl Fn(&'t SemanticsNode) -> Option<PublishView<'t>>,
-) -> Option<TreeUpdate> {
+) -> Result<Translation, Untranslatable> {
     let stable_id = |id: flui_foundation::SemanticsId| -> Option<NodeId> {
         tree.get(id)
             .and_then(SemanticsNode::accessibility_id)
@@ -1414,28 +1423,31 @@ pub(crate) fn tree_to_scaled_update<'t>(
     // parent reaches: the update is built from the rooted walk, and a cycle
     // or a shared child — assembly defects — publish nothing rather than
     // reach an adapter.
-    let Some(rooted) = tree.rooted_nodes() else {
-        tracing::error!("BUG: the semantics tree has a cycle or a shared child; not published");
-        return None;
-    };
+    let rooted = tree
+        .rooted_nodes()
+        .ok_or(Untranslatable::Defect(TreeDefect::NodeReachedTwice))?;
     // An aliased identity cannot be expressed: AccessKit requires one node
     // per id, and its consumer panics on an id two parents list. An
     // unattached alias is left out with the rest of the unrooted nodes.
     if !tree.rooted_identities_are_unique(&rooted) {
-        tracing::error!(
-            "BUG: two rooted semantics nodes publish one accessibility id; not published"
-        );
-        return None;
+        return Err(Untranslatable::Defect(TreeDefect::SharedIdentity));
     }
-    let root_node_id = stable_id(tree.root()?)?;
+    let root_node_id = tree
+        .root()
+        .and_then(stable_id)
+        .ok_or(Untranslatable::NoRoot)?;
     // Focus is claimed only among the nodes this update carries: an
     // unattached claimant must not make a published one ambiguous.
-    let focused = focused_node(
-        rooted
-            .iter()
-            .copied()
-            .filter(|&id| tree.get(id).is_some_and(|node| node.config().is_focused())),
-    );
+    let mut claiming = rooted
+        .iter()
+        .copied()
+        .filter(|&id| tree.get(id).is_some_and(|node| node.config().is_focused()));
+    // Guessing between two claimants would make the published focus depend on
+    // arena order; the root is at least a node the adapter has definitely seen.
+    let (focused, focus_is_ambiguous) = match (claiming.next(), claiming.next()) {
+        (Some(_), Some(_)) => (None, true),
+        (only, _) => (only, false),
+    };
     let rooted: Vec<&SemanticsNode> = rooted.into_iter().filter_map(|id| tree.get(id)).collect();
     let anchors = anchor_index(rooted.iter().copied());
 
@@ -1461,11 +1473,14 @@ pub(crate) fn tree_to_scaled_update<'t>(
         .filter(|wanted| nodes.iter().any(|(id, _)| id == wanted))
         .unwrap_or(root_node_id);
 
-    Some(TreeUpdate {
-        nodes,
-        tree: Some(TreeInfo::new(root_node_id)),
-        tree_id: TreeId::ROOT,
-        focus,
+    Ok(Translation {
+        update: TreeUpdate {
+            nodes,
+            tree: Some(TreeInfo::new(root_node_id)),
+            tree_id: TreeId::ROOT,
+            focus,
+        },
+        focus_is_ambiguous,
     })
 }
 

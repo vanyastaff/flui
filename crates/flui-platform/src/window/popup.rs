@@ -2,7 +2,8 @@
 //! first side of an ordered list that has room for it, then shifted along that
 //! side to stay inside the area it may use (ADR-0536 §1).
 //!
-//! The area is the caller's: the overlay of a window for a popup that stays
+//! The area is the caller's: a monitor's of [`WorkAreas`] for a popup past the
+//! edge of its window ([`PopupArea`]), the overlay for one that stays
 //! inside it. The order of the rules is fixed by layout. A layout constrains
 //! its child before it knows the child's size, and the side depends on that
 //! size, so the size limit cannot depend on the side:
@@ -19,6 +20,16 @@
 //!
 //! Every result is finite, and inside the area when the child is no larger
 //! than it.
+
+mod area;
+mod command;
+mod event;
+mod shown;
+
+pub use area::{PopupArea, WorkAreas};
+pub use command::{PopupCommand, PopupGeneration, PopupPage, PopupShow};
+pub use event::{PopupDismissal, PopupEvent};
+pub use shown::ShownPopups;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};

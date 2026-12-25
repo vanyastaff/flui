@@ -1,12 +1,17 @@
 error[E0080]: evaluation panicked: a storage name must start with a lower-case ASCII letter or a digit
  --> tests/compile_fail/storage_name_refuses_upper_case.rs:6:32
   |
+3 | fn main() {
+...
 6 |     const NOTES: StorageName = StorageName::from_static("Notes");
   |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `main::NOTES` failed inside this call
   |
 note: inside `StorageName::from_static`
  --> src/storage.rs
   |
+  | impl StorageName {
+...
+  |     pub const fn from_static(name: &'static str) -> Self {
   |         Self::checked(name, Scope::Roaming)
   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 note: inside `StorageName::checked`
@@ -17,5 +22,9 @@ note: inside `StorageName::checked`
   |
  ::: src/storage.rs
   |
+  | impl StorageName {
+...
+  |     const fn checked(name: &'static str, scope: Scope) -> Self {
+  |         if let Err(reason) = validate(name.as_bytes()) {
   |             panic!("{}", reason);
   |             -------------------- in this macro invocation

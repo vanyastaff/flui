@@ -116,6 +116,7 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
         &quote!(#widgets::__derive::nested::<Self, #marker>(#replacement)),
     );
     let fallback = fallback.then(|| quote!(_ => ::core::option::Option::None,));
+    let literal = route.fields.is_empty();
     quote! {
         #[doc(hidden)]
         enum #marker {}
@@ -124,6 +125,8 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
         #[doc(hidden)]
         impl #widgets::__derive::Nest<#marker> for #name {
             type Child = #ty;
+
+            const PREFIX_IS_LITERAL: bool = #literal;
 
             fn child(&self) -> ::core::option::Option<&#ty> {
                 match self {

@@ -17,6 +17,7 @@ use flui_view::prelude::*;
 use super::lifecycle::Terminal;
 use super::navigator::{NavigatorHandle, WeakNavigatorHandle};
 use super::page_route::PopupRoute;
+use super::page_stack::stack_of;
 use super::result::RouteResult;
 use super::route::{Route, RouteId};
 
@@ -93,47 +94,68 @@ impl PageHandle {
         self.mounted()
     }
 
-    /// Whether this route is on top of its navigator.
+    /// Whether this route is on top of its navigator and, for a navigator
+    /// built in another route's page (an `Outlet`'s, for one), whether that
+    /// page is on top of its own, up to the outermost navigator.
     #[must_use]
     pub fn is_current(&self) -> bool {
         self.mounted()
-            .is_some_and(|navigator| navigator.current() == Some(self.route))
+            .is_some_and(|navigator| super::back_root::is_shown_on_top(&navigator, self.route))
     }
 
     /// Whether a route sits below this one for a pop to return to: Flutter's
     /// `ModalRoute.impliesAppBarDismissal`, what decides an app bar's back
     /// button. `false` for a Router's last page, and once the route is gone.
+    ///
+    /// A page of a Router's run answers for the Router's one stack: the
+    /// bottom page of the run is `true` while a page lies below the shell,
+    /// and the shell answers for the run's top page. Flutter's `ShellRoute`
+    /// shows no back button there, though a system Back pops the shell
+    /// (flutter/flutter#144687).
     #[must_use]
     pub fn can_pop(&self) -> bool {
-        self.mounted()
-            .is_some_and(|navigator| navigator.route_can_pop(self.route))
+        self.mounted().is_some_and(|navigator| {
+            stack_of(&navigator, self.route).map_or_else(
+                || navigator.route_can_pop(self.route),
+                |stack| stack.can_pop(self.route),
+            )
+        })
     }
 
     /// Ask this route to pop, honouring its `PopScope`s and local history:
-    /// what a back button and the system back key do.
+    /// what a back button and the system back key do. On a page of a run and
+    /// on the run's shell it takes the run's top page and, with the last one,
+    /// the shell, each asked in turn.
     ///
     /// Returns whether the request was handled. `false` when this route is
-    /// not on top (a popup covers it, or it is gone), when it is a Router's
-    /// last page, or while the UI runtime builds (ADR-0330 §3).
+    /// not current (a popup covers it or its host page, or it is gone), when
+    /// it is a Router's last page, or while the UI runtime builds (ADR-0330
+    /// §3).
     pub fn maybe_pop(&self) -> bool {
         match self.current() {
-            Ok(Some(navigator)) => navigator.maybe_pop(),
+            Ok(Some(navigator)) => stack_of(&navigator, self.route).map_or_else(
+                || navigator.maybe_pop(),
+                |stack| stack.maybe_pop(self.route),
+            ),
             Ok(None) | Err(_) => false,
         }
     }
 
     /// Pop this route with no value: its [`RouteResult`] resolves to
-    /// `Ok(None)`.
+    /// `Ok(None)`. On a page of a run and on the run's shell it takes the
+    /// run's top page and, with the last one, the shell.
     ///
     /// # Errors
     ///
     /// [`PageError::DuringBuild`] while the UI runtime builds, and
     /// [`PageError::Gone`] once the route has left its navigator.
     ///
-    /// `Ok(false)` when the route is present but not on top, or is a Router's
+    /// `Ok(false)` when the route is present but not current, or is a Router's
     /// last page; nothing is popped.
     pub fn pop(&self) -> Result<bool, PageError> {
-        Ok(self.current()?.is_some_and(|navigator| navigator.pop()))
+        Ok(self
+            .current()?
+            .is_some_and(|navigator| self.pop_on(&navigator, &mut NavigatorHandle::pop)))
     }
 
     /// Pop this route, delivering `value` to whoever awaits its
@@ -147,16 +169,29 @@ impl PageHandle {
     /// As [`pop`](Self::pop). A refused or unpopped `value` is dropped after
     /// every navigator borrow is released.
     pub fn pop_with<T: 'static>(&self, value: T) -> Result<bool, PageError> {
-        match self.current() {
-            Ok(Some(navigator)) => Ok(navigator.pop_with(value)),
-            Ok(None) => {
-                drop(value);
-                Ok(false)
+        let mut value = Some(value);
+        Ok(self.current()?.is_some_and(|navigator| {
+            self.pop_on(&navigator, &mut |navigator| {
+                value.take().is_some_and(|value| navigator.pop_with(value))
+            })
+        }))
+    }
+
+    /// Pop this route, current on `navigator`, with `pop`: through the stack
+    /// it is a page of, else on `navigator` alone.
+    fn pop_on(
+        &self,
+        navigator: &NavigatorHandle,
+        pop: &mut dyn FnMut(&NavigatorHandle) -> bool,
+    ) -> bool {
+        match stack_of(navigator, self.route) {
+            // An entry of the page's own history goes before the page.
+            Some(stack)
+                if !(stack.is_top_page(self.route) && navigator.pops_internally(self.route)) =>
+            {
+                stack.pop(self.route, pop)
             }
-            Err(refusal) => {
-                drop(value);
-                Err(refusal)
-            }
+            _ => pop(navigator),
         }
     }
 
@@ -206,10 +241,11 @@ impl PageHandle {
     }
 
     /// [`editable`](Self::editable), and the navigator only while this route
-    /// is on top of it.
+    /// is current ([`is_current`](Self::is_current)): a page under a covered
+    /// host page does not act (ADR-0330 §3).
     fn current(&self) -> Result<Option<NavigatorHandle>, PageError> {
         let navigator = self.editable()?;
-        Ok((navigator.current() == Some(self.route)).then_some(navigator))
+        Ok(super::back_root::is_shown_on_top(&navigator, self.route).then_some(navigator))
     }
 }
 
@@ -250,7 +286,8 @@ pub enum PageError {
 /// It also holds what the handle answered when the route's entry built, so a
 /// dependent rebuilds when the route becomes or stops being current, or gains
 /// or loses the route below it: the navigator rebuilds a route's entry each
-/// time it tells the route of a new neighbour.
+/// time it tells the route of a new neighbour, and an entry of a navigator built in
+/// another page depends on that page's scope.
 pub(crate) struct PageScope {
     page: PageHandle,
     status: PageStatus,

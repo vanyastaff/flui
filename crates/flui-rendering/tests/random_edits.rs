@@ -18,24 +18,30 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
+use flui_foundation::{RenderId, Variable};
 use flui_layer::{Layer, ResyncReason};
 use flui_objects::{
     RenderBlendGroup, RenderColorFiltered, RenderImageFiltered, RenderOpacity,
     RenderRepaintBoundary, RenderTransform,
 };
 use flui_painting::DrawOp;
-use flui_painting::paint::{BlendMode, BlurAxis, ColorFilter, FilterLength, ImageFilter, TileMode};
+use flui_painting::paint::{
+    BlendMode, BlurAxis, Clip, ColorFilter, FilterLength, ImageFilter, TileMode,
+};
 use flui_painting::styling::Color;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::context::PaintContext;
 use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{
     DrawList, SceneHost, TreeNode, box_node, tree, update_render_object,
 };
 
+use flui_rendering::traits::PaintOpacity;
+
+use crate::hidden_blocks::Column;
 use crate::measured_children::drawn;
 use crate::nested_boundary_capture::{Lcg, fingerprint};
 use crate::paint_reach::{Strip, Window};
@@ -43,6 +49,9 @@ use crate::paint_reach::{Strip, Window};
 const SEEDS: u64 = 600;
 /// The runs whose strips may draw outside the bounds they state.
 const CARELESS: std::ops::Range<u64> = SEEDS..SEEDS + 200;
+/// The runs over a column of [`ROWS`] subtrees, which a paint steps over by blocks (ADR-0490 §5).
+const LONG: std::ops::Range<u64> = CARELESS.end..CARELESS.end + 200;
+const ROWS: usize = 40;
 const FRAMES: usize = 14;
 
 /// Room for all a filter fills.
@@ -54,6 +63,8 @@ const RISES: [f64; 4] = [0.0, 5.0, 30.0, 400.0];
 const SCROLLS: [f64; 4] = [0.0, 15.0, 45.0, 400.0];
 const ALPHAS: [f64; 4] = [0.0, 0.3, 0.7, 1.0];
 const TOPS: [f64; 4] = [0.0, 30.0, 60.0, 400.0];
+/// How far apart a column lays its rows out: over each other, touching, and past a margin.
+const PITCHES: [f64; 4] = [0.0, 20.0, 35.0, 300.0];
 const SCALES: [f64; 4] = [0.0, 0.5, 1.0, 2.0];
 /// Sigmas of no blur, of one on the shortest step, on a later one and past a kept boundary's margin.
 const SIGMAS: [f64; 4] = [0.0, 3.0, 15.0, 100.0];
@@ -79,6 +90,8 @@ enum Kind {
     Tinted { fills: bool },
     /// A group of one child in a mode that multiplies, or in one that `erases` what its clips show.
     Grouped { alpha: f64, erases: bool },
+    /// A box that lays its children out `pitch` px apart.
+    Column { pitch: f64, paints: Paints },
     /// A box that paints its children `top` px down. The cell is the live render object's.
     Lowered { top: Rc<Cell<f64>> },
 }
@@ -98,6 +111,55 @@ struct Model {
     rng: Lcg,
     /// Whether a strip may draw outside the bound it states.
     careless: bool,
+}
+
+/// How a [`Kind::Column`] paints its rows.
+#[derive(Clone, Copy, Debug)]
+enum Paints {
+    Once,
+    /// Every row, then every row over them.
+    Twice,
+    /// The first 20 rows at half opacity, the others under a clip of their own.
+    InScopes,
+    /// Rows 8 to 30 alone.
+    Some,
+    /// The last row first.
+    Reversed,
+}
+
+const PAINTS: [Paints; 5] = [
+    Paints::Once,
+    Paints::Twice,
+    Paints::InScopes,
+    Paints::Some,
+    Paints::Reversed,
+];
+
+fn column(pitch: f64, paints: Paints) -> Column {
+    Column::new(pitch, move |ctx| {
+        let count = ctx.child_count();
+        let paint = |ctx: &mut PaintContext<'_, Variable>, rows: std::ops::Range<usize>| {
+            for row in rows {
+                if row < count {
+                    ctx.paint_child(row);
+                }
+            }
+        };
+        match paints {
+            Paints::Once => ctx.paint_children(),
+            Paints::Twice => {
+                ctx.paint_children();
+                ctx.paint_children();
+            }
+            Paints::InScopes => {
+                ctx.with_opacity(PaintOpacity::new(0.5), |ctx| paint(ctx, 0..20));
+                let half = Rect::from_ltrb(0.0, 0.0, 50.0, 1e4);
+                ctx.with_clip_rect(half, Clip::HardEdge, |ctx| paint(ctx, 20..count));
+            }
+            Paints::Some => paint(ctx, 8..30),
+            Paints::Reversed => ctx.paint_children_reverse(),
+        }
+    })
 }
 
 fn scaling(scale: f64) -> Matrix4 {
@@ -147,7 +209,7 @@ fn strip(rise: f64, stated: Option<f64>) -> Strip {
 }
 
 impl Model {
-    /// A window over three random subtrees, item 0.
+    /// A window over three random subtrees, item 0; in a [`LONG`] run, over a column of small ones.
     fn new(seed: u64) -> Self {
         let mut model = Self {
             items: Vec::new(),
@@ -155,6 +217,18 @@ impl Model {
             careless: CARELESS.contains(&seed),
         };
         let root = model.push(Kind::Window { scroll: 0.0 });
+        if LONG.contains(&seed) {
+            let column = model.push(Kind::Column {
+                pitch: 20.0,
+                paints: Paints::Once,
+            });
+            for _ in 0..ROWS {
+                let row = model.subtree(1);
+                model.attach(column, row, usize::MAX);
+            }
+            model.attach(root, column, 0);
+            return model;
+        }
         for _ in 0..3 {
             let child = model.subtree(3);
             model.attach(root, child, usize::MAX);
@@ -280,6 +354,7 @@ impl Model {
                 scroll: *scroll,
                 ..Window::new()
             }),
+            Kind::Column { pitch, paints } => box_node(column(*pitch, *paints)),
             Kind::Lowered { top } => {
                 let top = Rc::clone(top);
                 drawn(move |ctx| {
@@ -324,7 +399,10 @@ impl Model {
 
 /// An item that takes any number of children.
 fn is_a_list(item: &Item) -> bool {
-    matches!(item.kind, Kind::Window { .. } | Kind::Lowered { .. })
+    matches!(
+        item.kind,
+        Kind::Window { .. } | Kind::Lowered { .. } | Kind::Column { .. }
+    )
 }
 
 /// A retained owner under the edits of a model.
@@ -381,7 +459,7 @@ impl Retained {
             0..=2 => self.mark(),
             3..=5 => self.scroll(),
             6..=8 => self.fade(),
-            9..=11 => self.lower(),
+            9..=11 => self.lower().or_else(|| self.space()),
             12..=14 => self.rise(),
             15 | 16 => self.take_out(),
             17 | 18 => self.put_in(),
@@ -481,6 +559,20 @@ impl Retained {
             group.update(&mut RenderBlendGroup::new(mode(erases)).with_opacity(alpha))
         });
         Some(format!("group {item} at {alpha}, erasing {erases}"))
+    }
+
+    fn space(&mut self) -> Option<String> {
+        let item = self
+            .model
+            .pick(|item| matches!(item.kind, Kind::Column { .. }))?;
+        let pitch = self.model.one_of(PITCHES);
+        let paints = PAINTS[self.model.rng.next(PAINTS.len())];
+        self.model.items[item].kind = Kind::Column { pitch, paints };
+        update_render_object::<Column>(&mut self.owner, self.model.live(item), |live| {
+            *live = column(pitch, paints);
+            RenderUpdateImpact::LAYOUT
+        });
+        Some(format!("space {item} by {pitch}, painted {paints:?}"))
     }
 
     fn lower(&mut self) -> Option<String> {
@@ -756,7 +848,7 @@ fn a_retained_scene_is_a_fresh_one_after_random_edits() {
         .map(|item| &*Box::leak(format!("item {item}").into_boxed_str()))
         .collect();
     let (mut hidden, mut boundaries) = (0, 0);
-    for seed in 0..CARELESS.end {
+    for seed in 0..LONG.end {
         let mut retained = Retained::mount(seed, labels.clone());
         for frame in 0..FRAMES {
             let (fresh_seen, fresh) = retained.afresh();

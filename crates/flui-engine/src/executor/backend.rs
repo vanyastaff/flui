@@ -96,6 +96,15 @@ pub trait RasterBackend {
         None
     }
 
+    /// Whether the image `slot` presented last lacks a glyph that had no room
+    /// on its page and has room now, so that the slot's next frame draws it
+    /// (ADR-0511 §2). The executor reads it after each draw that presented.
+    /// `false` for a backend that draws no glyph, which the default answers.
+    fn owes_glyphs(&self, slot: SlotId) -> bool {
+        let _ = slot;
+        false
+    }
+
     /// Window slot `slot`'s visibility changed; a hidden slot releases its
     /// retained targets until shown again.
     fn set_visibility(&mut self, slot: SlotId, visibility: super::SlotVisibility) {
@@ -443,6 +452,10 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn present_grant(&self, slot: SlotId) -> Option<PresentGrant> {
         (**self).present_grant(slot)
+    }
+
+    fn owes_glyphs(&self, slot: SlotId) -> bool {
+        (**self).owes_glyphs(slot)
     }
 
     fn set_visibility(&mut self, slot: SlotId, visibility: super::SlotVisibility) {

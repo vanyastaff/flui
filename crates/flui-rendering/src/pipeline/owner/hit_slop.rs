@@ -73,6 +73,9 @@ pub(super) struct SlopMark {
 /// areas the walk passed and the first panic a render object raised.
 #[derive(Debug)]
 pub(super) struct HitWalk {
+    /// The node the walk started from: the subtree of any other popup boundary is on a surface
+    /// of its own.
+    root: RenderId,
     pass: SlopPass,
     /// In visit order: the topmost candidate first.
     candidates: Vec<SlopCandidate>,
@@ -86,8 +89,9 @@ pub(super) struct HitWalk {
 }
 
 impl HitWalk {
-    pub(super) const fn visual(query: HitQuery) -> Self {
+    pub(super) const fn visual(root: RenderId, query: HitQuery) -> Self {
         Self {
+            root,
             pass: SlopPass::Visual,
             candidates: Vec::new(),
             hit_barrier: false,
@@ -96,8 +100,9 @@ impl HitWalk {
         }
     }
 
-    const fn expand(id: RenderId, query: HitQuery) -> Self {
+    const fn expand(root: RenderId, id: RenderId, query: HitQuery) -> Self {
         Self {
+            root,
             pass: SlopPass::Expand(id),
             candidates: Vec::new(),
             hit_barrier: false,
@@ -154,6 +159,11 @@ impl HitWalk {
         if let Some(payload) = self.first_panic {
             std::panic::resume_unwind(payload);
         }
+    }
+
+    /// Whether the walk started from `id`.
+    pub(super) fn starts_from(&self, id: RenderId) -> bool {
+        self.root == id
     }
 
     /// The kind of pointer the walk tests for.
@@ -243,7 +253,7 @@ impl PipelineOwner {
         for candidate in candidates {
             walk.discard(expanded.path_mut().drain(..));
             expanded.clear();
-            let mut rewalk = HitWalk::expand(candidate.id, query);
+            let mut rewalk = HitWalk::expand(root_id, candidate.id, query);
             let hit = self.hit_test_subtree(root_id, position, &mut expanded, &mut rewalk);
             if let Some(payload) = rewalk.first_panic {
                 walk.contain_panic(payload);

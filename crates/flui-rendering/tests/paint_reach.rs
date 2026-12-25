@@ -1584,27 +1584,25 @@ pub(crate) fn a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings() {
     );
 }
 
-/// The edge kept around a clip is a device pixel: ink 1.5 logical pixels past the clip is
-/// clear of it at one device pixel to a logical one, and shares the clip's last device pixel
-/// at half of one.
-pub(crate) fn ink_within_a_device_pixel_of_a_clip_is_not_left_out() {
+/// A clip hides ink that starts more than a unit past it, however many device pixels a unit is
+/// (ADR-0539).
+///
+/// Fails against an edge as wide as a device pixel: at half a pixel to a unit, strip 3 stays from
+/// 1.5 units below the clip.
+pub(crate) fn a_clip_hides_what_is_a_unit_past_it_at_every_pixel_ratio() {
     let mut stage = Stage::plain(Window::new());
-    stage.set_rise(3, 8.5);
-    let shown = vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)];
-    assert_eq!(stage.frame(), shown, "strip 3 draws from y = 51.5");
-
-    stage.owner.set_device_pixel_ratio(
-        flui_foundation::geometry::DevicePixelRatio::try_new(0.5).expect("0.5 is a pixel ratio"),
-    );
-    assert_eq!(
-        stage.frame(),
-        vec![
-            strip_at(0, 0.0),
-            strip_at(1, 0.0),
-            strip_at(2, 0.0),
-            Rect::from_ltrb(0.0, 51.5, 100.0, 80.0),
-        ],
-    );
+    let within = vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)];
+    for ratio in [0.5, 1.0, 2.0] {
+        stage.owner.set_device_pixel_ratio(
+            flui_foundation::geometry::DevicePixelRatio::try_new(ratio).expect("a pixel ratio"),
+        );
+        stage.set_rise(3, 8.5);
+        assert_eq!(stage.frame(), within, "from y = 51.5 at a ratio of {ratio}");
+        stage.set_rise(3, 9.5);
+        let mut near = within.clone();
+        near.push(Rect::from_ltrb(0.0, 50.5, 100.0, 80.0));
+        assert_eq!(stage.frame(), near, "from y = 50.5 at a ratio of {ratio}");
+    }
 }
 
 /// Gives each child a tight 100 x 20 box at its own origin, so a child is where a relayout
@@ -1619,8 +1617,8 @@ struct Tight {
     /// The map of a transform scope around the children, when it opens one and `lift` opens
     /// none.
     mapped: Option<Matrix4>,
-    /// How far right a transform effect of its own moves it, when it has one.
-    moved: Option<f64>,
+    /// The map of a transform effect of its own, when it has one.
+    moved: Option<Matrix4>,
 }
 
 impl flui_foundation::inspect::Inspect for Tight {
@@ -1675,8 +1673,7 @@ impl RenderBox for Tight {
 
     fn paint_effects(&self, _size: Size) -> PaintEffects {
         match self.moved {
-            Some(by) => PaintEffects::NONE
-                .with_transform(PaintTransform::at_rest(Matrix4::translation(by, 0.0, 0.0))),
+            Some(map) => PaintEffects::NONE.with_transform(PaintTransform::at_rest(map)),
             None => PaintEffects::NONE,
         }
     }
@@ -1786,7 +1783,7 @@ pub(crate) fn a_hidden_child_a_layout_grew_is_painted_again() {
 /// cull over `outer`, whose own patch, served alone, keeps the reach its record
 /// had while the ink of the boundary inside it grew into the clip.
 pub(crate) fn a_boundary_below_a_refused_patch_is_placed_by_the_reach_it_has() {
-    let mount = |moved: Option<f64>, rise: f64, alpha: f64| {
+    let mount = |moved: Option<Matrix4>, rise: f64, alpha: f64| {
         let mut strips = Strips::default();
         let shown = strips.next();
         let inner = box_node(Mounted::new(RenderRepaintBoundary)).child(strips.next());
@@ -1819,7 +1816,7 @@ pub(crate) fn a_boundary_below_a_refused_patch_is_placed_by_the_reach_it_has() {
     };
     // The ink grows in the pass that patches and refuses, or a frame earlier.
     for earlier in [true, false] {
-        let mut stage = mount(Some(0.0), 0.0, 0.5);
+        let mut stage = mount(Some(Matrix4::IDENTITY), 0.0, 0.5);
         let _ = stage.frame();
         stage.set_rise(1, 1000.0);
         if earlier {
@@ -2131,7 +2128,7 @@ pub(crate) fn a_parent_under_no_clip_seals_no_run_for_a_child() {
 /// parent owes no paint, and still records its runs again: the scene after each update is the
 /// one a first paint of that tree produces.
 pub(crate) fn a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again() {
-    let mount = |moved: Option<f64>| {
+    let mount = |moved: Option<Matrix4>| {
         let mut strips = Strips::default();
         let framed = box_node(Tight {
             inked: true,
@@ -2156,7 +2153,8 @@ pub(crate) fn a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again
     };
     let scene = |stage: &mut Stage| (layers_of(&stage.tree(), "Picture"), stage.drawn());
     let cut = scene(&mut mount(None));
-    let whole = scene(&mut mount(Some(5.0)));
+    let right = Some(Matrix4::translation(5.0, 0.0, 0.0));
+    let whole = scene(&mut mount(right));
     assert_eq!(
         (cut.0, whole.0),
         (3, 2),
@@ -2166,7 +2164,7 @@ pub(crate) fn a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again
     let mut stage = mount(None);
     assert_eq!(scene(&mut stage), cut);
     let mover = stage.labels.get("mover").expect("the mover is labelled");
-    for (moved, first) in [(Some(5.0), &whole), (None, &cut), (Some(5.0), &whole)] {
+    for (moved, first) in [(right, &whole), (None, &cut), (right, &whole)] {
         update_render_object::<Tight>(&mut stage.owner, mover, |tight| {
             tight.moved = moved;
             RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
@@ -2295,13 +2293,21 @@ pub(crate) fn a_paint_that_unwinds_forgets_every_reach() {
     );
 }
 
-/// Ink a pixel or more past a clip's edge shares no device pixel with it, and is left out. Under
-/// a transform scope a device pixel is as wide as the transform shrinks, or farther across where
-/// it turns or shears, and ink that near stays. Under a transform that is the parent's effect no
-/// measure holds, since a composited-layer update replaces it without a paint, and every strip
-/// with ink stays.
-pub(crate) fn a_clip_under_a_transform_hides_by_the_device_pixel_there() {
-    let mount = |above: Tight, scroll: f64| {
+/// The children a clip hides are the same under every map above the clip, and wherever the map
+/// stands: around the clip in the paint of a node above it, as that node's effect, or above a
+/// repaint boundary (ADR-0539).
+///
+/// Fails against an edge as wide as a device pixel is under the map: one that shrinks, turns or
+/// shears keeps a strip the unmapped clip hides, an effect keeps every strip, and a repaint boundary
+/// between the map and the clip hides again what the map kept.
+pub(crate) fn a_map_above_a_clip_changes_none_of_the_children_it_hides() {
+    #[derive(Clone, Copy, Debug)]
+    enum Stands {
+        Painted,
+        Effect,
+        AboveABoundary,
+    }
+    let frame = |map: Matrix4, stands: Stands, scroll: f64| {
         let mut strips = Strips::default();
         let mut window = box_node(Window {
             scroll,
@@ -2311,69 +2317,50 @@ pub(crate) fn a_clip_under_a_transform_hides_by_the_device_pixel_there() {
         for _ in 0..STRIPS {
             window = window.child(strips.next());
         }
-        Stage::of(box_node(above).child(window), strips).frame()
-    };
-    let shear = Matrix4::skew_2d(0.0, std::f64::consts::FRAC_PI_4);
-    for (scroll, map, strips, why) in [
-        (
-            17.0,
-            Matrix4::IDENTITY,
-            2,
-            "under the 100 x 20 clip, strip 2 starts 3 px below it and is left out",
-        ),
-        (
-            17.0,
-            Matrix4::scaling(0.25, 0.25, 1.0),
-            3,
-            "shrunk by 4, strip 2 is within a device pixel of the clip, and strip 3 is not",
-        ),
-        (
-            17.0,
-            Matrix4::scaling(4.0, 4.0, 1.0),
-            2,
-            "a transform that enlarges leaves the edge a logical pixel",
-        ),
-        (
-            18.8,
-            Matrix4::IDENTITY,
-            2,
-            "strip 2 starts 1.2 px below the clip",
-        ),
-        (
-            18.8,
-            Matrix4::rotation_z(std::f64::consts::FRAC_PI_4),
-            3,
-            "a device pixel turned by 45° is 1.4 px across",
-        ),
-        (18.2, shear, 3, "a device pixel is sheared to 2 px down"),
-    ] {
-        let above = Tight {
-            mapped: Some(map),
-            ..Tight::default()
-        };
-        let expected: Vec<_> = (0..strips)
-            .map(|i| map.transform_rect(&strip_at(i, scroll)))
-            .collect();
-        let drawn = mount(above, scroll);
-        // The scene composes a strip's place out of the maps above it, one after another.
-        let near = |(a, b): (&Rect<f64>, &Rect<f64>)| {
-            a.min.distance(b.min) < 1e-9 && a.max.distance(b.max) < 1e-9
-        };
-        assert!(
-            drawn.len() == expected.len() && drawn.iter().zip(&expected).all(near),
-            "{why}: {drawn:?}, not {expected:?}"
-        );
-    }
-    let every: Vec<Rect<f64>> = (0..5).map(|i| strip_at(i, 17.0)).collect();
-    assert_eq!(
-        mount(
-            Tight {
-                moved: Some(0.0),
+        let map = Some(map);
+        let above = box_node(match stands {
+            Stands::Painted => Tight {
+                mapped: map,
                 ..Tight::default()
             },
-            17.0
-        ),
-        every,
-        "under an effect transform every strip stays",
-    );
+            Stands::Effect | Stands::AboveABoundary => Tight {
+                moved: map,
+                ..Tight::default()
+            },
+        });
+        let below = match stands {
+            Stands::Painted | Stands::Effect => window,
+            Stands::AboveABoundary => box_node(Mounted::new(RenderRepaintBoundary)).child(window),
+        };
+        Stage::of(above.child(below), strips).frame()
+    };
+    for (scroll, strips, why) in [
+        (17.0, 2, "strip 2 starts 3 units below the 100 x 20 clip"),
+        (18.8, 2, "strip 2 starts 1.2 units below it"),
+        (19.5, 3, "strip 2 starts half a unit below it"),
+    ] {
+        for map in [
+            Matrix4::IDENTITY,
+            Matrix4::scaling(0.25, 0.25, 1.0),
+            Matrix4::scaling(1.0, 0.25, 1.0),
+            Matrix4::scaling(4.0, 4.0, 1.0),
+            Matrix4::rotation_z(std::f64::consts::FRAC_PI_4),
+            Matrix4::skew_2d(0.0, std::f64::consts::FRAC_PI_4),
+        ] {
+            let expected: Vec<_> = (0..strips)
+                .map(|i| map.transform_rect(&strip_at(i, scroll)))
+                .collect();
+            for stands in [Stands::Painted, Stands::Effect, Stands::AboveABoundary] {
+                let drawn = frame(map, stands, scroll);
+                // The scene composes a strip's place out of the maps above it, one after another.
+                let near = |(a, b): (&Rect<f64>, &Rect<f64>)| {
+                    a.min.distance(b.min) < 1e-9 && a.max.distance(b.max) < 1e-9
+                };
+                assert!(
+                    drawn.len() == expected.len() && drawn.iter().zip(&expected).all(near),
+                    "{why}, {stands:?} under {map:?}: {drawn:?}, not {expected:?}"
+                );
+            }
+        }
+    }
 }
