@@ -432,11 +432,14 @@ impl RasterHost {
             false
         };
         let _turned = caught.contain(|| Self::turn_for(placed, address));
+        // A raster thread attaches it a moment later, before the frames sent after it.
         restoring
-            && placed
-                .sender
-                .slot_status(id)
-                .is_some_and(|record| record.surface.state == SurfaceState::Attached)
+            && placed.sender.slot_status(id).is_some_and(|record| {
+                matches!(
+                    record.surface.state,
+                    SurfaceState::Attached | SurfaceState::Restoring
+                )
+            })
     }
 
     /// Draw `scene`, lent for this call alone, into `address`'s window at
