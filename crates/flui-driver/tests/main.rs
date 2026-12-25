@@ -23,7 +23,6 @@ mod deep_trees;
 mod device;
 #[cfg(any(unix, windows))]
 mod events;
-mod expect;
 mod explore;
 // The tests `Found::to_test` writes from failures of the shop, compiled and run here as they were written.
 #[rustfmt::skip]
@@ -105,6 +104,7 @@ mod trace_replay;
 mod trace_shown;
 mod trace_words;
 mod trees;
+mod waits;
 mod wayland_lane;
 #[cfg(windows)]
 mod windows_desktop;

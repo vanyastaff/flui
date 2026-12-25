@@ -6,7 +6,7 @@
   (`Driver::call`) or by wire name (`Driver::call_value`). `Window`, `ElementLocator` and `Element`
   locate by semantics and compose the gestures (`tap`, `double_tap`, `long_press`, `drag_to`,
   `swipe`, `fling`, `pinch`, `scroll_into_view`, `type_text`, `press_keys`) from the agent's
-  locate, actionability and input methods; `expect` and `expect_soft` are retrying assertions on
+  locate, actionability and input methods; `Window::wait_until` holds out for a condition on
   the app's frame timeline. Failures are typed (`Error`, one variant per wire code), and a
   scenario ends in a `Report` with a `pass`, `fail` or `cannot_verify` verdict, exit codes 0, 1
   and 2, and a final `FLUI_DRIVER_VERDICT=` line.

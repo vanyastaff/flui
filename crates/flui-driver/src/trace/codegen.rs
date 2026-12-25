@@ -303,7 +303,7 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
 }
 
 /// Whether a test can be named `name`: a Rust identifier that a generated file does not name something
-/// else by (`expect`, `Ok`, `call_by_name`, `each`, `t`).
+/// else by (`Ok`, `call_by_name`, `each`, `t`).
 #[must_use]
 pub fn is_test_name(name: &str) -> bool {
     is_identifier(name) && !SHADOWED.contains(&name)
@@ -557,7 +557,7 @@ fn by_the_tester(method: &str, params: &Value, uses: &mut Uses) -> Option<String
 }
 
 /// The names a generated file has something else by, which a test of the name would hide or clash with.
-const SHADOWED: &[&str] = &["Ok", "t", "expect", "call_by_name", "each"];
+const SHADOWED: &[&str] = &["Ok", "t", "call_by_name", "each"];
 
 /// The words of Rust's grammar that no function is named: its keywords in edition 2024, strict and
 /// reserved.

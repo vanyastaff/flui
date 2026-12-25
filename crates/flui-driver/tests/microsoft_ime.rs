@@ -9,12 +9,14 @@
 use std::process::Command;
 
 use flui_driver::os_input::OsDevice;
-use flui_driver::{Driver, Locator, expect};
+use flui_driver::{Driver, Locator};
 
 use crate::input_method_recording::recorded;
 use crate::private_desktop::{self, LiveDesktop};
 use crate::scenarios::{certify, press_keys};
+use crate::waits::{holds, meets, value_is};
 use crate::windows_desktop::{give_keyboard, input_desktop_for, session};
+use flui_driver::protocol::wait::Expectation;
 
 /// The letters that write Tokyo, one key each.
 const TOUKYOU: [&str; 7] = ["t", "o", "u", "k", "y", "o", "u"];
@@ -50,17 +52,6 @@ fn windows_version() -> String {
         .output()
         .expect("`ver` runs");
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
-}
-
-fn value_is(driver: &mut Driver, field: &str, value: &str, why: &str) {
-    expect(
-        driver
-            .main_window()
-            .expect("a window")
-            .locate(Locator::identifier(field)),
-    )
-    .to_have_value(value)
-    .unwrap_or_else(|error| panic!("Microsoft IME {why}: {error}"));
 }
 
 fn tap(driver: &mut Driver, field: &str) {
@@ -129,13 +120,10 @@ fn japanese_is_written_through_microsoft_ime() {
     // The name has the focus as the form opens. It is left before the recording begins, which
     // holds the whole of each field it is to replay.
     press_keys(&mut driver, &["Tab", "Tab", "Tab"]);
-    expect(
-        driver
-            .main_window()
-            .expect("a window")
-            .locate(Locator::identifier("updates")),
+    holds(
+        &mut driver,
+        meets(Locator::identifier("updates"), Expectation::Focused),
     )
-    .to_be_focused()
     .expect("the button takes the focus");
     recorded(
         &mut driver,

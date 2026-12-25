@@ -474,7 +474,7 @@ increments(&mut t);
 The headless `#[test]` that `scenarios!` makes mounts its root with `Tester::mount_in` over
 `flui_testing::Headless`; `flui-driver` is not involved. Captures and baselines (`screenshot`,
 `expect_baseline`) join with the pixels task (FD10). The handle-chaining front end this spec first
-described (`Driver`, `Window`, `Element`, `ElementLocator`, `expect`, `expect_soft`,
+described (`Driver`, `Window`, `Element`, `ElementLocator`,
 `Launch::headless`) is replaced by this shape, and task TP18 of
 [the testing-platform spec](../testing-platform/tasks.md) deletes it.
 

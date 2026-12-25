@@ -42,9 +42,6 @@ use super::target::Target;
 use super::window::TestWindow;
 use crate::drop_ledger::DropLedger;
 
-/// How long an expectation holds out by default, on the connection's clock.
-pub const EXPECT_LIMIT: Duration = Duration::from_secs(5);
-
 /// Outline lines a failure lists.
 const SHOWN_LINES: usize = 15;
 
@@ -1264,7 +1261,8 @@ impl<C: Connection> Tester<C> {
 
     // --- Expecting --------------------------------------------------------
 
-    /// Hold out until `matcher` holds of what `find` names, at most [`EXPECT_LIMIT`] of the
+    /// Hold out until `matcher` holds of what `find` names, at most the connection's own
+    /// [limit](Connection::expect_limit) of the
     /// connection's clock. The condition is evaluated by the application, at frame boundaries
     /// and after input; it holds once it is first true.
     ///
@@ -1293,9 +1291,10 @@ impl<C: Connection> Tester<C> {
         let step = self.step("expect", Location::caller());
         let _running = self.report.guard(step.verb, step.caller);
         let condition = matcher.condition(find);
+        let limit = self.connection.expect_limit();
         let outcome = self
             .connection
-            .wait(&condition, EXPECT_LIMIT)
+            .wait(&condition, limit)
             .map_err(|error| self.call_error(&step, Some(find.locator()), error))?;
         if outcome.end == WaitEnd::Satisfied {
             self.returned(&step, ());
@@ -1316,7 +1315,8 @@ impl<C: Connection> Tester<C> {
         })
     }
 
-    /// Hold out until the application settles, at most [`EXPECT_LIMIT`]: on any connection, the
+    /// Hold out until the application settles, at most the connection's own
+    /// [limit](Connection::expect_limit): on any connection, the
     /// frame it was answered on and which halves of the causes the answer counted.
     ///
     /// # Panics
@@ -1337,7 +1337,7 @@ impl<C: Connection> Tester<C> {
     pub fn try_wait_settled(&mut self) -> Result<SettledAt, TestError> {
         let step = self.step("wait_settled", Location::caller());
         let _running = self.report.guard(step.verb, step.caller);
-        self.settled(&step, EXPECT_LIMIT)
+        self.settled(&step, self.connection.expect_limit())
             .map(|at| self.returned(&step, at))
     }
 

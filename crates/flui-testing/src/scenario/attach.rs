@@ -1,6 +1,7 @@
 //! [`Tester::attach`]: a test over a window that was opened elsewhere, an application on a device
 //! among them (ADR-0400 §1). The scenario stays the one its headless `#[test]` runs: attaching
 //! checks that the window is the one it was written for, and adds no verb.
+//! [`Tester::attach_any`] checks nothing of the window, for a test of what holds in any.
 
 use std::panic::Location;
 
@@ -80,6 +81,39 @@ impl<C: Connection> Tester<C> {
     }
 }
 
+impl<C: Connection> Tester<C> {
+    /// Drive the window `connection` holds, whatever its size and its scale are: for a test of what holds in
+    /// any window, as a device's own is. A scenario written for one window is [attached](Self::attach) to it.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_attach_any`] fails.
+    #[track_caller]
+    #[must_use]
+    pub fn attach_any(connection: C) -> Self {
+        match Self::try_attach_any(connection) {
+            Ok(tester) => tester,
+            Err(error) => error.raise(),
+        }
+    }
+
+    /// [`attach_any`](Self::attach_any), for an application that may show no window.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::Agent`] when the application showed no window in time, [`TestError::NotSupported`] when
+    /// the connection lacks what it needed to say which, and [`TestError::Unanswered`] when it did not
+    /// answer.
+    #[track_caller]
+    pub fn try_attach_any(mut connection: C) -> Result<Self, TestError> {
+        let caller = Location::caller();
+        match connection.window() {
+            Ok(window) => Ok(Self::over(connection, window)),
+            Err(error) => Err(unplaced(&connection, caller, error)),
+        }
+    }
+}
+
 /// The error of an attach whose connection could not say what its window is: there is no window
 /// to read, so the diagnosis holds the clock alone.
 fn unplaced(
@@ -114,13 +148,15 @@ mod tests {
     use flui_protocol::error::{ErrorCode, ErrorObject};
     use flui_protocol::geometry::{LogicalInsets, LogicalSize};
     use flui_protocol::input_recording::Brightness;
+    use flui_protocol::report::CheckFailure as _;
     use flui_protocol::session::{Placement, Platform};
     use flui_protocol::tree::WindowId;
     use flui_protocol::window::Environment;
+    use flui_protocol::wire::Role;
     use flui_widgets::{RawTextField, Text, TextEditingController};
 
     use super::super::headless::Headless;
-    use super::super::matcher::exists;
+    use super::super::matcher::{exists, value};
     use super::super::testing::{FramelessConnection, RecordingConnection, WindowlessConnection};
     use super::super::window::{TestWindow, WindowSpec};
     use super::super::{TestError, find};
@@ -181,6 +217,44 @@ mod tests {
             assert_eq!(refused.diagnosis().verb, "attach");
         }
         Tester::attach(hello(spec), spec).finish();
+    }
+
+    /// A tester over a lent connection drives its window whatever the size, asks its end only the checks
+    /// the connection can make.
+    #[test]
+    fn a_lent_connection_is_driven_in_any_window() {
+        let field = || RawTextField::new(TextEditingController::new());
+        let odd = TestWindow::new(WindowSpec::new(333, 777));
+        let mut lent = FramelessConnection::new(Headless::mount(field(), &odd));
+        let mut t = Tester::attach_any(&mut lent);
+        let written = find::role(Role::TextInput);
+        t.set_value(&written, "one");
+        t.expect(&written, value("one"));
+        t.finish();
+
+        let mut audited = Headless::mount(field(), &odd);
+        let t = Tester::attach_any(&mut audited);
+        let report = t.try_finish().expect_err("the audit finds the field");
+        assert!(!report.unpassed.is_empty(), "{report}");
+    }
+
+    /// Only a step whose target lacks what it needed leaves a check undecided, and the check names it.
+    #[test]
+    fn a_step_the_target_cannot_do_is_cannot_verify() {
+        let mut lacking = ErrorObject::new(ErrorCode::NotSupported, "no lane");
+        lacking.capability = Some("os_input".to_owned());
+        let unnamed = ErrorObject::new(ErrorCode::NotSupported, "no lane");
+        let missing = ErrorObject::new(ErrorCode::NotFound, "no window");
+        for (error, capability) in [
+            (lacking, Some("os_input")),
+            (unnamed, Some("unnamed")),
+            (missing, None),
+        ] {
+            let window = WindowlessConnection::new(CallError::Failed(error));
+            let error = Tester::try_attach_any(window).expect_err("there is no window to drive");
+            assert_eq!(error.is_cannot_verify(), capability.is_some(), "{error:?}");
+            assert_eq!(error.missing_capability().as_deref(), capability);
+        }
     }
 
     /// The spec's size and safe area hold within half a pixel along each side, and a fact the window does
