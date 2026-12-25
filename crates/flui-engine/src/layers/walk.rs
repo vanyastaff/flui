@@ -432,6 +432,8 @@ pub(crate) fn record_pass(
 
         fn enter_layer(&mut self, site: Site<'_>, layer: &Layer) -> Step {
             match layer {
+                // On the popup's surface, not on this one (ADR-0536 §5).
+                Layer::Popup(_) => return Step::SkipSubtree,
                 Layer::MeshSurface(layer) => {
                     return if self.backend.painter_mut().begin_mesh_surface(layer) {
                         Step::Descend

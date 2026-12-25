@@ -246,8 +246,9 @@ pub fn scene_commands(
                         node: top.node,
                         entry: index,
                     }),
-                    // Drawn on a mesh of a scene, at no place of the window (ADR-0438).
-                    Layer::MeshSurface(_) => None,
+                    // Drawn on a mesh of a scene (ADR-0438) or on a popup's surface (ADR-0536
+                    // §5), at no place of the window.
+                    Layer::MeshSurface(_) | Layer::Popup(_) => None,
                     layer => {
                         let offset = layer.local_translation();
                         Some(Matrix4::translation(offset.dx, offset.dy, 0.0))

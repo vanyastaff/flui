@@ -341,6 +341,8 @@ impl Frame {
 
             match layer {
                 Layer::Transform(transform) => ctx.transform *= transform.transform().flattened(),
+                // On a surface of its own, and nothing of this one (ADR-0536 §5).
+                Layer::Popup(_) => continue,
                 Layer::Follower(_) => {
                     // Placed at composite time against its leader, which may
                     // sit in another boundary: nothing here vouches for where

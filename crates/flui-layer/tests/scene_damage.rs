@@ -3222,6 +3222,46 @@ pub(crate) fn a_moving_link_adds_a_pixel_to_every_footprint_below_it() {
     );
 }
 
+/// A popup's subtree is on a surface of its own: neither its arrival nor a repaint inside it
+/// damages the window, and the window's bounds leave it out (ADR-0536 §5).
+///
+/// Red-check: give `Layer::Popup` no link.
+pub(crate) fn a_popups_subtree_reaches_nothing_of_its_window() {
+    let page = Rect::from_xywh(100.0, 100.0, 200.0, 150.0);
+    let popup = flui_foundation::IdMint::new().next().expect("an id");
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let mut child = None;
+    writer.push(publish(root, BoundaryContent::builder().finish()));
+    owner.apply(SURFACE).expect("an empty window");
+
+    let mut paint = |arrives: bool| {
+        let mut writer = owner.writer();
+        let child = *child.get_or_insert_with(|| writer.mint_node());
+        let version = writer.next_content_version().expect("a version");
+        let mut leaf = BoundaryContent::builder();
+        leaf.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 10.0, 10.0)));
+        writer.push(publish(child, leaf.finish()));
+        if arrives {
+            let mut top = BoundaryContent::builder();
+            top.push_effect(
+                Effect::from(flui_layer::PopupLayer::new(popup, page)),
+                RenderId::new(1),
+                0,
+            );
+            top.slot(child);
+            top.pop_effect();
+            writer.push(publish(root, top.finish()));
+            writer.push(place(child, 100.0, 100.0));
+        }
+        owner.apply(SURFACE).expect("a child under a popup");
+        owner.patch_damage()
+    };
+    assert_eq!(paint(true), DamageRegion::Unchanged, "the popup opened");
+    assert_eq!(paint(false), DamageRegion::Unchanged, "its page repainted");
+}
+
 /// A repaint inside a mesh surface damages the whole viewport the scene showing it is drawn
 /// over, and nothing outside it: the subtree can show anywhere on the mesh, and is not drawn at
 /// its place in the boundary's space (ADR-0438). The child here is laid out across the

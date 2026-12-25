@@ -526,6 +526,10 @@ fn scene_patch_damage() {
                 d::a_motion_flip_damages_the_scope_once,
             ),
             (
+                "a_popups_subtree_reaches_nothing_of_its_window",
+                d::a_popups_subtree_reaches_nothing_of_its_window,
+            ),
+            (
                 "a_repaint_inside_a_mesh_surface_damages_its_viewport",
                 d::a_repaint_inside_a_mesh_surface_damages_its_viewport,
             ),
