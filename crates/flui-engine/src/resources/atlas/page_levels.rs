@@ -113,11 +113,12 @@ impl PackedLevels {
             self.level + 1,
         );
         let row_bytes = self.width * 4;
+        let [columns, rows] = next.covered;
         for (pair, out) in self
             .texels
             .chunks_exact(row_bytes * 2)
             .zip(next.texels.chunks_exact_mut(row_bytes / 2))
-            .take(next.covered[1])
+            .take(rows)
         {
             let (upper, lower) = pair.split_at(row_bytes);
             let blocks = upper
@@ -125,7 +126,7 @@ impl PackedLevels {
                 .0
                 .iter()
                 .zip(lower.as_chunks::<8>().0);
-            for ((upper, lower), out) in blocks.zip(out.as_chunks_mut::<4>().0) {
+            for ((upper, lower), out) in blocks.zip(out.as_chunks_mut::<4>().0).take(columns) {
                 let (upper, lower) = (u64::from_le_bytes(*upper), u64::from_le_bytes(*lower));
                 let texels = [
                     upper as u32,

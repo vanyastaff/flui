@@ -412,7 +412,9 @@ fn a_generated_level_is_the_area_mean_of_the_one_before() {
                 let along = shares(column, across, from_width, 0);
                 let down = shares(row, down, from_height, 1);
                 let mean: f64 = before
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .enumerate()
                     .map(|(from, texel)| {
                         along[from % from_width as usize]
