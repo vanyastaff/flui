@@ -24,10 +24,10 @@ use crate::device::phases::PhaseClock;
 use crate::error::Error;
 use crate::frame::damage::FramePlan;
 use crate::frame::protocol::{FrameMeasure, FrameProtocol, FrameTarget};
-use crate::headless::RefusedCall;
 use crate::painter::FramePainter;
 use crate::surface::color::OutputEncoding;
 use crate::surface::present::SwapchainFrame;
+use crate::tests::retained_capture::RefusedCall;
 
 /// Builds a scene with a full background rect and a triangular path (which
 /// tessellates and opens a four-sample pass) inside `caret_rect` in `caret_color`.

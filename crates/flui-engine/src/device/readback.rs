@@ -48,6 +48,14 @@ pub(crate) fn readback_wait_outcome(
     }
 }
 
+/// Waits for every submission on `domain`'s device, at most
+/// [`READBACK_TIMEOUT`], and retires what each held.
+pub(crate) fn drain(domain: &DeviceDomain) -> Result<()> {
+    readback_wait_outcome(&domain.device().poll(readback_wait(None)), READBACK_TIMEOUT)?;
+    domain.poll();
+    Ok(())
+}
+
 /// Maps `slice` of a readback staging buffer for reading once `submission`,
 /// the copy into it, has finished, waiting at most [`READBACK_TIMEOUT`].
 pub(crate) fn map_for_read(
@@ -159,6 +167,8 @@ pub(crate) fn readback_texels(
 mod tests {
     use std::time::Duration;
 
+    #[cfg(feature = "testing")]
+    use super::map_for_read;
     use super::readback_wait_outcome;
     use crate::error::Error;
 
@@ -177,5 +187,36 @@ mod tests {
             outcome(Err(wgpu::PollError::CantWait)),
             Err(Error::CannotWait)
         ));
+    }
+
+    /// A readback whose device is gone answers `DeviceLost`: wgpu refuses the
+    /// map, and no slice is read.
+    ///
+    /// `Device::destroy` makes the device invalid at once, the state a lost
+    /// device is in, so wgpu refuses the map on every backend without waiting
+    /// for a driver to drop the device.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_readback_on_a_destroyed_device_answers_device_lost() {
+        let Some((device, queue)) =
+            crate::tests::support::try_test_device_and_queue("readback of a destroyed device")
+        else {
+            return;
+        };
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("destroyed device staging"),
+            size: u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let submitted = queue.submit(std::iter::empty());
+        device.destroy();
+
+        let mapped = map_for_read(&device, staging.slice(..), submitted);
+
+        assert!(
+            matches!(mapped, Err(Error::DeviceLost)),
+            "a map refused because the device is gone is DeviceLost, got {mapped:?}"
+        );
     }
 }

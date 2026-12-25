@@ -1,7 +1,7 @@
 //! A retained [`SceneVersion`] drawn by the engine's own walk (ADR-0304 §9),
 //! read back through the retained target.
 //!
-//! Each test drives [`RetainedCapture`](crate::headless::RetainedCapture),
+//! Each test drives [`RetainedCapture`](crate::tests::retained_capture::RetainedCapture),
 //! the windowed renderer's `FrameProtocol` and `record_frame_content`, with
 //! the damage the scene owner published for the patch. The oracle is the
 //! same frame drawn from the version's flattened tree, which is how the
@@ -20,8 +20,8 @@ use flui_painting::{Canvas, paint::Paint};
 
 use crate::frame::damage::FramePlan;
 use crate::frame::region_cost::RegionShape;
-use crate::headless::RetainedCapture;
 use crate::record::cache::admission::DRAWS_TO_ADMIT;
+use crate::tests::retained_capture::RetainedCapture;
 
 const SIDE: u32 = 128;
 const SURFACE: SurfaceKey = SurfaceKey {
