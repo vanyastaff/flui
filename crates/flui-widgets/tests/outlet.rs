@@ -366,7 +366,13 @@ fn settle(t: &mut Tester) {
 /// A tester showing a Router opened on `stack`, under a builder that builds
 /// the Router again each time the returned notifier notifies.
 fn open(stack: Vec<AppRoute>) -> (Tester, Rc<Seen>, Rc<ValueNotifier<u32>>) {
+    open_laid_out(stack, 0)
+}
+
+/// [`open`], the shells having the layout `layout` from the first frame.
+fn open_laid_out(stack: Vec<AppRoute>, layout: u8) -> (Tester, Rc<Seen>, Rc<ValueNotifier<u32>>) {
     let seen = Rc::new(Seen::default());
+    seen.shell_layout.set(layout);
     let rebuild = Rc::new(ValueNotifier::new(0_u32));
     let app = {
         let seen = Rc::clone(&seen);
@@ -1004,16 +1010,19 @@ fn a_push_whose_route_opens_an_equal_run_while_its_page_is_built_joins_it() {
             AppRoute::Home,
             AppRoute::Login,
             settings(SettingsRoute::Privacy),
-            settings(note.clone()),
+            settings(note),
         ]
     );
     assert_eq!(seen.outer_pages(), 3, "one shell shows both values");
     assert_eq!(seen.inner_pages(), 2);
 }
 
+/// An edit of the Router.
+type Edit = fn(&RouterHandle<AppRoute>);
+
 #[test]
 fn an_edit_before_a_waiting_outlet_mounts_moves_the_runs_entries() {
-    let edits: [(&str, fn(&RouterHandle<AppRoute>)); 4] = [
+    let edits: [(&str, Edit); 4] = [
         ("pop", |router| assert_eq!(router.pop(), Ok(true))),
         ("go", |router| assert_eq!(router.go("/settings"), Ok(()))),
         ("replace", |router| {
@@ -1024,14 +1033,14 @@ fn an_edit_before_a_waiting_outlet_mounts_moves_the_runs_entries() {
         }),
     ];
     for (name, edit) in edits {
-        let (mut t, seen, rebuild) = open(vec![
-            AppRoute::Home,
-            settings(SettingsRoute::Index),
-            settings(SettingsRoute::Privacy),
-        ]);
-        seen.shell_layout.set(4);
-        rebuild.notify();
-        settle(&mut t);
+        let (mut t, seen, rebuild) = open_laid_out(
+            vec![
+                AppRoute::Home,
+                settings(SettingsRoute::Index),
+                settings(SettingsRoute::Privacy),
+            ],
+            4,
+        );
         seen.inner.borrow_mut().clear();
         // The first `Outlet` leaves in the frame that rebuilds the shell, and
         // the edit comes as it does, before the waiting one has built.

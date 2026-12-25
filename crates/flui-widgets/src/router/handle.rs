@@ -122,7 +122,8 @@ impl<R: Routable> RouterHandle<R> {
     /// before that `Outlet` has registered (in the frame that pushed the
     /// run's shell), the entry joins the stack with no page, and its result
     /// resolves to `Ok(None)` when it leaves: a [`pop_with`](Self::pop_with)
-    /// that takes it delivers no value.
+    /// that takes it delivers no value. A page whose `Outlet` another replaces
+    /// resolves to `Ok(None)` at that replacement, though its entry stays.
     ///
     /// # Errors
     ///
