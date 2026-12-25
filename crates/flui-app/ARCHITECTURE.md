@@ -281,10 +281,12 @@ the dispatch layer moves there too.
   No other turn of the executor draws a tick, so a frame with a
   scene of its own draws once, and the host paces the tracks at the display's rate.
   Each window's settle and pump take `RasterSender::take_track_settled` for its
-  slot and hand it to `UiRuntime::settle_tracks` (`RasterSlot::settle_tracks`), with no borrow
+  slot and hand it to `UiRuntime::settle_tracks` (`RasterSlot::settle_picture`), with no borrow
   of the host held; the hooks' first panic is resumed with the wake's or the frame's own. They take
   `RasterSender::take_tracks_cut` there too, and where a slot is hidden, and repaint a window whose
-  tracks were cut on their way: a hidden one once it is seen.
+  tracks were cut on their way: a hidden one once it is seen. `RasterSender::take_redraw_owed` they
+  answer with `UiRuntime::redraw_primary_scene`: the picture lacks glyphs that the next draw of
+  the same scene has (ADR-0511 §2).
 - **The platform owns a window's surface.** Android and iOS take a window's
   native surface away (`TerminateWindow`, a backgrounded scene) and give it
   back; desktop platforms never do. The runner reports both to
