@@ -704,10 +704,11 @@ pub(crate) enum Served {
   builder for no further key: it moves the keys it has not reached into `unbuilt`, gives them
   back with `restore_demand` and answers `Worked`, and its id stays in the set (§2 item 8). So
   a service leaves a key unbuilt only when it built 1,000 children, and a service that built
-  fewer called the builder for every key it took. The count is in `LazyChildren<K>`, the one
+  fewer called the builder for every key it took that is absent and not past a declined key
+  that ends its source. The count is in `LazyChildren<K>`, the one
   body every host shares, and the constant is flui-rendering's, so the harness of
   flui-objects, which plays the host, builds by the same number.
-- **Why 1,000.** It is the window an object of `main` already has built in one pass where its
+- **Why 1,000.** It is the window an object of `main` already has built in one service where its
   count means "none" (`sliver_grid.rs:94-109`), so every row of the harness that builds that
   window keeps its expectation. By the measurement that file records, about 30 µs a tile
   (`:87-89`), a service is about 30 ms of builds and a frame's six about 0.2 s. A full-screen
@@ -753,11 +754,13 @@ pub(crate) enum Served {
   `Settled`. A host whose builder declines every key comes to rest after those two services.
 - **What a declined key means is the object's, and the host asks one thing of it.**
   `LazyRender::ENDS_AT_DECLINE` says whether a declined key ends the source. For each of the
-  six objects it does (ADR-0053 item 3): the merge calls the builder for no key after the
-  first it declines, as `main` passes over them (`sliver_adaptor.rs:797-799`), and `decline`
-  clamps the count, which puts those keys past the end of the source. For an object that answers `false` the merge calls the builder for every
-  key it reaches, and `decline` records the declined ones in the object's demand. The record
-  of the two-axis viewport says what a table lays out for a cell with no child.
+  six objects it does (ADR-0053 item 3): a service calls the builder for no key above the
+  least key it declined, as `main` passes over them (`sliver_adaptor.rs:797-799`), and
+  `decline` clamps the count, which puts those keys past the end of the source, so they are
+  neither built nor given back. For an object that answers `false` a service calls the
+  builder for every key it reaches, and `decline` records the declined ones in the object's
+  demand. The record of the two-axis viewport says what a table lays out for a cell with no
+  child.
 
 One service of one host, in order:
 
@@ -1091,7 +1094,7 @@ ordinals along one axis, with no child, no element and no `LazyKey` in
 | The keys the builder declined | the render object, in the record its layout reads: its count for a list, its `LazyDemand<K>` for any other object | the host's clamp of the object's count; nothing for a key in the middle of a window | `LazyRender::decline`. A list's count stands until an update sets it; a demand's declined keys leave with the region that held them and are forgotten when the builder, the key lookup or a count is replaced (§2 item 9) |
 | Which keys of a region the viewport shows | the render object, as part of the region it commits | none: the host builds every request in the order it was made | `KeyRegion::shows` (§1), read by a service that took more keys than it may build (§3) |
 | How many children a service has built | the host's `LazyChildren<K>`, a count of the service under way | none: a service builds every request | counted against `MAX_BUILT_PER_SERVICE`; the keys left go back to the demand (§3) |
-| Which hosts have a demand no host served | the pipeline owner's `pending_lazy_hosts` | implied by the two sinks, then the build owner's set of ids, `affected_ids` and `manager_rcs` | one `SlotSet<RenderId>`, lent to the walk; an id leaves it when a building service of its host returned or its node is removed |
+| Which hosts have a demand no host served | the pipeline owner's `pending_lazy_hosts` | implied by the two sinks, then the build owner's set of ids, `affected_ids` and `manager_rcs` | one `SlotSet<RenderId>`, lent to the walk; an id leaves it when a building service of its host returned with no key left unbuilt, or its node is removed |
 | Which child sits at which key | the host's `LazyChildren<K>` | `SparseChildren::by_logical_index`, the tree slot, the parent data's `index`, `LogicalSlotMap` | the map, the mirror and the per-pass table of §4; the tree slot is 0 and no element holds a copy (ADR-0494) |
 | The semantic position of a list's child | the manager's `SemanticSetMapping` | the behaviour's `semantics` field, asked through `sliver_slot_for_child` | the manager composes `LazySlot::Index` from it; the behaviour's field and the trait method are removed |
 | The key kept outside the band | the render object, as part of the region it commits | the object's `kept_outside_band` field, `LazyMultiBoxRender::kept_outside_band()`, `KeptOutsideBand::index` | `IndexBand::keeping`; `KeptOutsideBand`, renamed `KeptOutsideRegion` with the map's method, keeps the held children and their resident |
@@ -1454,7 +1457,7 @@ and renames public items:
 - Bad, because the six objects are edited twice: by the first change, and again when their
   family moves to the form of ADR-0521 and `Rows` takes the place of the two entries.
 - Bad, because a window that lacks more than 1,000 children fills over several passes, and one
-  that lacks more than 6,000 over several frames, where `main` builds all of them in one pass.
+  that lacks more than 6,000 over several frames, where `main` builds all of them in one service.
   A shrink-wrapped grid of 10,001 tiles, which `sliver_grid.rs:87-89` measures at 0.3 s in one
   frame, takes two, and each pass between two services lays out the tiles built so far.
 - Bad, because a frame that ends before a window is full shows the children built so far and
@@ -1916,17 +1919,106 @@ The form ADR-0494 removed (`CoreState::sliver_slot`).
 - Bad, because the mapping is held twice, by the behaviour and by the delegate the manager
   holds, kept equal by the update that writes both.
 
+### 26. The host builds at most a stated number of children in one service
+
+- Good, because the cap counts what costs: a build. A key the builder declines and a key that
+  is resident spend none of it, so a window whose first thousand keys are empty fills behind
+  them in the service that hears the thousand answers.
+- Good, because no walk is cut. A pass lays out every resident, as on `main`, and no match on
+  `ChildLayout` in flui-objects changes: the three answers keep their meaning.
+- Good, because the host knows what it left. A service that stopped at the cap holds the keys
+  it did not reach and answers `Worked` for them, so progress needs no sign from the pass.
+- Good, because the order of builds is the host's to choose: the keys the viewport shows come
+  before those of the cache extent.
+- Bad, because a pass is no longer bounded by the cap, so the demand needs a bound of its own
+  (`MAX_ABSENT_KEYS`), and a window whose absent keys pass it is served short (§9).
+- Bad, because a demand of more keys than the cap is walked by every service until it is
+  built: the keys given back are named again by the pass that follows.
+- Bad, because the region gains the statement of what is shown, two words on a band and four
+  on a cell region, which each object has to state.
+
+### 27. A pass wants at most a stated number of keys
+
+The cap counts the keys a pass names, and `want` answers `ChildLayout::Deferred` past it, where
+the walk stops.
+
+- Good, because the demand's buffer is bounded by the cap, with no second constant.
+- Good, because a service is bounded by what it is handed and counts nothing.
+- Bad, because a key the builder declines spends the cap. A table whose window holds 1,600
+  cells, the first 1,200 of them empty, names its first thousand, hears a thousand refusals
+  and builds nothing. If that service answers `Settled`, cells 1,201 to 1,600 are asked for by
+  nobody until the user scrolls. If it answers `Worked`, the next pass names the same thousand
+  and the host is served every frame.
+- Bad, because the host cannot tell a cut pass from a whole one: the demand of both is a
+  thousand keys. The sign and its rule of progress would be a second piece of state beside the
+  demand.
+- Bad, because a walk that stops leaves the residents past the stop without a layout in that
+  pass, children already painted among them, which `main` never does.
+- Bad, because `ChildLayout` gains an answer, and each of the seven matches on it in
+  flui-objects gains an arm with a rule of its own.
+- Bad, because an ordinary first frame passes it: 1,296 cells of 80 by 20 pixels fill a
+  screen of 1920 by 1080.
+
+### 28. No bound
+
+- Good, because it is what `main` has, and a window is full after the one service that
+  follows its pass.
+- Bad, because one service builds the whole of a window, and its time is the application's
+  to set: the grid's own measurement is 160,000 tiles in about 10 s, in one frame
+  (`sliver_grid.rs:87-89`).
+- Bad, because the queue is bounded for one object only, the grid's guard against a count
+  that means "none" (`sliver_grid.rs:75-109`), which the next lazy object has to copy.
+
+### 29. The object remembers a declined key in a record its layout reads
+
+- Good, because `want` answers for a declined key during layout, where no host can be asked,
+  from the value the object already holds: its count for a list, its demand for any other.
+- Good, because a list keeps the one record it has. A declined key clamps its count
+  (ADR-0053 item 3), and its demand holds no declined key at all.
+- Good, because a key is forgotten by one owner at one time: the update that replaces the
+  builder, the key lookup or the count.
+- Bad, because the declined keys of a table are a third buffer of its demand, bounded by
+  `MAX_ABSENT_KEYS` and kept sorted by every `decline`.
+- Bad, because `want` gains a search of that buffer: a cursor for a walk that ascends, a
+  binary search for any other.
+
+### 30. The host remembers a declined key beside its map
+
+- Good, because the answer of a builder stays with whoever called it.
+- Bad, because a layout cannot ask its host: a render object reaches no element, which lives a
+  crate above it, and the host runs between passes. So the object would name a declined key
+  in every pass, and the host would search its record for each key it is handed.
+- Bad, because a pass that names keys nobody will build cannot say it is at rest. The service
+  would have to tell "every key I was handed is one I hold as declined" from news, which is
+  the progress rule of option 27 again.
+- Bad, because a mirror the layout can read is a second copy, refreshed by every service and
+  dropped by every update.
+
+### 31. Nobody remembers a declined key
+
+Flutter's two-axis viewport: `buildOrObtainChildFor` calls the delegate for every vicinity with
+no child, and `_buildChild` returns on `null` with nothing recorded
+(`two_dimensional_viewport.dart:1481-1498`, `:338-344`).
+
+- Good, because no record exists to forget, so a builder that starts to answer for a key is
+  heard by the next layout with no update between.
+- Bad, because the builder runs for every empty key of the window in every layout: a sparse
+  table pays for its empty cells on each scroll offset.
+- Bad, because a service that hears only refusals cannot be told from one whose refusals are
+  news, so either it rests with keys never asked again or it works every frame. Flutter asks
+  inside its layout and has no service to answer for; a host that builds between passes does.
+
 ## More information
 
 Sources, read at the pins of the header:
 
-- Flutter 3.50.3: `packages/flutter/lib/src/widgets/scroll_delegate.dart` (`SliverChildDelegate`
+- Flutter 3.50.4: `packages/flutter/lib/src/widgets/scroll_delegate.dart` (`SliverChildDelegate`
   `:136`, `findIndexByKey` `:212`, `findChildIndexCallback` `:528`, `TwoDimensionalChildDelegate`
   `:947`); `packages/flutter/lib/src/widgets/sliver.dart` (`SliverMultiBoxAdaptorElement` `:929`,
   `performRebuild` `:969-1057`); `packages/flutter/lib/src/widgets/two_dimensional_viewport.dart`
-  (the element's maps `:267-272`, `_startLayout` `:331-334`, `_reuseChild` `:375-388`, the render
-  object's maps `:785-793`, `_cacheKeepAlives` `:1354-1367`, `buildOrObtainChildFor` `:1481`,
-  `ChildVicinity` `:1835-1873`).
+  (the element's maps `:267-272`, `_startLayout` `:331-334`, `_buildChild` `:338-357`,
+  `_reuseChild` `:375-388`, the render object's maps `:785-793`, `_cacheKeepAlives`
+  `:1354-1367`, `buildOrObtainChildFor` `:1481-1506`, `ChildVicinity` `:1835-1873`).
 - Compose: `LazyLayoutItemProvider.kt` (`getKey` `:77`, `getIndex` `:88`, `findIndexByKey`
   `:94-109`), `LazyLayoutKeyIndexMap.kt:52-95`, `LazyLayoutItemContentFactory.kt:40`,
   `LazyLayoutMeasureScope.kt:50`, `:67`, `LazyLayoutPinnableItem.kt:90-99`.
@@ -1935,7 +2027,7 @@ Sources, read at the pins of the header:
 - TanStack Virtual 3.21.0: `packages/virtual-core/src/index.ts` (`getItemKey` `:405`,
   `itemSizeCache` `:540`, `elementsCache` `:715`).
 
-The code of this repository is cited at `5c8ecb9bc`, the head of `main` on 2026-12-25.
+The code of this repository is cited at the head "Context" names.
 
 What this record states from reading and did not measure:
 
@@ -1945,10 +2037,10 @@ What this record states from reading and did not measure:
   (`crates/flui-widgets/tests/perf.rs:407-451`). The perf run of the first change is the
   measurement; if it shows another number of passes, the bar of "Targets" is corrected with it
   and never above the 546 allocations and 34 reallocations its baseline file holds.
-- `Option<LazySlot>` is three words on x86-64 with `rustc 1.100.0`. The `const` assertion is
-  what holds it on wasm32 and on a later toolchain.
-- No suite was found that mounts more than 1,000 lazy children in one pass, and not every suite
-  was read for it. `harness_varied_extent_list_of_zero_extents_builds_a_bounded_window`
+- `Option<LazySlot>` is three words on x86-64 with `rustc 1.101.0`, and a band with its shown
+  run six. The `const` assertion is what holds the first on wasm32 and on a later toolchain.
+- No suite was found that mounts more than 1,000 lazy children in one service, and not every
+  suite was read for it. `harness_varied_extent_list_of_zero_extents_builds_a_bounded_window`
   (`crates/flui-objects/tests/harness/varied_extent.rs:827-828`) builds exactly a thousand.
 - The readers of a lazy child's tree slot are those a search for `sliver_slot_for_child`,
   `hosts_sparse_children`, `sliver_slot` and `.slot()` finds in `crates/flui-view/src`,
@@ -1957,10 +2049,16 @@ What this record states from reading and did not measure:
 - That no service of a host is on the stack when a position is asked of it (§4) is read from
   the two readers and from `ElementBase::update`, which is given no tree. It was not run.
 - The cost of a question to the host, a scan of its residents for each render object created,
-  is reasoned and not measured. The two perf scenarios of the two-axis viewport are where it
-  would show.
-- The external sources were read at the pins of the header on 2026-12-15 and not since; the
-  code of this repository was read at `5c8ecb9bc`.
+  is reasoned and not measured. The two window-fill scenarios of the second change measure
+  it; the two scroll-to-end scenarios hold the window still and cannot show it.
+- The time of a service, about 30 ms for 1,000 builds, and of the builds between two paints,
+  about 0.2 s, are derived from the grid's measurement of 10,001 tiles in about 0.3 s
+  (`sliver_grid.rs:87-89`), taken on the widget harness. It was not run again.
+- That a window fills behind a thousand declined keys in one service, and that a host whose
+  keys are all declined rests after two, is walked through §2 and §3 and not run: no code of
+  this record exists. The tests "Confirmation" names for the two are what runs them.
+- The external sources were read on 2026-12-15, and Flutter's four files again at the tag of
+  3.50.4 on 2026-12-25, where every cited line stands. The others were not read since.
 
 Found on `main` while this record was grounded, and not decided by it:
 
@@ -1983,12 +2081,17 @@ Revisit when:
   semantic position (§4);
 - an observer needs a lazy child's position in `ElementMounted`: the event gains a field of a
   type flui-foundation can name;
-- a measurement shows the scan of a host's residents for a child's position: the map gains a
-  second buffer sorted by child;
+- a measurement shows the scan of a host's residents for a child's position, in the second
+  change or after it: the map gains a second buffer sorted by child;
 - a tree holds so many lazy hosts that one layout of each per released lease shows in a frame:
   the table then needs to know the host of a holder, which it resolves through the tree today;
-- a window of more than 6,000 children must be full in its first frame: the cap, or the six
-  passes of ADR-0308, is what moves;
+- a window of more than 6,000 children must be full in its first frame, or a service of 1,000
+  builds proves too long for a frame on a device: `MAX_BUILT_PER_SERVICE`, or the six passes
+  of ADR-0308, is what moves;
+- a window holds more than a million empty keys: the declined keys take a form that names runs
+  of them;
+- the lazy slivers move to the form of ADR-0521: `Rows` is given the run its viewport shows
+  (§10);
 - a sort of a measured list is shown to re-measure more than its band: that is the case an
   extent cache keyed by item identity serves and a splice does not;
 - the kinds of ADR-0521 §3 change before the slivers move: §10 is restated over the kinds that
