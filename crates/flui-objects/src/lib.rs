@@ -87,24 +87,22 @@ pub use decoration_position::DecorationPosition;
 
 // --- flat re-exports (proxy) ---
 pub use proxy::{
-    ClipGeometry, ClipSourceToken, ERROR_BOX_FALLBACK_EXTENT, Oval, RenderAnimatedDecoratedBox,
-    RenderAnimatedOpacity, RenderAnimatedTransform, RenderAnnotatedRegion, RenderBackdropFilter,
-    RenderBlendGroup, RenderClip, RenderClipOval, RenderClipPath, RenderClipRRect,
-    RenderClipRSuperellipse, RenderClipRect, RenderColorFiltered, RenderColoredBox,
-    RenderCustomPaint, RenderDecoratedBox, RenderErrorBox, RenderFollowerLayer,
-    RenderIgnoreBaseline, RenderImageFiltered, RenderLeaderLayer, RenderMask, RenderOpacity,
-    RenderPaintAnchor, RenderPhysicalModel, RenderPhysicalShape, RenderRepaintBoundary,
-    RenderSemanticsAnnotations, RenderShaderMask, RenderShimmerMask, RenderSkeleton,
-    RenderSliverSubtreeAnchor, RenderSubtreeAnchor, RenderVisibility, RoundedClipGeometry,
-    SubtreeAnchor, TransformMotion, ValueTrack,
+    ClipShape, ClipSourceToken, ERROR_BOX_FALLBACK_EXTENT, OvalClip, PathClip, RRectClip,
+    RSuperellipseClip, RectClip, RenderAnimatedDecoratedBox, RenderAnimatedOpacity,
+    RenderAnimatedTransform, RenderAnnotatedRegion, RenderBackdropFilter, RenderBlendGroup,
+    RenderClip, RenderClipOval, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse,
+    RenderClipRect, RenderColorFiltered, RenderColoredBox, RenderCustomPaint, RenderDecoratedBox,
+    RenderErrorBox, RenderFollowerLayer, RenderIgnoreBaseline, RenderImageFiltered,
+    RenderLeaderLayer, RenderMask, RenderOpacity, RenderPaintAnchor, RenderPhysicalModel,
+    RenderPhysicalShape, RenderRepaintBoundary, RenderSemanticsAnnotations, RenderShaderMask,
+    RenderShimmerMask, RenderSkeleton, RenderSliverSubtreeAnchor, RenderSubtreeAnchor,
+    RenderVisibility, SubtreeAnchor, TransformMotion, ValueTrack,
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,
     SemanticsActionRoute,
 };
-pub use proxy::{
-    PathClip, PhysicalClipShape, PhysicalClipSource, RenderPhysicalClip, SurfaceOutline,
-};
+pub use proxy::{PhysicalClipShape, PhysicalClipSource, RenderPhysicalClip, SurfaceOutline};
 pub use shimmer::{ShimmerBand, ShimmerSweep};
 
 // --- flat re-exports (interaction) ---

@@ -331,7 +331,7 @@ pub fn a_translucent_bar_blurs_its_backdrop_and_an_opaque_one_does_not() {
             if blurs { "on" } else { "off" }
         );
         assert!(
-            frame.render_all::<RenderClipRect>().is_empty(),
+            frame.render_all::<Mounted<RenderClipRect>>().is_empty(),
             "{name}: the filter already covers only the bar; no clip"
         );
         t.finish();

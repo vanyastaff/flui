@@ -14,7 +14,9 @@ use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect, Size
 use flui_layer::{GroupComposite, Motion, MotionTrack, TrackTime};
 use flui_painting::paint::{BlendMode, Clip, Path};
 
-use flui_interaction::pointer::PathClipTarget;
+use flui_interaction::pointer::{
+    InteractionDispatchError, PathClipTarget, read_path_clip_target, resolve_path_clip_target,
+};
 
 use super::PaintFilter;
 
@@ -396,21 +398,72 @@ pub enum PaintClip {
     },
 }
 
-/// Resolves a [`PaintClip::PathTarget`] through the active owner lane.
-///
-/// On any resolution failure — no lane active (`InactiveRuntime`), an
-/// unregistered target — the clip degrades to the whole box: a rectangle
-/// path of `size` at the origin. That is the same degrade
-/// `RenderClip<Path>` performs for a token it cannot resolve, kept in one
-/// place so paint, hit-test and semantics agree.
-pub fn resolve_path_clip(target: PathClipTarget, size: Size) -> Path {
-    match flui_interaction::pointer::resolve_path_clip_target(target, size) {
-        Ok(path) => path,
-        Err(error) => {
-            tracing::debug!(?error, "path clip target resolution failed");
-            let mut path = Path::new();
-            path.add_rect(Rect::from_origin_size(Point::ZERO, size));
-            path
+impl PaintClip {
+    /// How content outside the clip is handled.
+    #[must_use]
+    pub const fn behavior(&self) -> Clip {
+        match self {
+            Self::Rect { behavior, .. }
+            | Self::RRect { behavior, .. }
+            | Self::RSuperellipse { behavior, .. }
+            | Self::Path { behavior, .. }
+            | Self::PathTarget { behavior, .. } => *behavior,
         }
     }
+
+    /// Whether `position` is inside the shape, whatever the behaviour. A [`Self::PathTarget`] is
+    /// read as the paint last drew it ([`read_path_clip`]).
+    #[must_use]
+    pub fn contains(&self, position: Point) -> bool {
+        match self {
+            Self::Rect { rect, .. } => rect.contains(position),
+            Self::RRect { rrect, .. } => rrect.contains(position),
+            Self::RSuperellipse { rsuperellipse, .. } => rsuperellipse.contains(position),
+            Self::Path { path, .. } => path.contains(position),
+            Self::PathTarget { target, size, .. } => {
+                read_path_clip(target.clone(), *size).contains(position)
+            }
+        }
+    }
+
+    /// A rectangle that holds the part of the shape inside a box of `size`, for a reader that
+    /// asks what is certainly cut. It may be larger than the shape: the bounds of a path are the
+    /// box, since its own would take a walk over its curves.
+    #[must_use]
+    pub fn approximate_bounds(&self, size: Size) -> Rect {
+        match self {
+            Self::Rect { rect, .. } => *rect,
+            Self::RRect { rrect, .. } => rrect.bounding_rect(),
+            Self::RSuperellipse { rsuperellipse, .. } => rsuperellipse.outer_rect(),
+            Self::Path { .. } | Self::PathTarget { .. } => {
+                Rect::from_origin_size(Point::ZERO, size)
+            }
+        }
+    }
+}
+
+/// The path of a [`PaintClip::PathTarget`] for a paint: the application's function is asked anew,
+/// through the active owner lane.
+///
+/// On any resolution failure (no lane active, an unregistered target) the clip degrades to the
+/// whole box, a rectangle path of `size` at the origin, as in [`read_path_clip`].
+#[must_use]
+pub fn resolve_path_clip(target: PathClipTarget, size: Size) -> Path {
+    given_or_whole_box(resolve_path_clip_target(target, size), size)
+}
+
+/// The path of a [`PaintClip::PathTarget`] for a reader beside the paint, a hit test or the bounds a
+/// `RenderPhysicalShape` answers for assistive technology: what the function gave
+/// the last paint for `size`, so that a pointer moving over the clip does not run it at each
+/// event ([`read_path_clip_target`]).
+#[must_use]
+pub fn read_path_clip(target: PathClipTarget, size: Size) -> Path {
+    given_or_whole_box(read_path_clip_target(target, size), size)
+}
+
+fn given_or_whole_box(given: Result<Path, InteractionDispatchError>, size: Size) -> Path {
+    given.unwrap_or_else(|error| {
+        tracing::debug!(?error, "path clip target resolution failed");
+        Path::rectangle(Rect::from_origin_size(Point::ZERO, size))
+    })
 }

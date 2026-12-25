@@ -147,8 +147,8 @@ Gating the install on the impact would leave the render object calling the
 previous widget's closure. Equality is implemented only
 through private `Arc::ptr_eq`; there is no raw constructor, pointer/integer
 accessor, `Copy`, `Hash`, `Default`, process-global counter, or exhaustion
-path. `RenderClipPath` and `RenderPhysicalShape` borrow the token in their
-setters and clone it only on replacement. This makes callback identity explicit
+path. `RenderClipPath` and `RenderPhysicalShape` hold the token in their
+`PathClip`, which an update compares. This makes callback identity explicit
 without publishing an address protocol or adding ambient runtime state.
 A shape that is a value needs no function and no token: `RenderPhysicalModel`
 holds its `SurfaceOutline` (a rectangle with corner radii, a stadium or an oval)
@@ -365,8 +365,8 @@ does not change the public runtime contract or any crate layer.
 - The public owner method accepts a `RenderId`, so direct callers can target a
   stale ID. It intentionally schedules no work in that case; the stricter
   framework path separately panics on its impossible mounted-state failures.
-- Creating a callback-backed path widget performs one `Arc` allocation. Updates
-  borrow the token and clone its `Arc` only when the source really changes.
+- Creating a callback-backed path widget performs one `Arc` allocation. An update
+  clones the `Arc` and allocates nothing.
 
 ## Alternatives considered
 

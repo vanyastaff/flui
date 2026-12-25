@@ -556,18 +556,19 @@ fn absence_epoch_advances_across_deferred_offstage_round_trip() {
 #[test]
 fn a_leader_watch_reports_a_change_of_its_clip_and_transform() {
     use flui_foundation::geometry::{Matrix4, Rect};
-    use flui_objects::{RenderAlign, RenderClipRect, RenderColoredBox, RenderTransform};
+    use flui_objects::{RectClip, RenderAlign, RenderClipRect, RenderColoredBox, RenderTransform};
     use flui_painting::Alignment;
+    use flui_painting::paint::Clip;
 
     let link = LayerLink::new();
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, registry) = tree::mount(
         &mut owner,
         box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
-            box_node(
-                RenderClipRect::hard_edge()
-                    .with_clip_shape(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0)),
-            )
+            box_node(Mounted::new(RenderClipRect::of(
+                RectClip(Some(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0))),
+                Clip::HardEdge,
+            )))
             .label("clip")
             .child(
                 box_node(RenderTransform::identity()).label("turn").child(
@@ -601,8 +602,11 @@ fn a_leader_watch_reports_a_change_of_its_clip_and_transform() {
     assert_eq!(first.transform, Some(Matrix4::IDENTITY));
 
     cell.with_mut(|owner| {
-        update_render_object::<RenderClipRect>(owner, clip, |clip| {
-            clip.set_clip_shape(Some(Rect::from_ltrb(0.0, 0.0, 40.0, 30.0)))
+        update_render_object::<Mounted<RenderClipRect>>(owner, clip, |clip| {
+            clip.update(&mut RenderClipRect::of(
+                RectClip(Some(Rect::from_ltrb(0.0, 0.0, 40.0, 30.0))),
+                Clip::HardEdge,
+            ))
         });
     });
     frame_of(&cell);
@@ -726,7 +730,7 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
             "a clip cuts it",
             |leader| {
                 box_node(RenderPadding::new(EdgeInsets::only_left(20.0))).child(
-                    box_node(RenderClipRect::new(Clip::HardEdge))
+                    box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
                         .child(sized(50.0, 30.0).child(leader)),
                 )
             },
@@ -735,10 +739,10 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
         (
             "two nested clips",
             |leader| {
-                box_node(RenderClipRect::new(Clip::HardEdge)).child(
+                box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
                     sized(70.0, 70.0).child(
                         box_node(RenderPadding::new(EdgeInsets::only_left(30.0))).child(
-                            box_node(RenderClipRect::new(Clip::HardEdge))
+                            box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
                                 .child(sized(60.0, 40.0).child(leader)),
                         ),
                     ),
@@ -753,7 +757,7 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
                     Matrix4::translation(100.0, 20.0, 0.0) * Matrix4::rotation_z(0.5),
                 ))
                 .child(
-                    box_node(RenderClipRect::new(Clip::HardEdge))
+                    box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
                         .child(sized(50.0, 30.0).child(leader)),
                 )
             },
@@ -949,7 +953,8 @@ fn geometry_in(
 #[test]
 fn a_watch_cuts_its_leaders_clip_by_the_window() {
     use flui_foundation::geometry::{Matrix4, Rect};
-    use flui_objects::{RenderClipRect, RenderTransform};
+    use flui_objects::{RectClip, RenderClipRect, RenderTransform};
+    use flui_painting::paint::Clip;
 
     let close = |a: Rect, b: Rect| {
         (a.left() - b.left()).abs() < 1e-9
@@ -975,7 +980,7 @@ fn a_watch_cuts_its_leaders_clip_by_the_window() {
             box_node(RenderTransform::new(Matrix4::translation(
                 250.0, 150.0, 0.0,
             )))
-            .child(box_node(RenderClipRect::hard_edge()).child(leader))
+            .child(box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(leader))
         })
         .expect("the leader is painted");
         let expected = Rect::from_ltrb(250.0, 150.0, 300.0, 200.0);
@@ -986,10 +991,10 @@ fn a_watch_cuts_its_leaders_clip_by_the_window() {
         );
 
         let touching = geometry_in(Size::new(300.0, 200.0), dpr, |leader| {
-            box_node(
-                RenderClipRect::hard_edge()
-                    .with_clip_shape(Rect::from_ltrb(-300.0, 0.0, 0.0, 200.0)),
-            )
+            box_node(Mounted::new(RenderClipRect::of(
+                RectClip(Some(Rect::from_ltrb(-300.0, 0.0, 0.0, 200.0))),
+                Clip::HardEdge,
+            )))
             .child(leader)
         })
         .expect("the leader is painted");
@@ -1011,17 +1016,18 @@ fn a_watch_cuts_its_leaders_clip_by_the_window() {
 #[test]
 fn a_clip_behind_the_eye_gives_the_leader_no_place() {
     use flui_foundation::geometry::{Matrix4, Rect};
-    use flui_objects::{RenderClipRect, RenderTransform};
+    use flui_objects::{RectClip, RenderClipRect, RenderTransform};
+    use flui_painting::paint::Clip;
 
     // w = 1 + x / 100: at or behind the eye left of x = -100.
     let mut perspective = Matrix4::IDENTITY;
     perspective.m[3] = 0.01;
     let behind = geometry_in(Size::new(300.0, 200.0), 1.0, |leader| {
         box_node(RenderTransform::new(perspective)).child(
-            box_node(
-                RenderClipRect::hard_edge()
-                    .with_clip_shape(Rect::from_ltrb(-200.0, 0.0, 100.0, 100.0)),
-            )
+            box_node(Mounted::new(RenderClipRect::of(
+                RectClip(Some(Rect::from_ltrb(-200.0, 0.0, 100.0, 100.0))),
+                Clip::HardEdge,
+            )))
             .child(leader),
         )
     })
@@ -1031,10 +1037,10 @@ fn a_clip_behind_the_eye_gives_the_leader_no_place() {
 
     let in_front = geometry_in(Size::new(300.0, 200.0), 1.0, |leader| {
         box_node(RenderTransform::new(perspective)).child(
-            box_node(
-                RenderClipRect::hard_edge()
-                    .with_clip_shape(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0)),
-            )
+            box_node(Mounted::new(RenderClipRect::of(
+                RectClip(Some(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0))),
+                Clip::HardEdge,
+            )))
             .child(leader),
         )
     })
@@ -1068,8 +1074,11 @@ impl Watched {
         clip: flui_foundation::geometry::Rect,
         shift: flui_foundation::geometry::Matrix4,
     ) -> Self {
-        use flui_objects::{RenderAlign, RenderClipRect, RenderColoredBox, RenderTransform};
+        use flui_objects::{
+            RectClip, RenderAlign, RenderClipRect, RenderColoredBox, RenderTransform,
+        };
         use flui_painting::Alignment;
+        use flui_painting::paint::Clip;
 
         let link = LayerLink::new();
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
@@ -1077,14 +1086,17 @@ impl Watched {
             &mut owner,
             box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
                 box_node(RenderTransform::new(perspective)).child(
-                    box_node(RenderClipRect::hard_edge().with_clip_shape(clip))
-                        .label("clip")
-                        .child(
-                            box_node(RenderTransform::new(shift)).label("shift").child(
-                                box_node(Mounted::new(RenderLeaderLayer::new(link)))
-                                    .child(box_node(RenderColoredBox::red(80.0, 60.0))),
-                            ),
+                    box_node(Mounted::new(RenderClipRect::of(
+                        RectClip(Some(clip)),
+                        Clip::HardEdge,
+                    )))
+                    .label("clip")
+                    .child(
+                        box_node(RenderTransform::new(shift)).label("shift").child(
+                            box_node(Mounted::new(RenderLeaderLayer::new(link)))
+                                .child(box_node(RenderColoredBox::red(80.0, 60.0))),
                         ),
+                    ),
                 ),
             ),
         );
@@ -1138,10 +1150,16 @@ impl Watched {
     }
 
     fn set_clip(&mut self, clip: flui_foundation::geometry::Rect) {
+        use flui_objects::{RectClip, RenderClipRect};
+        use flui_painting::paint::Clip;
+
         let id = self.clip;
         self.cell.with_mut(|owner| {
-            update_render_object::<flui_objects::RenderClipRect>(owner, id, |shape| {
-                shape.set_clip_shape(Some(clip))
+            update_render_object::<Mounted<RenderClipRect>>(owner, id, |shape| {
+                shape.update(&mut RenderClipRect::of(
+                    RectClip(Some(clip)),
+                    Clip::HardEdge,
+                ))
             });
         });
         self.frame();

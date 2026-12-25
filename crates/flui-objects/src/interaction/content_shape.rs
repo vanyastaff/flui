@@ -15,8 +15,6 @@ use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::{paint::Path, styling::BorderRadius};
 use flui_rendering::layout::{Hit, Hooks, Render, RenderConfig, Through};
 
-use crate::Oval;
-
 /// The shape a [`RenderContentShape`] hit-tests by, in its local coordinates.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -51,7 +49,10 @@ impl HitShape {
                 radius.bottom_left,
             )
             .contains(point),
-            Self::Oval => Oval::from_rect(bounds).contains(point),
+            Self::Oval => {
+                RRect::from_rect_elliptical(bounds, bounds.width() * 0.5, bounds.height() * 0.5)
+                    .contains(point)
+            }
             Self::Path(path) => path.contains(point),
         }
     }

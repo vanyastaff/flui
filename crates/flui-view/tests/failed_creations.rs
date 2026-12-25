@@ -1,5 +1,6 @@
-//! What a render element leaves when its render object does not come to stand in the tree: none of
-//! the targets the view registered in the interaction lane, however often the element is built.
+//! What a render element leaves when its render object does not come to stand in the tree, or an
+//! update of it fails: none of the targets the view registered in the interaction lane, however
+//! often the element is built.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,12 +14,13 @@ use flui_foundation::panic::payload_text;
 use flui_interaction::pointer::{InteractionLane, PointerTarget};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::context::BoxLayoutContext;
+use flui_rendering::layout::{Render, RenderConfig, Through};
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::pipeline::LocalRenderInvalidationHandle;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::traits::RenderBox;
 use flui_view::__runtime::LifecycleHook;
-use flui_view::{ErrorView, RenderObjectContext, RenderView, View, ViewExt};
+use flui_view::{ConfiguredView, ErrorView, RenderObjectContext, RenderView, View, ViewExt};
 
 use crate::first_build::Trees;
 use crate::panicking_subscriber::with_a_subscriber_that_fails_at;
@@ -236,6 +238,100 @@ fn a_creation_that_fails_leaves_no_target() {
             trees.build();
             assert_eq!(listens.handlers.get(), 0, "the view left");
             assert!(!listens.target_was_gone.get(), "{fails_in:?}");
+        });
+    }
+}
+
+/// The configuration of a [`Claims`]: the targets it registered, by the build that did.
+#[derive(RenderConfig)]
+struct ClaimsBox {
+    #[affects(none)]
+    targets: Vec<PointerTarget>,
+}
+
+impl Inspect for ClaimsBox {
+    fn kind(&self) -> &'static str {
+        "ClaimsBox"
+    }
+
+    fn inspect(&self, _: &mut Fields<'_>) {}
+}
+
+impl Render for ClaimsBox {
+    type Children = Through;
+}
+
+/// A configured view that registers one more target at each build.
+#[derive(Clone)]
+struct Claims {
+    fails: bool,
+    handlers: Rc<Cell<usize>>,
+}
+
+impl ConfiguredView for Claims {
+    type Protocol = BoxProtocol;
+    type Render = ClaimsBox;
+
+    fn configure(&self, ctx: &RenderObjectContext<'_>, shown: Option<&ClaimsBox>) -> ClaimsBox {
+        let mut targets = shown.map_or_else(Vec::new, |shown| shown.targets.clone());
+        let handler = Handler::new(&self.handlers);
+        targets.push(
+            ctx.register_pointer(move |_| {
+                let _ = &handler;
+            })
+            .expect("the lane is entered"),
+        );
+        assert!(!self.fails, "the view cannot be configured");
+        ClaimsBox { targets }
+    }
+
+    fn unmounted(&self, ctx: &RenderObjectContext<'_>, last: &ClaimsBox) {
+        for target in &last.targets {
+            ctx.unregister_pointer(target.clone())
+                .expect("the lane knows what the last configuration holds");
+        }
+    }
+}
+
+impl View for Claims {
+    fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::render_variable(self)
+    }
+}
+
+/// A configured view releases the targets of its last configuration when it leaves, and an update
+/// that fails takes back what it registered, which no configuration holds.
+#[test]
+fn a_configured_view_leaves_no_target_whether_its_update_fails_or_not() {
+    for fails in [false, true] {
+        let lane = InteractionLane::try_new().expect("a lane");
+        let mut trees = Trees::new();
+        trees
+            .owner
+            .set_interaction_dispatch_handle(lane.dispatch_handle());
+        let mut claims = Claims {
+            fails: false,
+            handlers: Rc::default(),
+        };
+        lane.enter(|| {
+            trees.declare(vec![claims.clone().boxed()]);
+            trees.build();
+            assert_eq!(claims.handlers.get(), 1, "the first build");
+            claims.fails = fails;
+            trees.declare(vec![claims.clone().boxed()]);
+            trees.build();
+            let records = trees.owner.take_recovered_panics();
+            assert_eq!(records.len(), usize::from(fails), "{records:?}");
+            assert_eq!(
+                claims.handlers.get(),
+                if fails { 0 } else { 2 },
+                "the update, fails: {fails}"
+            );
+            trees.declare(Vec::new());
+            trees.build();
+            assert_eq!(claims.handlers.get(), 0, "the view left, fails: {fails}");
+            let records = trees.owner.take_recovered_panics();
+            assert!(records.is_empty(), "every target was known: {records:?}");
         });
     }
 }

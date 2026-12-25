@@ -54,14 +54,18 @@ where
     /// The configuration of the render object, in full.
     ///
     /// Every build of the element calls it. `shown` is the configuration mounted by then, `None`
-    /// in the first build, for a value that has to outlive an update. Nothing tells a view that
-    /// its element is gone, so a target registered through `ctx` belongs to a [`RenderView`],
-    /// whose [`did_unmount_render_object`](RenderView::did_unmount_render_object) releases it.
+    /// in the first build: a target registered through `ctx` is carried over from it, and its
+    /// handler replaced, and [`unmounted`](Self::unmounted) releases it. Where this panics, or a
+    /// comparison of the values it answers does, what the call registered is withdrawn.
     fn configure(
         &self,
         ctx: &RenderObjectContext<'_>,
         shown: Option<&Self::Render>,
     ) -> Self::Render;
+
+    /// Releases what [`configure`](Self::configure) registered through `ctx`: the element is
+    /// leaving the tree, and `last` is what its render object was configured with.
+    fn unmounted(&self, _ctx: &RenderObjectContext<'_>, _last: &Self::Render) {}
 
     /// Whether this view can have children, as [`RenderView::has_children`].
     fn has_children(&self) -> bool {
@@ -101,6 +105,14 @@ where
             let next = next.insert(self.configure(ctx, Some(render_object.configuration())));
             render_object.update(next)
         });
+    }
+
+    fn did_unmount_render_object(
+        &self,
+        ctx: &RenderObjectContext<'_>,
+        render_object: &mut Self::RenderObject,
+    ) {
+        self.unmounted(ctx, render_object.configuration());
     }
 
     fn has_children(&self) -> bool {

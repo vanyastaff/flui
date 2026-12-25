@@ -4,7 +4,7 @@ use std::any::Any;
 
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, RRect, Radius, Rect, Size};
-use flui_objects::{Oval, StackFit};
+use flui_objects::StackFit;
 use flui_painting::BoxShape;
 use flui_painting::paint::{Clip, ClipOp, ImageFilter, ImageSampling, ImageTransform, Path};
 use flui_painting::styling::{
@@ -213,12 +213,12 @@ impl RawMagnifier {
             MagnifierShape::Circle => {
                 let side = width.min(height);
                 ClipOval::new()
-                    .clipper(Oval::from_rect(Rect::from_xywh(
+                    .clipper(Rect::from_xywh(
                         (width - side) / 2.0,
                         (height - side) / 2.0,
                         side,
                         side,
-                    )))
+                    ))
                     .child(content)
                     .boxed()
             }

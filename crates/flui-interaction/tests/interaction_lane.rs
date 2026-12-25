@@ -6997,3 +6997,91 @@ fn scoped_handle_cannot_mutate_a_sibling_owners_targets() {
         assert!(owner.detach_mouse_region(region).is_ok());
     });
 }
+
+/// The path a clipper gave a paint is the one a hit test reads: at that size, until the paint asks
+/// again or another function takes its place, also while the first one runs.
+#[test]
+fn a_path_clip_is_read_as_the_last_paint_drew_it() {
+    use flui_foundation::geometry::{Point, Rect, Size};
+    use flui_interaction::pointer::{
+        PathClipTarget, read_path_clip_target, resolve_path_clip_target,
+    };
+    use flui_painting::paint::Path;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    fn wide(width: f64) -> Path {
+        Path::rectangle(Rect::from_origin_size(Point::ZERO, Size::new(width, 1.0)))
+    }
+    let lane = InteractionLane::try_new().expect("lane");
+    let owner = lane.dispatch_handle();
+    lane.enter(|| {
+        let (width, asked) = (Rc::new(Cell::new(1.0)), Rc::new(Cell::new(0)));
+        let target = owner
+            .register_path_clipper({
+                let (width, asked) = (Rc::clone(&width), Rc::clone(&asked));
+                move |_| {
+                    asked.set(asked.get() + 1);
+                    wide(width.get())
+                }
+            })
+            .expect("the lane is entered");
+        let (small, large) = (Size::new(1.0, 1.0), Size::new(2.0, 1.0));
+        let read = |size| read_path_clip_target(target.clone(), size);
+        let paint = |size| resolve_path_clip_target(target.clone(), size);
+
+        assert_eq!(read(small), Ok(wide(1.0)), "nothing was painted yet");
+        assert_eq!(asked.get(), 1);
+        width.set(2.0);
+        assert_eq!(read(small), Ok(wide(1.0)));
+        assert_eq!(asked.get(), 1, "a read runs nothing twice");
+        assert_eq!(paint(small), Ok(wide(2.0)), "a paint asks anew");
+        assert_eq!(read(small), Ok(wide(2.0)));
+        assert_eq!(asked.get(), 2);
+        assert_eq!(read(large), Ok(wide(2.0)));
+        assert_eq!(asked.get(), 3, "another size is another question");
+
+        owner
+            .replace_path_clipper(target.clone(), |_| wide(3.0))
+            .expect("the target is registered");
+        assert_eq!(read(large), Ok(wide(3.0)), "the new function answers");
+
+        // A function that is replaced while it runs answers this question and no later one.
+        let itself: Rc<RefCell<Option<PathClipTarget>>> = Rc::default();
+        let replacing = {
+            let (owner, itself) = (owner.clone(), Rc::clone(&itself));
+            move |_| {
+                let target = itself.borrow().clone().expect("known by now");
+                owner
+                    .replace_path_clipper(target, |_| wide(5.0))
+                    .expect("the target is registered");
+                wide(4.0)
+            }
+        };
+        *itself.borrow_mut() = Some(target.clone());
+        owner
+            .replace_path_clipper(target.clone(), replacing)
+            .expect("the target is registered");
+        assert_eq!(paint(large), Ok(wide(4.0)));
+        assert_eq!(read(large), Ok(wide(5.0)));
+
+        // A paint whose question panics drew nothing, so the path of the paint before it is gone.
+        let failing = Rc::new(Cell::new(false));
+        owner
+            .replace_path_clipper(target.clone(), {
+                let (width, failing) = (Rc::clone(&width), Rc::clone(&failing));
+                move |_| {
+                    assert!(!failing.get(), "the function fails");
+                    wide(width.get())
+                }
+            })
+            .expect("the target is registered");
+        assert_eq!(paint(large), Ok(wide(2.0)));
+        failing.set(true);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| paint(large)))
+            .expect_err("the function's panic goes on to the caller");
+        failing.set(false);
+        width.set(6.0);
+        assert_eq!(read(large), Ok(wide(6.0)));
+    });
+}

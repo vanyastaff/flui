@@ -27,9 +27,10 @@ use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_interaction::pointer::InteractionLane;
 use flui_interaction::pointer::PathClipTarget;
 use flui_objects::{
-    RenderClipPath, RenderClipRRect, RenderOpacity, RenderRotatedBox, RenderTransform,
+    PathClip, RRectClip, RenderClipPath, RenderClipRRect, RenderOpacity, RenderRotatedBox,
+    RenderTransform,
 };
-use flui_painting::paint::Path;
+use flui_painting::paint::{Clip, Path};
 use flui_painting::styling::{BorderRadius, BorderRadiusExt};
 use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::PipelineOwner;
@@ -365,12 +366,18 @@ fn bench_clip_rrect_radius_change(c: &mut Criterion) {
             helpers::build_effect_tree(
                 layered,
                 subtree,
-                RenderClipRRect::anti_alias().with_border_radius(BorderRadius::circular(8.0)),
+                Mounted::new(RenderClipRRect::of(
+                    RRectClip(BorderRadius::circular(8.0)),
+                    Clip::AntiAlias,
+                )),
             )
         },
         |owner, id| {
-            update_render_object::<RenderClipRRect>(owner, id, |r| {
-                r.set_border_radius(Some(BorderRadius::circular(2.0)))
+            update_render_object::<Mounted<RenderClipRRect>>(owner, id, |r| {
+                r.update(&mut RenderClipRRect::of(
+                    RRectClip(BorderRadius::circular(2.0)),
+                    Clip::AntiAlias,
+                ))
             });
         },
     );
@@ -546,20 +553,21 @@ fn bench_effect_change_in_lane(
 /// arm — see [`bench_effect_change_in_lane`] for why this producer needs its
 /// own driver. `target_a` seeds `RenderClipPath` at construction; `mutate`
 /// replaces it with `target_b`, reporting `COMPOSITED_LAYER_UPDATE |
-/// SEMANTICS` exactly like the rrect radius setter above (`RenderClip::
-/// set_path_clip_target`, `crates/flui-objects/src/proxy/clip.rs`).
+/// SEMANTICS` exactly like the rrect radius above.
 fn bench_clip_path_token_change(c: &mut Criterion) {
     bench_effect_change_in_lane(
         c,
         "paint/clip_path_token_change",
         |layered, subtree, target_a| {
-            let mut clip = RenderClipPath::anti_alias();
-            let _ = clip.set_path_clip_target(Some(target_a));
+            let clip = Mounted::new(RenderClipPath::of(PathClip::new(target_a), Clip::AntiAlias));
             helpers::build_effect_tree(layered, subtree, clip)
         },
         |owner, id, target_b| {
-            update_render_object::<RenderClipPath>(owner, id, |r| {
-                r.set_path_clip_target(Some(target_b))
+            update_render_object::<Mounted<RenderClipPath>>(owner, id, |r| {
+                r.update(&mut RenderClipPath::of(
+                    PathClip::new(target_b),
+                    Clip::AntiAlias,
+                ))
             });
         },
     );

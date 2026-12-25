@@ -108,16 +108,23 @@ with `Children = Through` (`src/layout/`, ADR-0521 §1, §3, §6), not a `Render
 of its own. `Mounted<T>` implements `RenderObject` for both protocols, so it serves a box tree and a
 sliver tree from one declaration and has no forwarding to leave out. `T::HOOKS` adds what the type
 does beyond that. A hook answers both trees alike. A sliver is hit in its hit test extent and has
-no shape or area of its own, so a type with `hit_shape`, `hit_self`, `hit_area` or
+no shape or area of its own, so a type with `clip`, `hit_shape`, `hit_self`, `hit_area` or
 `asks_child_outside_size` does not compile in a sliver tree. What follows from another answer has no
 hook: a node is a barrier to expanded hit areas when its `hit` takes the position without asking the
 child, and a box finds its hits inside its size unless it has a `hit_area` or asks its child outside
 it.
 
+The `clip` hook answers one `PaintClip`, and `Mounted` cuts the picture, the hits and the semantics
+by it (`PaintClip::contains`, `PaintClip::approximate_bounds`), so a type cannot cut one of them and
+leave another. The path a function of the application gives is kept beside that function in the owner
+lane of `flui-interaction`: a paint asks for it (`resolve_path_clip`), and a hit reads what the paint
+drew (`read_path_clip`). A function put in the place of another starts with no path. The semantics are cut
+at the bounds alone, and the bounds of a path are taken as the whole box.
+
 `RenderObject::draws_itself` answers whether a node paints more than its child: a wrapper says so by
-its `paint` hook, and every other object by the default. `RenderNode` leaves out the filter of a
-node that has neither a child nor content, since a colour filter over nothing fills the clip
-(`a_filter_with_nothing_under_it_is_no_layer`).
+its `paint` hook, and every other object by the default. `RenderNode` leaves out the opacity and the
+filter of a node that has neither a child nor content, since a filter or a blend mode over nothing
+changes the empty pixels up to the clip (`an_effect_with_nothing_under_it_is_no_layer`).
 
 The configuration is reached for writing by `Mounted::update` alone. It answers the impact from the
 fields that differ and leaves what they replaced in its argument; the element of a
@@ -652,8 +659,8 @@ never whether the frame is correct.
 
 1. **An effect a render object still records as a fragment scope from
    `paint` has no update-only path.** `RenderClip<S>`
-   (`crates/flui-objects/src/proxy/clip.rs` — `paint_effects`/
-   `clip_descriptor`) and `RenderFlow` (`crates/flui-objects/src/layout/flow.rs`
+   (`crates/flui-objects/src/proxy/clip.rs`, by its `clip` hook)
+   and `RenderFlow` (`crates/flui-objects/src/layout/flow.rs`
    — `paint_effects`) report their clip through the value instead, so this
    trade-off covers whatever a producer still pushes from `paint`. Rather
    than a list this entry would have to keep in sync by hand every time a
@@ -890,19 +897,17 @@ to opacity, transform, or rotated boxes; it applies to any node's own effects:
 
 Concretely, for clips: a border radius, a clip shape, a path
 source token, or `clipBehavior` itself changes as a layer patch inside the
-enclosing boundary's content, through `RenderClip<S>::paint_effects` /
-`clip_descriptor` (`crates/flui-objects/src/proxy/clip.rs`).
+enclosing boundary's content, through the `clip` hook of `RenderClip<S>`
+(`crates/flui-objects/src/proxy/clip.rs`).
 
 **Per-producer accounting.**
 
-- `RenderClip<S>` (rect / rrect / oval / path): all five setters
-  (`set_clip_behavior`, `set_clip_shape`, `set_border_radius`,
-  `set_path_clip_source_token`, `set_path_clip_target`) report
-  `COMPOSITED_LAYER_UPDATE`, `| SEMANTICS` on the four that change the
-  resolved geometry, and on a `set_clip_behavior` that switches to or from
+- `RenderClip<S>` (rect / rrect / superellipse / oval / path): a change of the shape reports
+  `COMPOSITED_LAYER_UPDATE | SEMANTICS`, and a change of the clip behaviour
+  `COMPOSITED_LAYER_UPDATE`, with `SEMANTICS` where it switches to or from
   `Clip::None`: `describe_approximate_paint_clip` clips the children's
   semantics only while a clip applies, while two clipping behaviors clip
-  them alike. No setter is
+  them alike. No change is
   structural: a `PaintClip` at `Clip::None` is still a layer the pipeline
   builds, and the engine skips pushing it —
   `ClipRectLayer::is_clipping()`/`ClipRRectLayer::is_clipping()`/`ClipPathLayer::is_clipping()`
@@ -910,10 +915,10 @@ enclosing boundary's content, through `RenderClip<S>::paint_effects` /
   siblings) gate `LayerDispatcher::enter_layer`/`exit_layer`
   (`crates/flui-engine/src/layers/dispatcher/layer_scope.rs`), so crossing `Clip::None` never
   changes the layer count. **Unasserted:** no test pins this. A token-driven path clip is reported as
-  `PaintClip::PathTarget` (`ClipGeometry::path_target_descriptor`) and
-  resolved exactly once, by the walk, never by the setter and never on a
-  coordinate query: building the descriptor runs no caller code, and a
-  fixed `clip_shape`'s `Path` is cloned into the descriptor, sharing its built curves by
+  `PaintClip::PathTarget` (`PathClip::cut`) and
+  resolved exactly once, by the walk, never by the update and never on a
+  coordinate query: building the descriptor runs no caller code. A
+  fixed `Path` a shape holds is cloned into the descriptor, sharing its built curves by
   refcount, never copied.
 - `RenderFlow`: its clip is gated on `clip_behavior == Clip::None`
   (`paint_effects` returns `PaintEffects::NONE` there, a whole-box

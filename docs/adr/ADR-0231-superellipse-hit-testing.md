@@ -20,10 +20,10 @@ per shape, computed without summing radii so finite radii never overflow), and
 normalized shape with half-open edges. The engine's clip-chain packing calls
 `normalized`, so the GPU mask and hit testing read the same radii.
 
-`RenderClipRSuperellipse` (`RenderClip<RSuperellipse>`) produces the layer
+`RenderClipRSuperellipse` (`RenderClip<RSuperellipseClip>`) produces the layer
 through `PaintClip::RSuperellipse`, hit-tests with `contains`, and reports its
-outer rectangle as conservative semantic bounds. `RoundedClipGeometry` gives the
-border-radius setters to the rounded rectangle and the superellipse only. The
+outer rectangle as conservative semantic bounds. `RRectClip` and
+`RSuperellipseClip` alone hold a border radius. The
 `ClipRSuperellipse` widget takes a `BorderRadius` like `ClipRRect`.
 
 ## Verification

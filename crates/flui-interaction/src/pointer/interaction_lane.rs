@@ -716,12 +716,15 @@ type SmartZoomCell = ClaimCell<dyn Fn(SmartZoomDispatch) -> EventPropagation + '
 
 struct PathClipCell {
     current: RefCell<PathClipper>,
+    /// The path the current function last gave, and the size it gave it for.
+    given: RefCell<Option<(Size, Path)>>,
 }
 
 impl PathClipCell {
     fn new(clipper: PathClipper) -> Self {
         Self {
             current: RefCell::new(clipper),
+            given: RefCell::new(None),
         }
     }
 
@@ -730,7 +733,26 @@ impl PathClipCell {
     }
 
     fn replace(&self, clipper: PathClipper) -> PathClipper {
+        self.given.replace(None);
         std::mem::replace(&mut *self.current.borrow_mut(), clipper)
+    }
+
+    fn given(&self, size: Size) -> Option<Path> {
+        self.given
+            .borrow()
+            .as_ref()
+            .and_then(|(asked, path)| (*asked == size).then(|| path.clone()))
+    }
+
+    /// Asks the function, with nothing borrowed, and keeps its answer. A function replaced while
+    /// it ran leaves nothing for its successor.
+    fn ask(&self, clipper: &PathClipper, size: Size) -> Path {
+        self.given.replace(None);
+        let path = clipper(size);
+        if Rc::ptr_eq(clipper, &self.current.borrow()) {
+            self.given.replace(Some((size, path.clone())));
+        }
+        path
     }
 }
 
@@ -2463,12 +2485,37 @@ impl InteractionDispatchHandle {
         Ok(())
     }
 
-    /// Invoke a registered path clipper synchronously.
+    /// Ask a registered path clipper for its path, and keep the answer for
+    /// [`read_path_clipper`](Self::read_path_clipper).
     pub fn invoke_path_clipper(
         &self,
         target: PathClipTarget,
         size: Size,
     ) -> Result<Path, InteractionDispatchError> {
+        let cell = self.path_clip_cell(target)?;
+        let clipper = cell.snapshot();
+        Ok(invoke_snapshot(cell.clone(), clipper, |clipper| {
+            cell.ask(clipper, size)
+        }))
+    }
+
+    /// The path a registered path clipper last gave for `size`; the clipper is
+    /// asked when it gave none since it was registered or replaced.
+    pub fn read_path_clipper(
+        &self,
+        target: PathClipTarget,
+        size: Size,
+    ) -> Result<Path, InteractionDispatchError> {
+        match self.path_clip_cell(target.clone())?.given(size) {
+            Some(path) => Ok(path),
+            None => self.invoke_path_clipper(target, size),
+        }
+    }
+
+    fn path_clip_cell(
+        &self,
+        target: PathClipTarget,
+    ) -> Result<Rc<PathClipCell>, InteractionDispatchError> {
         let lane = self.active_lane()?;
         self.validate_lane(target.lane_id)?;
         let cell = lane
@@ -2477,12 +2524,10 @@ impl InteractionDispatchHandle {
             .get(&target.target_id)
             .cloned()
             .ok_or(InteractionDispatchError::TargetGone)?;
-        let latch = lane.owner_latch(target.target_id);
-        if latch.is_closed() {
+        if lane.owner_latch(target.target_id).is_closed() {
             return Err(InteractionDispatchError::TargetGone);
         }
-        let clipper = cell.snapshot();
-        Ok(invoke_snapshot(cell, clipper, |clipper| clipper(size)))
+        Ok(cell)
     }
 
     /// Register a shader-mask factory in the active owner lane.
@@ -3031,16 +3076,33 @@ impl fmt::Debug for InteractionDispatchHandle {
     }
 }
 
-/// Resolve a path clipper target through its owner lane.
+/// Ask a path clipper target for its path through its owner lane.
 ///
 /// Render objects use this narrow function to keep executable clipper closures
 /// out of render storage while still resolving a size-dependent clip path at
-/// paint/hit-test time.
+/// paint time. The path is kept for [`read_path_clip_target`].
 pub fn resolve_path_clip_target(
     target: PathClipTarget,
     size: Size,
 ) -> Result<Path, InteractionDispatchError> {
     target.lane_handle()?.invoke_path_clipper(target, size)
+}
+
+/// The path a path clipper target last gave for `size`, for a hit test and the
+/// semantics: they read what the last paint drew, and a pointer that moves over
+/// a clip runs its function once and not at each event. The function is asked
+/// when it gave no path since it was registered or replaced, or gave it for
+/// another size.
+///
+/// # Errors
+///
+/// As [`resolve_path_clip_target`]: the lane is not entered, or is gone, or the
+/// target is unregistered.
+pub fn read_path_clip_target(
+    target: PathClipTarget,
+    size: Size,
+) -> Result<Path, InteractionDispatchError> {
+    target.lane_handle()?.read_path_clipper(target, size)
 }
 
 /// Resolve a shader-mask target through its owner lane.

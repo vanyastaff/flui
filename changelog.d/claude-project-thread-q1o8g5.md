@@ -16,8 +16,15 @@
   `asks_child_outside_size`, for a box whose child is shown elsewhere; and `line` with `Line`, which
   hides the baseline of the child. `RenderObject::draws_itself` answers whether a node paints more
   than its child: one that does not shows neither its opacity nor its filter while it has no child.
+- **`flui-rendering`**: the hook `clip`, one `PaintClip` that cuts the picture, the hits and the
+  semantics of a box wrapper alike. `PaintClip::contains` and `PaintClip::approximate_bounds` answer
+  a hit and the bounds for assistive technology, and `traits::read_path_clip` the path the last paint
+  asked for.
+- **`flui-objects`**: `ClipShape`, the trait of a shape that `RenderClip` cuts its child to, open to
+  an application's own shape.
 - **`flui-view`**: `ConfiguredView`, a render view that answers what its render object is configured
-  with, in place of a function that creates it and one that updates it.
+  with, in place of a function that creates it and one that updates it. `unmounted` releases what
+  `configure` registered, and the targets registered by an update that panics are withdrawn.
 
 ### Changed
 
@@ -66,6 +73,16 @@
   `RenderImageFiltered::updating` keep the filter shown while the next one is equal.
   `RenderBackdropFilter::with_group` takes an `Option` as well, and `RenderIgnoreBaseline` is a unit
   struct.
+- **`flui-objects`**: `RenderClipRect`, `RenderClipRRect`, `RenderClipRSuperellipse`, `RenderClipOval`,
+  `RenderClipPath` and `RenderShaderMask` are configurations too. A clip is built with `new` for its
+  default shape or `of(shape, behavior)` for one of `RectClip`, `OvalClip`, `RRectClip`,
+  `RSuperellipseClip` and `PathClip`.
+- **`flui-widgets`**: `ClipOval::clipper` takes the `Rect` the ellipse is inscribed in, in place of an
+  `Oval`.
+- **`flui-objects`**: `RenderPhysicalShape` takes its path as one `PathClip`, by `with_path_clip` and
+  `set_path_clip`, and reads it back by `path_clip`, in place of a target and a source token set apart
+  (`with_path_clip_target`, `with_path_clip_source_token`, their setters, `path_clip_target` and
+  `has_custom_clipper`).
 - **`flui-objects`**: what ignores the pointer in a sliver tree is inspected as a
   `RenderIgnorePointer`.
 - **`flui-rendering`**: a sliver that answers `joins_hits_below` joins the path of a hit below it, as a
@@ -121,6 +138,9 @@
 - **`flui-objects`**: the setters of `RenderAnnotatedRegion`, `RenderLeaderLayer`,
   `RenderFollowerLayer`, `RenderBackdropFilter`, `RenderColorFiltered`, `RenderImageFiltered` and
   `RenderDecoratedBox`, those of `RenderBlendGroup`, the getters nothing read, their `Clone`, and `RenderIgnoreBaseline::new`.
+- **`flui-objects`**: `ClipGeometry`, `RoundedClipGeometry` and `Oval`, in place of which a clip holds
+  a `ClipShape`; the setters of the clips and of `RenderShaderMask`, and `RenderClip::hard_edge` and
+  `RenderClip::anti_alias`: `new` takes the `Clip`.
 - **`flui-testing`**: `sliver_opacity_paint_alpha` and `sliver_opacity_skip_paint` of a widget test,
   which `opacity_paint_alpha` and `opacity_skip_paint` answer for both trees.
 - **`flui-rendering`**: the compositing phase of a frame (ADR-0529): `FramePass::into_compositing`,

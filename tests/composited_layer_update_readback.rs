@@ -16,9 +16,10 @@
 use flui_engine::HeadlessRenderer;
 use flui_foundation::geometry::{Matrix4, Size};
 use flui_objects::{
-    RenderClipRRect, RenderColoredBox, RenderFlex, RenderOpacity, RenderPadding,
+    RRectClip, RenderClipRRect, RenderColoredBox, RenderFlex, RenderOpacity, RenderPadding,
     RenderRepaintBoundary, RenderTransform,
 };
+use flui_painting::paint::Clip;
 use flui_painting::styling::{BorderRadius, BorderRadiusExt};
 use flui_rendering::layout::Mounted;
 use flui_rendering::{
@@ -252,6 +253,10 @@ fn the_transform_update_path_and_a_repaint_produce_the_same_pixels() {
 // Clip: the same pixel-equivalence proof for a border-radius update
 // ---------------------------------------------------------------------------
 
+fn rounded_clip(radius: f64) -> RenderClipRRect {
+    RenderClipRRect::of(RRectClip(BorderRadius::circular(radius)), Clip::HardEdge)
+}
+
 /// Root row → [boundary → padding → clip → coloured leaf, boundary → leaf].
 ///
 /// Mirrors `mount`/`mount_transform` above, substituting `RenderClipRRect` for
@@ -262,7 +267,7 @@ fn the_transform_update_path_and_a_repaint_produce_the_same_pixels() {
 /// is the root's `(0, 0)`; nothing between the row and the padding adds an
 /// offset of its own (`RenderRepaintBoundary` is a plain pass-through proxy),
 /// so the clip's absolute origin is exactly the padding's inset: `(20, 20)`.
-/// `RenderClipRRect` is itself a pass-through proxy (`forward_single_child_box_layout!`),
+/// `RenderClipRRect` is itself a pass-through proxy (`Children = Through`),
 /// so it adopts the `40x40` coloured box's size unchanged — the box's
 /// top-left corner is therefore also at `(20, 20)`. `Clip::HardEdge` (not
 /// `AntiAlias`) is deliberate: a hard edge leaves no half-covered pixel whose
@@ -276,12 +281,9 @@ fn mount_clip_rrect(radius: f64) -> (PipelineOwner, flui_foundation::RenderId) {
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(RenderPadding::all(20.0)).child(
-                        box_node(
-                            RenderClipRRect::hard_edge()
-                                .with_border_radius(BorderRadius::circular(radius)),
-                        )
-                        .label("clip")
-                        .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+                        box_node(Mounted::new(rounded_clip(radius)))
+                            .label("clip")
+                            .child(box_node(RenderColoredBox::red(40.0, 40.0))),
                     ),
                 ),
             )
@@ -300,10 +302,10 @@ fn mount_clip_rrect(radius: f64) -> (PipelineOwner, flui_foundation::RenderId) {
 }
 
 fn set_border_radius(owner: &mut PipelineOwner, id: flui_foundation::RenderId, radius: f64) {
-    let updated = owner.update_render_object::<RenderClipRRect>(id, |clip| {
-        clip.set_border_radius(Some(BorderRadius::circular(radius)))
+    let updated = owner.update_render_object::<Mounted<RenderClipRRect>>(id, |clip| {
+        clip.update(&mut rounded_clip(radius))
     });
-    assert!(updated.is_some(), "clip node is a RenderClipRRect");
+    assert!(updated.is_some(), "clip node is a mounted RenderClipRRect");
 }
 
 /// Rasterize the second frame after changing the border radius to `radius`.

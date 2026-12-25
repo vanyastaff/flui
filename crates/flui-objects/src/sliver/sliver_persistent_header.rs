@@ -30,7 +30,7 @@
 //!   around the floating state, which lives in `floating_header_state.rs`
 //!   and which the child-sized
 //!   [`RenderSliverFloatingHeader`](super::RenderSliverFloatingHeader) keeps
-//!   too. This pair follows the `RenderClip<S: ClipGeometry>` pattern:
+//!   too:
 //!   [`RenderSliverFloatingExtentHeader<M>`] is generic over the sealed
 //!   [`FloatingHeaderMode`] trait, which carries only the `update_geometry`
 //!   formula difference between the two. [`RenderSliverFloatingPersistentHeader`]

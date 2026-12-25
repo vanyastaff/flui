@@ -17,7 +17,7 @@ use flui_foundation::{Leaf, RenderId, Variable};
 use flui_layer::LayerLink;
 use flui_layer::{Entry, LayerTree};
 use flui_objects::{
-    RenderAnnotatedRegion, RenderBackdropFilter, RenderClipRect, RenderFollowerLayer,
+    RectClip, RenderAnnotatedRegion, RenderBackdropFilter, RenderClipRect, RenderFollowerLayer,
     RenderLeaderLayer, RenderOpacity, RenderRepaintBoundary, RenderShaderMask, RenderTransform,
 };
 use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, Shader};
@@ -1719,7 +1719,11 @@ pub(crate) fn a_hidden_child_stays_under_a_scope_that_pins_or_moves_it() {
         ),
         (
             "a shader mask",
-            || box_node(RenderShaderMask::new(Shader::solid(Color::rgb(0, 0, 255)))),
+            || {
+                box_node(Mounted::new(RenderShaderMask::new(Shader::solid(
+                    Color::rgb(0, 0, 255),
+                ))))
+            },
             Some("ShaderMask"),
         ),
         (
@@ -2186,9 +2190,12 @@ pub(crate) fn a_clip_that_is_an_effect_leaves_no_child_out() {
     }
     let narrow = Rect::from_ltrb(0.0, 0.0, 100.0, 30.0);
     let root = box_node(Mounted::new(RenderRepaintBoundary)).child(
-        box_node(RenderClipRect::hard_edge().with_clip_shape(narrow))
-            .label("clip")
-            .child(window),
+        box_node(Mounted::new(RenderClipRect::of(
+            RectClip(Some(narrow)),
+            Clip::HardEdge,
+        )))
+        .label("clip")
+        .child(window),
     );
     let mut stage = Stage::of(root, strips);
     let every: Vec<Rect<f64>> = (0..5).map(|i| strip_at(i, 0.0)).collect();
@@ -2198,8 +2205,11 @@ pub(crate) fn a_clip_that_is_an_effect_leaves_no_child_out() {
     assert_eq!(stage.paints(), [1, 1, 1, 1, 1]);
 
     let clip = stage.labels.get("clip").expect("the clip is labelled");
-    update_render_object::<RenderClipRect>(&mut stage.owner, clip, |clip| {
-        clip.set_clip_shape(Some(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0)))
+    update_render_object::<Mounted<RenderClipRect>>(&mut stage.owner, clip, |clip| {
+        clip.update(&mut RenderClipRect::of(
+            RectClip(Some(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0))),
+            Clip::HardEdge,
+        ))
     });
     let wide = Rect::from_ltrb(0.0, 0.0, 100.0, 100.0);
     let tree = stage.tree();

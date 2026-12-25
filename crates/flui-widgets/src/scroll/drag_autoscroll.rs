@@ -20,9 +20,8 @@ use flui_interaction::drag::{Autoscroll, DragPoint, DragView, DropReceiver, Drop
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior, LocalPayloadTarget};
 use flui_objects::RenderMetadata;
 use flui_platform::transfer::data::{DropFeedback, TransferActions};
-use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, RenderObjectContext, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, RenderObjectContext, impl_render_view};
 
 use super::nested::ScrollDevice;
 use super::scroll_owner::ScrollOwner;
@@ -140,23 +139,19 @@ impl DragAutoscrollAnchor {
         Self { receiver, child }
     }
 
-    /// A box that carries the receiver's ticket, registered here; without an owner lane it
-    /// carries none.
-    fn publish(&self, ctx: &RenderObjectContext<'_>) -> RenderMetadata {
+    /// Registers the receiver and answers its ticket; `None` without an owner lane.
+    fn publish(&self, ctx: &RenderObjectContext<'_>) -> Option<LocalPayloadTarget> {
         let slot: Rc<dyn Any> = Rc::new(DropReceiverSlot(
             Rc::clone(&self.receiver) as Rc<dyn DropReceiver>
         ));
-        let target = match ctx.register_local_payload(slot) {
-            Ok(target) => Some(HitMetadata::new(target)),
-            Err(error) => {
+        ctx.register_local_payload(slot)
+            .inspect_err(|error| {
                 tracing::debug!(
                     ?error,
                     "scrollable mounted without an owner lane; drags do not autoscroll it yet"
                 );
-                None
-            }
-        };
-        RenderMetadata::new(target, HitTestBehavior::DeferToChild)
+            })
+            .ok()
     }
 }
 
@@ -167,48 +162,30 @@ impl std::fmt::Debug for DragAutoscrollAnchor {
     }
 }
 
-impl RenderView for DragAutoscrollAnchor {
+impl ConfiguredView for DragAutoscrollAnchor {
     type Protocol = BoxProtocol;
-    type RenderObject = Mounted<RenderMetadata>;
+    type Render = RenderMetadata;
 
-    fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        Mounted::new(self.publish(ctx))
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        // The receiver is the state's own, the same across rebuilds, so an
-        // existing ticket still resolves to it.
-        if render_object
-            .configuration()
-            .metadata_as::<LocalPayloadTarget>()
-            .is_none()
-        {
-            return render_object.update(&mut self.publish(ctx));
-        }
-        flui_rendering::RenderUpdateImpact::NONE
-    }
-
-    fn did_unmount_render_object(
-        &self,
-        ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) {
-        if let Some(target) = render_object
-            .configuration()
-            .metadata_as::<LocalPayloadTarget>()
+        shown: Option<&RenderMetadata>,
+    ) -> RenderMetadata {
+        // The receiver is the state's own, the same across rebuilds, so an existing ticket still
+        // resolves to it.
+        let ticket = shown
+            .and_then(RenderMetadata::metadata)
             .cloned()
-            && let Err(error) = ctx.unregister_local_payload(target)
+            .or_else(|| self.publish(ctx).map(HitMetadata::new));
+        RenderMetadata::new(ticket, HitTestBehavior::DeferToChild)
+    }
+
+    fn unmounted(&self, ctx: &RenderObjectContext<'_>, last: &RenderMetadata) {
+        if let Some(ticket) = last.metadata_as::<LocalPayloadTarget>()
+            && let Err(error) = ctx.unregister_local_payload(ticket.clone())
         {
             tracing::debug!(?error, "scrollable drop receiver was already unregistered");
         }
-        let _ = render_object.update(&mut RenderMetadata::new(
-            None,
-            HitTestBehavior::DeferToChild,
-        ));
     }
 
     flui_view::single_child_view_children!();

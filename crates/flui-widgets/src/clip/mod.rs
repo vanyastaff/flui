@@ -10,6 +10,7 @@ mod clip_rsuperellipse;
 
 pub use clip_oval::ClipOval;
 pub use clip_path::ClipPath;
+pub(crate) use clip_path::{PathClipper, install_path_clipper, release_path_clipper};
 pub use clip_rect::ClipRect;
 pub use clip_rrect::ClipRRect;
 pub use clip_rsuperellipse::ClipRSuperellipse;

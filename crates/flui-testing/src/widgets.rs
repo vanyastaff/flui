@@ -1255,17 +1255,17 @@ impl LaidOut {
                 .render_tree()
                 .get(id)
                 .expect("render node should exist");
-            if let Some(render) = node.downcast_render_object::<RenderClipRect>() {
-                return render.clip_behavior();
+            if let Some(render) = node.downcast_render_object::<Mounted<RenderClipRect>>() {
+                return render.configuration().clip_behavior();
             }
-            if let Some(render) = node.downcast_render_object::<RenderClipRRect>() {
-                return render.clip_behavior();
+            if let Some(render) = node.downcast_render_object::<Mounted<RenderClipRRect>>() {
+                return render.configuration().clip_behavior();
             }
-            if let Some(render) = node.downcast_render_object::<RenderClipOval>() {
-                return render.clip_behavior();
+            if let Some(render) = node.downcast_render_object::<Mounted<RenderClipOval>>() {
+                return render.configuration().clip_behavior();
             }
-            if let Some(render) = node.downcast_render_object::<RenderClipPath>() {
-                return render.clip_behavior();
+            if let Some(render) = node.downcast_render_object::<Mounted<RenderClipPath>>() {
+                return render.configuration().clip_behavior();
             }
             if let Some(render) = node.downcast_render_object::<RenderFittedBox>() {
                 return render.clip_behavior();
@@ -1330,14 +1330,15 @@ impl LaidOut {
     }
 
     /// The installed [`BorderRadius`] of a `RenderClipRRect` node. Panics if
-    /// `id` is not a `RenderClipRRect`, or it carries no border radius.
+    /// `id` is not a `RenderClipRRect`.
     pub fn clip_rrect_border_radius(&self, id: RenderId) -> BorderRadius {
         self.pipeline_owner.with(|owner| {
             owner
-                .render_object::<RenderClipRRect>(id)
+                .render_object::<Mounted<RenderClipRRect>>(id)
                 .expect("render node should be a RenderClipRRect")
-                .border_radius()
-                .expect("RenderClipRRect should carry a border radius")
+                .configuration()
+                .shape()
+                .0
         })
     }
 

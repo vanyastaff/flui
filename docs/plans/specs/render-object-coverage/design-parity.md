@@ -204,8 +204,8 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
 
 - **Shape.** `RenderSliverClip<S: SliverClipGeometry>` (`sliver/sliver_clip.rs`), with aliases
   `RenderSliverClipRect = RenderSliverClip<Rect>` and `RenderSliverClipRRect =
-  RenderSliverClip<RRect>`, the shape parameters `RenderClipRect` and `RenderClipRRect` use.
-  `SliverClipGeometry` is a sealed trait of the sliver module, not built on `ClipGeometry` of
+  RenderSliverClip<RRect>`.
+  `SliverClipGeometry` is a sealed trait of the sliver module, not built on `ClipShape` of
   `proxy/clip.rs`, since `proxy` imports `sliver` and the modules import one way (ADR-0081 §5):
   a sliver clip needs the shape built over a rectangle from its corners, its bounds, a copy moved
   to new bounds, the extent that may slide under an overlap, its containment and its paint clip.
