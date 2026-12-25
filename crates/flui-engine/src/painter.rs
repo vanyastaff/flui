@@ -217,6 +217,9 @@ pub struct FramePainter {
     /// Reusable cull path and walk stack for `layers::walk::walk_scene_with_scratch`
     /// so warm walks deeper than eight boundaries allocate nothing (ADR-0463 §6).
     walk_scratch: walk_scratch::WalkScratch,
+    /// The entries the slot being drawn leaves out for a panic, lent by the context for the
+    /// slot's frame, with the entry being recorded (ADR-0540).
+    poisoned: poisoned::PoisonedEntries,
     /// The slot currently recording into this painter, when driven by
     /// `GpuContext` (`None` for standalone painter/protocol callers), so
     /// unregistered external texture faults record owed bounds per slot
@@ -648,6 +651,7 @@ impl FramePainter {
             bounded_kernels: bounded_kernels::BoundedKernels::default(),
             overlay_marks: overlay_marks::OverlayMarks::default(),
             walk_scratch: walk_scratch::WalkScratch::default(),
+            poisoned: poisoned::PoisonedEntries::default(),
             active_slot: None,
             #[cfg(test)]
             submit_faults: SubmitFaults::default(),
@@ -996,8 +1000,13 @@ impl FramePainter {
         Ok(())
     }
 
-    /// Whether the last frame left out a glyph there is room for now, which
-    /// its window's next frame draws (ADR-0511 §2).
+    /// Whether the last frame, partial or not, lacks an entry left out after a panic that the next
+    /// full one may draw (ADR-0540 §2).
+    pub(crate) fn owes_entries(&self, was_partial: bool) -> bool {
+        self.poisoned.owes_a_frame(was_partial)
+    }
+
+    /// Whether the last frame left out a glyph that has room on its page now (ADR-0511 §2).
     pub(crate) fn owes_glyphs(&self) -> bool {
         self.glyph_atlas.owes_repaint()
     }
@@ -1195,6 +1204,38 @@ impl FramePainter {
     /// Returns the walk scratch buffers with their capacities intact.
     pub(crate) fn restore_walk_scratch(&mut self, scratch: walk_scratch::WalkScratch) {
         self.walk_scratch = scratch;
+    }
+
+    /// Swaps the entries a slot leaves out for a panic with `other`: in for the slot's frame,
+    /// and out before the painter goes back or is dropped.
+    pub(crate) fn swap_poisoned(&mut self, other: &mut poisoned::PoisonedEntries) {
+        std::mem::swap(&mut self.poisoned, other);
+    }
+
+    /// Begins the recording of the display list or effect layer at `at` of `scene`; `false`
+    /// for one the slot leaves out.
+    pub(crate) fn begin_entry(
+        &mut self,
+        scene: &flui_layer::SceneVersion,
+        at: flui_layer::EntryAddress,
+    ) -> bool {
+        let (state, track_time) = (&self.state, self.track_time);
+        let ambient = crate::record::cache::AmbientKey::new(self.size, self.stripes.is_some());
+        let recorded = (self.poisoned).admits(scene, at, || poisoned::RecordedUnder {
+            ctm: state.ctm(),
+            ambient,
+            is_cut: state.clip_chain_ref().has_antialias(),
+            track_time,
+        });
+        if recorded {
+            self.poisoned.begin(at);
+        }
+        recorded
+    }
+
+    /// Ends the recording [`Self::begin_entry`] began.
+    pub(crate) fn end_entry(&mut self, scene: &flui_layer::SceneVersion) {
+        self.poisoned.end(scene);
     }
 
     /// Sets the slot currently recording into this painter (ADR-0463 §3).
@@ -1592,6 +1633,18 @@ impl FramePainter {
         )
     }
 
+    /// The next fill or stroke that is cut into triangles panics.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) const fn panic_in_next_tessellation(&mut self) {
+        self.batcher.tessellator.panic_in_next_call();
+    }
+
+    /// The first panic of the tessellation of a fill that the frame drew from its tiles, since
+    /// the last call (ADR-0540 §4).
+    pub(crate) fn take_cut_panic(&mut self) -> flui_foundation::panic::FirstPanic {
+        self.batcher.path_cache.take_cut_panic()
+    }
+
     /// The dashed strokes the tessellator drew solid since the last call.
     pub(crate) fn take_dashed_strokes_drawn_solid(&mut self) -> u64 {
         std::mem::take(&mut self.pending_reports.dashed_strokes_drawn_solid)
@@ -1788,6 +1841,7 @@ mod mask_blur;
 mod mesh_surface;
 mod opacity_elision;
 pub(crate) mod overlay_marks;
+pub(crate) mod poisoned;
 mod projective;
 pub(crate) use projective::TransformScope;
 mod memory;

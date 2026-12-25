@@ -19,7 +19,7 @@ or WASM targets with their own build step.
 | Example | Run |
 |---|---|
 | **gallery**: every widget of `flui::widgets`, `flui::material` and `flui::cupertino` on a page of its own, each page a list of stories (one per state or variant); a package, so its pages are opened by its own tests on every pull request ([ADR-0409](../docs/adr/ADR-0409-every-catalog-widget-has-a-gallery-page-held-by-the-gallerys-own-test.md)). `examples/gallery/coverage.toml` lists the widgets that have no page yet | `cargo run -p flui-gallery` |
-| **showcase**: the three screens the README shows (Pulse, a dark desktop dashboard; Trips, a Material phone screen; Home, a Cupertino phone screen with a lit 3D scene) and the hero picture that frames them; its suite holds each as a golden, which is the picture the README links | `cargo run -p flui-showcase -- <pulse\|trips\|home\|hero>` |
+| **showcase**: the three screens the README shows (Pulse, a dark desktop dashboard; Trips, a Material phone screen; Home, a Cupertino phone screen with a lit 3D scene) and the hero that frames them. The screens work, and the README's film is a test using them; the suite holds each as a golden | `cargo run -p flui-showcase -- <pulse\|trips\|home\|hero>` |
 
 ## Acceptance
 
