@@ -672,10 +672,6 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
         self.shared.mounted.set(false);
         drop(self.url.take());
         self.navigator.remove_observer(&self.observer);
-        // The hook may hold a handle to this router, which would keep its
-        // shared state alive past the unmount; it is retired here, out of
-        // its cell, rather than with the shared state.
-        drop(Terminal::new(self.shared.on_unknown.take()));
         // The entries stay for a handle to read, but the results of those no
         // `Outlet` placed end with the tree, as the navigators end theirs.
         let unplaced: Vec<LeaveResult> = self
@@ -686,7 +682,12 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
             .flat_map(|record| std::mem::take(&mut record.unplaced))
             .map(|(_, result)| result)
             .collect();
-        drop(RouterRetiredValues(unplaced));
+        // Held over the drop below, whose panic then loses none of them.
+        let _unplaced = RouterRetiredValues(unplaced);
+        // The hook may hold a handle to this router, which would keep its
+        // shared state alive past the unmount; it is retired here, out of
+        // its cell, rather than with the shared state.
+        drop(Terminal::new(self.shared.on_unknown.take()));
     }
 }
 

@@ -194,6 +194,7 @@ impl<R: Routable> RouterShared<R> {
     ) -> Result<bool, RouterError> {
         let _editing = self.editable()?;
         let navigator = self.navigator()?;
+        self.require_current(within)?;
         // It may end a sync a panic cut short, which builds pages.
         self.catch_up_top();
         self.require_current(within)?;
@@ -206,8 +207,9 @@ impl<R: Routable> RouterShared<R> {
         if self.stack.borrow().len() <= 1 {
             return Ok(false);
         }
+        // Told also when a result the entry held ends in a panic.
+        let _told = self.announce_on_exit();
         if let Some(retired) = self.take_unplaced_top() {
-            let _told = self.announce_on_exit();
             drop(retired);
             return Ok(true);
         }

@@ -3738,7 +3738,8 @@ crate-private inherited `RunScope`. An `Outlet<C>` registers for the run of
 the nearest `RunScope` in `init_state`, and again in
 `did_change_dependencies` when the scope names another run; the build that
 mounts the `Outlet`'s navigator seeds one page per entry of the run on it, from
-the entries as they are then, so a deep link opens every level in one frame and
+the entries as they are then, so a deep link opens the shell and its run in one
+frame (a level below the first is not built: `docs/gaps.md`), and
 an edit made before that build moves entries alone. An `Outlet` of
 another child type or under no shell shows nothing and is reported once
 with `tracing::error!`. A second `Outlet` for a run shows nothing and waits
@@ -3748,7 +3749,8 @@ passes to the newest one still mounted, whose next build mounts its navigator.
 An edit builds every page it adds first, then commits the entries, then
 brings each navigator to what they say it shows (`src/router/placement.rs`):
 user code that panics while a page is built (a route's `Clone`, `to_path` or
-label) leaves the stack and the navigators as they were. A sync of an
+label) leaves the stack and the pages as they were, though the popups `replace`
+and `go` pop first are gone. A sync of an
 `Outlet`'s navigator that such a panic cuts short is ended by the next push or
 pop. The pages shared
 from the bottom stay, one added on top is pushed, a replaced top page is

@@ -175,7 +175,6 @@ impl<R: Routable> RouterShared<R> {
             .expect("BUG: an entry in a run is a `#[nest]` variant");
         let shell = Rc::new(ShellRoute::new(self.this.clone(), run, Rc::clone(route)));
         let scope = Rc::new(RunScopeData {
-            run,
             variant: site.variant_name(),
             child_name: site.child_type_name(),
             level: site.level(self.this.clone(), run, Rc::clone(&shell)),
