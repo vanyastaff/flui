@@ -1,173 +1,85 @@
 # Contributing to flui-engine
 
-The GPU compositor: it turns a `flui_layer::Scene` into wgpu draw calls. This
-page is what you need beyond the workspace-wide
-[`CONTRIBUTING.md`](../../CONTRIBUTING.md) — how to build, test, and debug
-*this* crate.
+What a change to this crate needs beyond the workspace's [`CONTRIBUTING.md`](../../CONTRIBUTING.md).
+[`README.md`](README.md) names the entry points, [`ARCHITECTURE.md`](ARCHITECTURE.md) says how the
+crate is built and where each module stands, and
+[`docs/agents/render.md`](../../docs/agents/render.md) has the rules a reviewer reads for.
 
-## The three documents, and which one you want
-
-| File | Answers |
-|---|---|
-| [`README.md`](README.md) | What are the entry points? Which one do I use? |
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | How is it built inside: the module map, the record/replay split, ownership, the invariants of each stage? |
-| this file | How do I compile, test, and debug a change? |
-
-## Build
+## Build and test
 
 ```bash
-cargo check -p flui-engine                    # fast
-cargo check -p flui-engine --all-targets       # includes tests, benches, examples
-cargo check -p flui-engine --target wasm32-unknown-unknown   # the web target
+cargo check  -p flui-engine                                    # the crate
+cargo check  -p flui-engine --target wasm32-unknown-unknown    # the web
+cargo nextest run -p flui-engine                               # tests without a GPU
+cargo nextest run -p flui-engine --features testing            # and those that read pixels back
 ```
 
-The crate is ~50% test code by line count, so `--all-targets` compiles
-substantially more than the default.
-
-## Test
-
-**Default suite** — no GPU needed; runs anywhere:
+**Run the last one for any change of the frame's path.** The `testing` feature gates the readback
+suites, so a run without it does not compile them and stays green on a broken picture. One test, with
+its output:
 
 ```bash
-cargo nextest run -p flui-engine
+cargo test -p flui-engine --features testing <part of its name> -- --nocapture
 ```
 
-**GPU readback suite** — needs a real (or software) adapter, and is where the
-pixel oracles live:
+Before a pull request:
 
 ```bash
-cargo nextest run -p flui-engine --features testing --lib
-```
-
-The `testing` feature gates an entire body of code, the readback suite, which a run with default
-features never compiles. This is the single most common way to ship a broken change
-here: you edit a GPU path, the default suite stays green because it never
-compiled that file, and CI goes red. **Always run the second command for any
-change touching render, layout, paint, or the command IR.**
-
-Both clippy passes have the same shape and the same trap:
-
-```bash
+cargo fmt --all
 cargo clippy -p flui-engine --all-targets --locked -- -D warnings
 cargo clippy -p flui-engine --all-targets --locked --features testing,tracy -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc -p flui-engine --no-deps --document-private-items --features testing
 ```
 
-CI's `clippy` job lints the crate once, in the workspace pass with `testing` and `tracy` on, and on
-main also as an application builds it, with neither; run both for a change here.
+Both clippy runs matter: a pull request's CI lints the crate with the features on, and only main lints
+it as an application builds it. The same holds for the Windows, Apple and Android halves, which a pull
+request does not compile. [Testing](../../docs/testing.md) lists the jobs, the goldens and the
+allocation and perf suites.
 
-**A single test, with its output.** Without `--features testing` a filter only
-reaches the default suite — for a GPU test, pass the feature:
+## Debugging a readback
 
-```bash
-# default suite (no GPU):
-cargo test -p flui-engine <substring-of-test-name> -- --nocapture
+1. **See whether it ran.** A readback test passes when the machine has no adapter.
+   `FLUI_REQUIRE_GPU=1` makes a missing adapter a failure, and `WGPU_BACKEND` names the backend.
+   Mesa's lavapipe is enough, and is what CI uses.
+2. **Look at the frame.** With `FLUI_READBACK_DUMP_DIR=/tmp/frames` each readback helper writes what it
+   read as `<test name>.png`. CI uploads the same images from a failed run.
+3. **Compare the routes.** Most shapes have a fast route and a general one. Which of the two is wrong
+   says which file to open: `record/batches/` chooses the route, `replay/` draws it.
+4. **Capture it.** In a debug build a frame's passes carry named debug groups that RenderDoc, Xcode and
+   PIX show. A release build has them with the `debug-groups` feature.
 
-# GPU suite, with stdout/stderr surfaced:
-cargo test -p flui-engine --features testing <substring> -- --nocapture
+The engine logs through `tracing`: `flui.gpu` for the device, resources and draws, `flui.raster` for
+the executor.
 
-# via nextest (faster, per-test process):
-cargo nextest run -p flui-engine --features testing -E 'test(<substring>)'
-```
+## What a change is asked for
 
-## Debugging a readback failure
+- **A new `Layer` or `DrawOp`** does not compile until `layers/dispatcher/` handles it, and then needs
+  a golden (`tests/golden/`).
+- **A new pipeline** is described in `pipelines/`, built by `PipelineDevice` and put in the warm-up's
+  list. Otherwise the first frame that draws with it waits for the driver.
+- **A new cache or pool** is a `MemoryHolder` of the ledger and says what replaces an entry and what a
+  device rebuild does to it.
+- **A new `Error`** gets its row in `executor/verdict.rs`.
+- **A public item that takes a blend mode** draws with it in every route. A mode that is accepted and
+  dropped on the way has shipped twice.
+- **A fast route** has a test that compares it with the general one, under a rotation and a scale that
+  is not uniform.
+- **A claim about allocations or GPU work** has a test that counts them.
 
-The GPU readback oracles compare rendered pixels against a CPU model of the
-fixed-function blender (`blend_oracle.rs`). When one fails:
+## Rules that a compile does not catch
 
-1. **Read the assertion.** It names the oracle's expected value and the actual
-   pixel, and usually names the defect class (`BUG 1`, `BUG 2`, …) with the
-   reasoning. Those tags are explained in `ARCHITECTURE.md`.
-2. **Dump the frame.** Set `FLUI_READBACK_DUMP_DIR=/tmp/dumps` and re-run; each
-   readback helper writes the actual frame as a PNG there. CI uploads these as
-   an artifact on failure, which is the only way to *see* a WARP-only mismatch.
-3. **Check which path the test took.** Most readback tests self-skip when no
-   adapter exists. A skip is not a pass — if you expect a GPU test to run and
-   it returns early, check the adapter is actually present, or set
-   `FLUI_REQUIRE_GPU=1` to turn an unavailable GPU into a loud failure.
-
-## Where the render-object catalog lives
-
-This crate has no `RenderBox`/`RenderSliver` — it renders a layer tree, not a
-render tree. The catalog guard for those lives in `flui-objects`
-(`cargo test -p flui-objects --test render_object_harness`), which verifies
-every exported render object appears in `RENDER_OBJECT_TYPES` with a matching
-`harness_*` test. If your change adds a *layer* to `flui-layer`, the compiler
-is the guard instead: the two exhaustive matches over `Layer` in
-`layers/dispatcher/layer_scope.rs` (`enter_layer`, `exit_layer`) will
-not compile until the new variant is handled. See
-[`crates/flui-rendering/docs/TESTING.md`](../flui-rendering/docs/TESTING.md)
-for the harness API.
-
-## The gates a change must pass
-
-```bash
-cargo fmt --all                                         # before a PR, one at a time:
-cargo clippy -p flui-engine --all-targets --features testing -- -D warnings
-cargo nextest run -p flui-engine --features testing
-```
-
-CI's jobs and their commands are in `.github/workflows/ci.yml`
-(`docs/testing.md`, "CI jobs and their local commands").
-
-For a change confined to this crate, the parts that matter most:
-
-| Gate | Command | Why it catches *this* crate |
-|---|---|---|
-| clippy, both feature sets | both `cargo clippy -p flui-engine --all-targets` lines above | Default features compile none of the GPU-gated code, and a pull request does not lint the crate without it |
-| engine tests | `cargo nextest run -p flui-engine --features testing` | The readback oracles |
-| docs | `RUSTDOCFLAGS="-D warnings" cargo doc -p flui-engine --no-deps` | Broken intra-doc links; the crate renamed a lot of public surface recently |
-| doc examples | `cargo test -p flui-engine --doc` | Every `///` example in this crate is compile-checked |
-
-## Invariants that are easy to break by accident
-
-- **The ID offset pattern.** Slab indices are 0-based; a plain ID such as
-  `LayerId` is 1-based `NonZeroUsize` (insert `slab_index + 1`, look up
-  `id.get() - 1`), while a generational key such as `RenderId` carries the
-  0-based slot itself (`new_gen(slab_index, generation)`, `.index()`).
-  Getting this wrong is an off-by-one that only shows up at runtime.
-- **`Matrix4` → `glam` at one boundary.** `Matrix4`-to-`glam` conversion
-  happens in `layers/dispatcher.rs` and nowhere else. The record path
-  (`record/batches/`), the pipeline set, and `replay/` are glam-only.
-- **`lyon` lives in `record/tessellator.rs`.** The tessellator is the
-  one adapter over that crate, so a lyon type never leaks into the Command
-  IR or a pipeline layout — the same reason `etagere` stays behind `resources/glyph_atlas.rs`.
-- **No `async fn` on the hot path.** Async is for the acquisition edges
-  (`GpuContext::bootstrap`, a device rebuild, `HeadlessRenderer::try_new`) only. The layer walk,
-  the dispatch, and the replay path are sync.
-- **`DrawSegment` stays `Clone`, and holds no `PooledTexture`.** Textures
-  are acquired at replay, never stored at record; the derive is what bars a
-  `PooledTexture` field (it is `!Clone`). It does not bar a raw wgpu handle —
-  those are `Clone` — so read `command_ir`'s field types, not the derive, when
-  you need the "no GPU handle" property. See `ARCHITECTURE.md`'s
-  record/replay section.
-- **A public method that accepts a blend mode must honour it.** Two defects in
-  this crate's history were exactly this: a mode accepted, carried on the
-  wire, and dropped at the last step. `ARCHITECTURE.md`'s "Gradients" and "Layers, effects
-  and compositing" state the rule for each. If your change routes a mode anywhere, add a test that
-  fails when the mode is discarded.
-
-## Where the code lives
-
-The crate is ~40k non-test lines. The densest files, and what each owns:
-
-| Area | Files | Owns |
-|---|---|---|
-| Top-level entry | `gpu_context.rs`, `gpu_context/`, `headless.rs` | The windowed and headless renderers; device/surface lifecycle, recovery |
-| Frame walk | `layers/walk.rs`, `layers/dispatcher.rs`, `layers/dispatcher/` | Iterative layer traversal; per-layer enter and exit; `DrawCommand` → painter routing |
-| Recording | `record/batches/`, `record/command_ir.rs` | Batched command IR — the record half |
-| Replay | `replay/` | Command IR → wgpu encoding — the replay half |
-| State | `record/state_stack.rs`, `layers/compositor.rs` | Transform/clip/opacity stacks; layer save-state |
-| GPU resources | `resources/{texture_pool,texture_cache,buffer_pool}.rs`, `record/path_cache.rs` | Pooling and caching |
-| Filters | `{blur,mode,gamma,color_matrix,morphology}/` | The offscreen filter passes, each with its own pipeline |
-| Raster boundary | `executor.rs`, `executor/` | The command protocol between the app and the GPU |
+- **No GPU handle in the Command IR.** `DrawSegment` is `Clone`, which keeps a `PooledTexture` out of
+  it. A plain wgpu handle is `Clone` as well, so read the types of a new field.
+- **`async` stays at the edges**: opening a device, and reading what an earlier run kept. Recording and
+  replay have none.
+- **A 0-based slab index and an ID differ.** `LayerId` is the index plus one; a generational key such
+  as `RenderId` holds the index as it is.
+- **`lyon` stays in `record/` and `etagere` in the atlases.** Their types are not in the Command IR.
 
 ## Getting help
 
-- A design question: open a discussion or an
-  [architecture change issue](https://github.com/vanyastaff/flui/issues/new/choose).
-- A bug: the issue template asks for the reproduction, the expected vs. actual
-  behavior, and `RUST_LOG=debug` output — the crate logs through `tracing`,
-  and `flui.gpu` target events carry the per-frame GPU detail.
-- A behavior question about prior art: `.flutter/` is an optional gitignored
-  reference clone, pinned at tag `3.44.0` (`git -C .flutter describe --tags`).
-  Check it rather than reasoning from memory.
+- A design question: an [architecture change issue](https://github.com/vanyastaff/flui/issues/new/choose)
+  or a discussion.
+- A bug: the issue template asks for a reproduction, what you expected and `RUST_LOG=debug` output.
+- How Flutter behaves: read its source at the latest stable tag, not from memory
+  ([AGENTS.md](../../AGENTS.md), "Design stance").
