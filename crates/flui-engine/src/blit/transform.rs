@@ -1,5 +1,5 @@
 //! Presentation blit that converts working-space pixels to the surface's
-//! colour space (`surface::color::OutputTransform`), with one
+//! colour space (`device::color::OutputTransform`), with one
 //! [`TransformPipeline`] per swapchain format. The identity path in `blit.rs`
 //! stays the path for plain sRGB surfaces.
 
