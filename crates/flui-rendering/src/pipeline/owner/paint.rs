@@ -333,13 +333,21 @@ impl PipelineOwner {
         for dirty_node in self.scheduler.nodes_needing_paint() {
             let reached = walked && scratch.composer.visited.contains(&dirty_node.id);
             if !reached && let Some(render_node) = self.render_tree.get(dirty_node.id) {
-                // The walk leaves a poisoned node's subtree out on purpose
-                // (ADR-0478 §4): an entry inside the hole is no bug.
+                // What keeps a subtree out of the picture is no bug: a hole on
+                // purpose (ADR-0478 §4), a page another covers, a group at an
+                // opacity of zero.
                 if self.under_paint_poison(dirty_node.id) {
                     tracing::debug!(
                         id = dirty_node.id.as_u64(),
                         depth = dirty_node.depth,
                         "run_paint: a dirty node under a render object whose paint panicked \
+                         is left out; flag cleared, boundary record dropped"
+                    );
+                } else if self.left_out_by_an_ancestor(dirty_node.id) {
+                    tracing::debug!(
+                        id = dirty_node.id.as_u64(),
+                        depth = dirty_node.depth,
+                        "run_paint: a dirty node under a render object that does not paint it \
                          is left out; flag cleared, boundary record dropped"
                     );
                 } else {
@@ -406,6 +414,25 @@ impl PipelineOwner {
             }
         }
         wake
+    }
+
+    /// Whether a render object on the way from the root to `id` keeps it out of what it draws: one
+    /// that skips its paint, or whose last paint drew other children than the one on the way.
+    fn left_out_by_an_ancestor(&self, id: RenderId) -> bool {
+        let mut at = id;
+        while let Some(parent) = self.render_tree.parent(at) {
+            let Some(node) = self.render_tree.get(parent) else {
+                return false;
+            };
+            let slot = node.children().iter().position(|&child| child == at);
+            if node.skip_paint()
+                || slot.is_some_and(|slot| !self.last_paint_drew_slot(parent, slot))
+            {
+                return true;
+            }
+            at = parent;
+        }
+        false
     }
 
     /// Whether `id` or one of its ancestors is in the paint-poison table, so

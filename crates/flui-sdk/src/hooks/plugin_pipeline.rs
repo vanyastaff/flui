@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use flui_foundation::TreeError;
 use flui_foundation::geometry::Size;
-use flui_layer::{BoundaryContent, SceneOp, SceneOwner, SceneVersion, SurfaceKey};
+use flui_layer::{BoundaryContent, SceneOp, SceneOwner, SurfaceKey};
 use flui_layer::{Scene, SceneError};
 use flui_rendering::RenderError;
 use flui_rendering::constraints::BoxConstraints;
@@ -172,7 +172,7 @@ impl PluginPipeline {
             // borrow ends, as does the version the pipeline replaces: an
             // annotation's `Drop` is user code.
             let mut scene = SceneOwner::new();
-            let mut released: Option<SceneVersion> = None;
+            let mut applied = None;
             let version = pipeline_owner.with_mut(|guard| {
                 let Some(root_id) = guard.root_id() else {
                     return Err(PluginFrameError::NothingPainted);
@@ -205,10 +205,12 @@ impl PluginPipeline {
                 scene
                     .apply(surface)
                     .map_err(PluginFrameError::PatchRefused)?;
-                released = guard.scene_applied(scene.current());
+                applied = guard.scene_applied(scene.current());
                 Ok(guard.scene_frame_node().map(|_| scene.current().clone()))
             });
-            drop(released);
+            if let Some(applied) = applied {
+                applied.announce();
+            }
             version?
                 .map(Scene::from_version)
                 .ok_or(PluginFrameError::NothingPainted)

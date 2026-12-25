@@ -1287,7 +1287,7 @@ each names a form that is gone. Lines are those of the head "Context" names:
 | `crates/flui-objects/ARCHITECTURE.md` (`:17`, `:877`, `:1238`) | the row of `RenderSliverFixedExtentList` ("request-strategy retain band"), the table of malformed constraints ("empty retain band `(0, 0)`"), "Lazy slivers lay out a pinned child outside the band" | restated over the demand, `IndexBand` and `set_pinned` |
 | `crates/flui-rendering/ARCHITECTURE.md`, "Set positions belong to members and totals belong to collection containers" (`:473-478`) | "The sparse host stamps `SliverSlot { logical, semantic }` into each resident's parent data" | the lazy host stamps a `LazySlot`; for a list it holds the `SliverSlot` |
 | `crates/flui-foundation/src/observe.rs` (`:34`, `:71-72`, `:81`) | `ElementMounted::slot`, "Slot index under `parent` (0 for the root)"; `ElementMoved`, "Consumers holding a mirror update the element's parent/slot edge" and "Its slot under `parent` after the move" | each adds that the slot is 0 for a child a lazy host builds on demand, whose position is the host's and is in no event: a mirror orders such children by the order they mount in or asks the tree |
-| `ElementTree::replay_mounts`, `crates/flui-view/src/tree/element_tree.rs:268-294` | "Replay the live tree as synthetic `ElementMounted` events, in pre-order (parent before children, `child_ids` slot order)" | the replay walks a host's owned children after its listed ones, in key order, each with slot 0. On `main` the sentence is untrue already: the walk reads `child_ids` alone (`:292`), which a lazy host leaves empty, so its residents are not replayed |
+| `ElementTree::replay_mounts` and `visit_mounted`, `crates/flui-view/src/tree/element_tree.rs` | "parent before children, slot order" | the replay walks a host's owned children after its listed ones, in key order, each with slot 0 |
 | `Harness::children_of`, `crates/flui-testing/src/widgets/harness.rs:462-473` | its documentation and its sort by `node.slot()` | children of a lazy host in key order, by the host's `lazy_slot_of` (§4) |
 | The module documentation of `child_manager.rs`, `sparse_children.rs`, `keep_alive.rs`, `render_place.rs`, `context/layout.rs`, `protocol/erased_layout.rs`, `sliver_protocol.rs` (`:156-185`), `sliver_grid.rs` (`:75-109`) and `layout_builder.rs` (`:72-79`) | the index forms, the two sinks, the watch for pins, the slot a place carries, `ChildLayout` as the outcome of `request_child_build` with a `NoChild` no context answers, a window of any size that one service builds in its frame, the band passes as headroom for an estimate that shifts | rewritten with the code: a window that lacks more than 1,000 children spends a band pass for each thousand |
 
@@ -2063,10 +2063,6 @@ What this record states from reading and did not measure:
 
 Found on `main` while this record was grounded, and not decided by it:
 
-- `ElementTree::replay_mounts` reaches no resident of a lazy host
-  (`crates/flui-view/src/tree/element_tree.rs:292` walks `child_ids`, which such a host leaves
-  empty). The first change repairs it, since it rewrites that function's documentation ("What
-  each change builds").
 - The comment at `crates/flui-runtime/Cargo.toml:132-133` gives
   `push_pending_child_request_for_test` as a reason for the `testing` feature of
   flui-rendering. No code at that head has the name.
