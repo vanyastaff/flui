@@ -753,7 +753,9 @@ fn a_probed_device_drops_every_window_surface_for_the_owner_to_replace() {
         rig.backend.lose_device();
         for _ in 0..64 {
             rig.backend
-                .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
+                .script_rebuild(ScriptedAnswer::Fail(Error::NoSupportedGpu {
+                    tried: Vec::new(),
+                }));
         }
         while !matches!(rig.sender.device().health, DeviceHealth::GivenUp { .. }) {
             let _ = rig.executor.step();

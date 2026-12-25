@@ -107,6 +107,27 @@ impl fmt::Display for BackendFailure {
     }
 }
 
+/// Why no device replaced a lost one ([`Error::DeviceRequestRefused`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum DeviceRequestRefusal {
+    /// The backend replaces a lost device instead of requesting one on this
+    /// thread: the web, where nothing may block the owner thread.
+    #[error("this backend replaces a lost device instead of requesting one")]
+    NotOnThisBackend,
+    /// Every request ticket was spent, so no answer could be told from an
+    /// earlier one and no request starts.
+    #[error("every device request ticket is spent")]
+    TicketsExhausted,
+    /// The driver did not answer the request before its deadline; its worker
+    /// is left to end on its own.
+    #[error("the driver did not answer the device request in time")]
+    Overdue,
+    /// An answer was asked for under a ticket no request in flight carries.
+    #[error("no device request is waiting under this ticket")]
+    NoRequestWaiting,
+}
+
 /// Geometry rejected before recording or GPU packing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -363,9 +384,17 @@ pub enum Error {
     /// A prepared submission or reservation belongs to a different device owner.
     #[error("prepared submission belongs to another device domain")]
     DeviceDomainMismatch,
-    /// The device owner is closing or no longer accepts preparation.
-    #[error("GPU preparation is unavailable")]
-    GpuUnavailable,
+    /// The device domain is closing: it admits no new preparation or frame,
+    /// and the work it admitted before still drains.
+    #[error("the GPU device is closing")]
+    DeviceClosing,
+    /// No device replaced a lost one (ADR-0305 §8): the request did not
+    /// start, or its answer did not come.
+    #[error("no GPU device could be requested: {cause}")]
+    DeviceRequestRefused {
+        /// Why the request did not start or did not finish.
+        cause: DeviceRequestRefusal,
+    },
     /// The caller tried to open another frame before finishing the active one.
     #[error("a frame is already active on this device domain")]
     FrameAlreadyActive,
@@ -375,13 +404,11 @@ pub enum Error {
     /// Outstanding submissions must complete before another may be admitted.
     #[error("GPU submission capacity exhausted")]
     GpuBackpressure,
-    /// Nonblocking progress on the device failed.
-    #[error("GPU progress failed: {source}")]
-    GpuProgress {
-        /// The wgpu progress failure.
-        #[source]
-        source: wgpu::PollError,
-    },
+    /// A readback asked to wait on a backend that cannot block, as on WebGPU,
+    /// where the browser drives the device's progress: the readback cannot
+    /// complete there.
+    #[error("the GPU backend cannot wait for a readback")]
+    CannotWait,
     /// The device refused the frame's own work (ADR-0460 §1): the first error
     /// in time that wgpu raised on the frame's thread while the frame
     /// allocated, encoded or submitted it. The frame was neither committed

@@ -39,9 +39,7 @@ pub(crate) fn readback_wait_outcome(
         Err(wgpu::PollError::Timeout) => Err(Error::ReadbackTimedOut { waited }),
         // A backend that cannot block (WebGPU, where the browser drives
         // progress) answers every wait so; the readback cannot complete there.
-        Err(wgpu::PollError::CantWait) => Err(Error::GpuProgress {
-            source: wgpu::PollError::CantWait,
-        }),
+        Err(wgpu::PollError::CantWait) => Err(Error::CannotWait),
         Err(wgpu::PollError::WrongSubmissionIndex(requested, completed)) => unreachable!(
             "BUG: the readback waits on the index its own submit returned, yet wgpu \
              reported index {requested} (last completed {completed}) as never submitted"
@@ -94,7 +92,7 @@ pub(crate) fn readback_texels(
     height: u32,
     bytes_per_pixel: u64,
 ) -> Result<Vec<u8>> {
-    domain.poll()?;
+    domain.poll();
     let device = domain.device();
     let align = u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let unpadded_row_bytes = u64::from(width) * bytes_per_pixel;

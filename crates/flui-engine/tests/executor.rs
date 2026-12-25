@@ -11,7 +11,7 @@ use std::{
 };
 
 use flui_engine::{
-    Error, RasterExecutor, RasterSender,
+    DeviceRequestRefusal, Error, RasterExecutor, RasterSender,
     device::DeviceHealth,
     executor::{
         ExecutorHealth, FrameOutcome, FrameStatus, LIFECYCLE_CAPACITY, PresentOutcome,
@@ -682,7 +682,7 @@ fn a_frames_texture_updates_apply_before_it_whether_shown_or_superseded() {
         .expect("accepted");
 
     rig.backend
-        .script_textures(ScriptedAnswer::Fail(Error::GpuUnavailable));
+        .script_textures(ScriptedAnswer::Fail(Error::DeviceClosing));
     second.submit_frame(image());
     let _ = rig.sender.send(textured(4)).expect("accepted");
     rig.backend.script_textures(ScriptedAnswer::Panic);
@@ -725,7 +725,7 @@ fn a_texture_panic_after_a_failed_resize_is_the_failure_held() {
         vec![9, 9, 9, 255],
     ));
     rig.backend
-        .script_resize(ScriptedAnswer::Fail(Error::GpuUnavailable));
+        .script_resize(ScriptedAnswer::Fail(Error::DeviceClosing));
     rig.backend.script_textures(ScriptedAnswer::Panic);
     let receipt = rig
         .sender
@@ -772,7 +772,7 @@ fn a_panic_takes_the_place_of_a_refusal_held_from_an_earlier_turn() {
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     rig.backend
-        .script_resize(ScriptedAnswer::Fail(Error::GpuUnavailable));
+        .script_resize(ScriptedAnswer::Fail(Error::DeviceClosing));
     let SendOutcome::Configured(generation) = rig
         .sender
         .send(RasterCommand::Configure {
@@ -1062,7 +1062,7 @@ fn every_render_outcome_settles_its_frame() {
             restamp: true,
         },
         Case {
-            answer: ScriptedAnswer::Fail(Error::GpuUnavailable),
+            answer: ScriptedAnswer::Fail(Error::DeviceClosing),
             verdict: FrameStatus::DeviceLost,
             next_damage: RESET,
             restamp: true,
@@ -1743,16 +1743,17 @@ fn an_unshown_frame_neither_breaks_nor_extends_a_fault_run() {
 /// it came back by, so the executor's loss handling rebuilds it.
 ///
 /// Red-check: skip `lose_device` for a `DeviceLost` verdict and a frame that
-/// failed with `GpuProgress` or `GpuUnavailable` leaves the device standing.
+/// failed with `DeviceClosing` or `DeviceRequestRefused` leaves the device
+/// standing.
 #[test]
 fn status_of_device_lost_variants_mark_the_domain_lost() {
     use flui_engine::executor::RasterBackend;
 
     for error in [
-        Error::GpuProgress {
-            source: wgpu::PollError::Timeout,
+        Error::DeviceClosing,
+        Error::DeviceRequestRefused {
+            cause: DeviceRequestRefusal::Overdue,
         },
-        Error::GpuUnavailable,
         Error::DeviceLost,
     ] {
         let mut rig = rig();
@@ -2904,7 +2905,9 @@ fn a_failed_rebuild_is_reported_and_the_next_waits_out_its_backoff() {
     let at = attached(&mut rig, 1);
     rig.backend.lose_device();
     rig.backend
-        .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
+        .script_rebuild(ScriptedAnswer::Fail(Error::NoSupportedGpu {
+            tried: Vec::new(),
+        }));
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
     let _ = rig.executor.step();
     assert_eq!(
@@ -2917,7 +2920,7 @@ fn a_failed_rebuild_is_reported_and_the_next_waits_out_its_backoff() {
     );
     assert!(matches!(
         rig.sender.take_device_failure(),
-        Some(Error::GpuUnavailable)
+        Some(Error::NoSupportedGpu { .. })
     ));
     assert!(rig.sender.take_device_failure().is_none(), "taken once");
     let retry_at = rig
@@ -2954,7 +2957,9 @@ fn a_slow_failed_rebuild_waits_its_backoff_from_when_it_ended() {
     rig.backend
         .set_rebuild_duration(&rig.clock, Duration::from_millis(500));
     rig.backend
-        .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
+        .script_rebuild(ScriptedAnswer::Fail(Error::NoSupportedGpu {
+            tried: Vec::new(),
+        }));
     let _ = rig.executor.step();
     let retry_at = rig
         .sender
@@ -2980,7 +2985,9 @@ fn give_up(rig: &mut Rig) {
     rig.backend.lose_device();
     for _ in 0..64 {
         rig.backend
-            .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
+            .script_rebuild(ScriptedAnswer::Fail(Error::NoSupportedGpu {
+                tried: Vec::new(),
+            }));
     }
     let mut turns = 0;
     while !matches!(rig.sender.device().health, DeviceHealth::GivenUp { .. }) {
@@ -3071,7 +3078,9 @@ fn every_probed_device_sent_is_adopted_in_order() {
         if lost {
             rig.backend.lose_device();
             rig.backend
-                .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
+                .script_rebuild(ScriptedAnswer::Fail(Error::NoSupportedGpu {
+                    tried: Vec::new(),
+                }));
             let _ = rig.executor.step();
             assert_eq!(
                 rig.sender.device().health,
@@ -3258,7 +3267,9 @@ fn a_backend_that_cannot_request_devices_gives_up_at_once() {
     assert_eq!(rig.sender.device().retry_at, None);
     assert!(matches!(
         rig.sender.take_device_failure(),
-        Some(Error::GpuUnavailable)
+        Some(Error::DeviceRequestRefused {
+            cause: DeviceRequestRefusal::NotOnThisBackend
+        })
     ));
 }
 
@@ -3512,7 +3523,9 @@ fn a_failed_device_request_waits_its_backoff_from_its_answer() {
     let _at = attached(&mut rig, 1);
     rig.backend.hold_device_requests();
     rig.backend
-        .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
+        .script_rebuild(ScriptedAnswer::Fail(Error::NoSupportedGpu {
+            tried: Vec::new(),
+        }));
     rig.backend.lose_device();
     let _ = rig.executor.step();
     rig.clock.advance(Duration::from_millis(500));
@@ -3525,7 +3538,7 @@ fn a_failed_device_request_waits_its_backoff_from_its_answer() {
     );
     assert!(matches!(
         rig.sender.take_device_failure(),
-        Some(Error::GpuUnavailable)
+        Some(Error::NoSupportedGpu { .. })
     ));
     let retry_at = rig
         .sender
@@ -3566,7 +3579,9 @@ fn a_device_request_unanswered_past_its_deadline_fails_its_attempt() {
     );
     assert!(matches!(
         rig.sender.take_device_failure(),
-        Some(Error::GpuUnavailable)
+        Some(Error::DeviceRequestRefused {
+            cause: DeviceRequestRefusal::Overdue
+        })
     ));
     let retry_at = rig
         .sender

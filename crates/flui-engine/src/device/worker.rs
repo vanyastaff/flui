@@ -173,13 +173,10 @@ mod tests {
         assert!(matches!(worker.try_answer(), Some(Ok(7))));
 
         let (wake, woken) = answered();
-        let mut worker = DeviceWorker::<u32>::start(ticket(), wake, || Err(Error::GpuUnavailable))
+        let mut worker = DeviceWorker::<u32>::start(ticket(), wake, || Err(Error::DeviceLost))
             .expect("a worker");
         woken.recv_timeout(Duration::from_secs(10)).expect("woken");
-        assert!(matches!(
-            worker.try_answer(),
-            Some(Err(Error::GpuUnavailable))
-        ));
+        assert!(matches!(worker.try_answer(), Some(Err(Error::DeviceLost))));
 
         let (wake, woken) = answered();
         let mut worker =

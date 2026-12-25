@@ -29,7 +29,7 @@ fn a_refusal_outlives_the_attempt_that_found_it() {
     let mut refusals = super::RebuildRefusals::default();
     // The first attempt unwinds after these.
     refusals.refuse(released, Error::IncompatibleSurface);
-    refusals.refuse(retried, Error::GpuUnavailable);
+    refusals.refuse(retried, Error::DeviceLost);
     refusals.refuse(detached, Error::IncompatibleSurface);
     // The next finishes: the released window is still without a surface.
     refusals.served(released, false);
@@ -961,7 +961,7 @@ fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
     );
     assert!(matches!(
         sender.take_device_failure(),
-        Some(Error::GpuUnavailable)
+        Some(Error::NoSupportedGpu { .. })
     ));
     let retry_at = sender.device().retry_at.expect("the next rebuild is paced");
     clock.advance(retry_at.duration_since(MonotonicClock::now(&clock)));

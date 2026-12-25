@@ -129,12 +129,12 @@ pub(crate) enum DomainError {
     FrameAlreadyActive,
     #[error("prepared submission belongs to another device domain")]
     ForeignOwner,
-    #[error("device domain is closing or lost")]
-    Unavailable,
+    #[error("device domain is closing")]
+    Closing,
+    #[error("device domain is lost")]
+    Lost,
     #[error("prepared submission quota exhausted")]
     SubmissionBudget,
-    #[error("nonblocking device progress failed: {0}")]
-    Poll(#[from] wgpu::PollError),
     #[error("another device domain took this device's error handler")]
     ErrorHandlerReplaced,
 }
@@ -144,6 +144,16 @@ enum Lifecycle {
     Open,
     Closing,
     Lost,
+}
+
+impl Lifecycle {
+    /// What a domain in this state answers the preparation it does not admit.
+    const fn refusal(self) -> DomainError {
+        match self {
+            Self::Lost => DomainError::Lost,
+            Self::Open | Self::Closing => DomainError::Closing,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -206,7 +216,7 @@ impl Ledger {
         let allowed = state.lifecycle == Lifecycle::Open
             || (allow_closing && state.lifecycle == Lifecycle::Closing);
         if !allowed {
-            return Err(DomainError::Unavailable);
+            return Err(state.lifecycle.refusal());
         }
         let next = state.used.checked_add(cost).ok_or(DomainError::Overflow)?;
         let frame_next = state
@@ -245,7 +255,7 @@ impl Ledger {
     fn submission(self: &Arc<Self>) -> Result<SubmissionPermit, DomainError> {
         let mut state = self.state();
         if state.lifecycle == Lifecycle::Lost {
-            return Err(DomainError::Unavailable);
+            return Err(DomainError::Lost);
         }
         if state
             .frame
@@ -293,7 +303,7 @@ impl Ledger {
     /// Why a frame could not begin now, or `None` when one could.
     fn frame_refusal(&self, state: &LedgerState) -> Option<DomainError> {
         if state.lifecycle != Lifecycle::Open {
-            return Some(DomainError::Unavailable);
+            return Some(state.lifecycle.refusal());
         }
         if state.frame.is_some() {
             return Some(DomainError::FrameAlreadyActive);
@@ -433,10 +443,10 @@ impl From<DomainError> for Error {
                 requested: limit.saturating_add(1),
                 limit,
             },
-            DomainError::Unavailable => Self::GpuUnavailable,
+            DomainError::Closing => Self::DeviceClosing,
+            DomainError::Lost => Self::DeviceLost,
             DomainError::FrameAlreadyActive => Self::FrameAlreadyActive,
             DomainError::SubmissionBudget | DomainError::Backpressure => Self::GpuBackpressure,
-            DomainError::Poll(source) => Self::GpuProgress { source },
             DomainError::ErrorHandlerReplaced => Self::GpuErrorHandlerReplaced,
         }
     }
@@ -538,7 +548,7 @@ fn submit_and_track<T>(
     };
     FirstPanic::from(first).resume();
     // The thread unwinds already, and that panic goes on: the submission is refused.
-    Err(DomainError::Unavailable)
+    Err(DomainError::Lost)
 }
 
 /// Consuming submission bundle: fields cannot be detached or submitted twice.
@@ -684,7 +694,7 @@ impl DeviceDomain {
         if self.errors.displaced() {
             return Err(DomainError::ErrorHandlerReplaced);
         }
-        self.poll()?;
+        self.poll();
         let mut scope = {
             let _gate = self.submit_gate.lock();
             self.ledger.begin_frame()?
@@ -697,7 +707,7 @@ impl DeviceDomain {
     /// opening one: for a frame whose scope opens later, inside a step that
     /// must not run on a frame the ledger refuses.
     pub(crate) fn admits_frame(&self) -> Result<(), DomainError> {
-        self.poll()?;
+        self.poll();
         let _gate = self.submit_gate.lock();
         self.ledger.admits_frame()
     }
@@ -766,7 +776,7 @@ impl DeviceDomain {
         }
         // Progress must precede admission and stay outside submit_gate: a full
         // prior backlog must be able to retire on scheduled native retries.
-        self.poll()?;
+        self.poll();
         // The submission's completion metadata is one prepared object.
         let metadata = self
             .ledger
@@ -783,17 +793,14 @@ impl DeviceDomain {
         )
     }
 
-    /// Native nonblocking progress; on WebGPU the browser supplies progress.
-    pub(crate) fn poll(&self) -> Result<(), DomainError> {
-        match self.device.poll(wgpu::PollType::Poll) {
-            Ok(_) => Ok(()),
-            Err(source) => {
-                // GpuProgress is classified as device-fatal; expose the same
-                // loss to the native recovery predicate even before a callback.
-                self.mark_lost();
-                Err(DomainError::Poll(source))
-            }
-        }
+    /// Native nonblocking progress: runs the callbacks of finished work. On
+    /// WebGPU the browser supplies progress and the call does nothing.
+    pub(crate) fn poll(&self) {
+        // wgpu 31 returns a `PollError` only to a wait: wgpu-core maps
+        // `Timeout` and `WrongSubmissionIndex` and handles a device error as
+        // fatal itself, and the WebGPU backend answers `CantWait` to `Wait`.
+        let polled = self.device.poll(wgpu::PollType::Poll);
+        debug_assert!(polled.is_ok(), "BUG: a nonblocking poll failed: {polled:?}");
     }
 
     /// Stops new preparation; already admitted work may still be submitted/drained.
@@ -870,7 +877,7 @@ impl Drop for DeviceDomain {
         // A final nonblocking progress opportunity. Dropping the owner does not
         // claim GPU completion; raw device clones remain the embedder's obligation.
         contain_final_progress(|| {
-            let _ = self.poll();
+            self.poll();
         });
     }
 }
@@ -925,7 +932,7 @@ mod tests {
         assert!(matches!(overflow, Err(DomainError::Budget { .. })));
         let kept = ledger.reserve(cost).expect("next valid operation");
         ledger.state().lifecycle = Lifecycle::Lost;
-        assert!(matches!(ledger.submission(), Err(DomainError::Unavailable)));
+        assert!(matches!(ledger.submission(), Err(DomainError::Lost)));
         assert_eq!(ledger.state().used, cost);
         drop(kept);
         assert_eq!(ledger.state().used, PreparedCost::default());
@@ -1121,10 +1128,7 @@ mod tests {
                 if fail { cost } else { PreparedCost::default() }
             );
             if fail {
-                assert!(matches!(
-                    ledger.reserve(cost),
-                    Err(DomainError::Unavailable)
-                ));
+                assert!(matches!(ledger.reserve(cost), Err(DomainError::Lost)));
             }
         }
     }
@@ -1197,11 +1201,8 @@ mod tests {
                 first.downcast_ref::<&str>().copied(),
                 Some("the first fault")
             );
-            assert!(matches!(refused.take(), Some(DomainError::Unavailable)));
-            assert!(matches!(
-                ledger.reserve(cost),
-                Err(DomainError::Unavailable)
-            ));
+            assert!(matches!(refused.take(), Some(DomainError::Lost)));
+            assert!(matches!(ledger.reserve(cost), Err(DomainError::Lost)));
         }
     }
 
@@ -1276,10 +1277,7 @@ mod tests {
                 "registration fault"
             };
             assert_eq!(payload.downcast_ref::<&str>().copied(), Some(expected));
-            assert!(matches!(
-                ledger.reserve(cost),
-                Err(DomainError::Unavailable)
-            ));
+            assert!(matches!(ledger.reserve(cost), Err(DomainError::Lost)));
             let callback = callback.expect("registration attempted even after submit panic");
             callback.complete();
             callback.complete();
@@ -1457,7 +1455,7 @@ mod tests {
             );
             assert!(matches!(
                 domain.reserve(PreparedCost::default()),
-                Err(DomainError::Unavailable)
+                Err(DomainError::Lost)
             ));
             drop(domain);
             assert!(
@@ -1505,7 +1503,7 @@ mod tests {
         domain.close();
         assert!(matches!(
             domain.reserve(PreparedCost::default()),
-            Err(DomainError::Unavailable)
+            Err(DomainError::Closing)
         ));
         domain
             .submit(prepared)

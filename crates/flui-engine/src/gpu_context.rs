@@ -491,7 +491,7 @@ impl GpuContext {
         first.contain(|| self.forget_undrawn_formats());
         first.contain(|| self.reclaim_if_all_windows_hidden());
         first.contain(|| {
-            let _ = self.domain.poll();
+            self.domain.poll();
             self.refresh_slot_memory();
             if let Some(painter) = self.painter.as_mut() {
                 painter.sweep_memory();
@@ -919,7 +919,7 @@ impl GpuContext {
         Option<flui_foundation::FrameEpoch>,
         Vec<crate::device::timestamps::PassTime>,
     ) {
-        let _ = self.domain.poll();
+        self.domain.poll();
         self.slots
             .get_mut(slot)
             .and_then(|record| record.timestamps.as_mut())
@@ -1027,7 +1027,7 @@ impl GpuContext {
         if let Some(blit) = self.blit.as_mut() {
             blit.reclaim(level);
         }
-        let _ = self.domain.poll();
+        self.domain.poll();
         if let Some(painter) = self.painter.as_mut() {
             painter.sweep_memory();
         }
@@ -1195,8 +1195,8 @@ impl GpuContext {
 
     /// Polls the device and collects any completed GPU timestamps on `slot`.
     #[cfg(feature = "testing")]
-    pub(crate) fn collect_slot_timestamps(&mut self, slot: SlotId) -> Result<()> {
-        self.domain.poll()?;
+    pub(crate) fn collect_slot_timestamps(&mut self, slot: SlotId) {
+        self.domain.poll();
         if let Some(ring) = self
             .slots
             .get_mut(slot)
@@ -1204,7 +1204,6 @@ impl GpuContext {
         {
             ring.collect();
         }
-        Ok(())
     }
 
     /// A slot target of `size` in `format`, bounded by the device's limit.
@@ -1334,7 +1333,7 @@ impl RasterBackend for GpuContext {
             if let Some(blit) = self.blit.as_mut() {
                 blit.clear_bind_group_cache();
             }
-            let _ = self.domain.poll();
+            self.domain.poll();
         }
     }
 
@@ -1434,7 +1433,7 @@ impl RasterBackend for GpuContext {
                 blit.clear_bind_group_cache();
             }
             self.reclaim_if_all_windows_hidden();
-            let _ = self.domain.poll();
+            self.domain.poll();
         }
     }
 
@@ -1490,7 +1489,7 @@ impl RasterBackend for GpuContext {
         }
         // The pools' buffers and textures are destroyed once the device is
         // polled, not when the pools drop them.
-        let _ = self.domain.poll();
+        self.domain.poll();
         if let Some(painter) = self.painter.as_mut() {
             painter.sweep_memory();
         }
