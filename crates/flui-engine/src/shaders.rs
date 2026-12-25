@@ -283,6 +283,9 @@ macro_rules! texture_shader {
 /// colour it has at a place in its box.
 const GRADIENT_HEADER: ShaderText = wgsl_source!("gradients/header.wgsl");
 
+/// How a mesh's vertex colour combines with what its paint is.
+const VERTEX_BLEND: ShaderText = wgsl_source!("include/vertex_blend.wgsl");
+
 /// What fills a path with one colour.
 const PATH_FILL_COLOR: ShaderText = wgsl_source!("path_fill_color.wgsl");
 
@@ -651,12 +654,23 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     /// A tiled and transformed `Shader::Image` over a box or a mesh (`pipelines::fragment_program`).
     IMAGE_SHADER = assembly![
         CLIP_CARRIED,
-        wgsl_source!("blend_math.wgsl"),
+        VERTEX_BLEND,
         CUBIC,
         CUBIC_FETCH,
         image_sample_in_group!(1),
         COVERAGE_PREMULTIPLIED,
         wgsl_source!("image_shader.wgsl"),
+        FRAGMENT_FOLDED,
+        FRAGMENT_ISOLATED,
+    ];
+    /// A gradient over a vertex mesh (`pipelines::fragment_program`).
+    MESH_GRADIENT = assembly![
+        CLIP_CARRIED,
+        gradient_lookup!(1, 0),
+        GRADIENT_HEADER,
+        VERTEX_BLEND,
+        COVERAGE_PREMULTIPLIED,
+        wgsl_source!("mesh_gradient.wgsl"),
         FRAGMENT_FOLDED,
         FRAGMENT_ISOLATED,
     ];
@@ -712,14 +726,32 @@ pub(crate) const GLYPH_COVERAGE_PROBE: ShaderText = assembly![
     ShaderText::Piece("}\n"),
 ];
 
-/// Stripped host prefix prepended before a `FragmentProgram`'s WGSL body.
+/// Host prefix of a `FragmentProgram`'s WGSL body over any shape but a vertex mesh.
 pub(crate) const FRAGMENT_PROGRAM_PREFIX: ShaderText = assembly![
+    PROGRAM_HOST_BELOW,
+    wgsl_source!("fragment_program_shape.wgsl"),
+    PROGRAM_HOST,
+];
+
+/// Host prefix of a `FragmentProgram`'s WGSL body over a vertex mesh, whose vertices hold a `uv`
+/// and a colour. It declares names a program sees in the other prefix and [`VERTEX_BLEND`]'s: `flui-painting`
+/// keeps a program from declaring any of them.
+pub(crate) const FRAGMENT_PROGRAM_VERTICES_PREFIX: ShaderText = assembly![
+    PROGRAM_HOST_BELOW,
+    VERTEX_BLEND,
+    wgsl_source!("fragment_program_vertices.wgsl"),
+    PROGRAM_HOST,
+];
+
+/// What the host of a program calls.
+const PROGRAM_HOST_BELOW: ShaderText = assembly![
     CLIP_CARRIED,
     COVERAGE,
     CUBIC,
-    wgsl_source!("include/tiled_image.wgsl"),
-    wgsl_source!("fragment_program_host.wgsl"),
+    wgsl_source!("include/tiled_image.wgsl")
 ];
+
+const PROGRAM_HOST: ShaderText = wgsl_source!("fragment_program_host.wgsl");
 
 /// Stripped fragment entry suffix appended after a `FragmentProgram`'s WGSL body.
 pub(crate) const FRAGMENT_PROGRAM_SUFFIX: ShaderText =
@@ -774,7 +806,8 @@ mod tests {
     use std::{collections::BTreeSet, path::Path};
 
     use super::{
-        COVERAGE_SHADERS, FRAGMENT_PROGRAM_PREFIX, FRAGMENT_PROGRAM_SUFFIX, ShaderText, TEXTS,
+        COVERAGE_SHADERS, FRAGMENT_PROGRAM_PREFIX, FRAGMENT_PROGRAM_SUFFIX,
+        FRAGMENT_PROGRAM_VERTICES_PREFIX, ShaderText, TEXTS,
     };
 
     /// Every shader of the engine's own, by the name a failure reports.
@@ -800,16 +833,24 @@ mod tests {
             .map(|(name, shader)| (name, shader.to_string()))
             .collect();
         // The host's part of an application's fragment program, around a body of its own.
-        texts.push((
-            "FRAGMENT_PROGRAM".to_owned(),
-            format!(
-                "{FRAGMENT_PROGRAM_PREFIX}\
-                 fn flui_fragment(_c: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {{\n\
-                 return textureSampleLevel(flui_slot_tex_0, flui_slot_sampler_0, uv, 0.0);\n\
-                 }}\n\
-                 {FRAGMENT_PROGRAM_SUFFIX}"
+        for (name, prefix) in [
+            ("FRAGMENT_PROGRAM", FRAGMENT_PROGRAM_PREFIX),
+            (
+                "FRAGMENT_PROGRAM_VERTICES",
+                FRAGMENT_PROGRAM_VERTICES_PREFIX,
             ),
-        ));
+        ] {
+            texts.push((
+                name.to_owned(),
+                format!(
+                    "{prefix}\
+                     fn flui_fragment(_c: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {{\n\
+                     return textureSampleLevel(flui_slot_tex_0, flui_slot_sampler_0, uv, 0.0);\n\
+                     }}\n\
+                     {FRAGMENT_PROGRAM_SUFFIX}"
+                ),
+            ));
+        }
         texts
     }
 
@@ -837,6 +878,7 @@ mod tests {
             collect(shader, &mut pieces);
         }
         collect(FRAGMENT_PROGRAM_PREFIX, &mut pieces);
+        collect(FRAGMENT_PROGRAM_VERTICES_PREFIX, &mut pieces);
         collect(FRAGMENT_PROGRAM_SUFFIX, &mut pieces);
         assert!(pieces.len() > 60, "{} pieces", pieces.len());
         let first_line = |piece: &'static str| piece.lines().next().unwrap_or_default();
@@ -1727,14 +1769,18 @@ mod tests {
         }
 
         let mut all_texts = compiled_texts();
-        all_texts.push((
-            "FRAGMENT_PROGRAM.sample".to_owned(),
-            format!(
-                "{}fn flui_fragment(fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {{ return vec4<f32>(dpdx(uv), dpdy(fc)); }}\n{}",
-                super::FRAGMENT_PROGRAM_PREFIX,
-                super::FRAGMENT_PROGRAM_SUFFIX,
-            ),
-        ));
+        for prefix in [
+            super::FRAGMENT_PROGRAM_PREFIX,
+            super::FRAGMENT_PROGRAM_VERTICES_PREFIX,
+        ] {
+            all_texts.push((
+                "FRAGMENT_PROGRAM.sample".to_owned(),
+                format!(
+                    "{prefix}fn flui_fragment(fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {{ return vec4<f32>(dpdx(uv), dpdy(fc)); }}\n{}",
+                    super::FRAGMENT_PROGRAM_SUFFIX,
+                ),
+            ));
+        }
         for (name, text) in &all_texts {
             if let Err(violation) = check_shader_text(name, text) {
                 panic!("{violation}");

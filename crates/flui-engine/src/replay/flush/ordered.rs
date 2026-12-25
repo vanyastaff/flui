@@ -1007,7 +1007,8 @@ impl GpuReplay {
                 &ctx.pipelines.clip_table_bind_group_layout,
             )
         };
-        let shader_fills = self.prepare_shader_fills(segment, ctx)?;
+        let shader_fills =
+            self.prepare_shader_fills(segment, (stop_binding.as_ref(), base_stop), ctx)?;
         let inputs = PreparedSegment {
             segment,
             tess: tess.as_ref(),

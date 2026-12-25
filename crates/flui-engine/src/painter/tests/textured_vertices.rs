@@ -12,9 +12,9 @@ use flui_painting::{
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const SIZE: u32 = 64;
+pub(super) const SIZE: u32 = 64;
 
-fn render(painter: &mut FramePainter, draw: impl FnOnce(&mut Canvas)) -> Vec<u8> {
+pub(super) fn render(painter: &mut FramePainter, draw: impl FnOnce(&mut Canvas)) -> Vec<u8> {
     let (device, queue) = test_device_and_queue();
     let (target, _view) = crate::tests::support::create_target(
         &device,
@@ -46,7 +46,7 @@ fn render(painter: &mut FramePainter, draw: impl FnOnce(&mut Canvas)) -> Vec<u8>
     crate::tests::support::readback_bytes(&device, &queue, &target, SIZE, SIZE)
 }
 
-fn painter() -> FramePainter {
+pub(super) fn painter() -> FramePainter {
     let (device, queue) = test_device_and_queue();
     FramePainter::with_shared_device(device, queue, READBACK_FORMAT, (SIZE, SIZE))
 }
@@ -222,7 +222,7 @@ fn uncoloured_shape() -> VertexMesh {
 /// A mesh without colours draws the sample alone whatever its blend mode: `Dst`, which
 /// would give a vertex colour, gives the image.
 ///
-/// Red-check: set the mesh's blend to `Some(blend_mode)` in `draw_textured_vertices`
+/// Red-check: set the mesh's blend to `Some(blend_mode)` in `draw_shaded_vertices`
 /// whatever its colours, and `Dst` draws white.
 #[test]
 fn a_mesh_without_colours_draws_the_sample() {
@@ -281,7 +281,7 @@ fn a_mesh_without_texture_coordinates_samples_at_its_positions() {
 /// texel its untransformed point names, so the sample point is transformed once.
 ///
 /// Red-check: apply the current transform to the sample points in
-/// `draw_textured_vertices` as well, and the pixels miss.
+/// `draw_shaded_vertices` as well, and the pixels miss.
 #[test]
 fn a_textured_mesh_under_a_transform_samples_its_own_coordinates() {
     use flui_foundation::geometry::Matrix4;
@@ -309,7 +309,7 @@ fn a_textured_mesh_under_a_transform_samples_its_own_coordinates() {
 /// the mesh, as a non-finite one does, and the frame draws on: the triangle that does not
 /// name it draws nothing either, and a rectangle after it is drawn.
 ///
-/// Red-check: drop the `narrows` check in `draw_textured_vertices` and the first triangle
+/// Red-check: drop the `is_finite` check in `draw_shaded_vertices` and the first triangle
 /// draws its vertex colour.
 #[test]
 fn a_texture_coordinate_past_f32_drops_the_mesh() {
@@ -500,8 +500,8 @@ fn vertex_modes_draw_as_their_triangle_lists() {
 /// mode's formula, every one of the fourteen, whose results differ pairwise by more than the
 /// tolerance. `VertexBlendMode` has no advanced mode, so none can be asked for.
 ///
-/// Red-check: swap `color` and `in.vertex_color` in `fs_main`'s vertex-colour
-/// branch, swap two arms of `VertexBlendMode::blend_mode`, or drop `FLAG_VERTEX_COLORS` from
+/// Red-check: swap `color` and `in.vertex_color` in `shadeFragment`'s vertex-colour
+/// branch, swap two arms of `VertexBlendFactors::of`, or drop `FLAG_VERTEX_COLORS` from
 /// the flags `prepare_image_fill` writes, and the pixels miss.
 #[test]
 fn vertex_blend_mode_combines_colours_with_the_shader() {

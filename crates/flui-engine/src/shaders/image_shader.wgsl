@@ -5,8 +5,8 @@
 // The image has a texture of its own, so the sampler tiles it: it wraps, mirrors
 // or clamps the texels it interpolates at every level (ADR-0501 §6).
 //
-// Prepended with `include/clip.wgsl` and what it reads, `blend_math.wgsl`, `cubic.wgsl`,
-// `include/cubic_fetch.wgsl`, `include/image_sample.wgsl`, whose range is bound at group 1,
+// Prepended with `include/clip.wgsl` and what it reads, `cubic.wgsl`,
+// `include/vertex_blend.wgsl`, `include/cubic_fetch.wgsl`, `include/image_sample.wgsl`, whose range is bound at group 1,
 // bindings 3 and 4, and `include/coverage_premultiplied.wgsl`, and followed by the entry points
 // of `include/fragment_folded.wgsl` and `include/fragment_isolated.wgsl`.
 struct Viewport {
@@ -23,6 +23,7 @@ var<uniform> viewport: Viewport;
 
 struct ImageShaderUniforms {
     bounds: vec4<f32>,
+    // The box's, or of a textured mesh how its vertex colour is combined (`blendVertexColor`).
     corner_radii: vec4<f32>,
     corner_radii_y: vec4<f32>,
     transform: vec4<f32>,
@@ -30,10 +31,9 @@ struct ImageShaderUniforms {
     // Inverse shader matrix mapping local `(x, y)` to image pixel `(img_x, img_y)`.
     inv_row0: vec4<f32>,
     inv_row1: vec4<f32>,
-    // `[img_w, img_h, opacity, 0]`.
+    // `[img_w, img_h, opacity, product]`, `product` of `blendVertexColor`.
     image_meta: vec4<f32>,
-    // `[tile_x, tile_y, 0, bits]`: the `FLAG_*` bits below, and the
-    // vertex blend mode's `BLEND_*` number in bits 8 to 15, and in bits 16 to 23
+    // `[tile_x, tile_y, 0, bits]`: the `FLAG_*` bits below, and in bits 16 to 23
     // how many levels of the chain are read (`FilterQuality::Medium` and
     // `High`), `0` or `1` for level zero alone. The host counts them: GLSL ES
     // 3.0 and WebGL2 have no query for them (`textureNumLevels`).
@@ -57,7 +57,6 @@ const FLAG_BICUBIC: u32 = 8u;
 const FLAG_STRAIGHT: u32 = 16u;
 // The image has a range, which its sample passes through.
 const FLAG_RANGED: u32 = 32u;
-const VERTEX_BLEND_SHIFT: u32 = 8u;
 const MIP_LEVELS_SHIFT: u32 = 16u;
 const TILE_DECAL: u32 = 3u;
 
@@ -360,9 +359,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         color = rangedImage(color, read, in.headroom);
     }
     if ((bits & FLAG_VERTEX_COLORS) != 0u) {
-        // The sample is the source, the vertex colour the destination.
-        let mode = (bits >> VERTEX_BLEND_SHIFT) & 255u;
-        color = clamp_premultiplied(blend_porter_duff(mode, color, in.vertex_color, true));
+        color = blendVertexColor(color, in.vertex_color, img_u.corner_radii, img_u.image_meta.w);
     }
     var shaded: ShadedFragment;
     shaded.color = color * img_u.image_meta.z;

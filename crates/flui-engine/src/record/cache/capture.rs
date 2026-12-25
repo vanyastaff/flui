@@ -711,6 +711,7 @@ impl DrawSegment {
             shader_fills.get(mark.shader_fills..)?,
             |fill: &ShaderFill| {
                 Some(ShaderFill {
+                    paint: (fill.paint).with_first_stop(|first| first.checked_sub(stops_mark))?,
                     geometry: (fill.geometry)
                         .rebased([mesh_index_mark, textured_index_mark], u32::checked_sub)?,
                     ..fill.clone()

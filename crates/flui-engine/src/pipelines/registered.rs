@@ -22,8 +22,8 @@ use crate::{
     },
     error::{Error, Result},
     pipelines::fragment_program::{
-        FillOutput, ProgramGeometry, ProgramPipelineKey, ProgramUse, create_program_pipeline,
-        program_shader,
+        FillOutput, ProgramGeometry, ProgramModule, ProgramPipelineKey, ProgramUse,
+        create_program_pipeline, program_shader,
     },
 };
 
@@ -44,6 +44,7 @@ pub struct ProgramDraws {
     quad: bool,
     mesh: bool,
     stroked_mesh: bool,
+    vertex_mesh: bool,
     paint: bool,
     filter: bool,
     mask: bool,
@@ -60,6 +61,7 @@ impl ProgramDraws {
             quad: true,
             mesh: false,
             stroked_mesh: false,
+            vertex_mesh: false,
             paint: true,
             filter: false,
             mask: false,
@@ -86,8 +88,7 @@ impl ProgramDraws {
         self
     }
 
-    /// Whether the program fills a mesh (`draw_vertices`); `false` unless
-    /// set.
+    /// Whether the program fills a path; `false` unless set.
     #[must_use]
     pub fn mesh(mut self, mesh: bool) -> Self {
         self.mesh = mesh;
@@ -99,6 +100,14 @@ impl ProgramDraws {
     #[must_use]
     pub fn stroked_mesh(mut self, stroked: bool) -> Self {
         self.stroked_mesh = stroked;
+        self
+    }
+
+    /// Whether the program fills a vertex mesh (`Canvas::draw_vertices`), which is drawn from a
+    /// module of its own; `false` unless set.
+    #[must_use]
+    pub fn vertex_mesh(mut self, vertex_mesh: bool) -> Self {
+        self.vertex_mesh = vertex_mesh;
         self
     }
 
@@ -154,6 +163,7 @@ impl ProgramDraws {
             (self.quad, ProgramGeometry::Quad),
             (self.mesh, ProgramGeometry::Mesh),
             (self.stroked_mesh, ProgramGeometry::StrokedMesh),
+            (self.vertex_mesh, ProgramGeometry::VertexMesh),
         ];
         let mut keys = SmallVec::new();
         let mut add = |outputs: SmallVec<[FillOutput; 2]>, geometry, program_use| {
@@ -228,8 +238,8 @@ struct RegisteredPrograms {
     /// Every pipeline `list` asks for.
     wanted: Arc<FxHashSet<ProgramPipelineKey>>,
     pipelines: FxHashMap<(wgpu::TextureFormat, ProgramPipelineKey), PipelinePlace>,
-    /// By the program's id: one shader serves every pipeline of its program.
-    shaders: FxHashMap<u64, Shader>,
+    /// By the program's id and its module: one shader serves every pipeline of the two.
+    shaders: FxHashMap<(u64, ProgramModule), Shader>,
 }
 
 type PipelinePlace = Arc<BuiltOnce<wgpu::RenderPipeline>>;
@@ -266,7 +276,7 @@ impl ProgramTable {
                 .collect::<Vec<_>>(),
             state
                 .shaders
-                .extract_if(|id, _| !of_registered(id))
+                .extract_if(|(id, _), _| !of_registered(id))
                 .collect::<Vec<_>>(),
         );
         state.list = list;
@@ -385,8 +395,8 @@ impl ProgramTable {
             .clone();
         let shader = state
             .shaders
-            .entry(key.0)
-            .or_insert_with(|| program_shader(&program))
+            .entry((key.0, key.2.module()))
+            .or_insert_with(|| program_shader(&program, key.2.module()))
             .clone();
         let pipeline = Arc::clone(state.pipelines.entry((format, key)).or_default());
         drop(state);

@@ -402,6 +402,9 @@ impl DrawSegment {
             &mut self.budget,
             shader_fills.iter().map(|fill| {
                 let placed = ShaderFill {
+                    paint: (fill.paint)
+                        .with_first_stop(|first| first.checked_add(stop_base))
+                        .expect("BUG: a segment's stops are counted in u32"),
                     scissor: ambient.scissor,
                     clip: entry,
                     translate: moved(fill.translate, shift),

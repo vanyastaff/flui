@@ -224,6 +224,7 @@ pub(super) fn every_cache_scene(program: &FragmentProgram) -> Scene {
     draw_gradient_text(&mut canvas);
     let shaded = Paint::fill(Color::WHITE).with_shader(gradients()[0].clone());
     canvas.draw_path(&path, &shaded);
+    draw_triangle(&mut canvas, &shaded);
     // A path no analytic shadow fits takes the path shadow's mask and blur.
     canvas.draw_shadow(&path, Color::BLACK, 2.0);
     for mode in COEFFICIENT_MODES {
@@ -861,6 +862,7 @@ pub(super) fn warm_every_pipeline(context: &mut GpuContext) {
     let draws = ProgramDraws::new(program())
         .mesh(true)
         .stroked_mesh(true)
+        .vertex_mesh(true)
         .filter(true)
         .mask(true);
     context
@@ -1322,6 +1324,26 @@ fn a_registered_program_has_a_pipeline_a_format() {
         assert_eq!(builds(&mut context, &registered), 0, "the trim kept it");
         assert_eq!(builds(&mut context, &other), 1, "and not the other");
     }
+}
+
+/// A program registered for a vertex mesh is drawn over one by the pipeline the warm-up built,
+/// from a module of its own beside the rectangle's.
+///
+/// Red-check: leave `ProgramGeometry::VertexMesh` out of `ProgramDraws::pipelines`, or key the
+/// shaders of `ProgramTable` by the program alone.
+#[test]
+fn a_program_registered_for_a_vertex_mesh_builds_nothing_in_its_frame() {
+    let (mut context, slot, _mint) = context_and_slot();
+    let program = program();
+    context
+        .register_fragment_program(ProgramDraws::new(program.clone()).vertex_mesh(true))
+        .expect("the program compiles");
+    context.finish_warmup();
+    assert_eq!(context.programs.built(FORMAT).len(), 2);
+    let paint = Paint::fill(Color::WHITE).with_shader(Shader::fragment(program.shader()));
+    let meshed = picture(|canvas| draw_triangle(canvas, &paint));
+    assert_eq!(builds_of(&mut context, slot, &meshed), 0);
+    assert_eq!(builds_of(&mut context, slot, &program_scene(&program)), 0);
 }
 
 /// A registered program keeps its registration through a device rebuild: the

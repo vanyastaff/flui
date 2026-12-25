@@ -30,9 +30,42 @@ pub(crate) enum ShaderFillPaint {
         /// was recorded. The vertices of a mesh hold their `uv`.
         uv_box: [f32; 4],
     },
+    /// A gradient, which fills a [`ShaderFillGeometry::TexturedMesh`] alone: over any other
+    /// shape it is an instance of a gradient's own arena.
+    Gradient(MeshGradient),
     /// A program that masks what its target holds (`ProgramUse::Mask`,
     /// ADR-0467 §2).
     Mask(FragmentShader),
+}
+
+/// A gradient read at the points a mesh names, as `mesh_gradient.wgsl` takes it. A colour is one
+/// too, the same at every point.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MeshGradient {
+    /// Where the first of its stops stands among those of the segment.
+    pub(crate) first_stop: u32,
+    pub(crate) stop_count: u32,
+    /// `tile_mode | (encoding << 2) | (kind << GRADIENT_KIND_SHIFT)`.
+    pub(crate) flags: u32,
+    /// The size of the box its places are measured in, which holds every point of the mesh.
+    pub(crate) box_size: [f32; 2],
+    /// The geometry of its kind, as [`GradientHeader`](crate::record::effects::gradient_header::GradientHeader)
+    /// holds it.
+    pub(crate) geometry: [f32; 4],
+    pub(crate) focal: [f32; 4],
+}
+
+impl ShaderFillPaint {
+    /// The paint with the place of its first stop moved by `by`; `None` where `by` has no answer.
+    pub(crate) fn with_first_stop(&self, by: impl Fn(u32) -> Option<u32>) -> Option<Self> {
+        Some(match self {
+            Self::Gradient(gradient) => Self::Gradient(MeshGradient {
+                first_stop: by(gradient.first_stop)?,
+                ..*gradient
+            }),
+            other => other.clone(),
+        })
+    }
 }
 
 /// What a [`ShaderFill`] covers.
@@ -46,8 +79,7 @@ pub(crate) enum ShaderFillGeometry {
     Mesh(Range<u32>),
     /// The triangles these indices of
     /// [`DrawSegment::textured_mesh_indices`] draw, whose vertices name the
-    /// point the image is sampled at (ADR-0457 §2); only an image shader has
-    /// one.
+    /// point the paint is read at (ADR-0457 §2).
     TexturedMesh {
         indices: Range<u32>,
         /// How a vertex colour combines with the sample; `None` for a mesh
@@ -63,6 +95,14 @@ impl ShaderFillGeometry {
             Self::Box => ShaderGeometryKind::Quad,
             Self::Mesh(_) => ShaderGeometryKind::Mesh,
             Self::TexturedMesh { .. } => ShaderGeometryKind::TexturedMesh,
+        }
+    }
+
+    /// How the vertex colours combine with the paint, of a mesh that has any.
+    pub(crate) const fn vertex_blend(&self) -> Option<VertexBlendMode> {
+        match self {
+            Self::TexturedMesh { blend, .. } => *blend,
+            Self::Box | Self::Mesh(_) => None,
         }
     }
 
@@ -183,7 +223,7 @@ impl ShaderFill {
     /// The bytes it holds on the heap beside the pixels of its images.
     pub(crate) fn heap_bytes(&self) -> usize {
         match &self.paint {
-            ShaderFillPaint::Image(_) => 0,
+            ShaderFillPaint::Image(_) | ShaderFillPaint::Gradient(_) => 0,
             ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask(shader) => {
                 shader.uniform_bytes().len()
             }
@@ -215,14 +255,15 @@ impl ShaderFill {
 }
 
 /// One vertex of [`ShaderFillGeometry::TexturedMesh`], as `vs_textured_mesh`
-/// of `image_shader.wgsl` reads it.
+/// of `image_shader.wgsl` and `mesh_gradient.wgsl` and of
+/// `fragment_program_vertices.wgsl` read it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct TexturedMeshVertex {
     /// Where the vertex lies in the fill's bounds, `0..=1` on each axis.
     pub(crate) unit: [f32; 2],
-    /// Where the image shader is sampled, in local coordinates relative to the
-    /// bounds' origin.
+    /// Where the paint is read: for an image, in local coordinates from the origin of the bounds;
+    /// for a gradient, in its box; for a program, its `uv`.
     pub(crate) shader_point: [f32; 2],
     /// The vertex colour, premultiplied; white where the mesh has none.
     pub(crate) color: [f32; 4],

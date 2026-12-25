@@ -196,7 +196,7 @@ mod tests {
     /// Red-check: compare the two colours of a `BC1` block the other way, or take index 6 of a
     /// `BC3` block of two ends of 255 for opaque.
     #[test]
-    fn plain_and_bc_blocks_are_opaque_as_they_decode() {
+    fn bc1_and_bc3_blocks_are_opaque_as_they_decode() {
         let mut blocks = Blocks(1);
         agrees_with_the_decoder(Ktx2Format::Bc1RgbaUnorm, || blocks.block(), 20_000, 1.0);
         // Alpha blocks whose ends are near one, with indices of few kinds.

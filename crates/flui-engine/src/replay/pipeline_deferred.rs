@@ -49,6 +49,9 @@ pub(crate) enum DeferredPipeline {
         /// Whether this draw uses single-coverage `Depth16Unorm`.
         stroke_depth: StrokeDepth,
     },
+    /// A gradient over a vertex mesh under `SrcOver`, in a pass with no stroke depth. The other
+    /// modes of one are built as a frame asks: next to no draw does.
+    MeshGradient,
     /// The clear a partial frame opens with.
     BackgroundClear,
     /// The clip mask.
@@ -205,6 +208,7 @@ impl DeferredPipeline {
             }
             Self::GradientIsolation(kind, _) => Self::GradientIsolation(kind, StrokeDepth::Absent),
             Self::EarlyZ(_)
+            | Self::MeshGradient
             | Self::BackgroundClear
             | Self::ClipMasks
             | Self::Filter(_)
@@ -349,6 +353,7 @@ impl DeferredPipeline {
                 stroke_depth,
             }));
         }
+        list.push(Self::MeshGradient);
         list.extend(PASSES.map(|(samples, stroke_depth)| Self::ExternalYuv(samples, stroke_depth)));
         list.push(Self::Scene3d);
         if can_isolate && can_filter_image {
@@ -481,6 +486,10 @@ impl PipelineSet {
             } => {
                 let (gpu, programs) = self.fragment_programs_on(device);
                 _ = programs.image_shader(gpu, output, geometry, stroke_depth);
+            }
+            DeferredPipeline::MeshGradient => {
+                let (gpu, programs) = self.fragment_programs_on(device);
+                _ = programs.mesh_gradient(gpu, FillOutput::Folded(BlendMode::SrcOver));
             }
             DeferredPipeline::BackgroundClear => _ = self.background_clear(device),
             DeferredPipeline::ClipMasks => _ = self.clip_mask().find(self.frame_device(device)),
