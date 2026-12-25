@@ -2,14 +2,14 @@
 //!
 //! `catch_unwind` returns a payload without its location, which only the
 //! panic hook sees. [`install_hook`] adds a hook that appends each raise to a
-//! ring of the panicking thread; each catch of this module takes a [`Mark`]
-//! before its closure runs and [`claim`]s the record of its own raise after it
+//! ring of the panicking thread; each catch of this module takes a `Mark`
+//! before its closure runs and `claim`s the record of its own raise after it
 //! catches, and the holder of the payload carries the location in a
-//! [`Located`]. A resume records the carried location again, since
+//! `Located`. A resume records the carried location again, since
 //! `resume_unwind` does not run the hook.
 //!
 //! All of it exists only with `debug_assertions`. A release build has no
-//! hook and no ring, a [`Mark`] and a [`Located`] are zero-sized, and every
+//! hook and no ring, a `Mark` and a `Located` are zero-sized, and every
 //! location is `None`. The ring and the hook's `Once` are the `diagnostic`
 //! class of ADR-0097 §2: no behaviour reads them.
 
