@@ -44,11 +44,7 @@ use flui_platform::{SystemFailure, Unsupported};
 mod bytes;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod lane;
-#[cfg(any(test, windows, target_os = "android"))]
-#[cfg_attr(
-    target_arch = "wasm32",
-    expect(dead_code, reason = "no page keeps files")
-)]
+#[cfg(any(all(test, not(target_arch = "wasm32")), windows, target_os = "android"))]
 pub(crate) mod sealed;
 
 pub use bytes::SecretBytes;

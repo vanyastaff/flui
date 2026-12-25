@@ -30,6 +30,7 @@ use flui_painting::Alignment;
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::tap_at;
@@ -2031,7 +2032,7 @@ pub(crate) fn implicit_widgets_land_on_their_target_under_reduced_motion() {
         |t| {
             let second = t
                 .frame()
-                .read_all::<RenderOpacity, f64>(RenderOpacity::opacity)
+                .read_all::<Mounted<RenderOpacity>, f64>(|node| node.configuration().opacity())
                 .last()
                 .map(|(_, opacity)| *opacity)
                 .expect("the second child's layer");
@@ -2350,7 +2351,7 @@ fn tappable(taps: &Rc<Cell<u32>>, color: Color, height: f64) -> GestureDetector 
 /// The opacity of each child of the one cross-fade, first then second.
 fn faded(t: &mut Tester) -> Vec<f64> {
     t.frame()
-        .read_all::<RenderOpacity, f64>(RenderOpacity::opacity)
+        .read_all::<Mounted<RenderOpacity>, f64>(|node| node.configuration().opacity())
         .into_iter()
         .map(|(_, opacity)| opacity)
         .collect()
@@ -2533,11 +2534,11 @@ pub(crate) fn new_implicit_widgets_keep_velocity_across_a_spring_retarget() {
             .spring(spring())
         },
         |t| {
-            let [(_, opacity)] = <[_; 1]>::try_from(
-                t.frame()
-                    .read_all::<RenderOpacity, f64>(RenderOpacity::opacity),
-            )
-            .expect("one opacity");
+            let [(_, opacity)] =
+                <[_; 1]>::try_from(t.frame().read_all::<Mounted<RenderOpacity>, f64>(|node| {
+                    node.configuration().opacity()
+                }))
+                .expect("one opacity");
             opacity
         },
         [0.0, 1.0, 0.5],

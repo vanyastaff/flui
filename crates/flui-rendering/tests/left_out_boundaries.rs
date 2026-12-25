@@ -11,6 +11,7 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_objects::{RenderConstrainedBox, RenderOpacity, RenderRepaintBoundary};
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{SceneHost, TreeNode, box_node, inspect, update_render_object};
 
@@ -42,14 +43,14 @@ fn labelled(stage: &Stage, label: &str) -> RenderId {
 /// back an index of the opacity in view, whose update then repaints the window.
 pub(crate) fn an_opacity_in_view_is_patched_beside_a_left_out_boundary() {
     let mut strips = Strips::default();
-    let in_view = box_node(RenderOpacity::new(0.5))
+    let in_view = box_node(Mounted::new(RenderOpacity::new(0.5)))
         .label("opacity")
         .child(strips.next());
     let twice = drawn(|ctx| {
         ctx.paint_child(0);
         ctx.paint_child_at(0, Offset::new(0.0, STRIP_HEIGHT));
     })
-    .child(box_node(RenderOpacity::new(0.5)).child(strips.next()));
+    .child(box_node(Mounted::new(RenderOpacity::new(0.5))).child(strips.next()));
     // Around a boundary, so no measure answers for it: it is painted and taken out.
     let left_out = drawn(|ctx| ctx.paint_child(0)).child(boundary(twice));
     let window = box_node(far()).label("window");
@@ -59,7 +60,9 @@ pub(crate) fn an_opacity_in_view_is_patched_beside_a_left_out_boundary() {
 
     let opacity = labelled(&stage, "opacity");
     let before = stage.owner.counters();
-    update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.25));
+    update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+        o.update(&mut RenderOpacity::new(0.25))
+    });
     let tree = stage.tree();
     let painted = stage.owner.counters().since(before).nodes_painted;
     let alphas = inspect::opacity_alphas(&tree);
@@ -92,14 +95,14 @@ pub(crate) fn a_boundary_served_alone_and_then_hidden_takes_what_it_slots_along(
             .child(match served {
                 Served::Painted => boundary(lowered(top).label("changes").child(inner)),
                 Served::Patched => lowered(top).child(boundary(
-                    box_node(RenderOpacity::new(0.5))
+                    box_node(Mounted::new(RenderOpacity::new(0.5)))
                         .label("changes")
                         .child(inner),
                 )),
             })
             .child(strips.next())
             .child(
-                box_node(RenderOpacity::new(0.5))
+                box_node(Mounted::new(RenderOpacity::new(0.5)))
                     .label("opacity")
                     .child(strips.next()),
             );
@@ -118,12 +121,14 @@ pub(crate) fn a_boundary_served_alone_and_then_hidden_takes_what_it_slots_along(
             // The box above the boundary is left unmarked: a mark of it would have the
             // boundary served by the window's repaint alone.
             Served::Patched => {
-                update_render_object::<RenderOpacity>(&mut stage.owner, changes, |o| {
-                    o.set_opacity(0.25)
+                update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, changes, |o| {
+                    o.update(&mut RenderOpacity::new(0.25))
                 });
             }
         }
-        update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.25));
+        update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
+            o.update(&mut RenderOpacity::new(0.25))
+        });
         let left_out = stage.frame();
         assert_eq!(left_out.len(), 2, "{served:?}");
         assert_eq!(stage.owner.boundary_record_count(), 1, "{served:?}");
@@ -162,7 +167,7 @@ pub(crate) fn a_boundary_moved_out_of_a_removed_one_to_where_it_is_hidden_leaves
         let moved = boundary(boundary(strips.next())).label("moved");
         let target = match hidden {
             Hidden::BelowTheClip => lowered(&top),
-            Hidden::Unpainted => box_node(RenderOpacity::new(0.0)),
+            Hidden::Unpainted => box_node(Mounted::new(RenderOpacity::new(0.0))),
         };
         let root = box_node(Window::new())
             .label("window")
@@ -188,8 +193,8 @@ pub(crate) fn a_boundary_moved_out_of_a_removed_one_to_where_it_is_hidden_leaves
                 stage.owner.mark_needs_paint(target);
             }
             Hidden::Unpainted => {
-                update_render_object::<RenderOpacity>(&mut stage.owner, target, |o| {
-                    o.set_opacity(1.0)
+                update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, target, |o| {
+                    o.update(&mut RenderOpacity::new(1.0))
                 });
             }
         }
@@ -220,7 +225,7 @@ pub(crate) fn a_boundary_removed_between_a_pass_and_its_scene_retires_what_the_s
     let root = box_node(Window::new())
         .label("window")
         .child(removed.label("removed"))
-        .child(box_node(RenderOpacity::new(0.0)).label("target"))
+        .child(box_node(Mounted::new(RenderOpacity::new(0.0))).label("target"))
         .child(strips.next());
     let Stage {
         mut owner, labels, ..
@@ -322,7 +327,7 @@ pub(crate) fn boundaries_that_trade_places_out_of_view_stand_nowhere() {
     let middle = boundary(list().child(inner).child(list().child(marked))).label("middle");
     let moved = list().label("moved").child(middle);
     let outer = boundary(list().label("in outer").child(moved)).label("outer");
-    let away = box_node(RenderOpacity::new(0.0))
+    let away = box_node(Mounted::new(RenderOpacity::new(0.0)))
         .label("away")
         .child(list().label("in away"));
     let content = list().label("content").child(outer).child(away);
@@ -346,7 +351,9 @@ pub(crate) fn boundaries_that_trade_places_out_of_view_stand_nowhere() {
     assert_eq!(stage.frame(), []);
     assert_eq!(stage.owner.boundary_record_count(), 0);
 
-    update_render_object::<RenderOpacity>(&mut stage.owner, away, |o| o.set_opacity(1.0));
+    update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, away, |o| {
+        o.update(&mut RenderOpacity::new(1.0))
+    });
     let risen = Rect::from_ltrb(0.0, -5.0, 100.0, STRIP_HEIGHT);
     assert_eq!(stage.frame(), [strip_at(0, 0.0), risen]);
 }

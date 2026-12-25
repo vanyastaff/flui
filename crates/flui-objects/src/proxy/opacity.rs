@@ -1,27 +1,23 @@
-//! RenderOpacity - applies transparency to a single child.
+//! RenderOpacity - paints a single child at an alpha, in a box tree and in a sliver tree.
 
-use flui_foundation::Single;
-use flui_foundation::geometry::{Offset, Size};
+use flui_foundation::inspect::{Fields, Inspect, Unit};
+use flui_rendering::{
+    RenderUpdateImpact,
+    layout::{Hooks, Render, RenderConfig, Through},
+    traits::{PaintEffects, PaintOpacity},
+};
 
 use crate::opacity_sample::OpacitySample;
 
-use flui_rendering::{
-    context::{BoxHitTestContext, BoxLayoutContext},
-    parent_data::BoxParentData,
-    traits::{PaintEffects, PaintOpacity, RenderBox},
-};
-
-/// A render object that applies transparency to its child.
+/// A render object that paints its child at an alpha.
 ///
-/// The opacity value ranges from 0.0 (fully transparent) to 1.0 (fully opaque).
-/// When opacity is 0.0, the child is completely invisible but still takes up
-/// space and can receive hit tests.
+/// The opacity ranges from 0.0 (fully transparent) to 1.0 (fully opaque). It changes neither the
+/// layout nor the hit test: at 0.0 the child is not painted, and it still takes up its space and
+/// receives hits. It serves a box tree and a sliver tree alike.
 ///
-/// # Performance
-///
-/// Opacity creates a compositing layer, which has some performance cost.
-/// For animating opacity, consider using `RenderAnimatedOpacity` which can
-/// optimize the case where opacity changes frequently.
+/// Between the ends the child is painted into a layer of its own; at 1.0 there is none. For an
+/// opacity that follows an animation, [`RenderAnimatedOpacity`](crate::RenderAnimatedOpacity)
+/// changes that layer without an update of the view.
 ///
 /// # Example
 ///
@@ -31,108 +27,105 @@ use flui_rendering::{
 /// let opacity = RenderOpacity::new(0.5); // 50% transparent
 /// assert_eq!(opacity.opacity(), 0.5);
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, RenderConfig)]
 pub struct RenderOpacity {
-    /// Opacity value (0.0 = transparent, 1.0 = opaque).
-    opacity: f64,
-    /// Whether we have a child.
-    has_child: bool,
-    /// Whether the child's semantics are published at opacity `0.0` too.
+    #[affects(by = Fade::change)]
+    fade: Fade,
+}
+
+/// How far a child is faded out, and whether assistive technology loses it with the last of it.
+/// The two decide together what a change of either marks.
+#[derive(Debug, Clone, Copy)]
+struct Fade {
+    opacity: PaintOpacity,
     always_include_semantics: bool,
 }
 
+impl Fade {
+    fn is_painted(self) -> bool {
+        self.opacity.alpha() > 0.0
+    }
+
+    /// Whether the child is painted into an opacity layer.
+    fn is_layered(self) -> bool {
+        OpacitySample::is_layered(self.opacity.alpha())
+    }
+
+    fn includes_semantics(self) -> bool {
+        self.always_include_semantics || self.is_painted()
+    }
+
+    /// What going from `shown` to `next` marks: first the opacity goes there, then the flag.
+    fn change(shown: &Self, next: &Self) -> RenderUpdateImpact {
+        let faded = Self {
+            opacity: next.opacity,
+            ..*shown
+        };
+        let mut impact = RenderUpdateImpact::NONE;
+        if shown.opacity != faded.opacity {
+            // An alpha that stays between the ends lands only on the layer this node pushes, so
+            // the frame rebuilds that layer and replays what the repaint boundary around it
+            // retains.
+            impact |= RenderUpdateImpact::COMPOSITED_LAYER_UPDATE;
+        }
+        // At 0 the subtree is not painted and at 1 it is painted without a layer. A step to or
+        // from either changes what the frame holds, and there is no layer to patch on one side.
+        if shown.is_layered() != faded.is_layered() || shown.is_painted() != faded.is_painted() {
+            impact |= RenderUpdateImpact::PAINT;
+        }
+        if shown.includes_semantics() != faded.includes_semantics()
+            || faded.includes_semantics() != next.includes_semantics()
+        {
+            impact |= RenderUpdateImpact::SEMANTICS;
+        }
+        impact
+    }
+}
+
 impl RenderOpacity {
-    /// Creates a new opacity render object with the given opacity.
-    ///
-    /// # Arguments
-    ///
-    /// * `opacity` - Opacity value (0.0 = transparent, 1.0 = opaque). Values
-    ///   outside [0.0, 1.0] are clamped.
+    /// A child painted at `opacity`, clamped to `0.0..=1.0`.
+    #[must_use]
     pub fn new(opacity: f64) -> Self {
-        let clamped = PaintOpacity::new(opacity).alpha();
         Self {
-            opacity: clamped,
-            has_child: false,
-            always_include_semantics: false,
+            fade: Fade {
+                opacity: PaintOpacity::new(opacity),
+                always_include_semantics: false,
+            },
         }
     }
 
-    /// Creates a fully opaque render object (opacity = 1.0).
+    /// A child painted as it is (opacity 1.0).
+    #[must_use]
     pub fn opaque() -> Self {
         Self::new(1.0)
     }
 
-    /// Creates a fully transparent render object (opacity = 0.0).
+    /// A child that is not painted (opacity 0.0).
+    #[must_use]
     pub fn transparent() -> Self {
         Self::new(0.0)
     }
 
-    /// Returns the current opacity value.
-    pub fn opacity(&self) -> f64 {
-        self.opacity
+    /// Whether the child's semantics are published at opacity `0.0` too.
+    ///
+    /// Off by default: a fully transparent child is hidden from assistive technology as it is
+    /// from sight. A fade that should stay reachable while invisible sets it.
+    #[must_use]
+    pub fn with_always_include_semantics(mut self, include: bool) -> Self {
+        self.fade.always_include_semantics = include;
+        self
     }
 
-    /// Sets the opacity value.
-    ///
-    /// # Arguments
-    ///
-    /// * `opacity` - Opacity value (0.0 = transparent, 1.0 = opaque).
-    pub fn set_opacity(&mut self, opacity: f64) -> flui_rendering::RenderUpdateImpact {
-        let clamped = PaintOpacity::new(opacity).alpha();
-        if self.opacity == clamped {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        let was_layered = OpacitySample::is_layered(self.opacity);
-        let was_painted = self.opacity > 0.0;
-        let old_includes_semantics = self.includes_child_semantics();
-        self.opacity = clamped;
-        // An alpha that stays between the ends lands only on the `OpacityLayer` this node pushes,
-        // so the frame rebuilds that layer and replays the retained output of the enclosing
-        // repaint boundary.
-        let mut impact = flui_rendering::RenderUpdateImpact::COMPOSITED_LAYER_UPDATE;
-        // At 0 the subtree is not painted and at 1 it is painted without a layer. A step to or
-        // from either changes what the frame holds, and there is no layer to patch on one side.
-        if was_layered != OpacitySample::is_layered(clamped) || was_painted != (clamped > 0.0) {
-            impact |= flui_rendering::RenderUpdateImpact::PAINT;
-        }
-        if old_includes_semantics != self.includes_child_semantics() {
-            impact |= flui_rendering::RenderUpdateImpact::SEMANTICS;
-        }
-        impact
+    /// The opacity, in `0.0..=1.0`.
+    #[must_use]
+    pub fn opacity(&self) -> f64 {
+        self.fade.opacity.alpha()
     }
 
     /// Whether the child's semantics are published at opacity `0.0` too.
-    ///
-    /// Off by default: a fully transparent child is hidden from assistive
-    /// technology as it is from sight. A fade that should stay reachable
-    /// while invisible sets it.
-    #[inline]
     #[must_use]
     pub fn always_include_semantics(&self) -> bool {
-        self.always_include_semantics
-    }
-
-    /// Sets whether the child's semantics are published at opacity `0.0`;
-    /// a change that alters what is published republishes semantics.
-    pub fn set_always_include_semantics(
-        &mut self,
-        value: bool,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.always_include_semantics == value {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        let old_includes_semantics = self.includes_child_semantics();
-        self.always_include_semantics = value;
-        if old_includes_semantics == self.includes_child_semantics() {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        flui_rendering::RenderUpdateImpact::SEMANTICS
-    }
-
-    /// Whether the child's semantics are visited: at a positive opacity, or
-    /// at any opacity with [`always_include_semantics`](Self::always_include_semantics).
-    fn includes_child_semantics(&self) -> bool {
-        self.always_include_semantics || self.opacity > 0.0
+        self.fade.always_include_semantics
     }
 }
 
@@ -142,75 +135,32 @@ impl Default for RenderOpacity {
     }
 }
 
-impl flui_foundation::inspect::Inspect for RenderOpacity {
+impl Inspect for RenderOpacity {
     fn kind(&self) -> &'static str {
         "RenderOpacity"
     }
 
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        out.field("opacity", &self.opacity)
-            .unit(flui_foundation::inspect::Unit::Fraction)
+    fn inspect(&self, out: &mut Fields<'_>) {
+        out.field("opacity", &self.opacity())
+            .unit(Unit::Fraction)
             .default(&1.0_f64);
-        out.field("always_include_semantics", &self.always_include_semantics)
+        out.field("always_include_semantics", &self.always_include_semantics())
             .default(&false);
     }
 }
-impl RenderBox for RenderOpacity {
-    type Arity = Single;
-    type ParentData = BoxParentData;
 
-    /// `hit_test` misses outside the size before anything else, and the type
-    /// has no hit-test transform or expanded hit area (ADR-0440).
-    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+impl Render for RenderOpacity {
+    type Children = Through;
 
-    fn perform_layout(
-        &mut self,
-        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
-    ) -> flui_rendering::RenderResult<Size> {
-        let constraints = *ctx.constraints();
-
-        if ctx.child_count() > 0 {
-            self.has_child = true;
-
-            // Layout child with same constraints
-            ctx.layout_child(0, constraints)
-        } else {
-            self.has_child = false;
-            // No child - take minimum size
-            Ok(constraints.smallest())
-        }
-    }
-
-    flui_rendering::forward_single_child_box_queries!();
-
-    fn visits_child_for_semantics(&self, _child_slot: usize, _size: Size) -> bool {
-        self.includes_child_semantics()
-    }
-
-    // paint() uses default no-op - opacity is applied via paint_effects()
-
-    fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
-        // Invisible elements can still receive hit tests
-        if !ctx.is_within_own_size() {
-            return false;
-        }
-
-        if self.has_child {
-            ctx.hit_test_child_at_offset(0, Offset::ZERO)
-        } else {
-            false
-        }
-    }
-
-    fn paint_effects(&self, _size: Size) -> PaintEffects {
-        if OpacitySample::is_layered(self.opacity) {
-            PaintEffects::NONE.with_opacity(PaintOpacity::new(self.opacity))
-        } else {
-            PaintEffects::NONE
-        }
-    }
-
-    fn skip_paint(&self) -> bool {
-        self.opacity == 0.0
-    }
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .effects(|shown| {
+            let fade = shown.node.fade;
+            if fade.is_layered() {
+                PaintEffects::NONE.with_opacity(fade.opacity)
+            } else {
+                PaintEffects::NONE
+            }
+        })
+        .skip_paint(|node| !node.fade.is_painted())
+        .visits(|shown, _slot| shown.node.fade.includes_semantics());
 }

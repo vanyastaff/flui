@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use flui_objects::{RenderOpacity, RenderSizedBox};
 use flui_rendering::RenderUpdateImpact;
+use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_testing::widgets::harness::{Harness, mount};
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
@@ -101,7 +102,7 @@ struct FadeState {
 
 impl StatefulRenderView for Fade {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderOpacity;
+    type RenderObject = Mounted<RenderOpacity>;
     type State = FadeState;
 
     fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> Self::State {
@@ -118,7 +119,7 @@ impl StatefulRenderView for Fade {
     ) -> Self::RenderObject {
         self.wires.log.borrow_mut().push("create");
         assert!(self.fail != Fail::Create, "create failure");
-        RenderOpacity::new(self.opacity * state.wires.factor.get())
+        Mounted::new(RenderOpacity::new(self.opacity * state.wires.factor.get()))
     }
 
     fn did_unmount_render_object(
@@ -146,11 +147,13 @@ impl RenderViewState<Fade> for FadeState {
         &self,
         view: &Fade,
         _ctx: &RenderObjectContext<'_>,
-        render_object: &mut RenderOpacity,
+        render_object: &mut Mounted<RenderOpacity>,
     ) -> RenderUpdateImpact {
         self.wires.log.borrow_mut().push("update");
         assert!(self.fail != Fail::Update, "update failure");
-        render_object.set_opacity(view.opacity * self.wires.factor.get())
+        render_object.update(&mut RenderOpacity::new(
+            view.opacity * self.wires.factor.get(),
+        ))
     }
 
     fn provide(&self, view: &Fade, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
@@ -216,8 +219,8 @@ fn opacities(harness: &Harness) -> Vec<f64> {
         owner
             .render_tree()
             .iter()
-            .filter_map(|(_, node)| node.downcast_render_object::<RenderOpacity>())
-            .map(RenderOpacity::opacity)
+            .filter_map(|(_, node)| node.downcast_render_object::<Mounted<RenderOpacity>>())
+            .map(|node| node.configuration().opacity())
             .collect::<Vec<f64>>()
     })
 }

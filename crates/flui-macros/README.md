@@ -4,6 +4,7 @@ The procedural macros of FLUI. An author never names this crate: each macro is
 re-exported beside the trait or function it serves, at the path the table
 gives. An application reaches the same items through the facade:
 `flui::prelude` carries the view derives, `InheritedData` and `Routable`,
+`RenderConfig` is `flui::rendering::layout::RenderConfig`,
 `Inspect` is `flui::foundation::inspect::Inspect`, `MotionValue` is in `flui::animation`, `Lerp` is in
 `flui::geometry`, and
 the entry attribute is `flui::main`.
@@ -16,6 +17,7 @@ the entry attribute is `flui::main`.
 | `#[derive(MotionValue)]` | `impl MotionValue` from each field's vector and rest distances; a field written `f64` states `#[motion(length)]` or `#[motion(fraction)]` | `flui_animation` |
 | `#[derive(Lerp)]` | a fieldwise `impl Lerp` | `flui_foundation::geometry` |
 | `#[derive(Routable)]` | `impl Routable` from `#[route("…")]` patterns and `#[nest("…")]` prefixes over a child route type | `flui_widgets` |
+| `#[derive(RenderConfig)]` | `impl RenderConfig` for a render object written as its configuration: an update that swaps in the fields that differ and answers what each states with `#[affects(..)]` | `flui_rendering::layout` |
 | `#[flui::main]` | the entry every platform starts an application from | `flui` |
 
 The attributes each macro takes, what it refuses and why are in its rustdoc
@@ -49,7 +51,7 @@ cargo heli nextest run -p flui-macros
 
 A refusal a derive makes before it needs a runtime path (an attribute out of place, repeated
 or empty, a shape it does not support) is a unit test of its `expand` here. What an accepted
-derive expands to is tested where the runtime is: `flui-view`, `flui-foundation`,
+derive expands to is tested where the runtime is: `flui-view`, `flui-foundation`, `flui-rendering`,
 `flui-animation` and `flui-widgets` for behaviour, and the trybuild suites of `flui-sdk`,
 `flui-view`, `flui-widgets` and the facade (`tests/ui/entry` for `#[flui::main]`) for what an
 author sees, a refusal included.

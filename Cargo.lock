@@ -2551,6 +2551,7 @@ dependencies = [
  "flui-foundation",
  "flui-interaction",
  "flui-layer",
+ "flui-macros",
  "flui-objects",
  "flui-painting",
  "flui-platform",

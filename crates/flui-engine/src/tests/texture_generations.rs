@@ -579,7 +579,7 @@ fn texture_cache_refuses_upload_past_hard_limit_without_corrupting_cache() {
         matches!(
             refused,
             Err(crate::error::Error::PreparedResourceLimit {
-                resource: "image texture bytes",
+                resource: "standalone image texture bytes",
                 ..
             })
         ),

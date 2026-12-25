@@ -1,9 +1,9 @@
 //! [`SliverOpacity`] — fades a sliver child within a scroll viewport.
 
 use flui_foundation::CreationSite;
-use flui_objects::RenderSliverOpacity;
+use flui_objects::RenderOpacity;
 use flui_rendering::protocol::SliverProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Makes a **sliver** child partially transparent inside a
 /// [`Viewport`](crate::Viewport).
@@ -48,26 +48,17 @@ impl SliverOpacity {
     }
 }
 
-impl RenderView for SliverOpacity {
+impl ConfiguredView for SliverOpacity {
     type Protocol = SliverProtocol;
-    type RenderObject = RenderSliverOpacity;
+    type Render = RenderOpacity;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let mut render_object = RenderSliverOpacity::new(self.opacity);
-        let _ = render_object.set_always_include_semantics(self.always_include_semantics);
-        render_object
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_opacity(self.opacity)
-            | render_object.set_always_include_semantics(self.always_include_semantics)
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderOpacity>,
+    ) -> RenderOpacity {
+        RenderOpacity::new(self.opacity)
+            .with_always_include_semantics(self.always_include_semantics)
     }
 
     flui_view::single_child_view_children!();

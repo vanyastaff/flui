@@ -31,6 +31,7 @@ use flui_objects::{
 };
 use flui_painting::paint::Path;
 use flui_painting::styling::{BorderRadius, BorderRadiusExt};
+use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{SceneHost, update_render_object};
 
@@ -286,8 +287,14 @@ fn bench_opacity_alpha_change(c: &mut Criterion) {
     bench_effect_change(
         c,
         "paint/opacity_alpha_change",
-        |layered, subtree| helpers::build_effect_tree(layered, subtree, RenderOpacity::new(0.5)),
-        |owner, id| update_render_object::<RenderOpacity>(owner, id, |o| o.set_opacity(0.25)),
+        |layered, subtree| {
+            helpers::build_effect_tree(layered, subtree, Mounted::new(RenderOpacity::new(0.5)))
+        },
+        |owner, id| {
+            update_render_object::<Mounted<RenderOpacity>>(owner, id, |o| {
+                o.update(&mut RenderOpacity::new(0.25))
+            });
+        },
     );
 }
 

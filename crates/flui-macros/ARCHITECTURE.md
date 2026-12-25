@@ -53,10 +53,10 @@ retarget seam, and asserts that the card does not rebuild on moving frames.
 All the derives use `proc-macro-crate` to resolve names in the consumer's
 manifest, in this order:
 
-1. `flui-sdk`, giving `::flui_sdk::{view,foundation,animation,widgets}`: a
+1. `flui-sdk`, giving `::flui_sdk::{view,foundation,animation,rendering,widgets}`: a
    package builds on the SDK alone (ADR-0088 §4).
 2. The owning crate (`flui-view`, `flui-foundation`, `flui-animation`,
-   `flui-widgets` for `Routable`), so framework crates and advanced consumers
+   `flui-rendering`, `flui-widgets` for `Routable`), so framework crates and advanced consumers
    keep their explicit owner/version selection.
 3. The `flui` facade, whose runtime modules serve an application.
 
@@ -86,13 +86,13 @@ dev-dependency are **Unasserted:** no test pins this.
 
 ### An attribute that would do nothing is a compile error
 
-A derive registers its helper attribute (`view`, `inspect`, `route`, `nest`, `query`)
+A derive registers its helper attribute (`view`, `inspect`, `affects`, `route`, `nest`, `query`)
 for the whole item, so rustc accepts it anywhere inside. A derive reads the
 attributes of three places: the type, its variants and their fields. Reading
 its input into a typed description, before it looks up a runtime path, it
 refuses there each attribute it could not act on:
 
-- one in a place that takes none: `#[view(...)]` on an enum's variant or field
+- one in a place that takes none: `#[affects(...)]` off a field, `#[view(...)]` on an enum's variant or field
   or a union's field, `#[inspect(...)]` on a type or a variant, `#[route]` or `#[nest]` on
   the type or a field, `#[query]` on the type, a variant or a field of a `#[nest]`
   variant;
@@ -100,7 +100,7 @@ refuses there each attribute it could not act on:
   or `site` twice on a field or on two fields, one `inspect` key twice on a
   field, a second `#[route]` or `#[nest]` on a variant or `#[query]` on a field, `rename`
   twice;
-- a list without an entry: `#[view()]`, `#[inspect()]`, `#[query()]`.
+- a list without an entry: `#[view()]`, `#[inspect()]`, `#[affects()]`, `#[query()]`.
 
 Everywhere else in the item that syn parses (a generic parameter, a parameter
 of a function pointer in a field's type, an expression or an item inside a
@@ -164,6 +164,7 @@ One test per macro counts the refusals of an input that earns several:
 `every_refusal_of_a_route_type_is_reported_in_one_build`,
 `every_refusal_of_a_converted_type_is_reported_in_one_build`,
 `every_refusal_of_a_providers_data_is_reported_in_one_build`,
+`every_refusal_of_a_configuration_is_reported_in_one_build`,
 `every_refusal_of_an_entry_signature_is_reported_in_one_build`.
 
 Because the refusals precede the manifest lookup they are unit tests of `expand`
@@ -261,6 +262,21 @@ another type's field. A union is refused: which field is live is unknown. The di
 pinned by `inspect_unmapped_field` and `inspect_unsupported_shape` in
 `crates/flui-sdk/tests/compiler_guards.rs`; behaviour by `the_derive_describes_every_shape_with_its_attributes`
 in `flui-foundation`.
+
+### RenderConfig derive: a field cannot leave out what it marks
+
+`#[derive(RenderConfig)]` (ADR-0521 §6) refuses a field without `#[affects(..)]`: a setter that
+forgets its mark shows as a stale frame, and an attribute left out shows at the build. It is the one
+way the trait is implemented, so the fields and their marks stand in one place.
+
+It also refuses a field whose type names a cell, a lock or an atomic, since a write through one
+changes the configuration with nothing marked. The check reads the type as written, inside a generic
+argument too, and does not see through an alias or into a struct of the author's; the argument of a
+function type holds nothing and is not read (`a_field_whose_type_names_a_cell_is_refused`,
+`a_type_that_only_sounds_like_a_cell_is_not_refused`).
+
+A changed field is swapped, not assigned, so its replaced value is dropped by the caller, once no
+borrow is held (`a_replaced_value_is_left_in_the_next_configuration` in `flui-rendering`).
 
 ### Routable derive: specificity order, nested prefixes, compile-time checks, hidden helpers
 

@@ -30,6 +30,7 @@ use flui_painting::{Alignment, BoxFit, ImagePlacement, PaintRecord, PaintValue};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
 use flui_rendering::input_regions::InputRegionKind;
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::{SliverMultiBoxAdaptorParentData, StackParentData};
 use flui_rendering::testing::seam;
 use flui_rendering::testing::{ParentDataSeed, RenderTester, TreeNode, box_node, sliver_node};
@@ -231,8 +232,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderOffstage", || {
         box_node(RenderOffstage::hidden()).child(leaf())
     }),
+    // One type serves both trees, so its row holds one node in each.
     ("RenderOpacity", || {
-        box_node(RenderOpacity::new(0.5)).child(leaf())
+        let half = || Mounted::new(RenderOpacity::new(0.5));
+        in_viewport(sliver_node(half()).child(
+            sliver_node(RenderSliverToBoxAdapter::new()).child(box_node(half()).child(leaf())),
+        ))
     }),
     ("RenderVisibility", || {
         box_node(RenderVisibility::new(true)).child(leaf())
@@ -638,9 +643,6 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderSliverOffstage", || {
         in_viewport(sliver_node(RenderSliverOffstage::hidden()).child(adapter()))
-    }),
-    ("RenderSliverOpacity", || {
-        in_viewport(sliver_node(RenderSliverOpacity::new(0.5)).child(adapter()))
     }),
     ("RenderSliverAnimatedOpacity", || {
         in_viewport(

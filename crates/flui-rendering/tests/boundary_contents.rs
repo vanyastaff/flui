@@ -14,6 +14,7 @@ use flui_layer::{BoundaryContent, DamageRect, DamageRegion, FullReason, Region};
 use flui_objects::{
     RenderColoredBox, RenderFlex, RenderFollowerLayer, RenderOpacity, RenderRepaintBoundary,
 };
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     pipeline::PipelineOwner,
@@ -158,7 +159,7 @@ fn a_layer_update_republishes() {
                 box_node(RenderRepaintBoundary::new())
                     .label("boundary")
                     .child(
-                        box_node(RenderOpacity::new(0.5))
+                        box_node(Mounted::new(RenderOpacity::new(0.5)))
                             .label("opacity")
                             .child(leaf()),
                     ),
@@ -175,7 +176,9 @@ fn a_layer_update_republishes() {
     let mut scene = SceneHost::new();
     let mut owner = frame(&mut scene, owner);
     let first = content(&scene, &owner, boundary);
-    update_render_object::<RenderOpacity>(&mut owner, opacity, |o| o.set_opacity(0.25));
+    update_render_object::<Mounted<RenderOpacity>>(&mut owner, opacity, |o| {
+        o.update(&mut RenderOpacity::new(0.25))
+    });
     let mut owner = frame(&mut scene, owner);
     let second = content(&scene, &owner, boundary);
     assert!(

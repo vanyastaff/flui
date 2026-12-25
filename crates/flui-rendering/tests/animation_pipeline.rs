@@ -24,6 +24,7 @@ use flui_animation::{Animation, AnimationController};
 use flui_foundation::geometry::Size;
 use flui_layer::LayerTree;
 use flui_objects::{RenderColoredBox, RenderOpacity};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     pipeline::PipelineOwner,
@@ -55,7 +56,7 @@ fn frame(scene: &mut SceneHost, owner: &mut PipelineOwner) -> Option<LayerTree> 
 
 pub(crate) fn animated_opacity_layer_follows_and_zero_alpha_skips() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let fade = owner.insert(Box::new(RenderOpacity::new(1.0)) as BoxedRenderObject);
+    let fade = owner.insert(Box::new(Mounted::new(RenderOpacity::new(1.0))) as BoxedRenderObject);
     let _child = owner
         .insert_child_render_object(fade, Box::new(RenderColoredBox::red(40.0, 40.0)))
         .expect("child");
@@ -71,7 +72,9 @@ pub(crate) fn animated_opacity_layer_follows_and_zero_alpha_skips() {
     // layer) — the child paints directly, with no OpacityLayer to pay for.
     ctrl.tick_at(std::time::Duration::from_secs_f64(0.0));
     let opacity = 1.0 - ctrl.value();
-    update_render_object::<RenderOpacity>(&mut owner, fade, |fade| fade.set_opacity(opacity));
+    update_render_object::<Mounted<RenderOpacity>>(&mut owner, fade, |fade| {
+        fade.update(&mut RenderOpacity::new(opacity))
+    });
     let tree = frame(&mut scene, &mut owner);
     let tree = tree.expect("fully-opaque frame paints");
     assert!(
@@ -87,7 +90,9 @@ pub(crate) fn animated_opacity_layer_follows_and_zero_alpha_skips() {
     for (i, t) in [0.25f64, 0.5].iter().enumerate() {
         ctrl.tick_at(std::time::Duration::from_secs_f64(*t));
         let opacity = 1.0 - ctrl.value();
-        update_render_object::<RenderOpacity>(&mut owner, fade, |fade| fade.set_opacity(opacity));
+        update_render_object::<Mounted<RenderOpacity>>(&mut owner, fade, |fade| {
+            fade.update(&mut RenderOpacity::new(opacity))
+        });
         let tree = frame(&mut scene, &mut owner);
         let tree = tree.unwrap_or_else(|| panic!("fade frame {i} must paint"));
 
@@ -105,7 +110,9 @@ pub(crate) fn animated_opacity_layer_follows_and_zero_alpha_skips() {
     // Final frame: opacity 0 — the subtree is skipped entirely.
     ctrl.tick_at(std::time::Duration::from_secs_f64(1.0));
     let opacity = 1.0 - ctrl.value();
-    update_render_object::<RenderOpacity>(&mut owner, fade, |fade| fade.set_opacity(opacity));
+    update_render_object::<Mounted<RenderOpacity>>(&mut owner, fade, |fade| {
+        fade.update(&mut RenderOpacity::new(opacity))
+    });
     let tree = frame(&mut scene, &mut owner);
     let tree = tree.expect("the zero-alpha frame still produces a (empty) tree");
     assert!(
