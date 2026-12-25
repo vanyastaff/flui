@@ -561,7 +561,7 @@ session asks for it (`InputPolicy { prefer: Os, .. }`, `--via os`, or a scenario
    - Windows: `WH_MOUSE_LL` / `WH_KEYBOARD_LL` hooks on a guard thread; an event is the lane's
      only when it carries `LLMHF_INJECTED`/`LLKHF_INJECTED` and the lane's tag in its extra
      information, so another program's injected input ends a run too. Touch and pen come as raw
-     input from the digitizers, which a device sends and the lane's synthetic device does not. A
+     input that names its device: the synthetic one the lane made is its own, any other the person's, and none is injected input. A
      hook procedure posts what it saw to its own thread's queue, so no trampoline holds the state;
    - macOS: a listen-only session `CGEventTap`; an event is the lane's only with the private source
      state, the lane's tag as its user data and the driver's `kCGEventSourceUnixProcessID`, and a
