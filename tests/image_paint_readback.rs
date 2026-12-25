@@ -1,4 +1,5 @@
-//! Pixels of `RenderImage`'s colour, colour blend mode and opacity.
+//! Pixels of `RenderImage`'s colour, colour blend mode, inversion, opacity and
+//! filter quality.
 //!
 //! A row mounts a 16 by 16 image over a blue backdrop, samples it, then sets
 //! the property it is about on the mounted image and samples the next frame:
@@ -15,7 +16,7 @@ use flui_engine::HeadlessRenderer;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderDecoratedBox, RenderImage};
-use flui_painting::paint::{BlendMode, Image};
+use flui_painting::paint::{BlendMode, FilterQuality, Image};
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_painting::{Alignment, BoxFit, ImagePlacement};
 use flui_rendering::layout;
@@ -68,9 +69,8 @@ struct Mounted {
 }
 
 impl Mounted {
-    /// Mounts the half-transparent image, filling the surface, over the
-    /// backdrop.
-    fn new() -> Self {
+    /// Mounts `image`, stretched over the surface, over the backdrop.
+    fn new(image: Image) -> Self {
         // No skip without an adapter: a readback that passes without one
         // proves nothing.
         let renderer =
@@ -84,7 +84,7 @@ impl Mounted {
             )))
             .child(
                 box_node(RenderImage::from_image(
-                    half_transparent(),
+                    image,
                     ImagePlacement::fitted(BoxFit::Fill, Alignment::CENTER),
                 ))
                 .label("image"),
@@ -102,9 +102,8 @@ impl Mounted {
         }
     }
 
-    /// Runs a frame and reads the pixels at `LEFT` and `RIGHT` of the middle
-    /// row.
-    fn sample(&mut self) -> Samples {
+    /// Runs a frame and reads the pixels at `columns` of the middle row.
+    fn sample_at<const N: usize>(&mut self, columns: [usize; N]) -> [[u8; 4]; N] {
         let layers = self
             .scene
             .run_frame(&mut self.owner)
@@ -115,15 +114,15 @@ impl Mounted {
             .render_layer_tree(&layers, (SIDE, SIDE))
             .expect("the image readback");
         let row = (SIDE / 2) as usize * SIDE as usize;
-        [LEFT, RIGHT].map(|x| {
+        columns.map(|x| {
             let at = (row + x) * 4;
             <[u8; 4]>::try_from(&pixels[at..at + 4]).expect("an RGBA pixel")
         })
     }
 
     /// Edits the mounted image, applying the impact the edit returns. Every
-    /// row's edit changes a property from its unset value, so it marks paint
-    /// and nothing else.
+    /// row's edit changes a paint property from the value held, so it marks
+    /// paint and nothing else.
     fn edit(&mut self, edit: impl FnOnce(&mut RenderImage) -> RenderUpdateImpact) {
         let impact = self
             .owner
@@ -159,10 +158,10 @@ const UNSET: Samples = [OPAQUE, BACKDROP];
 /// Mounts the image, holds that it paints `UNSET`, applies `edit` and returns
 /// the next frame's samples.
 fn after(edit: impl FnOnce(&mut RenderImage) -> RenderUpdateImpact) -> Samples {
-    let mut mounted = Mounted::new();
-    assert_pixels(mounted.sample(), UNSET, "before the edit");
+    let mut mounted = Mounted::new(half_transparent());
+    assert_pixels(mounted.sample_at([LEFT, RIGHT]), UNSET, "before the edit");
     mounted.edit(edit);
-    mounted.sample()
+    mounted.sample_at([LEFT, RIGHT])
 }
 
 const GREEN: Color = Color::rgb(0, 255, 0);
@@ -273,7 +272,81 @@ fn a_fully_transparent_tint_with_src_in_hides_the_image() {
     );
 }
 
-/// GPU readbacks of an image's colour, colour blend mode and opacity. The
+/// The inversion applies after the tint, as Flutter 3.50.3's Impeller wraps a
+/// paint's colour filter in its inversion. On the opaque half a green tint
+/// then the inversion reads the complement of the tinted pixel, where an
+/// inversion before the tint reads the tint of the complement: in source-in
+/// mode magenta against green, in `Modulate` (255, 155, 255) against
+/// (0, 155, 0). The transparent half stays transparent, and the inversion
+/// alone reads the complement of the image.
+fn an_inverted_tinted_image_inverts_after_the_tint() {
+    let complement = |pixel: [u8; 4]| [255 - pixel[0], 255 - pixel[1], 255 - pixel[2], pixel[3]];
+    assert_pixels(
+        after(|image| image.set_invert_colors(true)),
+        [complement(OPAQUE), BACKDROP],
+        "the inversion alone",
+    );
+    let rows: [(&str, BlendMode, [u8; 4]); 2] = [
+        ("the default mode", BlendMode::SrcIn, [255, 0, 255, 255]),
+        (
+            "Modulate",
+            BlendMode::Modulate,
+            complement([0, OPAQUE[1], 0, 255]),
+        ),
+    ];
+    for (case, mode, expected) in rows {
+        let inverted = after(|image| {
+            image.set_color(Some(GREEN))
+                | image.set_color_blend_mode(mode)
+                | image.set_invert_colors(true)
+        });
+        assert_pixels(inverted, [expected, BACKDROP], case);
+    }
+}
+
+/// The texel left of the seam of `two_texels`.
+const WEST: [u8; 4] = [255, 0, 0, 255];
+/// The texel right of the seam of `two_texels`.
+const EAST: [u8; 4] = [0, 0, 255, 255];
+
+/// Two texels side by side, `WEST` and `EAST`, one texel high.
+fn two_texels() -> Image {
+    Image::from_rgba8(2, 1, [WEST, EAST].concat())
+}
+
+/// An image of two texels stretched over the surface shows each texel eight
+/// pixels wide. Sampled nearest (`FilterQuality::None`), the pixels either
+/// side of the seam read the two texels unmixed; at the default `Low`, and
+/// at `Medium` and `High`, the pixel left of the seam, whose centre lies 0.44
+/// of a texel east of the west texel's centre, mixes in the east texel, so its red and
+/// blue are both far from either texel's.
+fn an_upscaled_image_is_sampled_by_its_filter_quality() {
+    const SEAM: [usize; 2] = [7, 8];
+    let mixed = |pixel: [u8; 4]| pixel[0] < 215 && pixel[2] > 40;
+    let mut mounted = Mounted::new(two_texels());
+    let low = mounted.sample_at(SEAM);
+    assert!(
+        mixed(low[0]),
+        "Low mixes the texels left of the seam: {low:?}"
+    );
+    mounted.edit(|image| image.set_filter_quality(FilterQuality::None));
+    assert_pixels(
+        mounted.sample_at(SEAM),
+        [WEST, EAST],
+        "None reads the texels unmixed",
+    );
+    for quality in [FilterQuality::Medium, FilterQuality::High] {
+        mounted.edit(|image| image.set_filter_quality(quality));
+        let seam = mounted.sample_at(SEAM);
+        assert!(
+            mixed(seam[0]),
+            "{quality:?} mixes the texels left of the seam: {seam:?}"
+        );
+    }
+}
+
+/// GPU readbacks of an image's colour, colour blend mode, inversion, opacity
+/// and filter quality. The
 /// rows run in turn on the available GPU adapter.
 #[test]
 #[ignore = "needs a GPU adapter; CI's `test` job runs it with `--run-ignored all`"]
@@ -300,6 +373,14 @@ fn image_paint_readbacks() {
             (
                 "a_fully_transparent_tint_with_src_in_hides_the_image",
                 a_fully_transparent_tint_with_src_in_hides_the_image,
+            ),
+            (
+                "an_inverted_tinted_image_inverts_after_the_tint",
+                an_inverted_tinted_image_inverts_after_the_tint,
+            ),
+            (
+                "an_upscaled_image_is_sampled_by_its_filter_quality",
+                an_upscaled_image_is_sampled_by_its_filter_quality,
             ),
         ],
     );
