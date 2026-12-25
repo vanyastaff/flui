@@ -1011,7 +1011,7 @@ fn a_frame_that_fails_before_replay_releases_the_graph_transients() {
     use flui_foundation::geometry::Matrix4;
     use flui_painting::{
         SpatialPlacement,
-        scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Projection3d, Scene3d},
+        scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
     };
 
     let (device, queue) = crate::tests::support::test_device_and_queue("Early-exit graph release");
@@ -1041,16 +1041,8 @@ fn a_frame_that_fails_before_replay_releases_the_graph_transients() {
     chained_rect(&mut painter, 16.0);
 
     // 2. A 3D scene so `prepare_scenes_ahead` runs and fails on the object limit.
-    let camera = Camera3d {
-        eye: [0.0, 0.0, 2.0],
-        target: [0.0, 0.0, 0.0],
-        up: [0.0, 1.0, 0.0],
-        projection: Projection3d::Orthographic {
-            half_height: 1.0,
-            z_near: 0.1,
-            z_far: 10.0,
-        },
-    };
+    let camera =
+        Camera3d::orthographic([0.0, 0.0, 2.0], [0.0, 0.0, 0.0], 1.0).clip_planes(0.1, 10.0);
     let scene = Arc::new(Scene3d::new(camera).with_instance(MeshInstance3d::new(
         Mesh3d::quad(1.0, 1.0),
         PbrMaterial::from_color(Color::RED, 0.5),

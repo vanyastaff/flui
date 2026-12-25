@@ -6,7 +6,7 @@
 
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::{
-    paint::{BlendMode, DashPattern, Paint, Path, PathFillType, StrokeCap, StrokeJoin},
+    paint::{BlendMode, Paint, Path, PathFillType, StrokeCap, StrokeJoin},
     styling::Color,
 };
 
@@ -438,10 +438,7 @@ fn a_stroke_that_loses_its_dashes_is_reported_once() {
     let Some(mut bench) = Bench::new("lost dashes") else {
         return;
     };
-    let paint = Paint {
-        dash_pattern: Some(DashPattern::new(vec![0.0, 0.0], 0.0)),
-        ..round(3.0)
-    };
+    let paint = round(3.0).with_dash(vec![0.0, 0.0], 0.0);
     for (end, route) in [
         (100.0, FillRoute::Tiles),
         (99.0, FillRoute::Triangles),

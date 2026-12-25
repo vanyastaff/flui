@@ -322,6 +322,10 @@ impl BoxShape {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a fit is the part taken of a source and the size it is drawn at"
+)]
 pub struct FittedSizes {
     /// The size of the part of the input to show on the output.
     pub source: Size<f64>,

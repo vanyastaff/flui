@@ -5,7 +5,7 @@ use flui_foundation::geometry::Matrix4;
 use flui_painting::{
     scene3d::{
         Camera3d, EnvironmentLight3d, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d,
-        Projection3d, RadianceSh9, Scene3d, SpotLight3d,
+        RadianceSh9, Scene3d, SpotLight3d,
     },
     styling::Color,
 };
@@ -229,16 +229,8 @@ fn spherical_harmonic_radiance_lights_each_face_by_its_normal() {
     coefficients[0] = [l00; 3];
     coefficients[3] = [l11; 3];
     let face = |side: f64| {
-        let camera = Camera3d {
-            eye: [2.0 * side, 0.0, 0.0],
-            target: [0.0, 0.0, 0.0],
-            up: [0.0, 1.0, 0.0],
-            projection: Projection3d::Orthographic {
-                half_height: 1.0,
-                z_near: 0.1,
-                z_far: 10.0,
-            },
-        };
+        let camera = Camera3d::orthographic([2.0 * side, 0.0, 0.0], [0.0, 0.0, 0.0], 1.0)
+            .clip_planes(0.1, 10.0);
         let scene = unlit(camera)
             .with_environment(EnvironmentLight3d::from_radiance(
                 RadianceSh9::new(coefficients),

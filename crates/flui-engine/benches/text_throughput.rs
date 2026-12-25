@@ -90,21 +90,10 @@ fn shape(text_ctx: &mut TextContext, text: &str) -> Arc<ShapedParagraph> {
     let spans = [(text.to_owned(), None)];
     Arc::new(
         text_ctx
-            .shape(&ParagraphSpec {
-                font_weight_adjustment: 0,
-                spans: &spans,
-                default_style: None,
-                font_size: FONT_SIZE,
-                max_width: Some(WIDTH as f32 - 32.0),
-                min_width: 0.0,
-                text_align: flui_painting::typography::TextAlign::Start,
-                line_height: None,
-                direction: TextDirection::Ltr,
-                max_lines: None,
-                wrap: true,
-                overflow: flui_painting::typography::TextOverflow::Visible,
-                max_height: None,
-            })
+            .shape(
+                &ParagraphSpec::new(&spans, FONT_SIZE, TextDirection::Ltr)
+                    .max_width(WIDTH as f32 - 32.0),
+            )
             .expect("benchmark text has valid shaping inputs")
             .to_shaped(),
     )

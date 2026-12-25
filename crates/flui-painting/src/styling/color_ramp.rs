@@ -40,6 +40,7 @@ pub enum GradientAlpha {
 /// A colour and where along a gradient it stands.
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(clippy::exhaustive_structs, reason = "a stop is a colour at a place")]
 pub struct ColorStop {
     /// Where, from 0 at the gradient's start to 1 at its end.
     pub at: f64,
@@ -82,6 +83,7 @@ pub struct ColorRamp {
 /// A gradient was given no colours.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("a gradient needs one colour or more")]
+#[expect(clippy::exhaustive_structs, reason = "the error states one fact")]
 pub struct EmptyColorRamp;
 
 impl ColorRamp {

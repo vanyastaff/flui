@@ -216,6 +216,7 @@ impl Shader {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct ImageShader {
     /// Optional image tiled by this shader.
     #[cfg_attr(feature = "serde", serde(skip))]

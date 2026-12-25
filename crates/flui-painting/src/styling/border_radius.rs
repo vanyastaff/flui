@@ -314,6 +314,7 @@ impl BorderRadiusExt for BorderRadius {
 /// ```
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(clippy::exhaustive_structs, reason = "a box has four corners")]
 pub struct BorderRadiusDirectional {
     /// The top-start corner radius.
     pub top_start: Radius<f64>,

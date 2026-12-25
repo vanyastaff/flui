@@ -188,13 +188,11 @@ impl RenderBox for SliverViewportAdapter {
         ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
     ) -> flui_rendering::RenderResult<Size> {
         let size = ctx.constraints().biggest();
-        let sc = flui_rendering::constraints::SliverConstraints {
-            remaining_paint_extent: size.height,
-            remaining_cache_extent: size.height,
-            viewport_main_axis_extent: size.height,
-            cross_axis_extent: size.width,
-            ..flui_rendering::constraints::SliverConstraints::default()
-        };
+        let sc = flui_rendering::constraints::SliverConstraints::default()
+            .with_remaining_paint_extent(size.height)
+            .with_remaining_cache_extent(size.height)
+            .with_viewport_main_axis_extent(size.height)
+            .with_cross_axis_extent(size.width);
         let _ = ctx.layout_sliver_child(0, sc)?;
         Ok(size)
     }

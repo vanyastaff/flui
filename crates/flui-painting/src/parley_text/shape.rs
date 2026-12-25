@@ -55,6 +55,7 @@ pub(crate) use widths::Moved;
 
 /// What one paragraph is shaped from.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct ParagraphSpec<'a> {
     /// The styled spans, in order; their texts concatenate to the paragraph.
     /// Each span's style is already merged over its ancestors'.
@@ -94,6 +95,124 @@ pub struct ParagraphSpec<'a> {
 
 /// What stands for the text an ellipsis leaves out, in every script.
 const ELLIPSIS: &str = "…";
+
+impl<'a> ParagraphSpec<'a> {
+    /// The paragraph of `spans`, drawn at `font_size` where a span names no size, in a box with no
+    /// limits: every line is kept, and starts at the side `direction` says.
+    #[must_use]
+    pub const fn new(
+        spans: &'a [(String, Option<TextStyle>)],
+        font_size: f32,
+        direction: TextDirection,
+    ) -> Self {
+        Self {
+            spans,
+            default_style: None,
+            font_size,
+            font_weight_adjustment: 0,
+            max_width: None,
+            min_width: 0.0,
+            text_align: TextAlign::Start,
+            line_height: None,
+            direction,
+            max_lines: None,
+            wrap: true,
+            overflow: TextOverflow::Visible,
+            max_height: None,
+        }
+    }
+
+    /// Sets [`Self::spans`].
+    #[must_use]
+    pub fn spans(mut self, spans: &'a [(String, Option<TextStyle>)]) -> Self {
+        self.spans = spans;
+        self
+    }
+
+    /// Sets [`Self::default_style`].
+    #[must_use]
+    pub fn default_style(mut self, default_style: impl Into<Option<&'a TextStyle>>) -> Self {
+        self.default_style = default_style.into();
+        self
+    }
+
+    /// Sets [`Self::font_size`].
+    #[must_use]
+    pub fn font_size(mut self, font_size: f32) -> Self {
+        self.font_size = font_size;
+        self
+    }
+
+    /// Sets [`Self::font_weight_adjustment`].
+    #[must_use]
+    pub fn font_weight_adjustment(mut self, font_weight_adjustment: i32) -> Self {
+        self.font_weight_adjustment = font_weight_adjustment;
+        self
+    }
+
+    /// Sets [`Self::max_width`].
+    #[must_use]
+    pub fn max_width(mut self, max_width: impl Into<Option<f32>>) -> Self {
+        self.max_width = max_width.into();
+        self
+    }
+
+    /// Sets [`Self::min_width`].
+    #[must_use]
+    pub fn min_width(mut self, min_width: f32) -> Self {
+        self.min_width = min_width;
+        self
+    }
+
+    /// Sets [`Self::text_align`].
+    #[must_use]
+    pub fn text_align(mut self, text_align: TextAlign) -> Self {
+        self.text_align = text_align;
+        self
+    }
+
+    /// Sets [`Self::line_height`].
+    #[must_use]
+    pub fn line_height(mut self, line_height: impl Into<Option<f32>>) -> Self {
+        self.line_height = line_height.into();
+        self
+    }
+
+    /// Sets [`Self::direction`].
+    #[must_use]
+    pub fn direction(mut self, direction: TextDirection) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    /// Sets [`Self::max_lines`].
+    #[must_use]
+    pub fn max_lines(mut self, max_lines: impl Into<Option<usize>>) -> Self {
+        self.max_lines = max_lines.into();
+        self
+    }
+
+    /// Sets [`Self::wrap`].
+    #[must_use]
+    pub fn wrap(mut self, wrap: bool) -> Self {
+        self.wrap = wrap;
+        self
+    }
+
+    /// Sets [`Self::overflow`].
+    #[must_use]
+    pub fn overflow(mut self, overflow: TextOverflow) -> Self {
+        self.overflow = overflow;
+        self
+    }
+
+    /// Sets [`Self::max_height`].
+    #[must_use]
+    pub fn max_height(mut self, max_height: impl Into<Option<f32>>) -> Self {
+        self.max_height = max_height.into();
+        self
+    }
+}
 
 impl ParagraphSpec<'_> {
     /// Whether only a hard break ends a line, whatever the box: such a line is never broken at a

@@ -19,6 +19,10 @@ use crate::traits::HitTestOutcome;
 /// lays every child out tight at that size and origin, draws nothing itself and
 /// claims no hit of its own. It is a repaint and a relayout boundary.
 #[derive(Debug, Default)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the root of a tree has no configuration of its own"
+)]
 pub struct RenderView;
 
 impl RenderView {

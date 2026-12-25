@@ -814,10 +814,8 @@ mod tests {
         }
     }
 
-    const SURFACE: flui_layer::SurfaceKey = flui_layer::SurfaceKey {
-        size: (400, 400),
-        generation: flui_foundation::SurfaceGeneration::ZERO,
-    };
+    const SURFACE: flui_layer::SurfaceKey =
+        flui_layer::SurfaceKey::new((400, 400), flui_foundation::SurfaceGeneration::ZERO);
 
     /// A chunk of `owner` that fills a 10×10 square at `at`, in an opaque
     /// color no other square of the test binary has: a test that tells chunks
@@ -1206,10 +1204,10 @@ mod tests {
                 content: std::sync::Arc::new(content.finish()),
             });
             owner
-                .apply(flui_layer::SurfaceKey {
-                    size: (2_000, 100),
-                    generation: flui_foundation::SurfaceGeneration::ZERO,
-                })
+                .apply(flui_layer::SurfaceKey::new(
+                    (2_000, 100),
+                    flui_foundation::SurfaceGeneration::ZERO,
+                ))
                 .expect("a row applies");
             let version = owner.current();
             let (mut whole, mut partial) = (Trace::default(), Trace::default());
@@ -1280,10 +1278,10 @@ mod tests {
                 content: std::sync::Arc::new(content.finish()),
             });
             owner
-                .apply(flui_layer::SurfaceKey {
-                    size: (2_000, 100),
-                    generation: flui_foundation::SurfaceGeneration::ZERO,
-                })
+                .apply(flui_layer::SurfaceKey::new(
+                    (2_000, 100),
+                    flui_foundation::SurfaceGeneration::ZERO,
+                ))
                 .expect("a row applies");
             let mut entered = Entered::default();
             walk_scene(owner.current(), Some(damage), &mut entered);
@@ -1335,10 +1333,10 @@ mod tests {
                 content: std::sync::Arc::new(content.finish()),
             });
             owner
-                .apply(flui_layer::SurfaceKey {
-                    size: (1_200, 1_200),
-                    generation: flui_foundation::SurfaceGeneration::ZERO,
-                })
+                .apply(flui_layer::SurfaceKey::new(
+                    (1_200, 1_200),
+                    flui_foundation::SurfaceGeneration::ZERO,
+                ))
                 .expect("a grid applies");
             let mut entered = Entered::default();
             // Over the square in the second row and column, clear of its

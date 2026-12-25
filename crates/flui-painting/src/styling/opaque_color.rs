@@ -18,6 +18,7 @@ pub struct OpaqueColor(Color);
 /// The colour given to [`OpaqueColor::try_new`] is not opaque.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the colour {0:?} is not opaque")]
+#[non_exhaustive]
 pub struct TranslucentColor(pub Color);
 
 impl OpaqueColor {

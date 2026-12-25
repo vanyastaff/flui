@@ -52,6 +52,10 @@ pub enum MaterialType {
 ///
 /// Reference: Material Design 3 elevation scale
 #[derive(Debug)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the name of a table of elevations, with no state"
+)]
 pub struct Elevation;
 
 impl Elevation {

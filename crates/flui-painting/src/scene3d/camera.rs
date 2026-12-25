@@ -109,6 +109,7 @@ impl Projection3d {
 
 /// Right-handed 3D camera (`+X` right, `+Y` up, `-Z` forward into screen).
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Camera3d {
     /// Camera eye position in world space.
     pub eye: [f64; 3],
@@ -147,6 +148,22 @@ impl Camera3d {
         }
     }
 
+    /// Creates an orthographic camera looking from `eye` toward `target`, which shows
+    /// `half_height` above and below it whatever the distance.
+    #[must_use]
+    pub const fn orthographic(eye: [f64; 3], target: [f64; 3], half_height: f64) -> Self {
+        Self {
+            eye,
+            target,
+            up: [0.0, 1.0, 0.0],
+            projection: Projection3d::Orthographic {
+                half_height,
+                z_near: 0.05,
+                z_far: 200.0,
+            },
+        }
+    }
+
     /// Creates a UI-centric perspective camera positioned at `(0, 0, distance)`
     /// whose `z = 0` plane matches `viewport_height` in logical pixels
     /// (`fov_y = 2 * atan((viewport_height * 0.5) / distance)`).
@@ -178,6 +195,27 @@ impl Camera3d {
                 z_far: dist * 8.0 + h * 4.0,
             },
         }
+    }
+
+    /// Sets where this camera stands.
+    #[must_use]
+    pub const fn eye(mut self, eye: [f64; 3]) -> Self {
+        self.eye = eye;
+        self
+    }
+
+    /// Sets the point this camera looks at.
+    #[must_use]
+    pub const fn target(mut self, target: [f64; 3]) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Sets the lens of this camera.
+    #[must_use]
+    pub const fn projection(mut self, projection: Projection3d) -> Self {
+        self.projection = projection;
+        self
     }
 
     /// Sets the `up` vector of this camera.

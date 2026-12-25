@@ -269,6 +269,7 @@ impl std::fmt::Display for TextLink {
 /// unless a child sets its own.
 #[derive(Debug, Default, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct TextSpan {
     /// Text content.
     pub text: Option<String>,
@@ -485,6 +486,7 @@ impl TextSpan {
 /// dimensions and alignment.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct PlaceholderSpan {
     /// Width of the placeholder.
     pub width: f64,
@@ -567,6 +569,7 @@ impl PlaceholderSpan {
 /// computed dimensions after text layout.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct PlaceholderDimensions {
     /// Width of the placeholder.
     pub width: f64,

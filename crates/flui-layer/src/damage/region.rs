@@ -94,6 +94,7 @@ pub enum ResyncReason {
 /// [`Placement::try_new`](crate::Placement::try_new) was not finite.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("a damage rectangle or placement offset is not finite")]
+#[expect(clippy::exhaustive_structs, reason = "the error states one fact")]
 pub struct NonFiniteError;
 
 /// Up to [`Region::MAX`] non-empty, pairwise disjoint damaged rectangles.

@@ -172,6 +172,7 @@ impl TryFrom<ErasedGeometry> for SliverGeometry {
 /// Returned by `TryFrom<ErasedConstraints>` when the enum variant does not
 /// match the requested protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ErasedConstraintsMismatchError {
     /// Protocol name the caller asked for.
     pub expected: &'static str,
@@ -194,6 +195,7 @@ impl std::error::Error for ErasedConstraintsMismatchError {}
 /// Returned by `TryFrom<ErasedGeometry>` when the enum variant does not
 /// match the requested protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ErasedGeometryMismatchError {
     /// Protocol name the caller asked for.
     pub expected: &'static str,

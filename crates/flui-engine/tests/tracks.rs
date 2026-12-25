@@ -262,10 +262,10 @@ fn a_tracked_scene_is_drawn_at_each_tick_with_no_frame_from_the_owner() {
     assert_eq!(shown, cadence.tick_drawn_at(rig.now()));
     assert_eq!(
         rig.sender.take_track_settled(rig.slot),
-        Some(TrackSettled {
-            frame: FrameStamp::new(rig.address, rig.epoch, rig.generation),
-            at: shown,
-        })
+        Some(TrackSettled::new(
+            FrameStamp::new(rig.address, rig.epoch, rig.generation),
+            shown
+        ))
     );
     assert_eq!(rig.sender.take_track_settled(rig.slot), None, "taken once");
     assert_eq!(

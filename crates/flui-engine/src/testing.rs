@@ -2078,6 +2078,10 @@ impl flui_platform::OwnerWait for ScriptedOwnerWait {
 /// without a connection pointer, for [`noop_surface_factory`]. Nothing reads
 /// through it; the no-op backend never opens a display.
 #[derive(Debug, Default, Clone, Copy)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the name of a display, with no state"
+)]
 pub struct FakeDisplay;
 
 /// An Xlib display handle without a connection pointer.
@@ -2110,6 +2114,10 @@ impl flui_platform::DisplayConnection for FakeDisplay {}
 /// [`GpuContext::probe`](crate::GpuContext::probe) over it asks each backend
 /// for an adapter without a window, on the machine's real GPU.
 #[derive(Debug, Default, Clone, Copy)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the name of a display, with no state"
+)]
 pub struct NoDisplay;
 
 impl raw_window_handle::HasDisplayHandle for NoDisplay {

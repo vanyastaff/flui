@@ -1105,11 +1105,9 @@ mod extent_sanitization_tests {
         assert_eq!(core.max_extent, 120.0);
 
         let view = PersistentHeaderCoreView { core: &core };
-        let constraints = SliverConstraints {
-            remaining_paint_extent: -5.0,
-            scroll_offset: 10.0,
-            ..Default::default()
-        };
+        let constraints = SliverConstraints::default()
+            .with_remaining_paint_extent(-5.0)
+            .with_scroll_offset(10.0);
         let (geom, _) = FloatingPinnedMode::update_geometry(&view, &constraints, 200.0, 60.0);
         assert!(geom.paint_extent.is_finite() && geom.paint_extent >= 0.0);
         assert!(geom.layout_extent.is_finite() && geom.layout_extent >= 0.0);

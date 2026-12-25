@@ -863,7 +863,7 @@ fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
         SpatialPlacement,
         scene3d::{
             Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, Mesh3d,
-            MeshInstance3d, PbrMaterial, Projection3d, Scene3d,
+            MeshInstance3d, PbrMaterial, Scene3d,
         },
     };
 
@@ -1007,16 +1007,8 @@ fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
     // 2. 3D PBR mesh material (`Scene3d`): dielectric quad facing +Z under an
     //    angled directional light so diffuse radiance is strictly proportional
     //    to `base_linear` once the black-albedo specular lobe is subtracted.
-    let camera = Camera3d {
-        eye: [0.0, 0.0, 2.0],
-        target: [0.0, 0.0, 0.0],
-        up: [0.0, 1.0, 0.0],
-        projection: Projection3d::Orthographic {
-            half_height: 0.5,
-            z_near: 0.1,
-            z_far: 10.0,
-        },
-    };
+    let camera =
+        Camera3d::orthographic([0.0, 0.0, 2.0], [0.0, 0.0, 0.0], 0.5).clip_planes(0.1, 10.0);
     let build_mesh_scene = |material: PbrMaterial| {
         Scene3d::new(camera)
             .with_msaa_samples(1)

@@ -1072,7 +1072,7 @@ impl RenderBox for ZeroAllocDryReference {
 /// only the scratch buffers its alignment and query path require while keeping
 /// dry queries equal to live geometry and baselines.
 pub(super) fn harness_flex_perform_layout_allocates_nothing_up_to_eight_children() {
-    use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+    use flui_foundation::testing::heap::CountingAllocator;
 
     assert!(
         CountingAllocator::is_installed(),
@@ -1085,9 +1085,10 @@ pub(super) fn harness_flex_perform_layout_allocates_nothing_up_to_eight_children
     ] {
         for alignment in [CrossAxisAlignment::Center, CrossAxisAlignment::Baseline] {
             let is_baseline = alignment == CrossAxisAlignment::Baseline;
-            let last_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
-            let last_dry_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
-            let last_dry_baseline = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+            let meter = flui_rendering::testing::BoxLayoutHeapMeter::default();
+            let last_layout = std::rc::Rc::clone(&meter.layout);
+            let last_dry_layout = std::rc::Rc::clone(&meter.dry_layout);
+            let last_dry_baseline = std::rc::Rc::clone(&meter.dry_baseline);
             let add_children = |mut parent: TreeNode| {
                 for index in 0..child_count {
                     let child = box_node(AreaLeaf {
@@ -1124,16 +1125,9 @@ pub(super) fn harness_flex_perform_layout_allocates_nothing_up_to_eight_children
                 )
             };
 
-            let mut run = RenderTester::mount(
-                box_node(flui_rendering::testing::BoxLayoutHeapMeter {
-                    layout: std::rc::Rc::clone(&last_layout),
-                    dry_layout: std::rc::Rc::clone(&last_dry_layout),
-                    dry_baseline: std::rc::Rc::clone(&last_dry_baseline),
-                })
-                .child(build_flex()),
-            )
-            .with_constraints(BoxConstraints::loose(Size::new(400.0, 80.0)))
-            .run_frame();
+            let mut run = RenderTester::mount(box_node(meter).child(build_flex()))
+                .with_constraints(BoxConstraints::loose(Size::new(400.0, 80.0)))
+                .run_frame();
 
             let target_constraints = BoxConstraints::loose(Size::new(480.0, 96.0));
             run.owner_mut()
@@ -1156,19 +1150,14 @@ pub(super) fn harness_flex_perform_layout_allocates_nothing_up_to_eight_children
             let flex_id = run.id("flex");
             let live_size = run.box_geometry(flex_id);
 
-            let ref_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
-            let ref_dry_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
-            let ref_dry_baseline = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
-            let mut ref_run = RenderTester::mount(
-                box_node(flui_rendering::testing::BoxLayoutHeapMeter {
-                    layout: ref_layout,
-                    dry_layout: std::rc::Rc::clone(&ref_dry_layout),
-                    dry_baseline: std::rc::Rc::clone(&ref_dry_baseline),
-                })
-                .child(add_children(box_node(ZeroAllocDryReference {
+            let ref_meter = flui_rendering::testing::BoxLayoutHeapMeter::default();
+            let ref_dry_layout = std::rc::Rc::clone(&ref_meter.dry_layout);
+            let ref_dry_baseline = std::rc::Rc::clone(&ref_meter.dry_baseline);
+            let mut ref_run = RenderTester::mount(box_node(ref_meter).child(add_children(
+                box_node(ZeroAllocDryReference {
                     baseline_aligned: is_baseline,
-                }))),
-            )
+                }),
+            )))
             .with_constraints(BoxConstraints::loose(Size::new(400.0, 80.0)))
             .run_frame();
 

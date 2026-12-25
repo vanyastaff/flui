@@ -8,9 +8,7 @@ use flui_layer::{Scene, SceneBuilder, TransformLayer};
 use flui_painting::{
     Canvas,
     paint::Image,
-    scene3d::{
-        Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Projection3d, Scene3d,
-    },
+    scene3d::{Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
     styling::Color,
 };
 
@@ -21,16 +19,9 @@ use crate::headless::HeadlessRenderer;
 const SIDE: (u32, u32) = (40, 30);
 
 fn orthographic() -> Scene3d {
-    Scene3d::new(Camera3d {
-        eye: [0.0, 0.0, 2.5],
-        target: [0.0, 0.0, 0.0],
-        up: [0.0, 1.0, 0.0],
-        projection: Projection3d::Orthographic {
-            half_height: 1.0,
-            z_near: 0.1,
-            z_far: 10.0,
-        },
-    })
+    Scene3d::new(
+        Camera3d::orthographic([0.0, 0.0, 2.5], [0.0, 0.0, 0.0], 1.0).clip_planes(0.1, 10.0),
+    )
     .with_msaa_samples(1)
     .with_clear_color(Color::BLACK)
     .with_lights(vec![DirectionalLight3d::new(

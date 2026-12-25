@@ -24,10 +24,7 @@ use flui_painting::{
     Canvas, DisplayList, DrawOp, FontCollection, TextContext, TextPainter, paint::Paint,
 };
 
-const SURFACE: SurfaceKey = SurfaceKey {
-    size: (800, 600),
-    generation: SurfaceGeneration::ZERO,
-};
+const SURFACE: SurfaceKey = SurfaceKey::new((800, 600), SurfaceGeneration::ZERO);
 
 /// Boundaries under the root: more than a table leaf holds, so a write
 /// copies a branch as well as a leaf.

@@ -1009,10 +1009,10 @@ mod tests {
     use super::{Refused, Resolution, device_ratio};
 
     fn decoded(width: u32, height: u32) -> DecodedImage {
-        DecodedImage {
-            pixels: Image::from_rgba8(width, height, vec![255; (width * height * 4) as usize]),
-            source_size: (400, 300),
-        }
+        DecodedImage::new(
+            Image::from_rgba8(width, height, vec![255; (width * height * 4) as usize]),
+            (400, 300),
+        )
     }
 
     fn shown(resolution: &Resolution) -> Option<(u32, u32)> {

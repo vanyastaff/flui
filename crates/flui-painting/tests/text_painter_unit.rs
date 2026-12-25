@@ -7,7 +7,7 @@ use std::sync::Arc;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
 use flui_painting::typography::{
-    FontFeature, FontVariation, OpenTypeTag, TextOverflow, TextPosition, TextSpan, TextStyle,
+    FontFeature, FontVariation, OpenTypeTag, TextPosition, TextSpan, TextStyle,
 };
 use flui_painting::{Canvas, DrawOp, FontCollection, ShapedParagraph, TextContext, TextPainter};
 
@@ -296,21 +296,11 @@ pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights()
     let color_only = TextStyle::default().with_color(flui_painting::styling::Color::BLACK);
     let spans = [("AA".to_owned(), Some(color_only))];
     let inherited = TextContext::new(&fonts)
-        .shape(&flui_painting::parley_text::ParagraphSpec {
-            spans: &spans,
-            default_style: Some(&default_style),
-            font_size: 16.0,
-            font_weight_adjustment: 237,
-            max_width: None,
-            min_width: 0.0,
-            text_align: flui_painting::typography::TextAlign::Start,
-            line_height: None,
-            direction: TextDirection::Ltr,
-            max_lines: None,
-            wrap: true,
-            overflow: TextOverflow::Visible,
-            max_height: None,
-        })
+        .shape(
+            &flui_painting::parley_text::ParagraphSpec::new(&spans, 16.0, TextDirection::Ltr)
+                .default_style(&default_style)
+                .font_weight_adjustment(237),
+        )
         .expect("valid fixture shapes");
     assert_eq!(
         inherited
@@ -716,21 +706,7 @@ pub(crate) mod parley_measurement {
             reason = "the probe size is exact in f32"
         )]
         let shaped = a
-            .shape(&ParagraphSpec {
-                font_weight_adjustment: 0,
-                spans: &spans,
-                default_style: None,
-                font_size: SIZE as f32,
-                max_width: None,
-                min_width: 0.0,
-                text_align: flui_painting::typography::TextAlign::Start,
-                line_height: None,
-                direction: TextDirection::Ltr,
-                max_lines: None,
-                wrap: true,
-                overflow: flui_painting::typography::TextOverflow::Visible,
-                max_height: None,
-            })
+            .shape(&ParagraphSpec::new(&spans, SIZE as f32, TextDirection::Ltr))
             .expect("valid fixture shapes")
             .metrics();
         painter
@@ -773,21 +749,10 @@ pub(crate) mod parley_measurement {
                 reason = "the probe size is exact in f32"
             )]
             let shaped = ctx
-                .shape(&ParagraphSpec {
-                    font_weight_adjustment: 0,
-                    spans: &spans,
-                    default_style: root,
-                    font_size: SIZE as f32,
-                    max_width: None,
-                    min_width: 0.0,
-                    text_align: flui_painting::typography::TextAlign::Start,
-                    line_height: None,
-                    direction: TextDirection::Ltr,
-                    max_lines: None,
-                    wrap: true,
-                    overflow: flui_painting::typography::TextOverflow::Visible,
-                    max_height: None,
-                })
+                .shape(
+                    &ParagraphSpec::new(&spans, SIZE as f32, TextDirection::Ltr)
+                        .default_style(root),
+                )
                 .expect("valid fixture shapes")
                 .metrics();
             assert!(

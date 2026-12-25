@@ -142,21 +142,11 @@ impl RenderBox for RenderErrorBox {
                 clippy::cast_possible_truncation,
                 reason = "logical sizes narrow to the shaper's f32 layout space"
             )]
-            let paragraph = ctx.text()?.shape_fixed(&ParagraphSpec {
-                font_weight_adjustment: 0,
-                spans: &spans,
-                default_style: Some(&style),
-                font_size: DEBUG_FONT_SIZE as f32,
-                max_width: Some(size.width as f32),
-                min_width: 0.0,
-                text_align: flui_painting::typography::TextAlign::Start,
-                line_height: None,
-                direction: TextDirection::Ltr,
-                max_lines: None,
-                wrap: true,
-                overflow: flui_painting::typography::TextOverflow::Visible,
-                max_height: None,
-            })?;
+            let paragraph = ctx.text()?.shape_fixed(
+                &ParagraphSpec::new(&spans, DEBUG_FONT_SIZE as f32, TextDirection::Ltr)
+                    .default_style(&style)
+                    .max_width(size.width as f32),
+            )?;
             Some(Arc::new(paragraph.to_shaped()))
         } else {
             None

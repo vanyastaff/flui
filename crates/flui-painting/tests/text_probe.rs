@@ -31,10 +31,7 @@ const QUESTIONS: [Question; 7] = [
         format!("loose {:?}", asker.dry_size(text, loose))
     },
     |asker, text, width| {
-        let low = TextConstraints {
-            max_height: 40.0,
-            ..TextConstraints::of_width(0.0, width)
-        };
+        let low = TextConstraints::of_width(0.0, width).with_max_height(40.0);
         format!("low {:?}", asker.dry_size(text, low))
     },
     |asker, text, width| {

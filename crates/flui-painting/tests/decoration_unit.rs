@@ -95,13 +95,9 @@ pub(crate) fn paint_order_is_shadow_background_border() {
             2.0,
             BorderStyle::Solid,
         ))))
-        .set_box_shadow(Some(vec![BoxShadow {
-            color: Color::BLACK,
-            offset: Offset::new(0.0, 2.0),
-            blur_radius: 4.0,
-            spread_radius: 1.0,
-            inset: false,
-        }]));
+        .set_box_shadow(Some(vec![
+            BoxShadow::new(Color::BLACK, Offset::new(0.0, 2.0), 4.0, 1.0).with_inset(false),
+        ]));
     let cmds = commands(&decoration);
     assert_eq!(cmds.len(), 3, "shadow + background + border");
     assert!(
@@ -273,10 +269,7 @@ pub(crate) fn a_lerped_decoration_crossfades_its_images() {
         fading_in.len() == 1 && near(fading_in[0].1, 0.25) && fading_in[0].2 == BlendMode::SrcOver,
         "a lone image fades in over the background: {fading_in:?}"
     );
-    let half = BoxDecoration::with_image(DecorationImage {
-        opacity: 0.5,
-        ..DecorationImage::new(red.clone())
-    });
+    let half = BoxDecoration::with_image(DecorationImage::new(red.clone()).with_opacity(0.5));
     let fading_out = painted(&BoxDecoration::lerp(&half, &BoxDecoration::new(), 0.5));
     assert!(
         fading_out.len() == 1 && near(fading_out[0].1, 0.25),
@@ -393,10 +386,7 @@ pub(crate) fn a_lerped_decoration_crossfades_its_images() {
     );
 
     // A layer with no opacity is no layer.
-    let invisible = BoxDecoration::with_image(DecorationImage {
-        opacity: 0.0,
-        ..DecorationImage::new(red.clone())
-    });
+    let invisible = BoxDecoration::with_image(DecorationImage::new(red.clone()).with_opacity(0.0));
     let images = painted(&BoxDecoration::lerp(&invisible, &with(&blue), 0.5));
     assert!(
         images.len() == 1
@@ -439,10 +429,8 @@ pub(crate) fn a_lerped_decoration_crossfades_its_images() {
 
     // b publishes the same image as a blend but holds no blend: the two are
     // mixed, not taken as equal, so a's layers fade to half.
-    let quarter_blue = BoxDecoration::with_image(DecorationImage {
-        opacity: 0.25,
-        ..DecorationImage::new(blue.clone())
-    });
+    let quarter_blue =
+        BoxDecoration::with_image(DecorationImage::new(blue.clone()).with_opacity(0.25));
     let halved = painted(&BoxDecoration::lerp(&crossfaded, &quarter_blue, 0.5));
     assert!(
         halved.len() == 2 && halved[0].0 == red && near(halved[0].1, 0.375),
@@ -501,10 +489,7 @@ pub(crate) fn a_lerped_decoration_crossfades_its_images() {
 
     // b's image invisible and in no layer of a's: the strongest layer is
     // published instead.
-    let unseen = BoxDecoration::with_image(DecorationImage {
-        opacity: 0.0,
-        ..DecorationImage::new(green.clone())
-    });
+    let unseen = BoxDecoration::with_image(DecorationImage::new(green.clone()).with_opacity(0.0));
     let toward_unseen = BoxDecoration::lerp(&crossfaded, &unseen, 0.5);
     assert!(
         toward_unseen
@@ -516,10 +501,7 @@ pub(crate) fn a_lerped_decoration_crossfades_its_images() {
 
     // An opacity past one counts as one, as paint draws it, so the shares
     // still add up to full coverage.
-    let overdriven = BoxDecoration::with_image(DecorationImage {
-        opacity: 2.0,
-        ..DecorationImage::new(red.clone())
-    });
+    let overdriven = BoxDecoration::with_image(DecorationImage::new(red.clone()).with_opacity(2.0));
     let images = painted(&BoxDecoration::lerp(&overdriven, &with(&blue), 0.5));
     assert!(
         images.len() == 2 && near(images[0].1, 0.5) && near(images[1].1, 0.5),
@@ -527,10 +509,8 @@ pub(crate) fn a_lerped_decoration_crossfades_its_images() {
     );
 
     // An infinite opacity counts as one, as paint draws it.
-    let boundless = BoxDecoration::with_image(DecorationImage {
-        opacity: f64::INFINITY,
-        ..DecorationImage::new(red.clone())
-    });
+    let boundless =
+        BoxDecoration::with_image(DecorationImage::new(red.clone()).with_opacity(f64::INFINITY));
     let images = painted(&BoxDecoration::lerp(&boundless, &BoxDecoration::new(), 0.5));
     assert!(
         images.len() == 1 && near(images[0].1, 0.5),
@@ -641,20 +621,8 @@ pub(crate) fn inset_shadow_paints_inside_padding_box_below_border() {
             BorderStyle::Solid,
         ))))
         .set_box_shadow(Some(vec![
-            BoxShadow {
-                color: Color::BLACK,
-                offset: Offset::new(0.0, 4.0),
-                blur_radius: 8.0,
-                spread_radius: 0.0,
-                inset: false,
-            },
-            BoxShadow {
-                color: Color::BLACK,
-                offset: Offset::new(2.0, 3.0),
-                blur_radius: 6.0,
-                spread_radius: 1.0,
-                inset: true,
-            },
+            BoxShadow::new(Color::BLACK, Offset::new(0.0, 4.0), 8.0, 0.0),
+            BoxShadow::new(Color::BLACK, Offset::new(2.0, 3.0), 6.0, 1.0).with_inset(true),
         ]));
     let mut canvas = Canvas::new();
     decoration.paint(

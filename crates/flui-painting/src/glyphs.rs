@@ -37,6 +37,7 @@ pub use registry::{FontBytes, FontRegistry, RunKey};
 
 /// One glyph of a paragraph, placed in device pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PlacedGlyph {
     /// What to rasterise.
     pub key: GlyphKey,

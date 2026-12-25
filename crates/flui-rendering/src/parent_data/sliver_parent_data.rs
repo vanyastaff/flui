@@ -33,6 +33,7 @@ use super::ParentData;
 ///     .with_layout_offset(100.0);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SliverParentData {
     /// Logical offset in scrollable axis (not paint offset).
     ///

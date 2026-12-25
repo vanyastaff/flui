@@ -54,10 +54,10 @@ fn version(
         });
     }
     owner
-        .apply(flui_layer::SurfaceKey {
-            size: (SIDE, SIDE),
-            generation: SurfaceGeneration::ZERO,
-        })
+        .apply(flui_layer::SurfaceKey::new(
+            (SIDE, SIDE),
+            SurfaceGeneration::ZERO,
+        ))
         .expect("the scene applies");
     Scene::from_version(owner.current().clone())
 }

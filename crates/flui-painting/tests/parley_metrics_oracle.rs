@@ -57,10 +57,10 @@ const WEIGHTS: [FontWeight; 2] = [FontWeight::W400, FontWeight::W700];
 fn bold_advance(weight: FontWeight, size: f64) -> f64 {
     use flui_painting::glyphs::Synthesis;
     #[expect(clippy::cast_possible_truncation, reason = "a table of small sizes")]
-    let grown = Synthesis {
-        embolden_weight: Synthesis::embolden_weight_for(f32::from(weight.value()), 400.0),
-        skew_degrees: 0,
-    }
+    let grown = Synthesis::new(
+        Synthesis::embolden_weight_for(f32::from(weight.value()), 400.0),
+        0,
+    )
     .embolden_width(size as f32);
     #[expect(clippy::cast_precision_loss, reason = "twenty clusters")]
     let clusters = TEXT.chars().count() as f64;

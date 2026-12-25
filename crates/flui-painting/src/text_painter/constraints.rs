@@ -4,6 +4,7 @@ use crate::text_layout::{TextLayoutError, error};
 
 /// How wide and how high a text may be laid out, in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct TextConstraints {
     /// The least width of the box, however narrow the text is.
     pub min_width: f64,
@@ -24,6 +25,13 @@ impl TextConstraints {
             max_width,
             max_height: f64::INFINITY,
         }
+    }
+
+    /// The same box, at most `max_height` high.
+    #[must_use]
+    pub const fn with_max_height(mut self, max_height: f64) -> Self {
+        self.max_height = max_height;
+        self
     }
 
     /// Whether a text laid out in this box is laid out in `other`.

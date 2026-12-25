@@ -356,13 +356,9 @@ fn decoration(outer: Cut, sides: [f64; 4], spread: f64, blur_radius: f64) -> Box
             bottom_right: c,
             bottom_left: d,
         }))
-        .set_box_shadow(Some(vec![BoxShadow {
-            color: Color::WHITE,
-            offset: Offset::ZERO,
-            blur_radius,
-            spread_radius: spread,
-            inset: true,
-        }]))
+        .set_box_shadow(Some(vec![
+            BoxShadow::new(Color::WHITE, Offset::ZERO, blur_radius, spread).with_inset(true),
+        ]))
 }
 
 /// The blur radius whose sigma is `sigma`.

@@ -16,7 +16,7 @@ use flui_layer::{
 };
 use flui_painting::scene3d::{
     Camera3d, DirectionalLight3d, LayerSurface, Mesh3d, MeshInstance3d, MeshSurfaceId, PbrMaterial,
-    Projection3d, Scene3d,
+    Scene3d,
 };
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
@@ -25,10 +25,7 @@ use crate::frame::damage::FramePlan;
 use crate::headless::RetainedCapture;
 
 const SIDE: u32 = 128;
-const SURFACE: SurfaceKey = SurfaceKey {
-    size: (SIDE, SIDE),
-    generation: flui_foundation::SurfaceGeneration::ZERO,
-};
+const SURFACE: SurfaceKey = SurfaceKey::new((SIDE, SIDE), flui_foundation::SurfaceGeneration::ZERO);
 const GREEN: [u8; 4] = [0, 255, 0, 255];
 
 /// The scene's box: the quad covers its middle three quarters.
@@ -74,16 +71,8 @@ fn publish_child(writer: &mut SceneWriter<'_>, node: SceneNodeId, left: Color, r
 /// A white quad seen face on through an orthographic camera, lit from the front, its base
 /// colour texture the surface `id`.
 fn scene(id: MeshSurfaceId) -> Scene3d {
-    let camera = Camera3d {
-        eye: [0.0, 0.0, 2.5],
-        target: [0.0, 0.0, 0.0],
-        up: [0.0, 1.0, 0.0],
-        projection: Projection3d::Orthographic {
-            half_height: 1.0,
-            z_near: 0.1,
-            z_far: 10.0,
-        },
-    };
+    let camera =
+        Camera3d::orthographic([0.0, 0.0, 2.5], [0.0, 0.0, 0.0], 1.0).clip_planes(0.1, 10.0);
     Scene3d::new(camera)
         .with_lights(vec![DirectionalLight3d::new(
             [0.0, 0.0, -1.0],

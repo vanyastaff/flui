@@ -1397,10 +1397,8 @@ struct RetainedScreen {
 }
 
 impl RetainedScreen {
-    const SURFACE: flui_layer::SurfaceKey = flui_layer::SurfaceKey {
-        size: (800, 600),
-        generation: flui_foundation::SurfaceGeneration::ZERO,
-    };
+    const SURFACE: flui_layer::SurfaceKey =
+        flui_layer::SurfaceKey::new((800, 600), flui_foundation::SurfaceGeneration::ZERO);
 }
 
 impl FrameSink for RetainedScreen {

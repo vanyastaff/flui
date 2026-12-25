@@ -2086,14 +2086,7 @@ struct OverlappingTiles;
 
 impl SliverGridDelegate for OverlappingTiles {
     fn layout(&self, _constraints: SliverConstraints) -> SliverGridLayout {
-        SliverGridLayout {
-            cross_axis_count: 2,
-            main_axis_stride: 100.0,
-            cross_axis_stride: 50.0,
-            child_main_axis_extent: 100.0,
-            child_cross_axis_extent: 100.0,
-            reverse_cross_axis: false,
-        }
+        SliverGridLayout::new(2, 100.0, 100.0).with_spacing(0.0, -50.0)
     }
 
     fn should_relayout(&self, _old_delegate: &dyn SliverGridDelegate) -> bool {

@@ -19,7 +19,8 @@ use crate::traits::{RenderBox, RenderSliver, TextBaseline};
 /// Single-child `RenderBox` wrapper that records the [`HeapCounts`] delta of
 /// its child's `perform_layout`, `compute_dry_layout`, and
 /// `compute_dry_baseline` calls.
-#[derive(Debug)]
+#[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct BoxLayoutHeapMeter {
     /// Heap counts observed during the most recent `layout_child` call.
     pub layout: Rc<Cell<HeapCounts>>,
@@ -80,7 +81,8 @@ impl RenderBox for BoxLayoutHeapMeter {
 
 /// Single-child `RenderSliver` wrapper that records the [`HeapCounts`] delta of
 /// its child's `perform_layout` call.
-#[derive(Debug)]
+#[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct SliverLayoutHeapMeter {
     /// Heap counts observed during the most recent `layout_child` call.
     pub last_layout: Rc<Cell<HeapCounts>>,

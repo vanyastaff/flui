@@ -32,6 +32,7 @@ use crate::{
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct DashPattern {
     /// Alternating dash/gap lengths.
     ///
@@ -147,6 +148,7 @@ impl MaskFilter {
 /// stroke/fill style, blend mode, and optional shader (gradient, pattern).
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct Paint {
     /// Paint style (fill or stroke).
     pub style: PaintStyle,

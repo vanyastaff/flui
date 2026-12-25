@@ -332,12 +332,12 @@ fn place(
                         x_bin,
                     )
                     .with_variation(variation)
-                    .with_synthesis(Synthesis {
+                    .with_synthesis(Synthesis::new(
                         // The oracle shapes at the default weight, below the bold
                         // threshold, so no face is emboldened.
-                        embolden_weight: 0,
+                        0,
                         skew_degrees,
-                    }),
+                    )),
                 );
             }
         }
@@ -961,10 +961,7 @@ pub(crate) fn synthetic_bold_grows_a_glyph_by_the_weight_it_adds() {
         "a new key starts plain"
     );
     let mut drawn = |embolden_weight: u16, skew_degrees: i8| {
-        rasterizer.rasterize(key.with_synthesis(Synthesis {
-            embolden_weight,
-            skew_degrees,
-        }))
+        rasterizer.rasterize(key.with_synthesis(Synthesis::new(embolden_weight, skew_degrees)))
     };
     let width = |image: Option<GlyphImage>| i64::from(image.expect("the glyph is drawn").width());
     let plain = width(drawn(0, 0));

@@ -24,6 +24,10 @@ pub fn sbix_strike_font(ppem: u16, width: u32, height: u32, rgba: &[u8]) -> Vec<
 
 /// One `sbix` strike of [`sbix_strikes_font`]'s `'A'`.
 #[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a strike is what the `sbix` table of a font stores"
+)]
 pub struct SbixStrike<'a> {
     /// The strike's pixels per em.
     pub ppem: u16,

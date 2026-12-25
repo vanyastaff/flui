@@ -173,21 +173,7 @@ pub(crate) fn draw_label(
 ) -> Result<(), TextLayoutError> {
     let spans = [(label.to_owned(), None)];
     let paragraph = text
-        .shape(&ParagraphSpec {
-            font_weight_adjustment: 0,
-            spans: &spans,
-            default_style: None,
-            font_size,
-            max_width: None,
-            min_width: 0.0,
-            text_align: flui_painting::typography::TextAlign::Start,
-            line_height: None,
-            direction: TextDirection::Ltr,
-            max_lines: None,
-            wrap: true,
-            overflow: flui_painting::typography::TextOverflow::Visible,
-            max_height: None,
-        })?
+        .shape(&ParagraphSpec::new(&spans, font_size, TextDirection::Ltr))?
         .to_shaped();
     canvas.draw_paragraph(&Arc::new(paragraph), at, color);
     Ok(())
@@ -327,23 +313,9 @@ mod tests {
         }
         let shape = |text: &mut TextContext| {
             let spans = [("GPU 0123456789.".to_owned(), None)];
-            text.shape(&ParagraphSpec {
-                font_weight_adjustment: 0,
-                spans: &spans,
-                default_style: None,
-                font_size: 11.0,
-                max_width: None,
-                min_width: 0.0,
-                text_align: flui_painting::typography::TextAlign::Start,
-                line_height: None,
-                direction: TextDirection::Ltr,
-                max_lines: None,
-                wrap: true,
-                overflow: flui_painting::typography::TextOverflow::Visible,
-                max_height: None,
-            })
-            .expect("the reference paragraph fixture has valid layout inputs")
-            .to_shaped()
+            text.shape(&ParagraphSpec::new(&spans, 11.0, TextDirection::Ltr))
+                .expect("the reference paragraph fixture has valid layout inputs")
+                .to_shaped()
         };
         let mut given = TextContext::new(&FontCollection::new());
         let mut other = TextContext::new(&FontCollection::new());

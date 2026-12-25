@@ -16,7 +16,7 @@ use flui_painting::{
     paint::{Image, Ktx2Format, Ktx2Image, Paint},
     scene3d::{
         Camera3d, Card3d, CardScene3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial,
-        Projection3d, Scene3d, SurfaceContent,
+        Scene3d, SurfaceContent,
     },
     styling::Color,
 };
@@ -34,16 +34,7 @@ use crate::tests::support::EventCounter;
 const FULL: DamageRegion = DamageRegion::Full(FullReason::DamageOff);
 
 fn camera(eye_x: f64) -> Camera3d {
-    Camera3d {
-        eye: [eye_x, 0.0, 2.5],
-        target: [0.0, 0.0, 0.0],
-        up: [0.0, 1.0, 0.0],
-        projection: Projection3d::Orthographic {
-            half_height: 1.0,
-            z_near: 0.1,
-            z_far: 10.0,
-        },
-    }
+    Camera3d::orthographic([eye_x, 0.0, 2.5], [0.0, 0.0, 0.0], 1.0).clip_planes(0.1, 10.0)
 }
 
 /// A lit red quad seen from `eye_x`, built anew on each call.

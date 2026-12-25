@@ -287,7 +287,7 @@ impl Drop for InboxState {
 impl InboxState {
     /// Count the ticks that were `shown`, and those `passed_over` before a draw.
     pub(crate) fn count_ticks(&mut self, shown: u64, passed_over: u64) {
-        self.ticks = self.ticks.and(TrackTicks { shown, passed_over });
+        self.ticks = self.ticks.and(TrackTicks::new(shown, passed_over));
     }
 
     /// Settle `frame` (the one the executor took): one fewer in flight. The

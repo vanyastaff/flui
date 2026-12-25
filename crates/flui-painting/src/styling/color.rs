@@ -191,6 +191,10 @@ fn convert_primaries(rgb: [f32; 3], matrix: &[[f64; 3]; 3]) -> [f32; 3] {
 /// processing" (2020), <https://bottosson.github.io/posts/oklab/>.
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the colour space has three channels"
+)]
 pub struct Oklab {
     /// Perceived lightness.
     pub l: f32,
@@ -208,6 +212,10 @@ pub struct Oklab {
 /// [`Color::from_premultiplied_oklab`]. `alpha` is in `[0, 1]` for a converted colour.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the colour space has three channels, and an alpha"
+)]
 pub struct PremultipliedOklab {
     /// Perceived lightness times alpha.
     pub l: f32,

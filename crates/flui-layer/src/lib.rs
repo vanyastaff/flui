@@ -58,6 +58,8 @@
 //! assert_eq!(root.content().entries().len(), 2);
 //! ```
 
+// A struct with only public fields is open, or says why it is closed (ADR-0535).
+#![warn(clippy::exhaustive_structs)]
 #![cfg_attr(
     test,
     allow(

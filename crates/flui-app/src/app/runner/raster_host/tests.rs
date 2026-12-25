@@ -102,10 +102,8 @@ pub(super) struct TestScene {
     epoch: flui_foundation::FrameEpoch,
 }
 
-const PRODUCER_SURFACE: flui_layer::SurfaceKey = flui_layer::SurfaceKey {
-    size: SIZE,
-    generation: flui_foundation::SurfaceGeneration::ZERO,
-};
+const PRODUCER_SURFACE: flui_layer::SurfaceKey =
+    flui_layer::SurfaceKey::new(SIZE, flui_foundation::SurfaceGeneration::ZERO);
 
 impl TestScene {
     pub(super) fn new(at: Offset<f64>) -> Self {
@@ -2851,10 +2849,7 @@ fn a_surface_whose_resize_panics_gets_one_retry() {
     let (mut host, _slots) = host();
     let shown = TestScene::new(AT).publication().scene.id();
     let placed = host.placed.as_mut().expect("placed");
-    let surface = flui_layer::SurfaceKey {
-        size: SIZE,
-        generation: flui_foundation::SurfaceGeneration::ZERO,
-    };
+    let surface = flui_layer::SurfaceKey::new(SIZE, flui_foundation::SurfaceGeneration::ZERO);
     let frame = |epoch: u64, tainted: bool| super::PendingFrame {
         epoch: {
             let mut at = flui_foundation::FrameEpoch::ZERO;

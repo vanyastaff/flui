@@ -9,7 +9,7 @@ use std::thread;
 use flui_foundation::TextDirection;
 use flui_painting::parley_text::{ParagraphLayout, ParagraphSpec};
 use flui_painting::testing::font_collection_holders;
-use flui_painting::typography::{FontWeight, TextOverflow, TextStyle};
+use flui_painting::typography::{FontWeight, TextStyle};
 use flui_painting::{FontCollection, TextContext, TextLayoutResult};
 
 const PROBE_MONO: &[u8] = include_bytes!("../assets/fonts/probe-mono-100.ttf");
@@ -18,21 +18,7 @@ const PROBE_MONO: &[u8] = include_bytes!("../assets/fonts/probe-mono-100.ttf");
 const LATIN: &str = "The quick brown fox jumps over the lazy dog and runs back home again.";
 
 fn spec(spans: &[(String, Option<TextStyle>)], max_width: Option<f32>) -> ParagraphSpec<'_> {
-    ParagraphSpec {
-        font_weight_adjustment: 0,
-        spans,
-        default_style: None,
-        font_size: 16.0,
-        max_width,
-        min_width: 0.0,
-        text_align: flui_painting::typography::TextAlign::Start,
-        line_height: None,
-        direction: TextDirection::Ltr,
-        max_lines: None,
-        wrap: true,
-        overflow: TextOverflow::Visible,
-        max_height: None,
-    }
+    ParagraphSpec::new(spans, 16.0, TextDirection::Ltr).max_width(max_width)
 }
 
 fn plain(text: &str) -> Vec<(String, Option<TextStyle>)> {
@@ -198,11 +184,7 @@ pub(crate) fn a_face_registered_after_the_fork_shapes_in_every_ui_runtime() {
     let spans = vec![("AAAA".to_owned(), Some(style))];
     let width = |context: &mut TextContext| {
         context
-            .shape(&ParagraphSpec {
-                font_weight_adjustment: 0,
-                font_size: SIZE,
-                ..spec(&spans, None)
-            })
+            .shape(&spec(&spans, None).font_weight_adjustment(0).font_size(SIZE))
             .expect("valid fixture shapes")
             .metrics()
             .width

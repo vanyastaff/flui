@@ -24,10 +24,7 @@ use crate::frame::damage::FramePlan;
 use crate::headless::{HeadlessRenderer, RetainedCapture};
 
 const SIDE: u32 = 128;
-const SURFACE: SurfaceKey = SurfaceKey {
-    size: (SIDE, SIDE),
-    generation: flui_foundation::SurfaceGeneration::ZERO,
-};
+const SURFACE: SurfaceKey = SurfaceKey::new((SIDE, SIDE), flui_foundation::SurfaceGeneration::ZERO);
 /// What the filter's clip shows.
 const CLIP: Rect<f64> = Rect::from_ltrb(8.0, 8.0, 72.0, 72.0);
 /// Where the box over the page stands, clear of [`CLIP`].

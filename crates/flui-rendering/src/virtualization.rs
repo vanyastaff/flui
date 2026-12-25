@@ -81,6 +81,10 @@ use sumtree::ExtentTree;
 /// scroll/viewport state onto it (the `SliverConstraints → ScrollWindow` adapter
 /// lives outside this module).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a window on one axis is a place, an extent, and a stretch kept on each side of it"
+)]
 pub struct ScrollWindow {
     /// Scroll offset of the leading visible edge, in main-axis pixels.
     pub offset: f64,
@@ -135,6 +139,7 @@ impl ScrollWindow {
 /// the cache band. All ranges are half-open and empty when `first == last`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[must_use]
+#[non_exhaustive]
 pub struct VisibleRange {
     /// First item index intersecting the viewport (inclusive).
     pub first: usize,
@@ -176,6 +181,7 @@ impl VisibleRange {
 /// (ADR-0417; see [`Virtualizer::splice`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[must_use]
+#[non_exhaustive]
 pub struct AnchorCorrection {
     /// Signed pixel delta to add to the scroll offset to keep the anchored
     /// content stationary.
@@ -196,6 +202,7 @@ pub struct AnchorCorrection {
 /// anchored position before the splice plus its `delta`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[must_use]
+#[non_exhaustive]
 pub struct SplicedAnchor {
     /// The anchor `(index, sub_offset)` after the edit, which
     /// [`Virtualizer::anchor_item`] now also returns.
@@ -209,6 +216,7 @@ pub struct SplicedAnchor {
 /// changed: not the items, not the tally, not the anchor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("splice at {at} is past the end of a list of {len} items")]
+#[non_exhaustive]
 pub struct SpliceOutOfRangeError {
     /// The position the splice named.
     pub at: usize,

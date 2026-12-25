@@ -21,6 +21,7 @@ use flui_foundation::geometry::{
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct Shadow<T: CoordinateSpace = f64> {
     /// The color of the shadow.
     pub color: Color,
@@ -167,6 +168,7 @@ impl<T: CoordinateSpace> Default for Shadow<T> {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct BoxShadow<T: CoordinateSpace = f64> {
     /// The color of the shadow.
     pub color: Color,

@@ -103,10 +103,7 @@ mod tests {
             node: root,
             content: Arc::new(content.finish()),
         });
-        let surface = SurfaceKey {
-            size: (200, 100),
-            generation: SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new((200, 100), SurfaceGeneration::ZERO);
         drop(owner.apply(surface).expect("the frame applies"));
         owner.current().clone()
     }

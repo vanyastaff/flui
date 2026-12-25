@@ -24,15 +24,13 @@ use std::sync::Arc;
 use flui_foundation::geometry::Size;
 use flui_foundation::{Leaf, Variable};
 use flui_objects::{RenderColoredBox, RenderSliverToBoxAdapter};
-use flui_rendering::constraints::AxisDirection;
 use flui_rendering::{
-    constraints::{BoxConstraints, GrowthDirection, SliverConstraints, SliverGeometry},
+    constraints::{BoxConstraints, SliverConstraints, SliverGeometry},
     context::{BoxLayoutContext, SliverLayoutContext},
     error::RenderError,
     parent_data::{BoxParentData, SliverParentData},
     protocol::BoxProtocol,
     traits::{RenderBox, RenderObject, RenderSliver},
-    view::ScrollDirection,
 };
 
 use crate::common::fresh_layout_pipeline;
@@ -44,20 +42,12 @@ use crate::common::fresh_layout_pipeline;
 /// A sliver constraints value representing a 600×300 vertical viewport
 /// at scroll offset 0 with 400 px of remaining paint extent.
 fn make_sliver_constraints() -> SliverConstraints {
-    SliverConstraints {
-        axis_direction: AxisDirection::TopToBottom,
-        cross_axis_direction: AxisDirection::LeftToRight,
-        growth_direction: GrowthDirection::Forward,
-        user_scroll_direction: ScrollDirection::Idle,
-        scroll_offset: 0.0,
-        preceding_scroll_extent: 0.0,
-        overlap: 0.0,
-        remaining_paint_extent: 400.0,
-        cross_axis_extent: 300.0,
-        viewport_main_axis_extent: 600.0,
-        remaining_cache_extent: 450.0,
-        cache_origin: 0.0,
-    }
+    SliverConstraints::default()
+        .with_remaining_paint_extent(400.0)
+        .with_cross_axis_extent(300.0)
+        .with_viewport_main_axis_extent(600.0)
+        .with_remaining_cache_extent(450.0)
+        .with_cache_origin(0.0)
 }
 
 // ============================================================================
@@ -324,10 +314,7 @@ fn a_sliver_child_whose_layout_failed_does_not_answer_with_an_older_one() {
     assert!(healthy.is_some());
 
     broken.set(true);
-    offered.set(SliverConstraints {
-        cross_axis_extent: 200.0,
-        ..make_sliver_constraints()
-    });
+    offered.set(make_sliver_constraints().with_cross_axis_extent(200.0));
     assert_eq!(pass(&[root]), [healthy, None], "the new layout failed");
 
     broken.set(false);

@@ -37,6 +37,10 @@ pub struct LeaderPlacement {
 
 /// Where an entry sits: its boundary's node and its index in that content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "an entry stands at one index of one node"
+)]
 pub struct EntryAddress {
     /// The boundary.
     pub node: SceneNodeId,

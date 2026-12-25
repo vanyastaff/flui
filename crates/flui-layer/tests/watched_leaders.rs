@@ -14,10 +14,7 @@ use flui_layer::{
 };
 use flui_painting::paint::Clip;
 
-const SURFACE: SurfaceKey = SurfaceKey {
-    size: (800, 600),
-    generation: flui_foundation::SurfaceGeneration::ZERO,
-};
+const SURFACE: SurfaceKey = SurfaceKey::new((800, 600), flui_foundation::SurfaceGeneration::ZERO);
 
 const LEADER: Size<f64> = Size::new(10.0, 10.0);
 

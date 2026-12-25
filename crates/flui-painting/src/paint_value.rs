@@ -90,6 +90,10 @@ impl<R: Copy + fmt::Debug, O> fmt::Debug for PaintRecord<R, O> {
 /// The field at index `I` of a [`PaintRecord`]'s tuple, as a
 /// [`PaintValue::live`] reads it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the name of a field of a record, with no state"
+)]
 pub struct RecordField<const I: usize>;
 
 mod sealed {

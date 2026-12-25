@@ -41,10 +41,11 @@ impl StatefulView for Heading {
 
 impl ViewState<Heading> for HeadingState {
     fn build(&self, _view: &Heading, ctx: &dyn BuildContext) -> impl IntoView {
-        let gradient = LinearGradient {
-            begin: Alignment::new(self.begin.get(ctx), 0.0),
-            ..LinearGradient::horizontal([Color::RED, Color::BLUE])
-        };
+        let gradient = LinearGradient::new(
+            Alignment::new(self.begin.get(ctx), 0.0),
+            Alignment::CENTER_RIGHT,
+            [Color::RED, Color::BLUE],
+        );
         let style = TextStyle::new()
             .with_font_size(32.0)
             .with_gradient(gradient);

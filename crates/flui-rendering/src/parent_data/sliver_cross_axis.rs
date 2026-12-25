@@ -23,9 +23,18 @@ impl Default for SliverCrossAxisAllocation {
 
 /// Authored track policy. Committed positions stay in the render tree.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SliverCrossAxisParentData {
     /// Track allocation; ordinary children default to one flexible share.
     pub allocation: SliverCrossAxisAllocation,
+}
+
+impl SliverCrossAxisParentData {
+    /// A track that takes `allocation`.
+    #[must_use]
+    pub const fn new(allocation: SliverCrossAxisAllocation) -> Self {
+        Self { allocation }
+    }
 }
 
 impl super::ParentData for SliverCrossAxisParentData {

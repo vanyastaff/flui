@@ -23,4 +23,5 @@ pub enum RegisterFaceError {
 /// [`FontCollection::register_font`]: crate::FontCollection::register_font
 #[derive(Error, Debug, Clone, Copy, PartialEq, Eq)]
 #[error("font data contained no loadable faces")]
+#[non_exhaustive]
 pub struct RegisterFontError;

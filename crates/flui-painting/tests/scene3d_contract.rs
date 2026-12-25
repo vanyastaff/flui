@@ -11,7 +11,7 @@ use flui_painting::{
     scene3d::{
         Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, GlbError,
         MAX_SURFACE_DEPTH, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d, RadianceSh9, Ray3d,
-        Scene3d, SpotLight3d, SurfaceDepthError, SurfacePicture, Vertex3d,
+        Scene3d, SpotLight3d, SurfacePicture, Vertex3d,
     },
     styling::Color,
 };
@@ -237,10 +237,8 @@ pub fn scene3d_draw_ops_bounds_finiteness_and_fingerprint() {
         assert_eq!(nested.surface_depth(), expected_depth);
     }
     assert_eq!(
-        SurfacePicture::try_new(nested),
-        Err(SurfaceDepthError {
-            depth: MAX_SURFACE_DEPTH + 1,
-        })
+        SurfacePicture::try_new(nested).map_err(|error| error.depth),
+        Err(MAX_SURFACE_DEPTH + 1)
     );
 
     // Two freshly constructed identical Scene3d instances compare equal and hash identically.
@@ -503,24 +501,18 @@ pub fn content_hash_follows_equality_and_every_builder() {
 
     let camera = Camera3d::default();
     let perspective = |fov_y_radians: f64, z_near: f64, z_far: f64| {
-        with_camera(Camera3d {
-            projection: Projection3d::Perspective {
-                fov_y_radians,
-                z_near,
-                z_far,
-            },
-            ..camera
-        })
+        with_camera(camera.projection(Projection3d::Perspective {
+            fov_y_radians,
+            z_near,
+            z_far,
+        }))
     };
     let orthographic = |half_height: f64, z_near: f64, z_far: f64| {
-        with_camera(Camera3d {
-            projection: Projection3d::Orthographic {
-                half_height,
-                z_near,
-                z_far,
-            },
-            ..camera
-        })
+        with_camera(camera.projection(Projection3d::Orthographic {
+            half_height,
+            z_near,
+            z_far,
+        }))
     };
     let with_light = |change: fn(&mut DirectionalLight3d)| {
         let mut changed = light;
@@ -535,24 +527,15 @@ pub fn content_hash_follows_equality_and_every_builder() {
     let mut variants = vec![
         (
             "camera eye",
-            first.clone().with_camera(Camera3d {
-                eye: [0.0, 0.0, 5.0],
-                ..camera
-            }),
+            first.clone().with_camera(camera.eye([0.0, 0.0, 5.0])),
         ),
         (
             "camera target",
-            first.clone().with_camera(Camera3d {
-                target: [0.0, 1.0, 0.0],
-                ..camera
-            }),
+            first.clone().with_camera(camera.target([0.0, 1.0, 0.0])),
         ),
         (
             "camera up",
-            first.clone().with_camera(Camera3d {
-                up: [1.0, 0.0, 0.0],
-                ..camera
-            }),
+            first.clone().with_camera(camera.up([1.0, 0.0, 0.0])),
         ),
         ("perspective field of view", perspective(0.5, 0.05, 200.0)),
         ("perspective near plane", perspective(0.785, 0.5, 200.0)),

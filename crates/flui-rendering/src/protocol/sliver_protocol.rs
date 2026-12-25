@@ -29,6 +29,10 @@ use crate::{
 /// constraints. Used by scrollable widgets: ListView, GridView,
 /// CustomScrollView, etc.
 #[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the name of a protocol, with no state"
+)]
 pub struct SliverProtocol;
 
 impl sealed::Sealed for SliverProtocol {
@@ -499,6 +503,7 @@ impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
 
 /// Main axis position for sliver hit testing.
 #[derive(Debug, Clone, Copy, Default)]
+#[expect(clippy::exhaustive_structs, reason = "a point has two coordinates")]
 pub struct MainAxisPosition {
     /// Position along the main (scroll) axis.
     pub main_axis: f64,

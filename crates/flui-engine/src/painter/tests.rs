@@ -4445,10 +4445,10 @@ fn the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths
             });
         }
         owner
-            .apply(flui_layer::SurfaceKey {
-                size: (64, 64),
-                generation: SurfaceGeneration::ZERO,
-            })
+            .apply(flui_layer::SurfaceKey::new(
+                (64, 64),
+                SurfaceGeneration::ZERO,
+            ))
             .expect("the scene applies");
         owner
     };
@@ -4579,10 +4579,10 @@ fn a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget()
         });
     }
     owner
-        .apply(flui_layer::SurfaceKey {
-            size: (64, 64),
-            generation: SurfaceGeneration::ZERO,
-        })
+        .apply(flui_layer::SurfaceKey::new(
+            (64, 64),
+            SurfaceGeneration::ZERO,
+        ))
         .expect("the scene applies");
 
     painter.begin_frame().expect("the frame begins");

@@ -83,21 +83,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
     let spans = [("Hello, flui zero-alloc frame!".to_owned(), None)];
     let label = Arc::new(
         TextContext::new(&FontCollection::new())
-            .shape(&ParagraphSpec {
-                font_weight_adjustment: 0,
-                spans: &spans,
-                default_style: None,
-                font_size: 20.0,
-                max_width: None,
-                min_width: 0.0,
-                text_align: flui_painting::typography::TextAlign::Start,
-                line_height: None,
-                direction: TextDirection::Ltr,
-                max_lines: None,
-                wrap: true,
-                overflow: flui_painting::typography::TextOverflow::Visible,
-                max_height: None,
-            })
+            .shape(&ParagraphSpec::new(&spans, 20.0, TextDirection::Ltr))
             .expect("valid text")
             .to_shaped(),
     );
@@ -281,10 +267,7 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
     // Scenario 1: warm repaint of a retained boundary holding effects and 24 chunks (> 16,
     // exercising the reuse of its blocks of siblings, spare `BoundaryContent`/`Chunk` recycling,
     // and walk).
-    let surface = SurfaceKey {
-        size: (512, 512),
-        generation: SurfaceGeneration::ZERO,
-    };
+    let surface = SurfaceKey::new((512, 512), SurfaceGeneration::ZERO);
     let mut owner = SceneOwner::new();
     let boundary = {
         let mut writer = owner.writer();
@@ -1783,10 +1766,7 @@ fn a_warm_walk_deeper_than_eight_boundaries_allocates_nothing() {
         });
     }
     owner
-        .apply(SurfaceKey {
-            size: (256, 256),
-            generation: SurfaceGeneration::ZERO,
-        })
+        .apply(SurfaceKey::new((256, 256), SurfaceGeneration::ZERO))
         .expect("deep scene applies");
     let scene_version = owner.current().clone();
 

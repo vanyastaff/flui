@@ -154,20 +154,14 @@ fn a_perf_span_counts_the_ticks_of_motion_tracks_apart() {
     let report = stop(&ui_runtime, &lease).expect("the span reports");
     assert_eq!(report.track_ticks, None, "no host counts them");
 
-    let counted = Rc::new(Cell::new(flui_layer::TrackTicks {
-        shown: 40,
-        passed_over: 2,
-    }));
+    let counted = Rc::new(Cell::new(flui_layer::TrackTicks::new(40, 2)));
     let (host, own) = (Rc::clone(&counted), ui_runtime.presentation_id());
     ui_runtime.track_ticks = Some(Rc::new(move |address| {
         (address.presentation_id == own).then(|| host.get())
     }));
     start(&ui_runtime, &lease).expect("the span starts");
     presented_frame(&ui_runtime, &mut sink);
-    counted.set(flui_layer::TrackTicks {
-        shown: 47,
-        passed_over: 3,
-    });
+    counted.set(flui_layer::TrackTicks::new(47, 3));
     let report = stop(&ui_runtime, &lease).expect("the span reports");
     let ticks = report.track_ticks.expect("the host counts them");
     assert_eq!((report.frames, ticks.shown, ticks.passed_over), (1, 7, 1));

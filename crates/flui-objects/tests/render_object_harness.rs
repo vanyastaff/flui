@@ -17081,8 +17081,9 @@ fn harness_sliver_cross_axis_group_allocates_tracks_in_both_physical_axes() {
                 .label(label),
             )
         };
-        let track =
-            |allocation| ParentDataSeed::SliverCrossAxis(SliverCrossAxisParentData { allocation });
+        let track = |allocation| {
+            ParentDataSeed::SliverCrossAxis(SliverCrossAxisParentData::new(allocation))
+        };
         let group = sliver_node(RenderSliverCrossAxisGroup::new())
             .label("group")
             .child(
@@ -17331,9 +17332,9 @@ fn harness_sliver_cross_axis_group_refuses_unrepresentable_tracks_and_missing_co
     use flui_rendering::view::{ScrollPosition, ViewportOffset};
     let missing = sliver_node(RenderSliverCrossAxisGroup::new()).child(
         sliver_node(RenderSliverToBoxAdapter::new())
-            .with_parent_data_seed(ParentDataSeed::SliverCrossAxis(SliverCrossAxisParentData {
-                allocation: SliverCrossAxisAllocation::Content,
-            }))
+            .with_parent_data_seed(ParentDataSeed::SliverCrossAxis(
+                SliverCrossAxisParentData::new(SliverCrossAxisAllocation::Content),
+            ))
             .child(box_node(RenderSizedBox::new(Some(10.0), Some(10.0)))),
     );
     let mut position = ScrollPosition::fixed(17.0);
@@ -20689,11 +20690,8 @@ fn render_flow_caches_semantics_replay_and_releases_painted_borrow_in_hit_test()
     reason = "RenderTable::with_column_widths takes std HashMap"
 )]
 fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() {
-    use flui_foundation::testing::heap::HeapCounts;
-
-    let last_layout = Rc::new(Cell::new(HeapCounts::default()));
-    let last_dry_layout = Rc::new(Cell::new(HeapCounts::default()));
-    let last_dry_baseline = Rc::new(Cell::new(HeapCounts::default()));
+    let meter = flui_rendering::testing::BoxLayoutHeapMeter::default();
+    let last_layout = Rc::clone(&meter.layout);
 
     let mut table = box_node(
         RenderTable::new(4)
@@ -20724,16 +20722,9 @@ fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() 
         }
     }
 
-    let mut run = RenderTester::mount(
-        box_node(flui_rendering::testing::BoxLayoutHeapMeter {
-            layout: Rc::clone(&last_layout),
-            dry_layout: Rc::clone(&last_dry_layout),
-            dry_baseline: Rc::clone(&last_dry_baseline),
-        })
-        .child(table),
-    )
-    .with_constraints(table_tight_width_loose_height(300.0, 800.0))
-    .run_frame();
+    let mut run = RenderTester::mount(box_node(meter).child(table))
+        .with_constraints(table_tight_width_loose_height(300.0, 800.0))
+        .run_frame();
 
     run.owner_mut()
         .set_root_constraints(Some(table_tight_width_loose_height(340.0, 800.0)));
@@ -20863,8 +20854,6 @@ fn a_paragraph_without_links_or_a_selection_keeps_nothing_for_them() {
 
 #[test]
 fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_zero_heap() {
-    use flui_foundation::testing::heap::HeapCounts;
-
     // 1. Horizontal `LeftToRight` and reverse-vertical `BottomToTop` actual baselines must agree
     //    with `compute_dry_baseline`.
     for (direction, root_constraints, dry_constraints, first_base, second_base, expected) in [
@@ -20923,19 +20912,11 @@ fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_ze
                                        c1: BoxConstraints,
                                        c2: BoxConstraints,
                                        c3: BoxConstraints| {
-        let last_layout = Rc::new(Cell::new(HeapCounts::default()));
-        let last_dry_layout = Rc::new(Cell::new(HeapCounts::default()));
-        let last_dry_baseline = Rc::new(Cell::new(HeapCounts::default()));
-        let mut run = RenderTester::mount(
-            box_node(flui_rendering::testing::BoxLayoutHeapMeter {
-                layout: Rc::clone(&last_layout),
-                dry_layout: Rc::clone(&last_dry_layout),
-                dry_baseline: Rc::clone(&last_dry_baseline),
-            })
-            .child(subject),
-        )
-        .with_constraints(c1)
-        .run_frame();
+        let meter = flui_rendering::testing::BoxLayoutHeapMeter::default();
+        let last_layout = Rc::clone(&meter.layout);
+        let mut run = RenderTester::mount(box_node(meter).child(subject))
+            .with_constraints(c1)
+            .run_frame();
         for next in [c2, c3] {
             run.owner_mut().set_root_constraints(Some(next));
             run.pump_frames(1);
@@ -20988,9 +20969,8 @@ fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_ze
 
 #[test]
 fn sliver_band_steady_scroll_allocates_zero_heap() {
-    use flui_foundation::testing::heap::HeapCounts;
-
-    let last_layout = Rc::new(Cell::new(HeapCounts::default()));
+    let meter = flui_rendering::testing::SliverLayoutHeapMeter::default();
+    let last_layout = Rc::clone(&meter.last_layout);
     let mut list = sliver_node(RenderSliverList::new(100, 40.0)).label("list");
     for index in 0..24 {
         list = list.child(
@@ -20999,10 +20979,7 @@ fn sliver_band_steady_scroll_allocates_zero_heap() {
             ),
         );
     }
-    let meter = sliver_node(flui_rendering::testing::SliverLayoutHeapMeter {
-        last_layout: Rc::clone(&last_layout),
-    })
-    .child(list);
+    let meter = sliver_node(meter).child(list);
 
     // A 1-row lead sliver warms `SubtreeArena::pending_retain_bands`'s initial 4-entry vector
     // before `SliverLayoutHeapMeter` runs so the meter isolates `RenderSliverList::perform_layout`.

@@ -30,13 +30,15 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     //    0 clip masks, 2 instanced draws (background RRect + ShadowInstance), 0 tessellation.
     let single_pass_dec = BoxDecoration::with_color(Color::WHITE)
         .set_border_radius(Some(BorderRadius::circular(16.0)))
-        .set_box_shadow(Some(vec![BoxShadow {
-            color: Color::rgba(0, 0, 0, 220),
-            offset: Offset::new(10.0, 10.0),
-            blur_radius: 10.0,
-            spread_radius: 2.0,
-            inset: true,
-        }]));
+        .set_box_shadow(Some(vec![
+            BoxShadow::new(
+                Color::rgba(0, 0, 0, 220),
+                Offset::new(10.0, 10.0),
+                10.0,
+                2.0,
+            )
+            .with_inset(true),
+        ]));
     let mut sp_canvas = Canvas::new();
     single_pass_dec.paint(
         &mut sp_canvas,
@@ -99,13 +101,9 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     // 2. Pin `spread_radius`: `spread = 12.0` contracts the lit cutout inward so `(48, 28)` is
     //    substantially darker than `spread = 0.0`, and full-choke `spread = 40.0` fills the center.
     let render_spread = |spread: f64| -> Vec<u8> {
-        let dec = BoxDecoration::with_color(Color::WHITE).set_box_shadow(Some(vec![BoxShadow {
-            color: Color::rgba(0, 0, 0, 240),
-            offset: Offset::ZERO,
-            blur_radius: 4.0,
-            spread_radius: spread,
-            inset: true,
-        }]));
+        let dec = BoxDecoration::with_color(Color::WHITE).set_box_shadow(Some(vec![
+            BoxShadow::new(Color::rgba(0, 0, 0, 240), Offset::ZERO, 4.0, spread).with_inset(true),
+        ]));
         let mut c = Canvas::new();
         dec.paint(
             &mut c,
@@ -150,13 +148,10 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
             8.0,
             BorderStyle::Solid,
         ))))
-        .set_box_shadow(Some(vec![BoxShadow {
-            color: Color::rgba(0, 0, 0, 230),
-            offset: Offset::new(0.0, 4.0),
-            blur_radius: 2.0,
-            spread_radius: 0.0,
-            inset: true,
-        }]));
+        .set_box_shadow(Some(vec![
+            BoxShadow::new(Color::rgba(0, 0, 0, 230), Offset::new(0.0, 4.0), 2.0, 0.0)
+                .with_inset(true),
+        ]));
     let mut c_asym = Canvas::new();
     c_asym.draw_rect(
         Rect::from_xywh(0.0, 0.0, 96.0, 96.0),
@@ -199,13 +194,15 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     c_rot.save();
     c_rot.translate(48.0, 48.0);
     c_rot.rotate(FRAC_PI_2);
-    let rot_dec = BoxDecoration::with_color(Color::WHITE).set_box_shadow(Some(vec![BoxShadow {
-        color: Color::rgba(200, 0, 0, 255),
-        offset: Offset::new(10.0, 0.0),
-        blur_radius: 0.0,
-        spread_radius: 0.0,
-        inset: true,
-    }]));
+    let rot_dec = BoxDecoration::with_color(Color::WHITE).set_box_shadow(Some(vec![
+        BoxShadow::new(
+            Color::rgba(200, 0, 0, 255),
+            Offset::new(10.0, 0.0),
+            0.0,
+            0.0,
+        )
+        .with_inset(true),
+    ]));
     rot_dec.paint(
         &mut c_rot,
         Rect::from_xywh(-24.0, -24.0, 48.0, 48.0),
@@ -271,13 +268,10 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     //    `Oval`, and pill `RSuperellipse`) verified with pixel readback AND `GpuWork`.
     let circle_dec = BoxDecoration::with_color(Color::WHITE)
         .set_shape(BoxShape::Circle)
-        .set_box_shadow(Some(vec![BoxShadow {
-            color: Color::rgba(200, 0, 0, 255),
-            offset: Offset::new(8.0, 0.0),
-            blur_radius: 0.0,
-            spread_radius: 0.0,
-            inset: true,
-        }]));
+        .set_box_shadow(Some(vec![
+            BoxShadow::new(Color::rgba(200, 0, 0, 255), Offset::new(8.0, 0.0), 0.0, 0.0)
+                .with_inset(true),
+        ]));
     let mut c2 = Canvas::new();
     c2.draw_rect(
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),

@@ -40,6 +40,10 @@ use super::Constraints;
 /// (2 decimal places) to avoid cache thrashing from rounding errors while
 /// maintaining sufficient accuracy for layout calculations.
 #[derive(Clone, Copy, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a box is bounded from below and above on two axes"
+)]
 pub struct BoxConstraints {
     /// Minimum width that satisfies the constraints.
     pub min_width: f64,

@@ -32,6 +32,7 @@ use super::ParentData;
 ///     .with_offset(Offset::new(10.0, 20.0));
 /// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct BoxParentData {
     /// Offset of child relative to parent's top-left corner.
     pub offset: Offset,

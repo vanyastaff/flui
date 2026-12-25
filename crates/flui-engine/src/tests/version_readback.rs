@@ -24,10 +24,7 @@ use crate::headless::RetainedCapture;
 use crate::record::cache::admission::DRAWS_TO_ADMIT;
 
 const SIDE: u32 = 128;
-const SURFACE: SurfaceKey = SurfaceKey {
-    size: (SIDE, SIDE),
-    generation: flui_foundation::SurfaceGeneration::ZERO,
-};
+const SURFACE: SurfaceKey = SurfaceKey::new((SIDE, SIDE), flui_foundation::SurfaceGeneration::ZERO);
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -3942,10 +3939,7 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
         target,
     } in rows
     {
-        let surface = SurfaceKey {
-            size: target,
-            generation: flui_foundation::SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new(target, flui_foundation::SurfaceGeneration::ZERO);
         let place = |writer: &mut SceneWriter<'_>, node, (x, y): Move| {
             writer.push(SceneOp::Place {
                 node,
@@ -4311,10 +4305,10 @@ impl ScrolledList {
         use flui_painting::paint::Clip;
 
         let height = visible as f64 * ROW_HEIGHT;
-        let surface = SurfaceKey {
-            size: (LIST_WIDTH, (height + 2.0 * CLIP_TOP) as u32),
-            generation: flui_foundation::SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new(
+            (LIST_WIDTH, (height + 2.0 * CLIP_TOP) as u32),
+            flui_foundation::SurfaceGeneration::ZERO,
+        );
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
         let root = writer.current().root();

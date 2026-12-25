@@ -129,6 +129,7 @@ pub enum SceneError {
 
 /// The surface a version is applied for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SurfaceKey {
     /// Its size in device pixels.
     pub size: (u32, u32),
@@ -136,9 +137,18 @@ pub struct SurfaceKey {
     pub generation: SurfaceGeneration,
 }
 
+impl SurfaceKey {
+    /// A surface of `size` device pixels, as its configuration `generation` made it.
+    #[must_use]
+    pub const fn new(size: (u32, u32), generation: SurfaceGeneration) -> Self {
+        Self { size, generation }
+    }
+}
+
 /// What the owner hands the raster side: a version, the version the damage is
 /// relative to, and the damage.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ScenePublication {
     /// The version the raster side must hold for `damage` to apply; `None`
     /// means the damage is full.

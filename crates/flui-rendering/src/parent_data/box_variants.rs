@@ -15,6 +15,7 @@ use super::ParentData;
 ///
 /// Stores flex factor and fit mode for flexible children.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct FlexParentData {
     /// Offset from parent's top-left corner.
     pub offset: Offset,
@@ -193,6 +194,7 @@ impl Default for HorizontalInsets {
 ///   positioning
 /// - width/height for explicit sizing
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct StackParentData {
     /// Offset from parent (computed during layout).
     pub offset: Offset,
@@ -377,6 +379,7 @@ impl Eq for StackParentData {}
 ///
 /// Allows identifying children by arbitrary IDs for custom layout algorithms.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct MultiChildLayoutParentData {
     /// Offset from parent.
     pub offset: Offset,

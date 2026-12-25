@@ -1521,10 +1521,7 @@ mod tests {
                 crate::element::behavior_commons::stamp_sliver_slot(
                     p,
                     retaken_render,
-                    flui_rendering::parent_data::SliverSlot {
-                        logical: 8,
-                        semantic: Some(8),
-                    },
+                    flui_rendering::parent_data::SliverSlot::identity(8),
                 );
             });
             let _ = tree.reorder_render_children_after_build(&mut arena);

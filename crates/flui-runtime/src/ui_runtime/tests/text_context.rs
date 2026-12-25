@@ -260,21 +260,11 @@ fn the_overlay_shapes_through_the_ui_runtime_text_context() {
     let ui_runtime_ids = ui_runtime.text_context_for_test().with(|text| {
         let spans = [("GPU FPS Frame ms 0123456789.=_ ".to_owned(), None)];
         let shaped = text
-            .shape(&flui_painting::parley_text::ParagraphSpec {
-                font_weight_adjustment: 0,
-                spans: &spans,
-                default_style: None,
-                font_size: 11.0,
-                max_width: None,
-                min_width: 0.0,
-                text_align: flui_painting::typography::TextAlign::Start,
-                line_height: None,
-                direction: flui_foundation::TextDirection::Ltr,
-                max_lines: None,
-                wrap: true,
-                overflow: flui_painting::typography::TextOverflow::Visible,
-                max_height: None,
-            })
+            .shape(&flui_painting::parley_text::ParagraphSpec::new(
+                &spans,
+                11.0,
+                flui_foundation::TextDirection::Ltr,
+            ))
             .expect("the overlay reference uses valid text layout inputs")
             .to_shaped();
         shaped

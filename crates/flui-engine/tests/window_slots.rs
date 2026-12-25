@@ -1985,10 +1985,7 @@ mod debug_overlay_tests {
 
     fn two_frame_retained_pair() -> (Scene, Scene, DamageRegion) {
         let mut owner = SceneOwner::new();
-        let surface = SurfaceKey {
-            size: (64, 64),
-            generation: SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new((64, 64), SurfaceGeneration::ZERO);
         let child = {
             let mut writer = owner.writer();
             let root = writer.current().root();

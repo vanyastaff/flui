@@ -86,10 +86,7 @@ impl SceneVersion {
         });
         // A hand-built scene has no surface of its own; the key only pairs
         // damage, and this owner publishes once.
-        let surface = SurfaceKey {
-            size: (0, 0),
-            generation: SurfaceGeneration::ZERO,
-        };
+        let surface = SurfaceKey::new((0, 0), SurfaceGeneration::ZERO);
         owner
             .apply(surface)
             .expect("BUG: a patch publishing the root of a fresh owner applies");

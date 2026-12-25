@@ -331,10 +331,7 @@ impl ImageProvider for SizedSource {
                 size.1,
                 [0, 0, 255, 255].repeat((size.0 * size.1) as usize),
             );
-            Box::pin(self.gate.hold(Ok(DecodedImage {
-                pixels,
-                source_size: self.source,
-            })))
+            Box::pin(self.gate.hold(Ok(DecodedImage::new(pixels, self.source))))
         };
         match panics {
             Some(PanicAt::Drop) => Box::pin(PanicsOnDrop(answer)),

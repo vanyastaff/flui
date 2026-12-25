@@ -1519,7 +1519,7 @@ pub(crate) mod title {
     use flui_foundation::TextDirection;
     use flui_painting::glyphs::FontRasterizer;
     use flui_painting::parley_text::ParagraphSpec;
-    use flui_painting::typography::{FontWeight, TextAlign, TextOverflow, TextStyle};
+    use flui_painting::typography::{FontWeight, TextOverflow, TextStyle};
     use flui_painting::{FontCollection, TextContext};
     use flui_painting::{glyphs::GlyphContent, glyphs::GlyphRasterizer};
 
@@ -1576,21 +1576,13 @@ pub(crate) mod title {
             let (font_size, room_f32, scale_f32) = (TITLE_SIZE as f32, room as f32, scale as f32);
             let layout = self
                 .context
-                .shape(&ParagraphSpec {
-                    spans: &spans,
-                    default_style: None,
-                    font_size,
-                    font_weight_adjustment: 0,
-                    max_width: Some(room_f32),
-                    min_width: 0.0,
-                    text_align: TextAlign::Start,
-                    line_height: None,
-                    direction: TextDirection::Ltr,
-                    max_lines: Some(1),
-                    wrap: false,
-                    overflow: TextOverflow::Ellipsis,
-                    max_height: None,
-                })
+                .shape(
+                    &ParagraphSpec::new(&spans, font_size, TextDirection::Ltr)
+                        .max_width(room_f32)
+                        .max_lines(1)
+                        .wrap(false)
+                        .overflow(TextOverflow::Ellipsis),
+                )
                 .ok()?;
             let metrics = layout.metrics();
             let width = device_extent(metrics.max_line_width.min(room), ratio)?;

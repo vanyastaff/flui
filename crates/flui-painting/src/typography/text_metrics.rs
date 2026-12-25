@@ -11,6 +11,10 @@ use flui_foundation::geometry::Rect;
 /// handling positions at line breaks and bidirectional text.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a place in a text is an offset and the side of it"
+)]
 pub struct TextPosition {
     /// Character offset.
     pub offset: usize,
@@ -70,6 +74,7 @@ impl Default for TextPosition {
 /// (selection, IME composition, parent data) and nothing owns it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(clippy::exhaustive_structs, reason = "a range has a start and an end")]
 pub struct TextRange {
     /// Start offset (inclusive).
     pub start: usize,
@@ -198,6 +203,10 @@ impl Default for TextRange {
 /// for handling bidirectional text layout.
 #[derive(Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a run of one direction covers one rectangle"
+)]
 pub struct TextBox {
     /// Bounding rectangle.
     pub rect: Rect<f64>,
@@ -270,6 +279,7 @@ impl TextBox {
 /// Unicode code point, bounding box, and advance width.
 #[derive(Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct GlyphMetrics {
     /// Glyph ID in the font.
     pub glyph_id: u32,
@@ -343,6 +353,7 @@ impl GlyphMetrics {
 /// dimensions, baseline, and text range information.
 #[derive(Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct LineMetrics {
     /// Whether this line ends with an explicit line break (a newline, CR LF,
     /// …) or at the end of the paragraph.

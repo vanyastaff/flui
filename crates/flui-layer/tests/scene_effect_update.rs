@@ -17,10 +17,7 @@ use flui_painting::paint::{Clip, FilterLength, ImageFilter};
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
 
-const SURFACE: SurfaceKey = SurfaceKey {
-    size: (800, 600),
-    generation: SurfaceGeneration::ZERO,
-};
+const SURFACE: SurfaceKey = SurfaceKey::new((800, 600), SurfaceGeneration::ZERO);
 
 /// A row of the table, run under each damage path.
 pub(crate) type Row = fn(&mut Run);

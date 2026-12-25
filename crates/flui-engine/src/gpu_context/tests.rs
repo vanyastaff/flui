@@ -148,10 +148,10 @@ fn chunk_scene(canvas: Canvas) -> Scene {
         });
     }
     owner
-        .apply(flui_layer::SurfaceKey {
-            size: (32, 32),
-            generation: SurfaceGeneration::ZERO,
-        })
+        .apply(flui_layer::SurfaceKey::new(
+            (32, 32),
+            SurfaceGeneration::ZERO,
+        ))
         .expect("the scene applies");
     Scene::from_version(owner.current().clone())
 }
@@ -4411,10 +4411,7 @@ fn executor_frames_carry_queue_wait_raster_time_and_their_phases() {
     use flui_layer::{DamageRegion, FullReason, SceneBuilder, SceneSnapshot};
     use flui_painting::{
         Canvas,
-        scene3d::{
-            Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Projection3d,
-            Scene3d,
-        },
+        scene3d::{Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
         styling::Color,
     };
 
@@ -4442,16 +4439,7 @@ fn executor_frames_carry_queue_wait_raster_time_and_their_phases() {
         .expect("attach offscreen slot");
     let _ = executor.step();
 
-    let cam = Camera3d {
-        eye: [0.0, 0.0, 2.5],
-        target: [0.0, 0.0, 0.0],
-        up: [0.0, 1.0, 0.0],
-        projection: Projection3d::Orthographic {
-            half_height: 1.0,
-            z_near: 0.1,
-            z_far: 10.0,
-        },
-    };
+    let cam = Camera3d::orthographic([0.0, 0.0, 2.5], [0.0, 0.0, 0.0], 1.0).clip_planes(0.1, 10.0);
     let sun = DirectionalLight3d::new([0.0, -0.5, -1.0], [1.0, 1.0, 1.0], 2.5);
     let scene3d = Scene3d::new(cam)
         .with_lights(vec![sun])
@@ -5096,10 +5084,7 @@ fn a_window_clears_its_frames_to_the_background_its_surface_can_show() {
             .writer()
             .set_background(SceneBackground::for_window(OpaqueColor::BLACK, true));
         owner
-            .apply(SurfaceKey {
-                size: (32, 16),
-                generation: SurfaceGeneration::ZERO,
-            })
+            .apply(SurfaceKey::new((32, 16), SurfaceGeneration::ZERO))
             .expect("a background is a patch");
         Scene::from_version(owner.current().clone())
     };

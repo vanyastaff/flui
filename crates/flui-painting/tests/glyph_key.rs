@@ -286,10 +286,7 @@ pub(crate) fn a_color_image_lies_where_its_raster_lies() {
         .fonts_mut()
         .intern_variation(&[0x4000])
         .expect("one axis interns");
-    let italic = Synthesis {
-        embolden_weight: 0,
-        skew_degrees: 14,
-    };
+    let italic = Synthesis::new(0, 14);
     let key = |face, glyph, size, bin| GlyphKey::new(face, glyph, size, bin);
     let rows: [(&str, GlyphKey); 15] = [
         ("SVG at 32 px", key(svg, 1, 32.0, SubpixelBin::Zero)),

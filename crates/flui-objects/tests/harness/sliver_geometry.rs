@@ -1642,7 +1642,7 @@ pub(super) fn harness_sliver_padding_cache_offset_stops_at_cache_window_end() {
 /// eight children.
 pub(super) fn harness_sliver_main_axis_group_propagates_cache_correction_obstruction_and_zero_allocs()
  {
-    use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+    use flui_foundation::testing::heap::CountingAllocator;
     assert!(
         CountingAllocator::is_installed(),
         "render_object_harness must install CountingAllocator"
@@ -1687,15 +1687,13 @@ pub(super) fn harness_sliver_main_axis_group_propagates_cache_correction_obstruc
 
     // 2. Zero heap allocations for an 8-child `RenderSliverMainAxisGroup` across all 4 main axes.
     for &(axis, cross_axis) in &MAIN_AXES {
-        let last_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+        let meter = flui_rendering::testing::SliverLayoutHeapMeter::default();
+        let last_layout = std::rc::Rc::clone(&meter.last_layout);
         let mut group_node = sliver_node(RenderSliverMainAxisGroup::new()).label("group8");
         for &label in &LABELS[..8] {
             group_node = group_node.child(adapter(axis, 30.0, label));
         }
-        let meter = sliver_node(flui_rendering::testing::SliverLayoutHeapMeter {
-            last_layout: std::rc::Rc::clone(&last_layout),
-        })
-        .child(group_node);
+        let meter = sliver_node(meter).child(group_node);
         let mut run = mount(
             axis,
             cross_axis,

@@ -867,23 +867,11 @@ fn non_finite_box_shadow_rows() -> Vec<(&'static str, Record, Refusal)> {
         });
         (name, record, Refusal::Omitted)
     };
-    let blur = |shadow: BoxShadow| BoxShadow {
-        blur_radius: NAN,
-        ..shadow
-    };
-    let spread = |shadow: BoxShadow| BoxShadow {
-        spread_radius: NAN,
-        ..shadow
-    };
-    let offset = |shadow: BoxShadow| BoxShadow {
-        offset: Offset::new(NAN, 0.0),
-        ..shadow
-    };
+    let blur = |shadow: BoxShadow| shadow.with_blur_radius(NAN);
+    let spread = |shadow: BoxShadow| shadow.with_spread_radius(NAN);
+    let offset = |shadow: BoxShadow| shadow.with_offset(Offset::new(NAN, 0.0));
     // A spread would give the shadow of an empty box an area.
-    let spreadless = BoxShadow {
-        spread_radius: 0.0,
-        ..offset(outer)
-    };
+    let spreadless = offset(outer).with_spread_radius(0.0);
     vec![
         row("outer shadow (blur)", rect, 0.0, blur(outer)),
         row("inset shadow (blur)", rect, 0.0, blur(inset)),
@@ -1411,11 +1399,8 @@ pub(crate) fn a_painter_that_reads_or_replaces_a_measure_is_told_of() {
 /// Fails against a drawing that says a measure would have answered: the painter's node is
 /// measured again before each of its paints.
 pub(crate) fn a_count_a_shadow_may_not_be_in_is_told_of() {
-    let shadowed = TextStyle::new().with_shadow(Shadow {
-        color: Color::BLACK,
-        offset: Offset::new(0.0, 40.0),
-        blur_radius: 0.0,
-    });
+    let shadowed =
+        TextStyle::new().with_shadow(Shadow::new(Color::BLACK, Offset::new(0.0, 40.0), 0.0));
     let text = laid_out(
         flui_painting::TextPainter::new()
             .with_text(TextSpan::new("Ag\n").with_child(TextSpan::styled("cut", shadowed)))
@@ -2105,10 +2090,7 @@ pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
                 .expect("fixture font ids fit u64"),
         )
     };
-    let emboldened = Synthesis {
-        embolden_weight: Synthesis::FULL_EMBOLDEN_WEIGHT,
-        ..Synthesis::default()
-    };
+    let emboldened = Synthesis::new(Synthesis::FULL_EMBOLDEN_WEIGHT, 0);
     let changed = [
         ("the face", faced(1).fingerprint(), faced(2).fingerprint()),
         (
@@ -2381,10 +2363,7 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
     };
     let plain = text(styled(Synthesis::default()));
     assert!(same(&plain, &text(shaped.clone())));
-    let emboldened = Synthesis {
-        embolden_weight: Synthesis::FULL_EMBOLDEN_WEIGHT,
-        ..Synthesis::default()
-    };
+    let emboldened = Synthesis::new(Synthesis::FULL_EMBOLDEN_WEIGHT, 0);
     assert!(!same(&plain, &text(styled(emboldened))));
 }
 

@@ -377,7 +377,7 @@ pub(crate) fn a_box_without_room_shows_the_ellipsis_alone() {
         let own = laid_out(label(TextSpan::new("i"), overflow), narrow);
         assert_eq!(
             hidden(&own),
-            [],
+            Vec::<Range<usize>>::new(),
             "a box as wide as the text asks for shows it"
         );
     }
@@ -677,11 +677,7 @@ pub(crate) fn the_ellipsis_is_painted_as_the_root_is() {
     // Its background, shadow and decoration are the root's: with a root that has none, nothing is
     // drawn where the ellipsis is, and with one that does, the drawing reaches past it.
     let highlighted = |color| plain().with_background_color(color);
-    let shadow = Shadow {
-        color: Color::BLACK,
-        offset: Offset::new(0.0, 30.0),
-        blur_radius: 0.0,
-    };
+    let shadow = Shadow::new(Color::BLACK, Offset::new(0.0, 30.0), 0.0);
     for (name, style) in [
         ("background", highlighted(Color::GREEN)),
         (
@@ -745,10 +741,7 @@ pub(crate) fn in_box(
     width: f64,
     max_height: f64,
 ) {
-    let constraints = TextConstraints {
-        max_height,
-        ..TextConstraints::of_width(0.0, width)
-    };
+    let constraints = TextConstraints::of_width(0.0, width).with_max_height(max_height);
     TextMeasurement::new(ctx, &TextSizing::fixed())
         .layout(painter, constraints)
         .expect("lays out");
@@ -788,10 +781,7 @@ pub(crate) fn a_box_keeps_the_lines_it_is_high_for() {
             "{name}: moved in height alone"
         );
 
-        let constraints = TextConstraints {
-            max_height: height,
-            ..TextConstraints::of_width(0.0, 96.0)
-        };
+        let constraints = TextConstraints::of_width(0.0, 96.0).with_max_height(height);
         let dry = set(TextOverflow::Ellipsis).with_max_lines(max_lines);
         let sizing = TextSizing::fixed();
         let mut measurement = TextMeasurement::new(&mut ctx, &sizing);
@@ -816,7 +806,7 @@ pub(crate) fn a_box_keeps_the_lines_it_is_high_for() {
             all,
             "{overflow:?} keeps every line"
         );
-        assert_eq!(hidden(&text), []);
+        assert_eq!(hidden(&text), Vec::<Range<usize>>::new());
     }
 
     // Where only blanks are left below there is nothing to tell the reader.
@@ -959,7 +949,7 @@ pub(crate) fn the_ellipsis_is_the_place_of_the_hidden_text() {
 
     // A text cut at its edge is laid out whole: nothing stands for any of it.
     let clipped = laid_out(label(TextSpan::new(words), TextOverflow::Clip), 80.0);
-    assert_eq!(hidden(&clipped), []);
+    assert_eq!(hidden(&clipped), Vec::<Range<usize>>::new());
     assert_eq!(clipped.width(), 80.0);
     assert!(
         clipped

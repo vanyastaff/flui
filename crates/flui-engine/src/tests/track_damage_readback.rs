@@ -22,10 +22,7 @@ use crate::headless::RetainedCapture;
 /// Wide enough that a pass for each place costs less than one over all of them
 /// (`region_cost`): the ground between two places is then not drawn again, and a place left out shows.
 const SIDE: u32 = 1000;
-const SURFACE: SurfaceKey = SurfaceKey {
-    size: (SIDE, SIDE),
-    generation: flui_foundation::SurfaceGeneration::ZERO,
-};
+const SURFACE: SurfaceKey = SurfaceKey::new((SIDE, SIDE), flui_foundation::SurfaceGeneration::ZERO);
 const START: TrackTime = TrackTime::from_nanos(5_000_000);
 
 fn after(millis: u64) -> TrackTime {

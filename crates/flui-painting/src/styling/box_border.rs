@@ -33,6 +33,7 @@ use flui_foundation::geometry::traits::{CoordinateSpace, NumericUnit};
 /// ```
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(clippy::exhaustive_structs, reason = "a box has four sides")]
 pub struct Border<T: CoordinateSpace = f64> {
     /// The top side of this border.
     pub top: Option<BorderSide<T>>,
@@ -184,6 +185,7 @@ where
 /// ```
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(clippy::exhaustive_structs, reason = "a box has four sides")]
 pub struct BorderDirectional<T: CoordinateSpace = f64> {
     /// The start side of this border (left in LTR, right in RTL).
     pub start: Option<BorderSide<T>>,

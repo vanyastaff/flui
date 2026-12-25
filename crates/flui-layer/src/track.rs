@@ -94,6 +94,10 @@ impl TrackTime {
 
 /// A value and its rate of change, in the value's units per second.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a motion at one time has a value and a velocity"
+)]
 pub struct TrackSample {
     /// The value.
     pub value: f64,
@@ -389,6 +393,7 @@ impl TrackCadence {
 /// [`MotionTrack::settles_at`], the same number the raster side stops at. The report says the
 /// screen now shows the resting frame, for a reader of what is on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TrackSettled {
     /// The frame whose scene came to rest, the newest the slot drew: an owner that has sent
     /// a later one since reads a report of a scene it replaced.
@@ -397,9 +402,18 @@ pub struct TrackSettled {
     pub at: TrackTime,
 }
 
+impl TrackSettled {
+    /// `frame` came to rest at the tick `at`.
+    #[must_use]
+    pub const fn new(frame: FrameStamp, at: TrackTime) -> Self {
+        Self { frame, at }
+    }
+}
+
 /// How a window's motion tracks moved on without a scene of its own: a tick is a draw of the
 /// scene the window shows at a later time of its tracks (ADR-0439 §3).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TrackTicks {
     /// The ticks the window presented.
     pub shown: u64,
@@ -409,6 +423,12 @@ pub struct TrackTicks {
 }
 
 impl TrackTicks {
+    /// `shown` ticks presented and `passed_over` not drawn.
+    #[must_use]
+    pub const fn new(shown: u64, passed_over: u64) -> Self {
+        Self { shown, passed_over }
+    }
+
     /// Both counts together.
     #[must_use]
     pub const fn and(self, other: Self) -> Self {

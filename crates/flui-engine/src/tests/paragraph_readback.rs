@@ -685,21 +685,10 @@ fn colliding_font_scene(text: &str, family: &str) -> flui_layer::Scene {
     let style = TextStyle::new().with_font_family(family);
     let spans = [(text.to_owned(), None)];
     let paragraph = context
-        .shape(&flui_painting::parley_text::ParagraphSpec {
-            font_weight_adjustment: 0,
-            spans: &spans,
-            default_style: Some(&style),
-            font_size: 48.0,
-            max_width: None,
-            min_width: 0.0,
-            text_align: flui_painting::typography::TextAlign::Start,
-            line_height: None,
-            direction: TextDirection::Ltr,
-            max_lines: None,
-            wrap: true,
-            overflow: flui_painting::typography::TextOverflow::Visible,
-            max_height: None,
-        })
+        .shape(
+            &flui_painting::parley_text::ParagraphSpec::new(&spans, 48.0, TextDirection::Ltr)
+                .default_style(&style),
+        )
         .expect("readback fixture has valid shaping inputs")
         .to_shaped();
     let paragraph = std::sync::Arc::new(
@@ -830,21 +819,11 @@ fn changing_frames_register_only_the_faces_they_name(renderer: &crate::headless:
     let mut text = flui_painting::TextContext::new(&FontCollection::new());
     let mut shape = |label: &str, font_size: f32| {
         std::sync::Arc::new(
-            text.shape(&flui_painting::parley_text::ParagraphSpec {
-                font_weight_adjustment: 0,
-                spans: &[(label.to_owned(), None)],
-                default_style: None,
+            text.shape(&flui_painting::parley_text::ParagraphSpec::new(
+                &[(label.to_owned(), None)],
                 font_size,
-                max_width: None,
-                min_width: 0.0,
-                text_align: flui_painting::typography::TextAlign::Start,
-                line_height: None,
-                direction: TextDirection::Ltr,
-                max_lines: None,
-                wrap: true,
-                overflow: flui_painting::typography::TextOverflow::Visible,
-                max_height: None,
-            })
+                TextDirection::Ltr,
+            ))
             .expect("readback fixture has valid shaping inputs")
             .to_shaped(),
         )
@@ -885,21 +864,11 @@ fn off_scissor_paragraph_skips_atlas_rasterization() {
         .expect("capture target");
     let mut text = flui_painting::TextContext::new(&FontCollection::new());
     let paragraph = std::sync::Arc::new(
-        text.shape(&flui_painting::parley_text::ParagraphSpec {
-            font_weight_adjustment: 0,
-            spans: &[("Off-screen paragraph".to_owned(), None)],
-            default_style: None,
-            font_size: 16.0,
-            max_width: None,
-            min_width: 0.0,
-            text_align: flui_painting::typography::TextAlign::Start,
-            line_height: None,
-            direction: TextDirection::Ltr,
-            max_lines: None,
-            wrap: true,
-            overflow: flui_painting::typography::TextOverflow::Visible,
-            max_height: None,
-        })
+        text.shape(&flui_painting::parley_text::ParagraphSpec::new(
+            &[("Off-screen paragraph".to_owned(), None)],
+            16.0,
+            TextDirection::Ltr,
+        ))
         .expect("readback fixture has valid shaping inputs")
         .to_shaped(),
     );

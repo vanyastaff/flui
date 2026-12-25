@@ -68,6 +68,7 @@ fn child_depth(parent_depth: u16) -> u16 {
 /// changed.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[must_use]
+#[non_exhaustive]
 pub struct ChildrenUpdate {
     /// The parent's child list differs from before, in order or membership.
     pub changed: bool,

@@ -43,6 +43,7 @@ use crate::view::ScrollDirection;
 /// - Avoids cache thrashing from floating-point rounding errors
 /// - Maintains sufficient precision for accurate layout
 #[derive(Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct SliverConstraints {
     /// Direction along the main axis (e.g., Down for vertical scroll).
     pub axis_direction: AxisDirection,
@@ -272,6 +273,30 @@ impl SliverConstraints {
     #[must_use]
     pub const fn with_overlap(mut self, overlap: f64) -> Self {
         self.overlap = overlap;
+        self
+    }
+
+    /// Creates a copy with modified viewport main axis extent.
+    #[inline]
+    #[must_use]
+    pub const fn with_viewport_main_axis_extent(mut self, extent: f64) -> Self {
+        self.viewport_main_axis_extent = extent;
+        self
+    }
+
+    /// Creates a copy with modified remaining cache extent.
+    #[inline]
+    #[must_use]
+    pub const fn with_remaining_cache_extent(mut self, extent: f64) -> Self {
+        self.remaining_cache_extent = extent;
+        self
+    }
+
+    /// Creates a copy with modified cache origin.
+    #[inline]
+    #[must_use]
+    pub const fn with_cache_origin(mut self, origin: f64) -> Self {
+        self.cache_origin = origin;
         self
     }
 }

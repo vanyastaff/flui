@@ -286,7 +286,7 @@ fn a_sliver_list_child_keeps_the_layout_offset_its_list_wrote() {
 #[test]
 fn a_boxed_parent_data_clones_into_a_copy_of_its_own_type() {
     let original: Box<dyn flui_rendering::parent_data::ParentData> =
-        Box::new(BoxParentData { offset: SEEDED });
+        Box::new(BoxParentData::new(SEEDED));
 
     let mut copy = original.clone();
 

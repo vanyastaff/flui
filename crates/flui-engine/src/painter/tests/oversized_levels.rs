@@ -576,10 +576,7 @@ fn a_close_draw_falls_back_to_the_levels_where_the_tiles_have_no_memory() {
         node: writer.current().root(),
         content: Arc::new(content.finish()),
     });
-    let surface = SurfaceKey {
-        size: (SIZE, SIZE),
-        generation: flui_foundation::SurfaceGeneration::ZERO,
-    };
+    let surface = SurfaceKey::new((SIZE, SIZE), flui_foundation::SurfaceGeneration::ZERO);
     owner.apply(surface).expect("the scene applies");
     let scene = Scene::from_version(owner.current().clone());
 

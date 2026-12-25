@@ -659,10 +659,11 @@ pub(crate) fn any_text_dragged_lays_out_what_a_fresh_one_does() {
             for (step, times, tight, height) in drags {
                 for _ in 0..times {
                     width = step.map_or(own, |step| f64::max(width + step, 0.0));
-                    let constraints = TextConstraints {
-                        max_height: height.map_or(f64::INFINITY, |tenths| f64::from(tenths) * 1.2),
-                        ..TextConstraints::of_width(if tight { width } else { 0.0 }, width)
-                    };
+                    let constraints =
+                        TextConstraints::of_width(if tight { width } else { 0.0 }, width)
+                            .with_max_height(
+                                height.map_or(f64::INFINITY, |tenths| f64::from(tenths) * 1.2),
+                            );
                     let lay_out = |text: &mut TextPainter, ctx: &mut TextContext| {
                         TextMeasurement::new(ctx, &TextSizing::fixed())
                             .layout(text, constraints)
@@ -1007,11 +1008,8 @@ pub(crate) fn a_recoloured_layout_broken_again_paints_its_new_colours() {
 /// widths once a drag broke it.
 pub(crate) fn a_width_that_moves_no_line_asks_the_heap_for_nothing() {
     assert!(CountingAllocator::is_installed());
-    let shadowed = TextStyle::new().with_shadow(Shadow {
-        color: Color::BLACK,
-        offset: Offset::new(1.0, 1.0),
-        blur_radius: 2.0,
-    });
+    let shadowed =
+        TextStyle::new().with_shadow(Shadow::new(Color::BLACK, Offset::new(1.0, 1.0), 2.0));
     for (name, text) in [
         ("plain", TextSpan::new("A label")),
         ("rich", rich()),
@@ -1209,11 +1207,9 @@ pub(crate) fn a_subscriber_may_draw_the_text_whose_drawing_it_hears_of() {
         .register_font(face_with_glyphs_past_u16())
         .expect("the face loads");
     let plain = TextStyle::new().with_font_family("Rebato");
-    let shadowed = plain.clone().with_shadow(Shadow {
-        color: Color::BLACK,
-        offset: Offset::new(1.0, 1.0),
-        blur_radius: 2.0,
-    });
+    let shadowed = plain
+        .clone()
+        .with_shadow(Shadow::new(Color::BLACK, Offset::new(1.0, 1.0), 2.0));
     for (name, style) in [("plain", plain), ("shadowed", shadowed)] {
         let mut ctx = TextContext::new(&fonts);
         let mut text = painter(TextSpan::styled("A label", style));
@@ -1276,11 +1272,7 @@ fn assert_holds_closely(measured: Option<DamageExtent>, drawn: Option<DamageExte
 /// text is drawn, and collects no glyph for it: not of the text, and not of the shadow it casts.
 pub(crate) fn a_measuring_canvas_learns_the_extent_a_drawing_has() {
     assert!(CountingAllocator::is_installed());
-    let shadow = |blur: f64| Shadow {
-        color: Color::BLACK,
-        offset: Offset::new(4.0, 40.0),
-        blur_radius: blur,
-    };
+    let shadow = |blur: f64| Shadow::new(Color::BLACK, Offset::new(4.0, 40.0), blur);
     let styled = |style: TextStyle| painter(TextSpan::styled(PROSE, style));
     let mut painters = cases()
         .into_iter()
@@ -1377,13 +1369,8 @@ pub(crate) fn a_measuring_canvas_learns_the_extent_a_drawing_has() {
 /// tell apart.
 pub(crate) fn a_measure_collects_no_glyph() {
     assert!(CountingAllocator::is_installed());
-    let shadowed = || {
-        TextStyle::new().with_shadow(Shadow {
-            color: Color::BLACK,
-            offset: Offset::new(4.0, 40.0),
-            blur_radius: 6.0,
-        })
-    };
+    let shadowed =
+        || TextStyle::new().with_shadow(Shadow::new(Color::BLACK, Offset::new(4.0, 40.0), 6.0));
     let fonts = fonts();
     let mut ctx = TextContext::new(&fonts);
     let mut measuring = MeasuringCanvas::new();

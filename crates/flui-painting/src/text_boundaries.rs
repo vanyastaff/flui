@@ -131,6 +131,7 @@ pub fn graphemes(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
 /// One UAX #29 word segment: a word, a run of whitespace, or a punctuation
 /// character, as [`word_segments`] yields them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct WordSegment {
     /// Byte offset of the segment's start.
     pub start: usize,

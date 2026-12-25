@@ -12,6 +12,7 @@ use crate::constraints::SliverConstraints;
 /// This struct describes how children are arranged in a grid, including
 /// the number of columns, spacing, and child sizes.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct SliverGridLayout {
     /// The number of children in the cross axis.
     pub cross_axis_count: usize,
@@ -35,6 +36,39 @@ pub struct SliverGridLayout {
 }
 
 impl SliverGridLayout {
+    /// `cross_axis_count` children across, each `child_main_axis_extent` by
+    /// `child_cross_axis_extent`, with no space between them.
+    #[must_use]
+    pub const fn new(
+        cross_axis_count: usize,
+        child_main_axis_extent: f64,
+        child_cross_axis_extent: f64,
+    ) -> Self {
+        Self {
+            cross_axis_count,
+            main_axis_stride: child_main_axis_extent,
+            cross_axis_stride: child_cross_axis_extent,
+            child_main_axis_extent,
+            child_cross_axis_extent,
+            reverse_cross_axis: false,
+        }
+    }
+
+    /// The same children, `main_axis_spacing` and `cross_axis_spacing` apart.
+    #[must_use]
+    pub const fn with_spacing(mut self, main_axis_spacing: f64, cross_axis_spacing: f64) -> Self {
+        self.main_axis_stride = self.child_main_axis_extent + main_axis_spacing;
+        self.cross_axis_stride = self.child_cross_axis_extent + cross_axis_spacing;
+        self
+    }
+
+    /// Whether the children run from the far side of the cross axis.
+    #[must_use]
+    pub const fn with_reverse_cross_axis(mut self, reverse_cross_axis: bool) -> Self {
+        self.reverse_cross_axis = reverse_cross_axis;
+        self
+    }
+
     /// The columns the index arithmetic divides by: a delegate that answers none gets one, as
     /// [`SliverGridDelegateWithFixedCrossAxisCount`] does.
     fn columns(&self) -> usize {
@@ -193,6 +227,7 @@ pub trait SliverGridDelegate: Any + Debug {
 
 /// A grid delegate with a fixed number of columns.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct SliverGridDelegateWithFixedCrossAxisCount {
     /// The number of children in the cross axis.
     pub cross_axis_count: usize,
@@ -325,6 +360,7 @@ impl SliverGridDelegate for SliverGridDelegateWithFixedCrossAxisCount {
 
 /// A grid delegate with a maximum cross axis extent for each child.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct SliverGridDelegateWithMaxCrossAxisExtent {
     /// The maximum extent of children in the cross axis.
     pub max_cross_axis_extent: f64,

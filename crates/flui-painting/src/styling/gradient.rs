@@ -109,6 +109,7 @@ impl Gradient {
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct LinearGradient {
     /// The offset at which the gradient begins.
     pub begin: Alignment,
@@ -214,6 +215,7 @@ impl LinearGradient {
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct RadialGradient {
     /// The center of the gradient.
     pub center: Alignment,
@@ -368,6 +370,7 @@ impl RadialGradient {
 /// A gradient that sweeps through an arc of angles around a center point.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct SweepGradient {
     /// The center of the gradient.
     pub center: Alignment,

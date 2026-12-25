@@ -2188,12 +2188,9 @@ impl SemanticSetMapping {
     #[must_use]
     pub fn slot_for(&self, logical: usize) -> flui_rendering::parent_data::SliverSlot {
         use flui_rendering::parent_data::SliverSlot;
-        let base = match &self.index_of {
+        let mut slot = match &self.index_of {
             Some(map) => match map(logical) {
-                Some(semantic) => SliverSlot {
-                    logical,
-                    semantic: Some(semantic),
-                },
+                Some(semantic) => SliverSlot::new(logical, semantic),
                 None => SliverSlot::unindexed(logical),
             },
             None => SliverSlot::identity(logical),
@@ -2204,10 +2201,8 @@ impl SemanticSetMapping {
         // overflowing child collapses onto the same position, so a reader
         // hears several rows claim one, and that position can exceed the
         // set's declared size.
-        SliverSlot {
-            semantic: base.semantic.and_then(|s| s.checked_add(self.offset)),
-            ..base
-        }
+        slot.semantic = slot.semantic.and_then(|s| s.checked_add(self.offset));
+        slot
     }
 }
 

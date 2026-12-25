@@ -814,10 +814,7 @@ mod grid {
             let started = Instant::now();
             self.epoch = self.epoch.next();
             let epoch = self.epoch;
-            let key = SurfaceKey {
-                size: (SIDE, SIDE),
-                generation: self.generation,
-            };
+            let key = SurfaceKey::new((SIDE, SIDE), self.generation);
             let damage = self.base.damage_for(&publication, key);
             let damaged = match &damage {
                 DamageRegion::Full(reason) => Damaged::Full(*reason),

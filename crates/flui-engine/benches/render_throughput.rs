@@ -202,21 +202,11 @@ fn render_throughput(c: &mut Criterion) {
     let spans = [("Hello, flui bench!".to_owned(), None)];
     let label = std::sync::Arc::new(
         flui_painting::TextContext::new(&flui_painting::FontCollection::new())
-            .shape(&flui_painting::parley_text::ParagraphSpec {
-                font_weight_adjustment: 0,
-                spans: &spans,
-                default_style: None,
-                font_size: 24.0,
-                max_width: None,
-                min_width: 0.0,
-                text_align: flui_painting::typography::TextAlign::Start,
-                line_height: None,
-                direction: flui_foundation::TextDirection::Ltr,
-                max_lines: None,
-                wrap: true,
-                overflow: flui_painting::typography::TextOverflow::Visible,
-                max_height: None,
-            })
+            .shape(&flui_painting::parley_text::ParagraphSpec::new(
+                &spans,
+                24.0,
+                flui_foundation::TextDirection::Ltr,
+            ))
             .expect("benchmark text has valid shaping inputs")
             .to_shaped(),
     );
@@ -1195,21 +1185,11 @@ fn path_scene(c: &mut Criterion) {
     let spans = [("Frame of paths".to_owned(), None)];
     let label = Arc::new(
         flui_painting::TextContext::new(&flui_painting::FontCollection::new())
-            .shape(&flui_painting::parley_text::ParagraphSpec {
-                font_weight_adjustment: 0,
-                spans: &spans,
-                default_style: None,
-                font_size: 24.0,
-                max_width: None,
-                min_width: 0.0,
-                text_align: flui_painting::typography::TextAlign::Start,
-                line_height: None,
-                direction: flui_foundation::TextDirection::Ltr,
-                max_lines: None,
-                wrap: true,
-                overflow: flui_painting::typography::TextOverflow::Visible,
-                max_height: None,
-            })
+            .shape(&flui_painting::parley_text::ParagraphSpec::new(
+                &spans,
+                24.0,
+                flui_foundation::TextDirection::Ltr,
+            ))
             .expect("benchmark text has valid shaping inputs")
             .to_shaped(),
     );

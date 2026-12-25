@@ -781,11 +781,7 @@ pub(crate) fn a_text_states_its_ink_where_its_lines_tell_it() {
         painter
     };
     let words = "Agjf words over lines";
-    let shadow = Shadow {
-        color: Color::BLACK,
-        offset: Offset::new(0.0, 40.0),
-        blur_radius: 0.0,
-    };
+    let shadow = Shadow::new(Color::BLACK, Offset::new(0.0, 40.0), 0.0);
     let styled = |style| TextSpan::styled(words, style);
     let plain = TextStyle::new;
     let on_red = plain().with_background_color(Color::RED);

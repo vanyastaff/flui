@@ -31,21 +31,7 @@ fn fonts() -> FontCollection {
 }
 
 fn spec(spans: &[(String, Option<TextStyle>)]) -> ParagraphSpec<'_> {
-    ParagraphSpec {
-        spans,
-        default_style: None,
-        font_size: 16.0,
-        font_weight_adjustment: 0,
-        max_width: Some(400.0),
-        min_width: 0.0,
-        text_align: TextAlign::Start,
-        line_height: None,
-        direction: TextDirection::Ltr,
-        max_lines: None,
-        wrap: true,
-        overflow: TextOverflow::Visible,
-        max_height: None,
-    }
+    ParagraphSpec::new(spans, 16.0, TextDirection::Ltr).max_width(400.0)
 }
 
 fn plain(text: &str) -> Vec<(String, Option<TextStyle>)> {
@@ -138,134 +124,35 @@ pub(crate) fn a_kept_text_is_shaped_again_only_for_other_glyphs() {
         (head.to_owned(), Some(unstyled.clone())),
         (tail.to_owned(), Some(unstyled.clone())),
     ];
-    let base = ParagraphSpec {
-        default_style: Some(&unstyled),
-        max_width: Some(200.0),
-        ..spec(&spans)
-    };
-    let cut = ParagraphSpec {
-        overflow: TextOverflow::Ellipsis,
-        max_lines: Some(1),
-        ..base
-    };
+    let base = spec(&spans).default_style(&unstyled).max_width(200.0);
+    let cut = base.overflow(TextOverflow::Ellipsis).max_lines(1);
     // The ellipsis is a text of its own, which every text of its style shares.
     let other = vec![("Another text, cut too.".to_owned(), Some(unstyled.clone()))];
-    keep(
-        &mut context,
-        &ParagraphSpec {
-            spans: &other,
-            max_width: Some(60.0),
-            ..cut
-        },
-    );
+    keep(&mut context, &cut.spans(&other).max_width(60.0));
     keep(&mut context, &base);
     let (of_base, shaped) = lay_out(&mut context, &base);
     assert_eq!(shaped, 0, "the base spec is kept");
 
     let lines: [(&str, ParagraphSpec<'_>); 6] = [
-        (
-            "max_width",
-            ParagraphSpec {
-                max_width: Some(120.0),
-                ..base
-            },
-        ),
-        (
-            "min_width",
-            ParagraphSpec {
-                min_width: 200.0,
-                ..base
-            },
-        ),
-        (
-            "text_align",
-            ParagraphSpec {
-                text_align: TextAlign::Justify,
-                ..base
-            },
-        ),
-        (
-            "max_lines",
-            ParagraphSpec {
-                max_lines: Some(1),
-                ..base
-            },
-        ),
-        (
-            "wrap",
-            ParagraphSpec {
-                wrap: false,
-                ..base
-            },
-        ),
+        ("max_width", base.max_width(120.0)),
+        ("min_width", base.min_width(200.0)),
+        ("text_align", base.text_align(TextAlign::Justify)),
+        ("max_lines", base.max_lines(1)),
+        ("wrap", base.wrap(false)),
         ("overflow", cut),
     ];
     let paints: [(&str, ParagraphSpec<'_>); 2] = [
-        (
-            "a span's colour",
-            ParagraphSpec {
-                spans: &recolored,
-                ..base
-            },
-        ),
-        (
-            "the default style's colour",
-            ParagraphSpec {
-                default_style: Some(&red),
-                ..base
-            },
-        ),
+        ("a span's colour", base.spans(&recolored)),
+        ("the default style's colour", base.default_style(&red)),
     ];
     let glyphs: [(&str, ParagraphSpec<'_>); 7] = [
-        (
-            "line_height",
-            ParagraphSpec {
-                line_height: Some(30.0),
-                ..base
-            },
-        ),
-        (
-            "direction",
-            ParagraphSpec {
-                direction: TextDirection::Rtl,
-                ..base
-            },
-        ),
-        (
-            "font_size",
-            ParagraphSpec {
-                font_size: 17.0,
-                ..base
-            },
-        ),
-        (
-            "font_weight_adjustment",
-            ParagraphSpec {
-                font_weight_adjustment: 100,
-                ..base
-            },
-        ),
-        (
-            "default_style",
-            ParagraphSpec {
-                default_style: Some(&bold),
-                ..base
-            },
-        ),
-        (
-            "a span's style",
-            ParagraphSpec {
-                spans: &bolder,
-                ..base
-            },
-        ),
-        (
-            "the spans' boundaries",
-            ParagraphSpec {
-                spans: &split,
-                ..base
-            },
-        ),
+        ("line_height", base.line_height(30.0)),
+        ("direction", base.direction(TextDirection::Rtl)),
+        ("font_size", base.font_size(17.0)),
+        ("font_weight_adjustment", base.font_weight_adjustment(100)),
+        ("default_style", base.default_style(&bold)),
+        ("a span's style", base.spans(&bolder)),
+        ("the spans' boundaries", base.spans(&split)),
     ];
     let same = |one: &TextLayoutResult, other: &TextLayoutResult| {
         format!("{one:?}") == format!("{other:?}")
@@ -327,10 +214,7 @@ pub(crate) fn a_text_is_kept_the_second_time_it_is_shaped_in_any_box() {
     let mut context = TextContext::new(&fonts());
     let spans = plain(TEXT);
     let shapings = [400.0, 300.0, 200.0, 90.0, 400.0].map(|width| {
-        let within = ParagraphSpec {
-            max_width: Some(width),
-            ..spec(&spans)
-        };
+        let within = spec(&spans).max_width(width);
         lay_out(&mut context, &within).1
     });
     assert_eq!(shapings, [1, 1, 0, 0, 0]);
@@ -601,12 +485,10 @@ pub(crate) fn two_paragraphs_in_turn_are_both_kept() {
 pub(crate) fn a_kept_ellipsized_paragraph_stays_truncated() {
     let mut context = TextContext::new(&fonts());
     let spans = plain(TEXT);
-    let paragraph = ParagraphSpec {
-        max_width: Some(120.0),
-        max_lines: Some(1),
-        overflow: TextOverflow::Ellipsis,
-        ..spec(&spans)
-    };
+    let paragraph = spec(&spans)
+        .max_width(120.0)
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis);
     let (shaped, _) = lay_out(&mut context, &paragraph);
     lay_out(&mut context, &paragraph);
     let (kept, shapings) = lay_out(&mut context, &paragraph);
@@ -846,10 +728,7 @@ pub(crate) fn a_kept_label_shares_its_glyphs_in_every_box_it_fits() {
 /// not, and its layouts leave one by one.
 pub(crate) fn a_text_is_found_while_any_of_its_layouts_is_kept() {
     let spans = plain(TEXT);
-    let within = |width| ParagraphSpec {
-        max_width: Some(width),
-        ..spec(&spans)
-    };
+    let within = |width| spec(&spans).max_width(width);
     let others = [plain("Another row"), plain("One more row")];
 
     // Used since, in the second box alone, between two other rows.

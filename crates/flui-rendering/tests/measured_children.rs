@@ -647,11 +647,7 @@ pub(crate) fn a_row_that_reads_back_its_drawing_is_painted() {
             !ctx.canvas().display_list().is_empty()
         }),
         ("the count, after a shadow", |ctx| {
-            let shadow = Shadow {
-                color: Color::BLACK,
-                offset: Offset::ZERO,
-                blur_radius: 0.0,
-            };
+            let shadow = Shadow::new(Color::BLACK, Offset::ZERO, 0.0);
             let shadowed = TextStyle::new().with_shadow(shadow);
             draw_text(ctx, TextSpan::styled("Ag", shadowed));
             !ctx.canvas().is_empty()

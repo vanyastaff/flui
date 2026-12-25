@@ -17,6 +17,7 @@ pub struct RecordingCanvas(Canvas);
 /// What a [`RecordingCanvas`] recorded.
 #[derive(Debug)]
 #[must_use = "dropping `list` discards what was drawn"]
+#[non_exhaustive]
 pub struct Recorded {
     /// What the painter drew.
     pub list: DisplayList,

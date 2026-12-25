@@ -272,10 +272,7 @@ impl Window {
             content,
         });
         self.owner
-            .apply(SurfaceKey {
-                size: (SIZE, SIZE),
-                generation: SurfaceGeneration::ZERO,
-            })
+            .apply(SurfaceKey::new((SIZE, SIZE), SurfaceGeneration::ZERO))
             .expect("the scene applies");
         Scene::from_version(self.owner.current().clone())
     }
@@ -1213,10 +1210,7 @@ fn a_kept_recording_takes_stripes_by_the_place_it_is_replayed_in() {
         window.owner.writer().set_background(background);
         window
             .owner
-            .apply(SurfaceKey {
-                size: (SIZE, SIZE),
-                generation: SurfaceGeneration::ZERO,
-            })
+            .apply(SurfaceKey::new((SIZE, SIZE), SurfaceGeneration::ZERO))
             .expect("the scene applies");
         Scene::from_version(window.owner.current().clone())
     };

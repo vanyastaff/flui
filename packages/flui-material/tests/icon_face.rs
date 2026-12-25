@@ -3,7 +3,7 @@
 
 use flui_material::{BackButton, Chip, FilterChip, Theme, ThemeData};
 use flui_painting::parley_text::ParagraphSpec;
-use flui_painting::typography::{TextAlign, TextStyle};
+use flui_painting::typography::TextStyle;
 use flui_painting::{DrawOp, FontCollection, TextContext};
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::view::{BoxedView, ViewExt};
@@ -19,21 +19,7 @@ fn glyphs_of(text: &str) -> Vec<u16> {
     let style = TextStyle::new().with_font_family("Material Icons");
     let spans = [(text.to_owned(), None)];
     let paragraph = TextContext::new(&fonts)
-        .shape(&ParagraphSpec {
-            font_weight_adjustment: 0,
-            spans: &spans,
-            default_style: Some(&style),
-            font_size: 24.0,
-            max_width: None,
-            min_width: 0.0,
-            text_align: TextAlign::Start,
-            line_height: None,
-            direction: TextDirection::Ltr,
-            max_lines: None,
-            wrap: true,
-            overflow: flui_painting::typography::TextOverflow::Visible,
-            max_height: None,
-        })
+        .shape(&ParagraphSpec::new(&spans, 24.0, TextDirection::Ltr).default_style(&style))
         .expect("the text shapes")
         .to_shaped();
     paragraph

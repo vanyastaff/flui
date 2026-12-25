@@ -45,6 +45,10 @@ pub enum MeshError {
 /// 48-byte interleaved 3D PBR vertex (`position`, `normal`, `tangent`, `uv`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the engine takes a vertex apart to upload it, and has to upload a new attribute"
+)]
 pub struct Vertex3d {
     /// Object-space `[x, y, z]` position.
     pub position: [f32; 3],

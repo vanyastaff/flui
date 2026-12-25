@@ -26,6 +26,10 @@ use crate::{
 /// This is the most common protocol for 2D layout with width/height
 /// constraints. Used by most widgets: containers, buttons, text, images, etc.
 #[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "the name of a protocol, with no state"
+)]
 pub struct BoxProtocol;
 
 impl sealed::Sealed for BoxProtocol {

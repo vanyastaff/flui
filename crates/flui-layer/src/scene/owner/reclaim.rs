@@ -122,6 +122,7 @@ pub struct Reclaimed {
 
 /// An applied patch: the new version's id and what the owner let go of.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Applied {
     /// The version the patch made current.
     pub id: SceneVersionId,

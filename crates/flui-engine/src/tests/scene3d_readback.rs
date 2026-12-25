@@ -10,7 +10,7 @@ use flui_painting::{
     paint::{Clip, Paint},
     scene3d::{
         Camera3d, DirectionalLight3d, EnvironmentLight3d, GlbError, Mesh3d, MeshInstance3d,
-        PbrMaterial, Projection3d, Scene3d,
+        PbrMaterial, Scene3d,
     },
     styling::Color,
 };
@@ -180,16 +180,8 @@ fn a_renderer_armed_before_its_first_frame_times_that_frame() {
         return;
     };
     crate::testing::arm_pass_scopes(&renderer, true).expect("arm the pass scopes");
-    let camera = Camera3d {
-        eye: [0.0, 0.0, 2.5],
-        target: [0.0, 0.0, 0.0],
-        up: [0.0, 1.0, 0.0],
-        projection: Projection3d::Orthographic {
-            half_height: 1.0,
-            z_near: 0.1,
-            z_far: 10.0,
-        },
-    };
+    let camera =
+        Camera3d::orthographic([0.0, 0.0, 2.5], [0.0, 0.0, 0.0], 1.0).clip_planes(0.1, 10.0);
     let scene3d = Scene3d::new(camera)
         .with_lights(vec![DirectionalLight3d::new(
             [0.0, -0.5, -1.0],
@@ -239,16 +231,7 @@ fn scene3d_exceeding_mesh_cache_cap_in_one_frame_keeps_earlier_meshes_alive() {
     // 260 distinct `Mesh3d` allocations in a single frame (> `MAX_CACHED_MESHES = 256`).
     // Mesh #0 covers the left half (unlit emissive Red), meshes #1..259 sit offscreen,
     // and mesh #259 covers the right half (unlit emissive Blue).
-    let cam = Camera3d {
-        eye: [0.0, 0.0, 2.0],
-        target: [0.0, 0.0, 0.0],
-        up: [0.0, 1.0, 0.0],
-        projection: Projection3d::Orthographic {
-            half_height: 1.0,
-            z_near: 0.1,
-            z_far: 10.0,
-        },
-    };
+    let cam = Camera3d::orthographic([0.0, 0.0, 2.0], [0.0, 0.0, 0.0], 1.0).clip_planes(0.1, 10.0);
     let mut scene = Scene3d::new(cam)
         .with_lights(Vec::new())
         .with_environment(EnvironmentLight3d::new([0.0; 3], [0.0; 3], 0.0))
@@ -295,16 +278,7 @@ fn scene3d_exceeding_mesh_cache_cap_in_one_frame_keeps_earlier_meshes_alive() {
 /// An orthographic camera on the z axis whose view spans `[-1.6, 1.6]` by
 /// `[-1, 1]` in a 160 by 100 viewport: 50 pixels per world unit.
 pub(super) fn front_orthographic() -> Camera3d {
-    Camera3d {
-        eye: [0.0, 0.0, 2.0],
-        target: [0.0, 0.0, 0.0],
-        up: [0.0, 1.0, 0.0],
-        projection: Projection3d::Orthographic {
-            half_height: 1.0,
-            z_near: 0.1,
-            z_far: 10.0,
-        },
-    }
+    Camera3d::orthographic([0.0, 0.0, 2.0], [0.0, 0.0, 0.0], 1.0).clip_planes(0.1, 10.0)
 }
 
 /// `scene` drawn over the whole of a 160 by 100 frame.

@@ -822,11 +822,8 @@ impl RenderParagraph {
 
 /// The box `constraints` give a text.
 fn text_constraints(constraints: &BoxConstraints) -> TextConstraints {
-    TextConstraints {
-        min_width: constraints.min_width,
-        max_width: constraints.max_width,
-        max_height: constraints.max_height,
-    }
+    TextConstraints::of_width(constraints.min_width, constraints.max_width)
+        .with_max_height(constraints.max_height)
 }
 
 fn text_invalidation_impact(
