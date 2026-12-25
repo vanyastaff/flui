@@ -36,7 +36,7 @@
 //! | `RenderAnimatedInset` | `harness_animated_inset_*` | yes | yes | yes | yes | tick relayout, queries, shown clip |
 //! | `RenderAnimatedDecoratedBox` | `harness_animated_decorated_box_*` | yes | yes | yes | yes | tick repaint |
 //! | `RenderPaintAnchor` | `harness_paint_anchor_*`, `harness_skeleton_band_*` | yes | yes | yes | — | anchor offset across a boundary |
-//! | `RenderPopup` | `popup::*` | yes | yes | yes | — | past the window: clips, fades, semantics, regions |
+//! | `RenderPopup` | `popup::*` | yes | yes | yes | no | past the window: clips, fades, semantics, regions |
 //! | `RenderSkeleton` | `harness_skeleton_*` | yes | — | yes | — | tick repaint, shared band |
 //! | `RenderShimmerMask` | `harness_shimmer_mask_*` | yes | yes | yes | — | mask only mid-sweep |
 //! | `RenderTransform` | `harness_transform_*` | yes | — | yes | yes | paint transform |
