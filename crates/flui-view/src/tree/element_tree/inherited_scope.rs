@@ -201,7 +201,7 @@ impl ElementTree {
         let parent_map = node
             .parent
             .and_then(|parent| self.get(parent))
-            .map_or_else(|| InheritedScope::EMPTY, |parent| parent.inherited.clone());
+            .map_or(InheritedScope::EMPTY, |parent| parent.inherited.clone());
         let scope = compute_inherited_scope(&parent_map, node.element(), id);
         if let Some(node) = self.get_mut(id) {
             node.inherited = scope;
