@@ -319,9 +319,12 @@ fn a_deep_stack_shows_one_shell_for_each_run_and_each_entry_in_the_innermost_out
     assert_eq!(app.seen.siblings("photo 3"), 2, "the grid and the photo");
 }
 
+/// A way to go back that takes one entry.
+type Back = fn(&mut App) -> bool;
+
 #[test]
 fn a_back_takes_one_entry_and_the_shells_left_with_none() {
-    let ways: [(&str, fn(&mut App) -> bool); 3] = [
+    let ways: [(&str, Back); 3] = [
         ("a system Back", App::back),
         ("the Router pops", |app| {
             let popped = handle(&app.seen.app).pop();
@@ -474,6 +477,14 @@ fn a_page_of_an_inner_level_pops_its_own_entry() {
     let mut app = App::open(deep());
     assert!(app.seen.page("photo 3").can_pop());
     assert_eq!(app.seen.page("photo 3").pop(), Ok(true));
+    app.settle();
+    assert_eq!(
+        handle(&app.seen.photos).push(PhotoRoute::Photo { id: 4 }),
+        Ok(())
+    );
+    app.settle();
+    // A shell in between pops the top entry, and stays.
+    assert_eq!(app.seen.page("item 7").pop(), Ok(true));
     app.settle();
     assert_eq!(handle(&app.seen.app).stack(), deep()[..4]);
     // The bottom page of the photos takes their shell, and that alone.

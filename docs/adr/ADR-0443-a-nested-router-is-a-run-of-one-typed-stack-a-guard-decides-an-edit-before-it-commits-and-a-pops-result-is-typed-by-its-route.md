@@ -312,8 +312,8 @@ impl<C: Routable> Outlet<C> {
   `pages: FxHashMap<RouteId, Shown>`, with `enum Shown { Entry(EntryKey), Shell(RunKey) }`, and
   `runs: FxHashMap<RunKey, RunRecord>`, where a `RunRecord` holds the run's depth, the `Outlet`
   that shows it, the `Outlet`s waiting for it, and the results of pushes made into it before an
-  `Outlet` registered; the run's parent run comes with the levels below the first, and a branched
-  run's parked runs with §4. An edit records the runs it starts when it commits.
+  `Outlet` registered; a branched run's parked runs come
+  with §4. An edit records the runs it starts when it commits.
   `RouteId`s are process-unique, so one map serves every level and every navigator. A page leaves
   the map when its navigator disposes it; a run's record leaves when none of its entries is on the
   stack or in a parked run, at any depth (§4).
@@ -866,8 +866,11 @@ pub enum PopOutcome { Popped, Refused }
   `each_way_back_takes_the_popup_and_leaves_the_stack` and
   `an_edit_that_moves_an_entry_takes_the_popup_with_it`. A run without an
   `Outlet`: `a_shell_that_mounts_no_outlet_is_reported_once`,
-  `a_covered_shell_is_asked_for_its_outlet_once_uncovered`. The handle per level and the levels
-  below the first are confirmed by the tests of the change that builds each.
+  `a_covered_shell_is_asked_for_its_outlet_once_uncovered`. The levels below the first:
+  `a_deep_stack_shows_one_shell_for_each_run_and_each_entry_in_the_innermost_outlet`,
+  `a_back_takes_one_entry_and_the_shells_left_with_none`,
+  `a_push_from_each_level_keeps_the_shells_it_shares` and
+  `a_levels_handle_reads_and_edits_its_run_alone`.
 - §3: `back_pops_the_innermost_entry_first` (rows: two levels, a branch, a popup open, a vetoing
   scope on the shell, a local Router in the top page, a local Router in the shell's chrome, two
   sibling local Routers with no focus, a hidden one; each row driven by the Back key, by
