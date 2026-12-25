@@ -62,11 +62,13 @@ fn sound() -> Fixture {
     f
 }
 
+/// Makes the tree [`sound`] builds wrong.
+type Break = fn(&mut Fixture);
+
 /// Something wrong with a tree.
 struct Case {
     what: &'static str,
-    /// Breaks the tree [`sound`] builds.
-    break_it: fn(&mut Fixture),
+    break_it: Break,
     finding: SemanticsDiagnostic,
     /// What an agent's read answers of the broken tree.
     read: Result<(), WireReadError>,
@@ -294,7 +296,7 @@ fn a_disposed_owner_forgets_what_it_found() {
             });
         }
     };
-    let mut breaks: Vec<(&str, fn(&mut Fixture))> = cases()
+    let mut breaks: Vec<(&str, Break)> = cases()
         .into_iter()
         .map(|case| (case.what, case.break_it))
         .collect();
