@@ -33,7 +33,9 @@ use flui_testing::log_capture;
 use flui_testing::scenario::Tester;
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
-use flui_widgets::{Nested, Outlet, PageHandle, PopupRoute, SizedBox, ValueListenableBuilder};
+use flui_widgets::{
+    Column, Expanded, Nested, Outlet, PageHandle, PopupRoute, SizedBox, ValueListenableBuilder,
+};
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -117,8 +119,9 @@ struct Seen {
     stray_outlet_pages: Cell<usize>,
     /// The generation the next shell build gives its `Outlet`.
     generation: Cell<u32>,
-    /// Whether the next shell build wraps its `Outlet`, which remounts it.
-    wrap_outlet: Cell<bool>,
+    /// The layout of the next shell build: 0 places its `Outlet`, 1 a
+    /// second one after it, 2 the second alone.
+    shell_layout: Cell<u8>,
     /// Whether the `Index` page places a second `Outlet` for its run.
     second_outlet: Cell<bool>,
     /// Whether the `Home` page places an `Outlet`, under no shell.
@@ -248,11 +251,14 @@ fn pages(seen: &Rc<Seen>) -> impl Fn(&AppRoute, &dyn BuildContext) -> BoxedView 
             AppRoute::Settings(_) | AppRoute::Other(_) | AppRoute::Org { .. } => {
                 let page = PageHandle::of(ctx).expect("a shell is a page");
                 seen.shells.borrow_mut().push((route.clone(), page));
-                let outlet = settings_outlet(&seen);
-                if seen.wrap_outlet.get() {
-                    SizedBox::expand().child(outlet).boxed()
-                } else {
-                    outlet.boxed()
+                // The shell's layouts, by `Seen::shell_layout`: its `Outlet`;
+                // a second `Outlet` after it, which waits; the first gone.
+                let outlet = || Expanded::new(settings_outlet(&seen)).boxed();
+                let sibling = || SizedBox::new(10.0, 10.0).boxed();
+                match seen.shell_layout.get() {
+                    0 => Column::new(vec![sibling(), outlet()]).boxed(),
+                    1 => Column::new(vec![sibling(), outlet(), outlet()]).boxed(),
+                    _ => Column::new(vec![sibling(), sibling(), outlet()]).boxed(),
                 }
             }
         }
@@ -785,21 +791,27 @@ fn an_outlet_remounted_places_its_run() {
         settings(SettingsRoute::Privacy),
     ]);
     let old = seen.inner();
-    seen.inner_pages.borrow_mut().clear();
-    // The shell builds its `Outlet` under another parent: a new `Outlet`
-    // mounts before the old one is disposed.
-    seen.wrap_outlet.set(true);
+    // A second `Outlet` mounts while the first shows the run: it waits.
+    seen.shell_layout.set(1);
     rebuild.notify();
     settle(&mut t);
-    assert!(!seen.inner().is_same(&old), "a new Outlet");
+    assert!(seen.inner().is_same(&old), "the first Outlet keeps the run");
+    assert_eq!(seen.inner_pages(), 2);
+    seen.inner_pages.borrow_mut().clear();
+    seen.inner.borrow_mut().clear();
+    // The first leaves: the run passes to the one that waits.
+    seen.shell_layout.set(2);
+    rebuild.notify();
+    settle(&mut t);
     assert!(seen.built(&SettingsRoute::Index));
     assert!(seen.built(&SettingsRoute::Privacy));
-    assert_eq!(seen.inner_pages(), 2, "the new Outlet shows the run");
+    assert!(!seen.inner().is_same(&old), "the second Outlet");
+    assert_eq!(seen.inner_pages(), 2, "the second Outlet shows the run");
     seen.router()
         .push(settings(SettingsRoute::Security))
         .expect("the Router takes the push");
     settle(&mut t);
-    assert_eq!(seen.inner_pages(), 3, "a push lands on the new Outlet");
+    assert_eq!(seen.inner_pages(), 3, "a push lands on the second Outlet");
     assert_eq!(seen.outer_pages(), 2);
 }
 
