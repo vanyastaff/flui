@@ -91,7 +91,7 @@
 | RC15 | Tap regions, the pointer route: event, registry, the record of a contact, every end of a contact, hold, capability, liveness from the frame on screen (two read-only predicates of `flui-rendering`, decision 21), `RenderTapRegion`, `RenderTapRegionScope`, `TapRegion`, the popup route's two forms, the field's overlays, the `flui-sdk` re-exports | R12 | `flui-interaction`, `flui-rendering`, `flui-objects`, `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing` | RC14, RC0 | exception, decision 21 (`pipeline/owner/hit_test.rs`, `pipeline/owner/placement.rs`) | done in part (§5 rest in gaps) |
 | RC16 | ADR: a subtree's filter and its group blend are paint effects | R11, R26 | `docs/adr`, `docs/gaps.md` | none | with RC17 | done |
 | RC17 | The filter effect and the records of the effect order, `RenderColorFiltered`, `RenderImageFiltered` and their widgets | R11 | `flui-rendering`, `flui-engine` (tests), `flui-objects`, `flui-widgets` | RC16, RC0 | yes | done |
-| RC18 | `RenderImage` inversion and filter quality | R10 | `flui-painting`, `flui-engine`, `flui-objects`, `flui-widgets` | RC7, RC16 | yes | not started |
+| RC18 | `RenderImage` inversion and filter quality | R10 | `flui-painting`, `flui-engine`, `flui-objects`, `flui-widgets` | RC7, RC16 | yes | done |
 | RC19 | ADR: a paragraph lays out the boxes its spans embed, and an editing value holds its placeholders | R13, R14 | `docs/adr`, `docs/gaps.md` | — | with RC20 | not started |
 | RC20 | Span children are `InlineSpan`s; a measured placeholder is tied to its child by its ordinal and shapes as an inline box | R13 | `flui-painting` and moved call sites | RC19 | yes | not started |
 | RC21 | `RenderParagraph` inline children, the span builder, `Text::rich` and `RichText` | R13 | `flui-objects`, `flui-view`, `flui-widgets` | RC20, RC43 | | not started |
@@ -258,20 +258,6 @@ joining the field's group in RC15). Whoever lands second rebases.
   decides. Its first step checks the prior art the order cites. Written when RC17 may start.
 - **Owns:** one new file in `docs/adr/`; on acceptance its bullets in `docs/gaps.md`, which
   RC17, RC18 and RC40 remove. **Depends:** — **Size:** M
-
-### RC18. Image inversion and filter quality — gated
-
-- **What:** W7, the gated half.
-- **Frozen-crate files:** `crates/flui-painting/src/paint/image.rs` (a composed
-  `ColorFilter`), `display_list/payload.rs` (`filter_quality` on `ImageRegionPlacement`),
-  `image_placement.rs`; the image sampler in `flui-engine`.
-- **Owns:** those and `render_image.rs`, `image.rs` after RC7.
-- **Tests:** `an_inverted_tinted_image_inverts_after_the_tint`,
-  `an_upscaled_image_is_sampled_by_its_filter_quality`; the size assertions on `DrawOp` and
-  `RecordedOp` unchanged.
-- **Checks:** clippy and nextest for `flui-painting`, `flui-engine`, `flui-objects`,
-  `flui-widgets`.
-- **Depends:** RC7, RC16 **Size:** M
 
 ### RC19. ADR: inline boxes
 
@@ -673,6 +659,38 @@ expectation; the one removed name still named is `is_shown_box`, in ADR-0424's c
 "Decision" wording, design.md and this file, each of which records the private gate as it stood
 when the exception was granted. Typos, taplo and lychee are not installed in this session.
 
+
+### RC18
+
+Built under ADR-0447 §9. The plan's files changed: `filter_quality` needed no field on
+`ImageRegionPlacement` and no change to `image_placement.rs` or the sampler, since every image
+op samples by the `filter_quality` of its `Paint` (ADR-0457), which `RenderImage` already sets.
+The composed filter is `ColorFilter::ModeThenMatrix` in `crates/flui-painting/src/paint/image.rs`,
+drawn on an image as kind 4 of `shaders/image_source_filter.wgsl` (`record/image_source.rs`) and as
+a filter layer of two fused stages (`push_color_filter` in `layers/dispatcher/state_stack.rs`,
+`save_layer_with_filter_stages` in `painter/layer.rs`). `RenderImage::set_invert_colors` and
+`Image::invert_colors` hand the tint and the inversion to the draw as that one filter. The
+`DrawOp` and `RecordedOp` size assertions are unchanged.
+
+Tests: the facade's `image_paint_readbacks` rows `an_inverted_tinted_image_inverts_after_the_tint`
+(the inversion alone, and after a source-in and a `Modulate` tint, with no layer beside the
+draw) and `an_upscaled_image_is_sampled_by_its_filter_quality` (nearest at `None`, the texels
+mixed at `Low`, `Medium` and `High`); `flui-objects`'
+`harness_image_draws_its_tint_then_its_inversion_as_one_filter` and the inversion steps of
+`harness_image_paint_properties_mark_paint_only_on_a_change`; `flui-widgets`'
+`changing_an_images_inversion_repaints_it`; `flui-engine`'s
+`a_filtered_image_is_what_the_filter_layer_over_it_draws` with a `ModeThenMatrix` row;
+`flui-painting`'s `a_colour_filter_is_an_identity_at_one_value_of_its_kind` and
+`transparent_black_predicates`. With the shader's kind 4 applying the matrix before the blend, the
+first readback row fails ("the default mode … read [[0, 255, 0, 255], …], expected
+[[255, 0, 255, 255], …]").
+
+Checks, with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0` (nextest is not installed in
+this session, so `cargo heli test --locked`): `cargo fmt --all` clean; clippy `--all-targets --
+-D warnings` clean for `flui-painting`, `flui-layer`, `flui-engine` (also with `testing`),
+`flui-objects` and `flui-widgets`, and for the facade's `facade_it`; `cargo heli test` passes for
+`flui-painting` and `flui-objects`, `flui-widgets` (793, 31 ignored), `flui-engine --features
+testing --lib -- --test-threads 1` (1494; at four threads 93 GPU tests fail with `GpuErrorHandlerReplaced`) and the facade's `image_paint_readbacks` on lavapipe.
 
 ### RC44
 

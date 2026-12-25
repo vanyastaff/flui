@@ -319,24 +319,25 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
 
 ## W7. `RenderImage` paint properties
 
-`RenderImage::paint` calls `self.placement.paint(ctx.canvas(), rect, image, natural, None,
-None)`; the two `None`s are `filter: Option<ColorFilter>` and `paint: Option<&Paint>`. `Image`
-has the builders `fit`, `alignment`, `repeat`, `center_slice`, `placement`, `width`, `height`
-and `gapless_playback`, and none for colour, blend mode, opacity, inversion or filter quality.
+`RenderImage::paint` calls `self.placement.paint(ctx.canvas(), rect, image, natural, filter,
+paint)`, where `filter: Option<ColorFilter>` carries the tint and the inversion and `paint:
+Option<&Paint>` the opacity and the filter quality. `Image` has a builder for each: `color`,
+`color_blend_mode`, `invert_colors`, `opacity` and `filter_quality`.
 
 - **Ungated half.** `color: Option<Color>` with `color_blend_mode` becomes `ColorFilter::Mode`
   in the `filter` argument; `opacity` becomes the alpha of the `Paint` argument. Both are
   setters on `RenderImage` that mark paint, and builder methods on `Image`. The default blend
   mode is source-in, as in Flutter, so a tint keeps the image's transparent pixels (#12990);
   the builder's documentation names the modes that fill them.
-- **Gated half.** `invert_colors` must apply after the tint. `ColorFilter` has `Mode`, `Matrix`
-  and the two gamma variants and no composition, and a tint in an arbitrary blend mode followed
-  by an inversion is not one `Matrix`. `filter_quality` is carried by `DrawOp::Texture` but not
-  by the image ops, and the engine samples images linearly. Both need `flui-painting` (a
-  composed `ColorFilter`, and `filter_quality` on the `#[non_exhaustive]`
-  `ImageRegionPlacement` payload, which keeps `DrawOp` within its asserted size) and
-  `flui-engine` (the sampler). They ship together after the freeze, so `RenderImage` never has
-  a property that works alone and fails in combination.
+- **Gated half.** `invert_colors` applies after the tint, as Flutter 3.50.3's Impeller wraps a
+  paint's colour filter in its inversion (`impeller/display_list/paint.cc`). A tint in an
+  arbitrary blend mode followed by an inversion is not one `Matrix`, so `flui-painting` gains
+  `ColorFilter::ModeThenMatrix`, a blend and then a matrix over its result, which the image
+  shader of `flui-engine` draws as one uniform and a filter layer draws as two fused stages.
+  `RenderImage` hands the tint, the inversion or both to `ImagePlacement::paint` as that one
+  filter. `filter_quality` needs no payload field: every image op samples by the
+  `filter_quality` of its `Paint` (ADR-0457), which `RenderImage` already sets, so
+  `ImageRegionPlacement`, `image_placement.rs` and the sampler are unchanged.
 - **Intrinsics before the image resolves** (#32116): R10's row runs first; if `RenderImage`
   answers a non-finite intrinsic today, the fix is in the ungated half.
 - **Centre slice in a small destination** (#27827): the first step of the ungated task runs the

@@ -66,6 +66,8 @@ struct Mounted {
     scene: SceneHost,
     image: RenderId,
     renderer: HeadlessRenderer,
+    /// The kinds of the layers of the last frame sampled, in the tree's order.
+    layer_kinds: Vec<&'static str>,
 }
 
 impl Mounted {
@@ -99,6 +101,7 @@ impl Mounted {
             scene: SceneHost::new(),
             image,
             renderer,
+            layer_kinds: Vec::new(),
         }
     }
 
@@ -113,6 +116,10 @@ impl Mounted {
             .renderer
             .render_layer_tree(&layers, (SIDE, SIDE))
             .expect("the image readback");
+        self.layer_kinds = layers
+            .iter()
+            .map(|(_, node)| node.layer().kind_name())
+            .collect();
         let row = (SIDE / 2) as usize * SIDE as usize;
         columns.map(|x| {
             let at = (row + x) * 4;
@@ -278,29 +285,38 @@ fn a_fully_transparent_tint_with_src_in_hides_the_image() {
 /// inversion before the tint reads the tint of the complement: in source-in
 /// mode magenta against green, in `Modulate` (255, 155, 255) against
 /// (0, 155, 0). The transparent half stays transparent, and the inversion
-/// alone reads the complement of the image.
+/// alone reads the complement of the image. The two compose in the draw's
+/// own filter (ADR-0447 §9): the frame holds the layers of the untinted
+/// image and no more.
 fn an_inverted_tinted_image_inverts_after_the_tint() {
     let complement = |pixel: [u8; 4]| [255 - pixel[0], 255 - pixel[1], 255 - pixel[2], pixel[3]];
-    assert_pixels(
-        after(|image| image.set_invert_colors(true)),
-        [complement(OPAQUE), BACKDROP],
-        "the inversion alone",
-    );
-    let rows: [(&str, BlendMode, [u8; 4]); 2] = [
-        ("the default mode", BlendMode::SrcIn, [255, 0, 255, 255]),
+    let rows: [(&str, Option<BlendMode>, [u8; 4]); 3] = [
+        ("the inversion alone", None, complement(OPAQUE)),
+        (
+            "the default mode",
+            Some(BlendMode::SrcIn),
+            [255, 0, 255, 255],
+        ),
         (
             "Modulate",
-            BlendMode::Modulate,
+            Some(BlendMode::Modulate),
             complement([0, OPAQUE[1], 0, 255]),
         ),
     ];
     for (case, mode, expected) in rows {
-        let inverted = after(|image| {
-            image.set_color(Some(GREEN))
-                | image.set_color_blend_mode(mode)
-                | image.set_invert_colors(true)
+        let mut mounted = Mounted::new(half_transparent());
+        assert_pixels(mounted.sample_at([LEFT, RIGHT]), UNSET, "before the edit");
+        let untinted = mounted.layer_kinds.clone();
+        mounted.edit(|image| {
+            mode.map_or(RenderUpdateImpact::NONE, |mode| {
+                image.set_color(Some(GREEN)) | image.set_color_blend_mode(mode)
+            }) | image.set_invert_colors(true)
         });
-        assert_pixels(inverted, [expected, BACKDROP], case);
+        assert_pixels(mounted.sample_at([LEFT, RIGHT]), [expected, BACKDROP], case);
+        assert_eq!(
+            mounted.layer_kinds, untinted,
+            "{case}: no layer beside the image's draw"
+        );
     }
 }
 

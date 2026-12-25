@@ -702,8 +702,9 @@ Acceptance: readback rows whose samples distinguish each property from its absen
 `harness_image_intrinsics_are_finite_before_the_image_resolves`.
 
 Edge cases: opacity 0 paints nothing; inversion applies after the tint, as in Flutter's source;
-`FilterQuality::None` gives nearest sampling. The first two properties are ungated; the last
-two change `flui-painting` and `flui-engine` (G1).
+`FilterQuality::None` gives nearest sampling. The first two properties are ungated; the
+inversion changes `flui-painting` and `flui-engine` (G1), and the filter quality rides the
+image's `Paint`, which every image op samples by (ADR-0457).
 
 Flutter's record:
 
