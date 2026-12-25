@@ -1341,11 +1341,8 @@ fn a_scene_dropped_at_the_death_panics_into_its_own_slot() {
     let Some(flui_engine::executor::SlotFailure::Panicked(payload)) = failure else {
         panic!("the dropped scene's panic is its slot's failure: {failure:?}");
     };
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some("a scene's destructor panicked")
-    );
-    flui_foundation::panic::discard_payload(payload);
+    assert_eq!(payload.text(), Some("a scene's destructor panicked"));
+    drop(payload);
     assert_eq!(
         settled
             .iter()

@@ -375,7 +375,7 @@ pub enum Event {
     WindowAnnouncementAdded(AnnouncementEvent),
     /// An entry joined the window's log journal.
     #[cfg_attr(feature = "serde", serde(rename = "window.log_entry_added"))]
-    WindowLogEntryAdded(LogEntryAdded),
+    WindowLogEntryAdded(Box<LogEntryAdded>),
     /// Input was delivered.
     #[cfg_attr(feature = "serde", serde(rename = "input.entry_added"))]
     InputEntryAdded(InputEvent),

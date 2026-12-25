@@ -240,6 +240,8 @@ pub struct PaintPanic {
     /// The payload's text, before the runtime's `FrameFailureDetail` applies.
     pub payload_text: Option<Box<str>>,
     pub internal_invariant: bool,
+    /// Where the paint panicked, in a debug build that records it (ADR-0537).
+    pub panic_location: Option<PanicLocation>,
     /// The node and its ancestors (`PipelineOwner::tree_context`).
     pub context: TreeContext,
 }
@@ -281,6 +283,8 @@ PaintPanic {
     site: PaintPanicSite,
     message: PanicText,
     internal_invariant: bool,
+    /// Where the paint panicked, under the policy that keeps text (ADR-0537).
+    panic_location: Option<PanicLocation>,
     context: TreeContext,
     /// Paint panics of the same take past its bound; nonzero only on its last report.
     unreported: u32,

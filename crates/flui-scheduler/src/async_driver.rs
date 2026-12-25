@@ -108,7 +108,6 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::mem;
 use std::num::NonZeroU64;
-use std::panic::resume_unwind;
 use std::pin::Pin;
 use std::rc::{Rc, Weak as RcWeak};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -355,7 +354,7 @@ impl TaskStore {
             flags.cancelled.store(true, Ordering::Release);
             flags.retired.store(true, Ordering::Release);
             failure.retire(future);
-            resume_unwind(held_poll_panic(failure));
+            raise_poll_panic(failure);
         };
         if outcome.is_ready() {
             flags.retired.store(true, Ordering::Release);
@@ -476,7 +475,7 @@ impl TaskStore {
                 flags.cancelled.store(true, Ordering::Release);
                 failure.retire(future);
                 // PumpGuard removes the empty slot and restores siblings.
-                resume_unwind(held_poll_panic(failure));
+                raise_poll_panic(failure);
             };
             guard.in_flight = None;
             polled += 1;
@@ -979,12 +978,13 @@ fn release_opaque<T>(value: T) -> FirstPanic {
     released
 }
 
-/// The poll panic a collector holds once [`FirstPanic::contain`] returned
-/// `None` for the poll, to resume after the future is destroyed.
-fn held_poll_panic(failure: FirstPanic) -> RetirePanic {
+/// Raise the poll panic a collector holds once [`FirstPanic::contain`]
+/// returned `None` for the poll, after the future is destroyed.
+fn raise_poll_panic(failure: FirstPanic) -> ! {
     failure
-        .into_payload()
+        .into_caught()
         .expect("BUG: a poll whose containment returned None holds its panic")
+        .raise()
 }
 
 /// Release a future a dead driver cannot admit, on the calling (owner)

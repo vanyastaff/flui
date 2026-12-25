@@ -1810,10 +1810,11 @@ fn held_panic(rig: &Rig, at: Attached) -> String {
     let Some(SlotFailure::Panicked(payload)) = rig.sender.take_failure(at.slot) else {
         panic!("a panic is the slot's held failure");
     };
-    let text = flui_foundation::panic::payload_text(payload.as_ref())
+    let text = payload
+        .text()
         .expect("a scripted panic carries its text")
         .to_owned();
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
     text
 }
 
@@ -1878,7 +1879,7 @@ fn a_panic_in_a_backend_call_after_the_draw_is_held_after_the_draws_own() {
 /// A scene lent to `render_immediate` whose work the device refused answers
 /// the fault, lets the painter go, owes the slot a full repaint and counts in
 /// the slot's run; a panic of the device's loss after it is the slot's held
-/// failure.
+/// failure, and keeps where it was raised in a debug build that records it (ADR-0537).
 ///
 /// Red-check: drop the panic of a call after a lent draw and the slot holds
 /// nothing; leave a lent fault out of the run and the next faulted frame
@@ -1888,6 +1889,7 @@ fn a_lent_scene_the_device_refused_counts_in_the_slots_run() {
     use flui_engine::executor::FontReset;
     use flui_foundation::GpuFault;
 
+    flui_foundation::panic::location::install_hook();
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     let _ = settle_one(&mut rig, at, 1, None);
@@ -1928,7 +1930,16 @@ fn a_lent_scene_the_device_refused_counts_in_the_slots_run() {
         .executor
         .render_immediate(at.slot, &scene(), FontReset::Keep);
     assert!(matches!(third, Err(Error::Gpu { .. })), "{third:?}");
-    assert_eq!(held_panic(&rig, at), "scripted lose_device panic");
+    let Some(SlotFailure::Panicked(held)) = rig.sender.take_failure(at.slot) else {
+        panic!("a panic is the slot's held failure");
+    };
+    assert_eq!(held.text(), Some("scripted lose_device panic"));
+    assert_eq!(
+        held.location()
+            .map(flui_foundation::panic::PanicLocation::file),
+        cfg!(debug_assertions).then_some("crates/flui-engine/src/testing.rs"),
+        "the held panic keeps the scripted backend's line"
+    );
 }
 
 /// An attach the backend refuses or panics in leaves the slot `Refused`

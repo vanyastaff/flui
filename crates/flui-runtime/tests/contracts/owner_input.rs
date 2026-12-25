@@ -931,8 +931,8 @@ fn a_view_hit_test_reports_a_busy_tree_and_contains_a_render_object_panic() {
     };
     assert_eq!(
         panic
-            .as_deref()
-            .and_then(flui_foundation::panic::payload_text),
+            .as_ref()
+            .and_then(flui_foundation::panic::CaughtPanic::text),
         Some("render object hit test failed")
     );
     assert_eq!(

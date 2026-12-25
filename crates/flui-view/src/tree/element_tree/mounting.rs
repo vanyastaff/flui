@@ -1,8 +1,6 @@
 //! Mounting: the root, child insertion and replacement, and the ancestor parent data a new child inherits.
 
-use std::any::Any;
-
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{CaughtPanic, FirstPanic};
 use flui_foundation::{ElementId, RenderId, ViewKey};
 use flui_rendering::pipeline::PipelineCell;
 use smallvec::SmallVec;
@@ -341,11 +339,11 @@ impl ElementTree {
         &mut self,
         parent: ElementId,
         old_child: ElementId,
-        payload: Box<dyn Any + Send>,
+        payload: CaughtPanic,
         owner: &mut crate::ElementOwner<'_>,
     ) -> ! {
         self.vacate_child(parent, old_child, owner);
-        std::panic::resume_unwind(payload)
+        payload.raise()
     }
 
     /// Leave the place of `child` in the child list of `parent` empty, and queue `parent` for the
@@ -607,7 +605,7 @@ impl ElementTree {
 
         if let Err(payload) = contain_window(|| self.join_parent(id, view, parent, slot, owner)) {
             self.withdraw_insert(InsertedChild::Minted(id), owner);
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
         Ok(InsertedChild::Minted(id))
     }

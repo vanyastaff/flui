@@ -295,9 +295,7 @@ impl RuntimeEvent {
             // Each event's delivery is contained; the first panic resumes last.
             first.contain(|| deliver(event));
         }
-        if let Some(payload) = first.into_payload() {
-            std::panic::resume_unwind(payload);
-        }
+        first.resume();
     }
 
     fn deliver(
@@ -1120,9 +1118,7 @@ pub(super) fn drain_quit_notification() {
     first_panic.contain(super::secondary_window::cancel_pending_secondary_windows);
     // Runtime stop cleanup is contained; the exit's first failure is kept.
     first_panic.contain(stop_installed_ui_runtimes);
-    if let Some(payload) = first_panic.into_payload() {
-        std::panic::resume_unwind(payload);
-    }
+    first_panic.resume();
 }
 
 /// How long the framework's part of the exit may take: the flush, the

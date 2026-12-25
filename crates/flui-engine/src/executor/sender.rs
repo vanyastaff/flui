@@ -493,7 +493,7 @@ impl RasterSender {
             let epoch = frame.stamp.epoch;
             let mut dropped = FirstPanic::new();
             let _dropped = dropped.contain(move || drop(frame));
-            let Some(payload) = dropped.into_payload() else {
+            let Some(caught) = dropped.into_caught() else {
                 continue;
             };
             let spare = {
@@ -506,7 +506,7 @@ impl RasterSender {
                     .find(|settlement| settlement.epoch == epoch)
                     .map(|settlement| settlement.panicked = true)
                     .is_some();
-                let spare = state.hold_failure(SlotFailure::Panicked(payload));
+                let spare = state.hold_failure(SlotFailure::Panicked(caught));
                 if marked {
                     // The mark went to the settlement the panic came with,
                     // not to the slot's next one.
@@ -515,9 +515,7 @@ impl RasterSender {
                 spare
             };
             match spare {
-                Some(SlotFailure::Panicked(payload)) => {
-                    flui_foundation::panic::discard_payload(payload);
-                }
+                Some(SlotFailure::Panicked(caught)) => drop(caught),
                 Some(SlotFailure::Refused(error)) => {
                     let mut caught = FirstPanic::new();
                     let _dropped = caught.contain(move || drop(error));

@@ -63,7 +63,7 @@
 use std::fmt;
 use std::future::Future;
 
-use crate::panic::FirstPanic;
+use crate::panic::{CaughtPanic, FirstPanic};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -78,7 +78,6 @@ use std::task::{Context, Poll, Waker};
 /// `deliver` was even called — `deliver` only ever *reads* the outcome, via
 /// its `Err` return, and correctly does not re-fire the wake for it.
 type WakeOwner = Arc<dyn Fn() + Send + Sync>;
-type Payload = Box<dyn std::any::Any + Send>;
 
 enum SlotState<T> {
     Pending,
@@ -122,10 +121,9 @@ impl<T> Inner<T> {
     /// while `state` is held — the callback is arbitrary owner code and
     /// must not be able to deadlock by re-entering the slot) and only on
     /// the first abandonment transition this slot ever sees.
-    fn notify_abandoned(&self) -> Result<(), Payload> {
+    fn notify_abandoned(&self) -> Result<(), CaughtPanic> {
         if !self.wake_fired.swap(true, Ordering::AcqRel) {
-            crate::panic::catch(|| (self.wake)())
-                .map_err(crate::panic::CaughtPanic::into_payload)?;
+            crate::panic::catch(|| (self.wake)())?;
         }
         Ok(())
     }
@@ -139,7 +137,7 @@ impl<T> Inner<T> {
     /// The withdrawn waker is destroyed even when its wake panicked: its
     /// destructor is executor code and runs contained, and the wake's panic
     /// stays the one returned (ADR-0281 §3).
-    fn wake_task(&self) -> Result<(), Payload> {
+    fn wake_task(&self) -> Result<(), CaughtPanic> {
         // `if let Some(w) = self.waker.lock().take() { w.wake() }` holds the
         // `MutexGuard` — a temporary of the `if let` scrutinee — for the
         // whole arm body, not just the `.take()` call: this exact shape is
@@ -155,7 +153,7 @@ impl<T> Inner<T> {
             first.contain(|| waker.wake_by_ref());
             first.contain(|| drop(waker));
         }
-        first.into_payload().map_or(Ok(()), Err)
+        first.into_caught().map_or(Ok(()), Err)
     }
 
     /// Test-only probe: `true` if `waker` is currently free to lock.
@@ -172,12 +170,12 @@ impl<T> Inner<T> {
 /// Raise a transition's first failure, or discard it when the transition ran
 /// from a destructor while the thread was already unwinding: the incoming
 /// panic is the one that propagates.
-fn finish_delivery(failure: Option<Payload>, unwinding: bool) {
-    if let Some(payload) = failure {
+fn finish_delivery(failure: Option<CaughtPanic>, unwinding: bool) {
+    if let Some(caught) = failure {
         if unwinding {
-            crate::panic::discard_payload(payload);
+            drop(caught);
         } else {
-            std::panic::resume_unwind(payload);
+            caught.raise();
         }
     }
 }
@@ -573,14 +571,18 @@ impl<T> Drop for ClaimHandle<T> {
                 }
             }
         }; // lock released here — notify_abandoned must never run under it.
-        let mut failure = None;
+        let mut failure = FirstPanic::new();
         if became_abandoned {
-            failure = self.inner.notify_abandoned().err();
+            if let Err(caught) = self.inner.notify_abandoned() {
+                failure.absorb(FirstPanic::from(caught));
+            }
             // A stored executor registration may remain after cancellation.
             // Drain it even if the owner callback failed, outside both locks.
-            FirstPanic::fold(&mut failure, self.inner.wake_task().err());
+            if let Err(caught) = self.inner.wake_task() {
+                failure.absorb(FirstPanic::from(caught));
+            }
         }
-        finish_delivery(failure, unwinding);
+        finish_delivery(failure.into_caught(), unwinding);
     }
 }
 

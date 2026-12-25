@@ -27,7 +27,7 @@
 use std::any::{Any, TypeId};
 use std::fmt;
 
-use flui_foundation::panic::{is_internal_invariant, payload_text};
+use flui_foundation::panic::{PanicLocation, is_internal_invariant, payload_text};
 use flui_foundation::{PresentationAddress, TreeContext};
 use flui_rendering::RenderError;
 pub use flui_rendering::pipeline::PaintPanicSite;
@@ -147,6 +147,16 @@ impl FrameFailureDetail {
         self.materialize(|| payload_text)
     }
 
+    /// Apply the retention policy to where a panic was raised: kept under
+    /// `Verbatim`, whether or not the payload has text, dropped under
+    /// `Redacted`, since it names the application's source files.
+    pub(crate) fn panic_location(self, location: Option<&PanicLocation>) -> Option<PanicLocation> {
+        match self {
+            Self::Verbatim => location.cloned(),
+            Self::Redacted => None,
+        }
+    }
+
     /// Convert one lower-level recovery record without formatting its
     /// diagnostic error or reconsidering its raw-payload classification.
     pub(crate) fn recovered_panic_kind(self, recovered: ViewRecoveredPanic) -> FrameFailureKind {
@@ -155,18 +165,27 @@ impl FrameFailureDetail {
             view_type_id,
             hook,
             payload_text,
+            panic_location,
             internal_invariant,
             context,
             ..
         } = recovered;
-        self.recovered_panic_kind_from_parts(
+        let mut kind = self.recovered_panic_kind_from_parts(
             at,
             view_type_id,
             hook,
             payload_text,
             internal_invariant,
             context,
-        )
+        );
+        if let FrameFailureKind::RecoveredPanic {
+            panic_location: kept,
+            ..
+        } = &mut kind
+        {
+            *kept = self.panic_location(panic_location.as_ref());
+        }
+        kind
     }
 
     /// Pure conversion seam shared by production ownership transfer and the
@@ -186,6 +205,7 @@ impl FrameFailureDetail {
             hook,
             message: self.recovered_text(payload_text),
             internal_invariant,
+            panic_location: None,
             context,
         }
     }
@@ -207,6 +227,7 @@ impl FrameFailureDetail {
                 site,
                 payload_text,
                 internal_invariant,
+                panic_location,
                 context,
                 ..
             } = panic;
@@ -216,6 +237,7 @@ impl FrameFailureDetail {
                 site,
                 message: self.recovered_text(payload_text),
                 internal_invariant,
+                panic_location: self.panic_location(panic_location.as_ref()),
                 context,
                 unreported: if index == last { unreported } else { 0 },
             }
@@ -385,6 +407,11 @@ pub enum FrameFailureKind {
         /// Whether the raw first payload asserts the framework `BUG:` convention.
         /// This is diagnostic metadata and does not select a recovery policy.
         internal_invariant: bool,
+        /// Where the panic was raised, kept under [`FrameFailureDetail::Verbatim`]
+        /// and dropped under [`FrameFailureDetail::Redacted`]; `None` too where
+        /// the catch could not tell, and in every build without
+        /// `debug_assertions` (ADR-0537).
+        panic_location: Option<PanicLocation>,
     },
     /// A panic escaped the presentation's complete
     /// Build/Finalize/Pipeline/Tail/Scene segment and was caught at the
@@ -413,6 +440,11 @@ pub enum FrameFailureKind {
         /// still contained: the process survives so sibling
         /// presentations keep their frames.
         internal_invariant: bool,
+        /// Where the panic was raised, kept under [`FrameFailureDetail::Verbatim`]
+        /// and dropped under [`FrameFailureDetail::Redacted`]; `None` too where
+        /// the catch could not tell, and in every build without
+        /// `debug_assertions` (ADR-0537).
+        panic_location: Option<PanicLocation>,
     },
     /// The build/layout/paint pipeline itself refused the frame with a
     /// structured error. The frame was dropped before submission; the
@@ -445,6 +477,11 @@ pub enum FrameFailureKind {
         message: PanicText,
         /// Classification computed from the raw payload at the recovery seam.
         internal_invariant: bool,
+        /// Where the panic was raised, kept under [`FrameFailureDetail::Verbatim`]
+        /// and dropped under [`FrameFailureDetail::Redacted`]; `None` too where
+        /// the catch could not tell, and in every build without
+        /// `debug_assertions` (ADR-0537).
+        panic_location: Option<PanicLocation>,
         /// Where in the element tree the panic happened: the panicked view
         /// and its ancestors by kind, outermost last, and where the panicked
         /// view was created. Empty when the element and its parent were both
@@ -469,6 +506,11 @@ pub enum FrameFailureKind {
         message: PanicText,
         /// Classification computed from the raw payload at the catch.
         internal_invariant: bool,
+        /// Where the panic was raised, kept under [`FrameFailureDetail::Verbatim`]
+        /// and dropped under [`FrameFailureDetail::Redacted`]; `None` too where
+        /// the catch could not tell, and in every build without
+        /// `debug_assertions` (ADR-0537).
+        panic_location: Option<PanicLocation>,
         /// The render object and its ancestors by kind, outermost last. Like
         /// [`Self::RecoveredPanic`]'s context, the typed value is retained
         /// under every [`FrameFailureDetail`]; only its `tracing` text follows
@@ -515,6 +557,11 @@ pub enum FrameFailureKind {
         /// Whether the payload carries the `BUG:` prefix of
         /// `docs/PANIC-POLICY.md`'s invariant convention.
         internal_invariant: bool,
+        /// Where the panic was raised, kept under [`FrameFailureDetail::Verbatim`]
+        /// and dropped under [`FrameFailureDetail::Redacted`]; `None` too where
+        /// the catch could not tell, and in every build without
+        /// `debug_assertions` (ADR-0537).
+        panic_location: Option<PanicLocation>,
     },
 }
 

@@ -350,17 +350,17 @@ fn update_unwound(
     updated: bool,
     caught: FirstPanic,
 ) {
-    if !updated {
-        caught.resume();
-    } else if let Some(payload) = caught.held() {
+    if updated {
         owner.record_hook_panic(
             core.self_id,
             core.site,
             view_type,
             LifecycleHook::Update,
-            payload,
+            &caught,
             "dropping what an update of RenderElement replaced",
         );
+    } else {
+        caught.resume();
     }
 }
 
@@ -397,16 +397,7 @@ fn stage_hook_panic(
     context: &'static str,
     caught: &FirstPanic,
 ) {
-    if let Some(payload) = caught.held() {
-        owner.record_armed_lifecycle_panic(
-            core.self_id,
-            core.site,
-            view_type,
-            hook,
-            payload,
-            context,
-        );
-    }
+    owner.record_armed_lifecycle_panic(core.self_id, core.site, view_type, hook, caught, context);
 }
 
 /// Runs `release` on the render object, then removes it and its subtree from
@@ -472,16 +463,14 @@ fn finish_unmount(
     caught: FirstPanic,
 ) {
     let mut record = |caught: FirstPanic, context: &'static str| {
-        if let Some(payload) = caught.held() {
-            owner.record_hook_panic(
-                core.self_id,
-                core.site,
-                view_type,
-                LifecycleHook::UnmountRenderObject,
-                payload,
-                context,
-            );
-        }
+        owner.record_hook_panic(
+            core.self_id,
+            core.site,
+            view_type,
+            LifecycleHook::UnmountRenderObject,
+            &caught,
+            context,
+        );
         // Recorded, the payload is destroyed under containment.
     };
     record(caught, "unmounting the render object of RenderElement");

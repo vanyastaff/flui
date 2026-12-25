@@ -60,7 +60,7 @@ use std::os::fd::AsFd as _;
 use std::sync::Arc;
 
 use flui_foundation::geometry::Point;
-use flui_foundation::panic::{FirstPanic, discard_payload};
+use flui_foundation::panic::{CaughtPanic, FirstPanic};
 use flui_foundation::sync::CrossThreadMutex as Mutex;
 use flui_foundation::{DataTransferId, IdMint};
 use flui_platform::transfer::data::{
@@ -559,7 +559,7 @@ impl SeatDrag {
 
     /// Do what a step left, with nothing of the state held; a panic of the
     /// window's handler is handed back once the step's completions are made.
-    fn try_finish(&self, after: After) -> std::thread::Result<()> {
+    fn try_finish(&self, after: After) -> Result<(), CaughtPanic> {
         for offer in after.ended {
             offer.end();
         }
@@ -587,12 +587,12 @@ impl SeatDrag {
             }
         });
         complete_all(&mut failure, after.completions);
-        failure.into_payload().map_or(Ok(()), Err)
+        failure.into_caught().map_or(Ok(()), Err)
     }
 
     fn finish(&self, after: After) {
         if let Err(failure) = self.try_finish(after) {
-            std::panic::resume_unwind(failure);
+            failure.raise();
         }
     }
 
@@ -741,7 +741,7 @@ impl SeatDrag {
             self.answer(id);
         }
         if let Err(failure) = dispatched {
-            std::panic::resume_unwind(failure);
+            failure.raise();
         }
     }
 
@@ -822,7 +822,7 @@ impl SeatDrag {
             self.abandon_drop(id);
         }
         if let Err(failure) = dispatched {
-            std::panic::resume_unwind(failure);
+            failure.raise();
         }
     }
 
@@ -843,7 +843,7 @@ impl SeatDrag {
             }
         }
         if let Err(failure) = self.try_finish(after) {
-            discard_payload(failure);
+            drop(failure);
         }
     }
 }
@@ -1015,7 +1015,7 @@ impl WaylandDrag for SeatDrag {
         drop((windows, deliveries, unanswered));
         self.release_session();
         if let Err(failure) = self.try_finish(after) {
-            discard_payload(failure);
+            drop(failure);
         }
     }
 }
@@ -1198,7 +1198,7 @@ mod tests {
                 .is_some_and(|payload| payload.first),
             "the kept panic is the first"
         );
-        discard_payload(kept);
+        flui_foundation::panic::discard_payload(kept);
         for request in &mut requests {
             assert!(
                 matches!(

@@ -1122,6 +1122,19 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - No `CrossThread*` type wraps `RwLock`. Until the first crate whose move needs one adds it, those crates keep `parking_lot`'s `RwLock`.
 - The entry closes when no FLUI crate but `flui-foundation` is in the `wrappers` list, which holds every FLUI crate that names `parking_lot` in a manifest, dev-dependencies included. That change also adds the raw lock types to the root `clippy.toml`'s `disallowed-types` (ADR-0418 §4).
 
+### Panic holders that hand a payload on without its location
+
+> **Environments:** all, in a debug build · **Who it hurts:** An agent or a developer reading a contained panic's report, which names no line for these paths · **Parity:** none (diagnostics)
+
+- ADR-0537 has every catch of `flui_foundation::panic` claim where its panic was raised and every framework holder carry it to the report or to the next catch (`FirstPanic::resume`, `CaughtPanic::raise`). These holders still take the payload as a bare `Box<dyn Any + Send>`, so a panic that passes through one reaches its report naming no line (`into_payload` leaves a record that names none, so the report never takes another raise's line):
+  - `flui_platform::text::store`'s owner calls and the commit gate that parks their failures, reached from `flui-interaction`'s text input and `flui-widgets`' text store;
+  - `flui-scheduler`'s cleanup custody (`RetirePanic`, `with_cleanup_custody`), and `PresentationFrameScope::close` in `flui-runtime`;
+  - `flui-platform`'s capability retire (`PendingCompletions::retire`, `RuntimeLocals::retire`), folded by `flui-runtime`'s capability teardown;
+  - the app runner's terminal failure slot (`hold_terminal` in `flui-app`);
+  - `flui-native`'s call point `Failure` handed on with `into_payload` by the headless, Wayland and iOS owners and the app delivery, and the Windows text services' kept failure (`TextServices::failure`);
+  - a capture that `RecoveryScope::capture_classified` takes as a bare box (`flui-interaction`'s gesture-arena recovery).
+- The entry closes when each of them holds a `CaughtPanic` (or a `FirstPanic`) from its catch to its report, and `rg 'into_payload\(\)' crates packages --type rust` finds no production site whose payload is resumed or reported afterwards.
+
 ### Whether a public struct of the render crates may gain a field is not decided
 
 > **Environments:** all · **Who it hurts:** An application that builds such a struct by a literal or names all its fields in a pattern, at the release that adds a field · **Parity:** none (API stability)

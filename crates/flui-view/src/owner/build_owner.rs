@@ -770,11 +770,10 @@ fn notify_detached(observer: Rc<dyn flui_foundation::observe::TreeObserver>) {
 /// Raise the panic a contained step left in `caught`, for a seam that cannot
 /// go on once the step failed.
 fn raise(caught: FirstPanic) -> ! {
-    std::panic::resume_unwind(
-        caught
-            .into_payload()
-            .expect("BUG: a contained step that returned nothing holds its panic"),
-    )
+    caught
+        .into_caught()
+        .expect("BUG: a contained step that returned nothing holds its panic")
+        .raise()
 }
 
 #[cfg(test)]

@@ -229,11 +229,11 @@ re-exports the types):
 - `FrameFailureKind::Pipeline { error: RenderError }` is a terminal
   `FrameDropped` report for a structured pipeline failure. The handler keeps
   the typed error.
-- `FrameFailureKind::SegmentPanic { message, phase, internal_invariant }` is a
+- `FrameFailureKind::SegmentPanic { message, phase, internal_invariant, panic_location }` is a
   terminal `FrameDropped` report for a panic escaping Build, Finalize,
   Pipeline, Tail, or Scene. `phase` is written before the matching work.
 - `FrameFailureKind::RecoveredPanic { at, view_type_id, hook, message,
-  internal_invariant }` is a `Contained` report for a narrower lifecycle
+  internal_invariant, panic_location }` is a `Contained` report for a narrower lifecycle
   recovery. It does not by itself drop the surrounding frame or arm a retry.
 - `FrameFailureReport { address, kind, disposition, consecutive_failures }`
   carries the generational presentation address (#552). The streak counts

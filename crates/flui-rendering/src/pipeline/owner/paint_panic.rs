@@ -1,6 +1,7 @@
 //! The reports of render objects whose paint panicked, which a paint pass commits and
 //! [`PipelineOwner::take_paint_panics`] hands over (ADR-0478 §5).
 
+use flui_foundation::panic::PanicLocation;
 use flui_foundation::{RenderId, TreeContext};
 
 use super::PipelineOwner;
@@ -28,6 +29,9 @@ pub struct PaintPanic {
     pub payload_text: Option<Box<str>>,
     /// Whether the payload asserts a framework invariant (the `BUG:` convention).
     pub internal_invariant: bool,
+    /// Where the panic was raised, when the catch could tell; always `None` without
+    /// `debug_assertions` (ADR-0537).
+    pub panic_location: Option<PanicLocation>,
     /// The node and its ancestors ([`PipelineOwner::tree_context`]).
     pub context: TreeContext,
 }

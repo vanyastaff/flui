@@ -48,7 +48,7 @@ use std::{
 
 use flui_foundation::{
     CreationSite, ElementId, TreeContext,
-    panic::{is_internal_invariant, payload_text},
+    panic::{PanicLocation, is_internal_invariant, payload_text},
 };
 
 use crate::tree::ElementTree;
@@ -266,6 +266,13 @@ pub struct RecoveredPanic {
     /// not infer payload text from [`Self::error`]'s synthesized diagnostic
     /// fallback.
     pub payload_text: Option<Box<str>>,
+    /// Where the panic was raised, when the catch that held the payload
+    /// could tell (ADR-0537): `None` in a build without `debug_assertions`,
+    /// in a process whose panic hook does not record raises (one that never
+    /// called `install_hook`, which vending an agent window does), and where the raise could not
+    /// be told apart from another. It is not [`Self::context`]'s site, which
+    /// is where the panicked view was created.
+    pub panic_location: Option<PanicLocation>,
     /// Display-facing diagnostic for the caught panic. Its `message` may be
     /// the actual string payload or the framework's synthesized non-string
     /// fallback; `details` is the framework breadcrumb describing the hook
@@ -346,7 +353,7 @@ impl RecoveredPanic {
 
     /// Build a [`RecoveredPanic`] directly from a caught panic payload,
     /// converting it to a [`FrameworkError`] and classifying it in the same
-    /// step.
+    /// step. `location` is where the payload's holder says it was raised.
     ///
     /// `context` becomes the `FrameworkError::details` breadcrumb (e.g.
     /// `"disposing StatefulElement"`) — never user data. Use this when the
@@ -359,11 +366,12 @@ impl RecoveredPanic {
         view_type_id: TypeId,
         hook: LifecycleHook,
         payload: &(dyn Any + Send),
+        location: Option<&PanicLocation>,
         context: impl Into<String>,
     ) -> Self {
         let source_payload_text = payload_text(payload);
         let error = FrameworkError::from_payload_text(source_payload_text, context);
-        Self::with_payload_text(at, view_type_id, hook, source_payload_text, error)
+        Self::with_payload_text(at, view_type_id, hook, source_payload_text, location, error)
     }
 
     /// Build a [`RecoveredPanic`] from a panic payload and an
@@ -378,9 +386,17 @@ impl RecoveredPanic {
         view_type_id: TypeId,
         hook: LifecycleHook,
         payload: &(dyn Any + Send),
+        location: Option<&PanicLocation>,
         error: FrameworkError,
     ) -> Self {
-        Self::with_payload_text(at, view_type_id, hook, payload_text(payload), error)
+        Self::with_payload_text(
+            at,
+            view_type_id,
+            hook,
+            payload_text(payload),
+            location,
+            error,
+        )
     }
 
     fn with_payload_text(
@@ -388,6 +404,7 @@ impl RecoveredPanic {
         view_type_id: TypeId,
         hook: LifecycleHook,
         source_payload_text: Option<&str>,
+        location: Option<&PanicLocation>,
         error: FrameworkError,
     ) -> Self {
         Self {
@@ -395,6 +412,7 @@ impl RecoveredPanic {
             view_type_id,
             hook,
             payload_text: source_payload_text.map(Box::<str>::from),
+            panic_location: location.cloned(),
             internal_invariant: source_payload_text.is_some_and(is_internal_invariant),
             error,
             context: TreeContext::default(),

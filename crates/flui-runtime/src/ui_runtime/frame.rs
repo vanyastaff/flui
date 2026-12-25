@@ -17,7 +17,6 @@ use flui_scheduler::{
     DemandKind, FramePhase, FramePhaseDurations, FrameSnapshot, FrameTimes, Instant, PresentOutcome,
 };
 use flui_view::__runtime::BindingRuntime as _;
-use std::panic::resume_unwind;
 
 /// The span every piece of work done for one presentation nests under, so the capture layer in
 /// `flui-devtools` can tell the presentations of one runtime apart.
@@ -290,10 +289,9 @@ impl UiRuntime {
                 Err(payload) => {
                     super::text_preparation::finish(presentation);
                     let failed_phase = presentation.segment_phase();
-                    let (message, internal_invariant) = self
-                        .frame_failure_detail
-                        .get()
-                        .panic_text(payload.payload());
+                    let detail = self.frame_failure_detail.get();
+                    let (message, internal_invariant) = detail.panic_text(payload.payload());
+                    let panic_location = detail.panic_location(payload.location());
                     // The payload may contain several panicking destructors.
                     // It is destroyed contained before any recovery or diagnostics.
                     drop(payload);
@@ -307,6 +305,7 @@ impl UiRuntime {
                             message,
                             phase: failed_phase,
                             internal_invariant,
+                            panic_location,
                         },
                     );
                     Self::arm_failure_retry(presentation);
@@ -320,9 +319,7 @@ impl UiRuntime {
                         held.contain(|| self.mark_needs_full_repaint_for(presentation));
                     }
                     held.contain(|| self.deliver_failure_report(report));
-                    if let Some(payload) = held.into_payload() {
-                        resume_unwind(payload);
-                    }
+                    held.resume();
                     FramePaintOutcome::Errored { retry: true }
                 }
             };
@@ -475,8 +472,13 @@ impl UiRuntime {
             // there is one, is the one that continues.
             first_panic.contain(|| agent.after_frame(self));
         }
-        if let Some(payload) = first_panic.into_payload() {
-            resume_unwind(payload);
+        // Raised, never discarded: a held failure leaves no value to return, whether or not the
+        // thread is already unwinding.
+        if first_panic.is_held() {
+            first_panic
+                .into_caught()
+                .expect("BUG: a held failure is a caught panic")
+                .raise();
         }
         let result = result
             .expect("BUG: a drive that did not unwind returned")
@@ -525,9 +527,7 @@ impl UiRuntime {
             presentation.rearm_completion();
         }
         self.anchor_owed.set(!paid);
-        if let Some(failure) = first.into_payload() {
-            resume_unwind(failure);
-        }
+        first.resume();
     }
 
     /// Pay the commit anchor if this UI runtime owes it: a frame drive that
@@ -892,9 +892,7 @@ impl UiRuntime {
         let mut held = FirstPanic::new();
         held.contain(|| self.replay_committed_held_pointer_input(presentation));
         held.contain(|| self.release_committed_held_drags(presentation));
-        if let Some(payload) = held.into_payload() {
-            resume_unwind(payload);
-        }
+        held.resume();
     }
 
     /// Replays the pointer input `presentation` held for a commit, by the rule that held it:
@@ -924,9 +922,9 @@ impl UiRuntime {
                 row.dispatched(&held.event, dispatch.as_ref().ok().copied().flatten());
             }
             replayed = replayed.saturating_add(1);
-            if let Err(payload) = dispatch {
+            if let Err(caught) = dispatch {
                 self.request_redraw_for(presentation);
-                resume_unwind(payload);
+                caught.raise();
             }
         }
         replay.complete();
@@ -1026,9 +1024,7 @@ impl UiRuntime {
             });
         }
         input_panic.absorb(self.wake_pending_pointer_samples());
-        if let Some(payload) = input_panic.into_payload() {
-            resume_unwind(payload);
-        }
+        input_panic.resume();
 
         let (width, height) = sink.surface_size();
         let in_flight_limit = sink.in_flight_limit();
@@ -1160,11 +1156,10 @@ impl UiRuntime {
                     }
                     // A failure telling the OS about a drag came before the sink's.
                     withdrawal.absorb(FirstPanic::from(payload));
-                    resume_unwind(
-                        withdrawal
-                            .into_payload()
-                            .expect("BUG: a payload was just recorded"),
-                    );
+                    withdrawal
+                        .into_caught()
+                        .expect("BUG: a payload was just recorded")
+                        .raise();
                 }
                 (None, Ok(())) => {
                     unreachable!("BUG: the submit closure returns only after the sink answered")
@@ -1397,9 +1392,7 @@ impl UiRuntime {
         delivery_panic.absorb(wake_panic);
         // A failure telling the OS about a drag came before the frame's delivery.
         withdrawal.absorb(delivery_panic);
-        if let Some(payload) = withdrawal.into_payload() {
-            resume_unwind(payload);
-        }
+        withdrawal.resume();
         presented
     }
 
@@ -1433,7 +1426,7 @@ impl UiRuntime {
                         panic: Some(payload),
                     } => {
                         let mut held = hit_panic.take();
-                        held.record(payload);
+                        held.absorb(FirstPanic::from(payload));
                         hit_panic.set(held);
                         partial.set(true);
                     }

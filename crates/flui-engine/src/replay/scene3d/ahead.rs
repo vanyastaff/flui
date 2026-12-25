@@ -133,7 +133,7 @@ pub(crate) fn join_scenes_ahead(
                 position = encoder.insert(position, recorded.commands, recorded.work);
                 s3d.spare_recordings.push(recorded.recording);
             }
-            Err(panic) => caught.record(panic.into_payload()),
+            Err(panic) => caught.absorb(FirstPanic::from(panic)),
         }
     }
     caught.resume();

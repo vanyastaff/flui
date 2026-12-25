@@ -633,7 +633,7 @@ fn a_tick_that_cannot_draw_ends_the_ticks() {
                 let Some(SlotFailure::Panicked(payload)) = failure else {
                     panic!("the panic is held for the owner: {failure:?}");
                 };
-                flui_foundation::panic::discard_payload(payload);
+                drop(payload);
                 assert_eq!(woken, 1, "the owner is woken for the failure");
             }
             Ending::GpuFault => {
@@ -793,11 +793,8 @@ fn a_panic_losing_the_device_after_a_refused_tick_is_held() {
     let Some(SlotFailure::Panicked(payload)) = failure else {
         panic!("the loss's panic is held: {failure:?}");
     };
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some("scripted lose_device panic")
-    );
-    flui_foundation::panic::discard_payload(payload);
+    assert_eq!(payload.text(), Some("scripted lose_device panic"));
+    drop(payload);
 }
 
 /// The owner sends one frame of a spring to a raster thread and then does nothing for 80 ms, as
@@ -1015,7 +1012,7 @@ fn a_tick_with_room_ends_by_its_present_or_a_notice() {
         let Some(SlotFailure::Panicked(payload)) = failure.into_inner() else {
             panic!("the panic is held for the owner");
         };
-        flui_foundation::panic::discard_payload(payload);
+        drop(payload);
     };
     let ended = || {
         let told = |call: &SlotCall| matches!(call, SlotCall::TickNotPresented(_));

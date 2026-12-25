@@ -7,7 +7,6 @@ use flui_interaction::binding::GestureBinding;
 #[cfg(any(test, feature = "testing"))]
 use flui_interaction::focus::FocusManager;
 use flui_view::__runtime::GlobalKeyRegistryComposite;
-use std::panic::resume_unwind;
 #[cfg(any(test, feature = "testing"))]
 use std::rc::Rc;
 
@@ -253,9 +252,7 @@ impl UiRuntime {
         let refused = start_os_drags(self.take_os_drag_starts(), &mut first);
         // Drag refusals are told contained so the first failure is kept.
         first.contain(|| self.os_drags_refused(refused));
-        if let Some(payload) = first.into_payload() {
-            resume_unwind(payload);
-        }
+        first.resume();
     }
 
     /// Whether a drag decided on an OS session the host has not entered yet.
@@ -301,9 +298,7 @@ impl UiRuntime {
                     ui_runtime.drag.os_drag_refused(key, error);
                 });
             }
-            if let Some(payload) = first.into_payload() {
-                resume_unwind(payload);
-            }
+            first.resume();
         });
     }
 
@@ -862,9 +857,7 @@ impl UiRuntime {
         failure: FirstPanic,
     ) -> bool {
         if self.presentations.get(id).is_none() {
-            if let Some(payload) = failure.into_payload() {
-                resume_unwind(payload);
-            }
+            failure.resume();
             return false;
         }
         // Stopping a presentation runs contained so the first failure is kept.

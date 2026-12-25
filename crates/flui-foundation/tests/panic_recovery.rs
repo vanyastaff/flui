@@ -558,7 +558,7 @@ fn a_caught_panic_holds_its_payload_until_raised_or_dropped() {
     assert_eq!(caught.text(), Some("caught failure"));
     assert_eq!(
         format!("{caught:?}"),
-        r#"CaughtPanic { text: Some("caught failure") }"#,
+        r#"CaughtPanic { text: Some("caught failure"), location: None }"#,
         "its debug form names the payload's text"
     );
     let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| caught.raise()))

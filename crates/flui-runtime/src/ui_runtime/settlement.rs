@@ -11,7 +11,6 @@ use flui_layer::SceneVersionId;
 use flui_platform::SystemUiOverlayStyle;
 use flui_platform::input::regions::InputRegion;
 use flui_scheduler::{FramePhaseDurations, FrameTelemetryCut, Instant, PresentOutcome};
-use std::panic::resume_unwind;
 
 use super::{
     EpochDisposition, FrameCut, MAX_NOT_SHOWN_RETRIES, SettledFrame, StagedLayerRead, UiRuntime,
@@ -401,9 +400,7 @@ impl UiRuntime {
                 producer.with_window(|window| producer.overlay_style.deliver(window, style));
             });
         }
-        if let Some(payload) = held.into_payload() {
-            resume_unwind(payload);
-        }
+        held.resume();
     }
 
     /// Applies `verdict` to `frame`, the frame `producer` handed its sink: the commit, the
@@ -678,9 +675,7 @@ impl UiRuntime {
                                 );
                             }
                         });
-                        if let Some(payload) = held.into_payload() {
-                            resume_unwind(payload);
-                        }
+                        held.resume();
                     }
                 }
                 SubmitVerdict::Retry | SubmitVerdict::SurfaceStale => {
@@ -748,9 +743,7 @@ impl UiRuntime {
                     if let Some(report) = report {
                         reported.contain(|| self.deliver_failure_report(report));
                     }
-                    if let Some(payload) = reported.into_payload() {
-                        resume_unwind(payload);
-                    }
+                    reported.resume();
                 }
                 SubmitVerdict::Failed | SubmitVerdict::Refused => {
                     producer.record_frame_dropped(&settled);
@@ -806,9 +799,7 @@ impl UiRuntime {
                         // level consequence.
                         tracing::error!("Render error (non-recoverable this frame)");
                     });
-                    if let Some(payload) = held.into_payload() {
-                        resume_unwind(payload);
-                    }
+                    held.resume();
                 }
                 SubmitVerdict::Queued | SubmitVerdict::QueuedReplacing(_) => {
                     unreachable!("BUG: a queued frame is applied only by its settlement")

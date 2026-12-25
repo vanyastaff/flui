@@ -141,11 +141,10 @@ pub fn commit<S, R>(cell: &RefCell<S>, mutate: impl FnOnce(&mut S, &mut Outbox) 
             first.resume();
             value
         }
-        None => std::panic::resume_unwind(
-            first
-                .into_payload()
-                .expect("BUG: a mutation that did not return holds its panic"),
-        ),
+        None => first
+            .into_caught()
+            .expect("BUG: a mutation that did not return holds its panic")
+            .raise(),
     }
 }
 

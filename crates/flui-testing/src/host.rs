@@ -754,6 +754,7 @@ impl HeadlessHost {
                     presentation_id: ui_runtime.presentation_id(),
                 },
                 payload,
+                escaped.held_location(),
             );
         }
         if !turn.findings.is_empty() {

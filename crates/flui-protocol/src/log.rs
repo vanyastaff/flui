@@ -14,6 +14,7 @@
 //! text and the element path in a debug build, absent in a release build unless the application
 //! asked for them; `site` names a step of the framework and is always kept.
 
+use crate::overlay::SourceLocation;
 use crate::tree::WindowId;
 
 vocabulary! {
@@ -90,6 +91,13 @@ pub struct LogEntry {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub path: Option<String>,
+    /// For a panic, where it was raised, when the application's failure-detail policy keeps it
+    /// and the application's debug build could tell.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub panic_location: Option<SourceLocation>,
     /// Whether the panic's text starts with `BUG:`: a framework invariant broke, not the
     /// application's code.
     #[cfg_attr(
@@ -116,6 +124,7 @@ impl LogEntry {
             message: None,
             site: None,
             path: None,
+            panic_location: None,
             internal_invariant: false,
             consecutive_failures: 0,
         }
@@ -139,6 +148,13 @@ impl LogEntry {
     #[must_use]
     pub fn path(mut self, path: impl Into<String>) -> Self {
         self.path = Some(path.into());
+        self
+    }
+
+    /// The same entry, for a panic raised at `location`.
+    #[must_use]
+    pub fn panic_location(mut self, location: SourceLocation) -> Self {
+        self.panic_location = Some(location);
         self
     }
 

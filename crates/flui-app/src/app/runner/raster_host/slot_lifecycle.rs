@@ -285,7 +285,7 @@ impl RasterHost {
             _ => match placed.sender.take_failure(slot) {
                 Some(SlotFailure::Refused(error)) => Some(error),
                 Some(SlotFailure::Panicked(payload)) => {
-                    caught.record(payload);
+                    caught.absorb(FirstPanic::from(payload));
                     Some(refused("attaching the slot panicked"))
                 }
                 // A failure added later is a refusal until this match names it.

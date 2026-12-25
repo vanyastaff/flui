@@ -30,6 +30,7 @@ enum SeenKind {
         message: PanicText,
         phase: SegmentPhase,
         internal_invariant: bool,
+        panic_location: Option<flui_foundation::panic::PanicLocation>,
     },
     Pipeline {
         error: String,
@@ -67,6 +68,7 @@ fn install_collecting_handler(ui_runtime: &UiRuntime) -> Rc<RefCell<Vec<SeenFail
                 admitted_attempt,
                 message,
                 internal_invariant,
+                ..
             } => SeenKind::SamplingPanic {
                 first: *first,
                 blocking: *blocking,
@@ -78,10 +80,12 @@ fn install_collecting_handler(ui_runtime: &UiRuntime) -> Rc<RefCell<Vec<SeenFail
                 message,
                 phase,
                 internal_invariant,
+                panic_location,
             } => SeenKind::SegmentPanic {
                 message: message.clone(),
                 phase: *phase,
                 internal_invariant: *internal_invariant,
+                panic_location: panic_location.clone(),
             },
             FrameFailureKind::Pipeline { error } => SeenKind::Pipeline {
                 error: error.to_string(),
@@ -106,6 +110,7 @@ fn install_collecting_handler(ui_runtime: &UiRuntime) -> Rc<RefCell<Vec<SeenFail
             FrameFailureKind::CallbackPanic {
                 message,
                 internal_invariant,
+                ..
             } => SeenKind::CallbackPanic {
                 message: message.clone(),
                 internal_invariant: *internal_invariant,
@@ -176,8 +181,12 @@ fn with_quiet_panics<R>(f: impl FnOnce() -> R) -> R {
 /// `WidgetsBinding::draw_frame`, so this test intentionally makes no
 /// building-flag claim; lifecycle insertion panics are bounded by
 /// the dense reconciler itself.
-pub(crate) fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling_still_frames()
- {
+///
+/// A test of its own, outside `frame_failure_containment_matrix`: it records where the probe
+/// panicked, and the matrix runs its cases in one process, where a case that restores an older
+/// panic hook ends the recording for every later one (ADR-0537, "Known limits").
+#[test]
+fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling_still_frames() {
     let mut ui_runtime = UiRuntime::for_test();
     let a_id = ui_runtime.presentation_id();
     let b_id = ui_runtime.install_second_presentation_for_test();
@@ -209,9 +218,12 @@ pub(crate) fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_
     // the clean retry also proves the presentation can make progress.
     let probe_armed = Rc::new(Cell::new(true));
     let armed = Rc::clone(&probe_armed);
+    let probe_line = Rc::new(Cell::new(0));
+    let raised_at = Rc::clone(&probe_line);
     ui_runtime.presentations.primary().set_segment_probe(
         SegmentPhase::Build,
         Some(Box::new(move |_| {
+            raised_at.set(line!() + 1);
             assert!(
                 !armed.replace(false),
                 "segment probe — intentional test panic"
@@ -234,7 +246,9 @@ pub(crate) fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_
 
     // Pump 2: A's segment probe panics. The pump must return and B
     // must still frame after A's earlier failure.
+    // The hook records over the quiet one, so the report names the probe's line (ADR-0537).
     let outcome = with_quiet_panics(|| {
+        flui_foundation::panic::location::install_hook();
         catch_unwind(AssertUnwindSafe(|| ui_runtime.render_frame(&mut backend)))
     });
     let presented = outcome.expect(
@@ -283,6 +297,7 @@ pub(crate) fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_
                 message,
                 phase,
                 internal_invariant,
+                panic_location,
             } => {
                 #[cfg(debug_assertions)]
                 {
@@ -294,6 +309,10 @@ pub(crate) fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_
                         "causal detail (the panic message) must reach the report; got \
                          {message:?}"
                     );
+                    let raised = panic_location
+                        .as_ref()
+                        .expect("a debug-default report names the line that raised the panic");
+                    assert_eq!((raised.file(), raised.line()), (file!(), probe_line.get()));
                 }
                 #[cfg(not(debug_assertions))]
                 assert_eq!(
@@ -301,6 +320,8 @@ pub(crate) fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_
                     &PanicText::Redacted,
                     "release-default reports must retain no panic text"
                 );
+                #[cfg(not(debug_assertions))]
+                assert_eq!(panic_location, &None, "a release build records no location");
                 assert_eq!(*phase, SegmentPhase::Build);
                 assert!(
                     !internal_invariant,
@@ -616,7 +637,7 @@ fn a_contained_callback_panic_reports_once() {
     };
     let payload: Box<dyn std::any::Any + Send> = Box::new("tap handler — intentional test panic");
 
-    ui_runtime.report_contained_panic(address, &*payload);
+    ui_runtime.report_contained_panic(address, &*payload, None);
 
     let seen = seen.borrow_mut();
     assert_eq!(

@@ -276,10 +276,9 @@ impl<'runtime> PresentationSampling<'runtime> {
     fn take_failure_kind(&mut self, runtime: &UiRuntime) -> Option<FrameFailureKind> {
         let recovery = std::mem::take(&mut self.recovery);
         let failure = recovery.into_failure()?;
-        let (message, internal_invariant) = runtime
-            .frame_failure_detail
-            .get()
-            .panic_text(failure.payload());
+        let detail = runtime.frame_failure_detail.get();
+        let (message, internal_invariant) = detail.panic_text(failure.payload());
+        let panic_location = detail.panic_location(failure.location());
         Some(FrameFailureKind::SamplingPanic {
             first: self
                 .first
@@ -288,6 +287,7 @@ impl<'runtime> PresentationSampling<'runtime> {
             admitted_attempt: self.admitted(),
             message,
             internal_invariant,
+            panic_location,
         })
     }
 
@@ -349,10 +349,9 @@ impl<'runtime> PresentationSampling<'runtime> {
                 stage: SamplingStage::Preparation,
                 origin: SamplingFailureOrigin::from_class(class),
             });
-            let (message, internal_invariant) = runtime
-                .frame_failure_detail
-                .get()
-                .panic_text(failure.payload());
+            let detail = runtime.frame_failure_detail.get();
+            let (message, internal_invariant) = detail.panic_text(failure.payload());
+            let panic_location = detail.panic_location(failure.location());
             runtime.report_frame_failure(
                 presentation,
                 FrameFailureKind::SamplingPanic {
@@ -361,6 +360,7 @@ impl<'runtime> PresentationSampling<'runtime> {
                     admitted_attempt: admitted,
                     message,
                     internal_invariant,
+                    panic_location,
                 },
             );
             if !changed

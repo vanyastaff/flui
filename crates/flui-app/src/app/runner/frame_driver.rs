@@ -228,7 +228,11 @@ impl FrameDriver {
         // waker contained and reported against this frame's presentation.
         for waker in settle_flush_registry() {
             if let Err(payload) = catch(|| waker.wake()) {
-                runtime.report_contained_panic(record.binding.0, payload.payload());
+                runtime.report_contained_panic(
+                    record.binding.0,
+                    payload.payload(),
+                    payload.location(),
+                );
                 drop(payload);
             }
         }

@@ -13,10 +13,10 @@
 //! instead — unchanged behavior for every caller that does not opt into
 //! substitution.
 
-use std::any::{Any, TypeId};
+use std::any::TypeId;
 
 use flui_foundation::ElementId;
-use flui_foundation::panic::{FirstPanic, payload_text};
+use flui_foundation::panic::{CaughtPanic, FirstPanic, payload_text};
 
 use crate::owner::{LifecycleHook, RecoveredAt, RecoveredPanic, StagedRecoveredPanic};
 use crate::view::{ErrorView, FailureSubstitute, NoErrorViewAbove, View, recovery_view_for};
@@ -64,27 +64,27 @@ pub(crate) struct ChildHookPanic {
     /// handoff and carries the owned token here. It is published only after
     /// substitute mount succeeds; any earlier unwind drops it automatically.
     pub(crate) staged: Option<StagedRecoveredPanic>,
-    /// The caught panic payload, unconverted — the primitive builds the
+    /// The caught panic, unconverted: the primitive builds the
     /// `FrameworkError`/`RecoveredPanic` from it exactly once.
-    pub(crate) payload: Box<dyn Any + Send>,
+    pub(crate) payload: CaughtPanic,
 }
 
 impl ChildHookPanic {
     /// Go on with the caught panic, for a caller that puts nothing in the
     /// place of the element.
     pub(super) fn resume(self) -> ! {
-        std::panic::resume_unwind(self.payload)
+        self.payload.raise()
     }
 }
 
 /// Run one containment window: its value, or the payload of the panic that
 /// interrupted it, for the [`ChildHookPanic`] the window reports.
-pub(super) fn contain_window<R>(window: impl FnOnce() -> R) -> Result<R, Box<dyn Any + Send>> {
+pub(super) fn contain_window<R>(window: impl FnOnce() -> R) -> Result<R, CaughtPanic> {
     let mut caught = FirstPanic::new();
     let finished = caught.contain(window);
     finished.ok_or_else(move || {
         caught
-            .into_payload()
+            .into_caught()
             .expect("BUG: a window that returned nothing holds its panic")
     })
 }
@@ -183,7 +183,7 @@ impl ElementTree {
                 // one staging the panic — is reused for the committed
                 // record too (`RecoveredPanic::with_error`), never
                 // re-derived from the payload a second time.
-                let error = crate::view::FrameworkError::from_panic(payload.as_ref(), context);
+                let error = crate::view::FrameworkError::from_panic(payload.payload(), context);
                 let substitute_view =
                     recovery_view_for(&error, owner.capabilities.error_view_builder, place);
                 // Deliberately unbounded: if the registered error-view
@@ -210,13 +210,15 @@ impl ElementTree {
                         },
                         view.view_type_id(),
                         hook,
-                        payload.as_ref(),
+                        payload.payload(),
+                        payload.location(),
                         error,
                     )
                     .with_site(view.creation_site());
                     owner.push_recovered_panic(panic);
                 }
-                flui_foundation::panic::discard_payload(payload);
+                // Dropping a caught panic destroys its payload under containment.
+                drop(payload);
                 substitute
             }
         }
@@ -300,7 +302,7 @@ impl ElementTree {
 
         contain_cleanup(|| self.remove_subtree(id, owner, SubtreeRemoval::Finalize));
 
-        let error = crate::view::FrameworkError::from_panic(payload.as_ref(), context);
+        let error = crate::view::FrameworkError::from_panic(payload.payload(), context);
         let substitute_view =
             recovery_view_for(&error, owner.capabilities.error_view_builder, place);
         let substitute_id = self
@@ -326,13 +328,15 @@ impl ElementTree {
                 },
                 view.view_type_id(),
                 hook,
-                payload.as_ref(),
+                payload.payload(),
+                payload.location(),
                 error,
             )
             .with_site(view.creation_site());
             owner.push_recovered_panic(panic);
         }
-        flui_foundation::panic::discard_payload(payload);
+        // Dropping a caught panic destroys its payload under containment.
+        drop(payload);
         substitute_id
     }
 }

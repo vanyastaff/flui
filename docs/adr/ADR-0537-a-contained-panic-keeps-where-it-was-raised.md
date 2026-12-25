@@ -1,6 +1,6 @@
-# ADR-0446: A contained panic keeps where it was raised, and a log entry names it
+# ADR-0537: A contained panic keeps where it was raised, and a log entry names it
 
-- **Status:** Proposed (2026-12-14)
+- **Status:** Accepted (2026-12-25)
 - **Date:** 2026-12-14
 - **Related:** [ADR-0097](ADR-0097-no-process-global-state-gate.md) §2 (the `diagnostic` class
   that holds this record's thread-local state), [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md)
@@ -110,7 +110,18 @@ Chosen: option 5, in builds with `debug_assertions` only.
   `RecoveryFailure` (`RecoveryFailure::location`) keep it beside theirs. `absorb`, `into_caught`,
   `From<CaughtPanic>`, `into_failure` and `capture_failure` hand it on with the payload. A payload
   handed on as a bare `Box<dyn Any + Send>` (`into_payload`, `record`, `fold`,
-  `capture_classified`) leaves its location behind.
+  `capture_classified`) leaves its location behind; `into_payload` appends a resume record that
+  names no line, so a catch that takes the box after a bare `resume_unwind` gives none rather than
+  the line of another raise with the same text.
+- The framework's own holders that kept a bare payload between its catch and its report keep a
+  `CaughtPanic` instead: `flui_view`'s unmount hooks and child containment, the UI runtime's
+  sibling failures of a lifecycle pass, the raster host's first panic of a window's frames, the
+  raster executor's `SlotFailure::Panicked` and its draw results, the GPU device worker's answers,
+  the driver's lane answers, `flui_foundation::claim`'s deliveries, the image cache's decode,
+  `flui-native`'s call point and its Linux drag sources.
+- A framework site that resumes a payload a claiming catch took resumes it through its holder
+  (`FirstPanic::resume`, `CaughtPanic::raise`), never as a bare box through `resume_unwind`, which
+  would drop the location the catch claimed and leave the next catch nothing to claim.
 - `FirstPanic::resume`, `CaughtPanic::raise` and `PanicRecovery::finish` append a resume record
   (`resumed: true`, the carried location or none, the payload's fingerprint) to the resuming
   thread's ring before `resume_unwind`, which does not run the hook. So a payload resumed on the
@@ -120,22 +131,27 @@ Chosen: option 5, in builds with `debug_assertions` only.
 
 ### §4. A report keeps the location where the policy keeps text
 
-- `FrameFailureKind::SegmentPanic`, `SamplingPanic`, `RecoveredPanic` and `CallbackPanic` carry
-  `location: Option<PanicLocation>`, kept under `FrameFailureDetail::Verbatim` and dropped under
-  `Redacted`, whether or not the payload has text.
+- `FrameFailureKind::SegmentPanic`, `SamplingPanic`, `RecoveredPanic`, `PaintPanic` and
+  `CallbackPanic` carry `panic_location: Option<PanicLocation>`, kept under
+  `FrameFailureDetail::Verbatim` and dropped under `Redacted`, whether or not the payload has
+  text. The name tells it from the location of the code a report is about, such as a recovered
+  panic's element path.
 - The readers pass the holder's location: the frame segment's `CaughtPanic`, the sampling
   stage's `RecoveryFailure`, `UiRuntime::report_contained_panic(address, payload, location)` for a
   callback, and `flui_view::owner::RecoveredPanic::from_payload` and `with_error`, which take the
   location beside the payload, since the payload is gone when the frame reports the record.
-- `window.log`'s `LogEntry` gains `location: Option<SourceLocation>`
-  (`flui_protocol::build::SourceLocation`: `file`, `line`, `column`), skipped when absent.
-  `PROTOCOL_VERSION` moves to 0.44.
+  `RecoveredPanic` keeps it as `panic_location`, and so does `flui_rendering`'s `PaintPanic`,
+  which the paint pass fills from the `CaughtPanic` of the paint (ADR-0478 §5).
+- `window.log`'s `LogEntry` gains `panic_location: Option<SourceLocation>`
+  (`flui_protocol::overlay::SourceLocation`: `file`, `line`, `column`), skipped when absent.
+  `PROTOCOL_VERSION` moves to 0.83, whose schema only adds the field.
 
 ### §5. Process-global state
 
-`RAISES`, its counter and the hook's `Once` exist only in builds with `debug_assertions`, and no
-behaviour reads them: they fill a report's `location`, which no code branches on. That is
-ADR-0097 §2's `diagnostic` class, so this record adds no entry to its list.
+`RAISES`, its counter, the `seq` of its newest eviction and the hook's `Once` exist only in builds
+with `debug_assertions`, and no behaviour reads them: they fill a report's `panic_location`, which
+no code branches on. That is ADR-0097 §2's `diagnostic` class, so this record adds no entry to its
+list.
 
 ### Known limits
 
@@ -145,10 +161,16 @@ ADR-0097 §2's `diagnostic` class, so this record adds no entry to its list.
 - Under `panic = "abort"` nothing is caught.
 - A raise caught by a raw `catch_unwind` and resumed through a bare `resume_unwind` has no resume
   record; when a same-text raise caught inside the same run left its record, that record is the
-  only candidate and names the wrong line. Both steps are disallowed methods with a named reason
-  at each site.
-- More than 16 records on one thread before their catch evict the oldest, whose payloads get no
-  location.
+  only candidate and names the wrong line. `catch_unwind` is a disallowed method with a named
+  reason at each site.
+- A payload handed on as a bare box leaves its location behind, and its report names no line.
+  The holders that still do are listed in
+  [gaps](../gaps.md#panic-holders-that-hand-a-payload-on-without-its-location): the text-store
+  owner calls, the scheduler's cleanup custody, the capability retire, the terminal failure slot,
+  the native call point and the Windows text services.
+- More than 16 records on one thread before their catch evict the oldest: a catch whose run lost
+  a record to eviction gives no location for a raise it did not see resumed, so a same-text
+  survivor does not stand in for the evicted record.
 - A release build reports no location under any policy.
 - Between `take_hook` and `set_hook`, a panic on another thread runs std's default hook only
   (`update_hook`, which closes that window, is unstable).
@@ -169,11 +191,22 @@ ADR-0097 §2's `diagnostic` class, so this record adds no entry to its list.
 
 ### Confirmation
 
-- `crates/flui-runtime/tests/contracts/agent_log.rs`:
-  `a_panic_entry_names_the_line_that_raised_it` (a view's build, a callback, a frame segment and a
-  sampling stage, each against the `line!()` of its `panic!`);
-  `two_panics_with_one_text_name_their_own_lines` (two views `unwrap()` a `None` in one frame);
-  `a_redacted_entry_names_no_location`, beside a `Verbatim` entry of the same test that names one.
+- `crates/flui-runtime/tests/contracts/agent_log.rs`, through a headless host whose development
+  agent holds the window, so the hook is the one the agent installs:
+  `a_view_whose_build_panics_reaches_the_log_and_the_stream` (the entry names the file and line of
+  the view's panic), `two_panics_with_one_text_name_their_own_lines` (two views panic with one
+  text in one frame, and each entry names the line of its own view) and
+  `a_callback_panic_names_the_line_of_its_callback` (a press the agent asks for panics in its
+  callback, and the owner turn's entry names the callback's line).
+- `ui_runtime::agent_log`'s tests: `a_contained_callback_panic_is_an_entry_once_an_agent_holds_the_window`
+  (the journal copies a report's location into its entry under `Verbatim`) and
+  `an_entry_keeps_only_the_text_the_runtime_keeps` (the same report under `Redacted` names none).
+- `an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling_still_frames`: a
+  frame segment's report names the probe's line in a debug build and none in a release build.
+- `flui-rendering`'s `a_paint_panic_report_names_where_it_was_raised` (the paint pass's report
+  names the line the paint panicked at) and `flui-runtime`'s
+  `a_paint_panic_report_names_its_line_under_verbatim_only` (the frame's report keeps it under
+  `Verbatim` and names none under `Redacted`).
 - `flui-foundation`'s integration tests, module `panic_location`, each installing the hook and
   each asserting a located control beside every `None` it asserts:
   - a caught payload is located at its `line!()`, through `catch`, `FirstPanic::contain` and
@@ -183,7 +216,8 @@ ADR-0097 §2's `diagnostic` class, so this record adds no entry to its list.
   - a payload resumed into an outer catch keeps its raise's location, and one moved to another
     thread and resumed there keeps it too;
   - a raise caught by a raw `catch_unwind` inside the run beside a same-text raise gives none;
-  - a payload whose record was evicted by 16 newer ones gives none;
+  - a payload whose record was evicted by 16 newer ones gives none, also beside a same-text record
+    raised after it;
   - installing during an unwind leaves the `Once` usable, and the installed hook calls the one it
     found.
 

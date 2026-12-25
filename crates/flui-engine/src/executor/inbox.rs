@@ -6,12 +6,12 @@
 //! payload discarded, the host woken and every `tracing` event emitted after
 //! it is released, since each of those can run user code.
 
-use std::{any::Any, collections::VecDeque, fmt};
+use std::{collections::VecDeque, fmt};
 
 use flui_foundation::{
     PresentationAddress, SurfaceGeneration,
     geometry::DeviceSize,
-    panic::{FirstPanic, discard_payload},
+    panic::{CaughtPanic, FirstPanic, discard_payload},
     sync::{CrossThreadMutex, CrossThreadMutexGuard},
 };
 use flui_layer::{SceneSnapshot, TrackSettled, TrackTicks};
@@ -77,19 +77,17 @@ pub enum SlotFailure {
     /// colour change, or a resize (which the executor retries on its next turn
     /// only when the refusal is transient).
     Refused(Error),
-    /// A command on the slot panicked. The owner reports the payload where
-    /// the slot's presentation is (ADR-0258 §1) and resumes or discards it.
-    Panicked(Box<dyn Any + Send>),
+    /// A command on the slot panicked. The owner reports the panic and the
+    /// line that raised it where the slot's presentation is (ADR-0258 §1,
+    /// ADR-0537), then resumes or discards it.
+    Panicked(CaughtPanic),
 }
 
 impl fmt::Debug for SlotFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(error) => f.debug_tuple("Refused").field(error).finish(),
-            Self::Panicked(payload) => f
-                .debug_tuple("Panicked")
-                .field(&flui_foundation::panic::payload_text(payload.as_ref()))
-                .finish(),
+            Self::Panicked(caught) => f.debug_tuple("Panicked").field(&caught.text()).finish(),
         }
     }
 }
@@ -272,7 +270,7 @@ impl Drop for InboxState {
             let _dropped = caught.contain(move || drop(frame));
         }
         match failure {
-            Some(SlotFailure::Panicked(payload)) => discard_payload(payload),
+            Some(SlotFailure::Panicked(caught)) => drop(caught),
             Some(SlotFailure::Refused(error)) => {
                 let _dropped = caught.contain(move || drop(error));
             }

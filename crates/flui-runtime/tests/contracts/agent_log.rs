@@ -5,6 +5,7 @@
 //! contains, are pinned beside the journal (`ui_runtime::agent_log`'s tests).
 
 use flui_protocol::session::ClientRole;
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,12 +22,14 @@ use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook};
 use flui_view::prelude::*;
 use flui_widgets::{Column, RawButton, Text};
 
-/// A button "Break" after which the view's build panics.
+/// A button "Break" after which one view's build panics, and a button "Break both" after which
+/// two views' builds panic with one text on two lines, and a button "Throw" whose press panics.
 #[derive(Clone, StatefulView)]
 struct Faulty;
 
 struct FaultyState {
     broken: Signal<bool>,
+    both: Signal<bool>,
 }
 
 impl StatefulView for Faulty {
@@ -35,24 +38,58 @@ impl StatefulView for Faulty {
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         FaultyState {
             broken: ctx.signal(false),
+            both: ctx.signal(false),
         }
     }
 }
 
+thread_local! {
+    /// The views whose builds panicked and the lines of their panics, in the order raised.
+    static BUILD_PANIC_LINES: RefCell<Vec<(&'static str, u32)>> = const { RefCell::new(Vec::new()) };
+}
+
 impl ViewState<Faulty> for FaultyState {
     fn build(&self, _view: &Faulty, _ctx: &dyn BuildContext) -> impl IntoView {
-        let broken = self.broken;
+        let (broken, both) = (self.broken, self.both);
         Column::new((
             RawButton::new(Text::new("Break")).on_pressed(move |ctx| broken.set(ctx, true)),
-            Breaking { broken },
+            RawButton::new(Text::new("Break both")).on_pressed(move |ctx| both.set(ctx, true)),
+            RawButton::new(Text::new("Throw")).on_pressed(|_| fail_press()),
+            Breaking { broken, both },
+            BreakingToo { both },
         ))
     }
 }
 
-/// Panics in its build while `broken` holds.
+/// Panics with the builds' one text, located at the line that calls it, when `broken` holds, and
+/// records `view` with that line.
+#[track_caller]
+fn fail_build_if(view: &'static str, broken: bool) {
+    if broken {
+        let line = std::panic::Location::caller().line();
+        BUILD_PANIC_LINES.with(|lines| lines.borrow_mut().push((view, line)));
+        panic!("the build failed");
+    }
+}
+
+thread_local! {
+    /// The line of the last press's panic.
+    static PRESS_PANIC_LINE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Panics with the press's text, located at the line that calls it, and records that line.
+#[track_caller]
+fn fail_press() {
+    let line = std::panic::Location::caller().line();
+    PRESS_PANIC_LINE.with(|raised| raised.set(line));
+    panic!("the press failed");
+}
+
+/// Panics in its build while `broken` or `both` holds.
 #[derive(Clone, StatelessView)]
 struct Breaking {
     broken: Signal<bool>,
+    both: Signal<bool>,
 }
 
 impl PartialEq for Breaking {
@@ -63,8 +100,27 @@ impl PartialEq for Breaking {
 
 impl StatelessView for Breaking {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        assert!(!self.broken.get(ctx), "the build failed");
+        fail_build_if("Breaking", self.broken.get(ctx) || self.both.get(ctx));
         Text::new("Whole")
+    }
+}
+
+/// Panics in its build while `both` holds, on another line than [`Breaking`].
+#[derive(Clone, StatelessView)]
+struct BreakingToo {
+    both: Signal<bool>,
+}
+
+impl PartialEq for BreakingToo {
+    fn eq(&self, _: &Self) -> bool {
+        false
+    }
+}
+
+impl StatelessView for BreakingToo {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        fail_build_if("BreakingToo", self.both.get(ctx));
+        Text::new("Whole too")
     }
 }
 
@@ -139,6 +195,7 @@ fn shown() -> (HeadlessHost, HeadlessDevAgent, AgentWindow) {
 }
 
 /// A build that panics is replaced by an error view. The log holds the panic with its text, the
+/// line that raised it, the
 /// hook and the element path, which ends at the view that failed, and a subscriber is sent the
 /// same entry; the window still answers.
 #[test]
@@ -171,6 +228,17 @@ fn a_view_whose_build_panics_reaches_the_log_and_the_stream() {
     assert_eq!(entry.site.as_deref(), Some("build"));
     let path = entry.path.as_deref().expect("the entry names its path");
     assert!(path.contains("Breaking"), "{path}");
+    let raised = entry
+        .panic_location
+        .as_ref()
+        .expect("the entry names the line it was raised at");
+    assert_eq!(
+        vec![(failed_view(path), raised.file.as_str(), raised.line)],
+        raised_lines()
+            .into_iter()
+            .map(|(view, line)| (view, file!(), line))
+            .collect::<Vec<(&str, &str, u32)>>(),
+    );
 
     let streamed: Vec<Event> = std::iter::from_fn(|| events.try_next()).collect();
     let [Event::WindowLogEntryAdded(event)] = streamed.as_slice() else {
@@ -184,5 +252,107 @@ fn a_view_whose_build_panics_reaches_the_log_and_the_stream() {
         after,
         LogJournal::default(),
         "nothing after the last one read"
+    );
+}
+
+/// The views whose builds panicked so far, each with the line its panic was raised at.
+fn raised_lines() -> Vec<(&'static str, u32)> {
+    BUILD_PANIC_LINES.with(|lines| lines.borrow().clone())
+}
+
+/// The view an entry's path names first: the view that failed.
+fn failed_view(path: &str) -> &'static str {
+    let first = path
+        .strip_prefix("at ")
+        .and_then(|path| path.split(" < ").next())
+        .unwrap_or_else(|| panic!("a path that starts at the failed view: {path}"));
+    if first.starts_with("BreakingToo") {
+        "BreakingToo"
+    } else if first.starts_with("Breaking") {
+        "Breaking"
+    } else {
+        panic!("a path that starts at one of the failing views: {path}")
+    }
+}
+
+/// Two views whose builds panic with one text each reach the log as their own entry, naming the
+/// line that raised it: a text names no line, so the second view does not take the first one's,
+/// and neither entry takes the other's.
+#[test]
+fn two_panics_with_one_text_name_their_own_lines() {
+    let (mut host, _agent, window) = shown();
+
+    press(&mut host, &window, "Break both");
+
+    let journal = log(&mut host, &window, None, None);
+    let mut reported: Vec<(&'static str, String, u32)> = journal
+        .entries
+        .iter()
+        .map(|entry| {
+            assert_eq!(
+                (entry.kind, entry.message.as_deref()),
+                (LogEntryKind::ViewPanic, Some("the build failed")),
+                "{journal:?}"
+            );
+            let location = entry
+                .panic_location
+                .as_ref()
+                .expect("each entry names the line it was raised at");
+            let path = entry.path.as_deref().expect("each entry names its path");
+            (failed_view(path), location.file.clone(), location.line)
+        })
+        .collect();
+    let raised = raised_lines();
+    assert_eq!(raised.len(), 2, "both builds panicked: {raised:?}");
+    assert_ne!(
+        raised[0].1, raised[1].1,
+        "the two builds raise on two lines"
+    );
+    let mut expected: Vec<(&'static str, String, u32)> = raised
+        .into_iter()
+        .map(|(view, line)| (view, file!().to_owned(), line))
+        .collect();
+    reported.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(reported, expected, "each entry names its own view's line");
+}
+
+/// A press whose callback panics reaches the log as the callback's entry, naming the line of the
+/// callback's panic: the catch of the owner's turn keeps where it was raised through the catches
+/// of the dispatch it ran inside, which resume it to the turn.
+#[test]
+fn a_callback_panic_names_the_line_of_its_callback() {
+    let (mut host, _agent, window) = shown();
+
+    let mut call = host
+        .lease(&window, ClientRole::Driver)
+        .expect("the driver's lease")
+        .call::<ElementPerformAction>(ActParams::new(
+            Target::Locator(Locator::named("Throw")),
+            ActionName::Invoke,
+        ))
+        .expect("the inbox has room");
+    for _ in 0..10 {
+        let _ = host.pump_past_failures(Duration::from_millis(16));
+        if call.try_take().is_some() {
+            break;
+        }
+    }
+    let _ = host.pump_past_failures(Duration::from_millis(16));
+
+    let journal = log(&mut host, &window, None, None);
+    let entry = journal
+        .entries
+        .iter()
+        .find(|entry| entry.message.as_deref() == Some("the press failed"))
+        .unwrap_or_else(|| panic!("the press's panic is an entry: {journal:?}"));
+    let raised = entry
+        .panic_location
+        .as_ref()
+        .unwrap_or_else(|| panic!("the entry names the line it was raised at: {entry:?}"));
+    assert_eq!(
+        (raised.file.as_str(), raised.line),
+        (file!(), PRESS_PANIC_LINE.with(std::cell::Cell::get)),
+        "{entry:?}"
     );
 }

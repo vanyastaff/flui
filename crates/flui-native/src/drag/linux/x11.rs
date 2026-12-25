@@ -70,7 +70,7 @@ use std::sync::Arc;
 
 use flui_foundation::DataTransferId;
 use flui_foundation::geometry::Point;
-use flui_foundation::panic::{FirstPanic, catch};
+use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
 use flui_platform::transfer::data::{
     DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor,
     RepresentationIndex, TransferActions, TransferCompleter, TransferError, TransferLimits,
@@ -1207,13 +1207,13 @@ impl X11Drag {
     /// are made.
     fn finish(&self, after: After) {
         if let Err(failure) = self.try_finish(after) {
-            std::panic::resume_unwind(failure);
+            failure.raise();
         }
     }
 
     /// [`Self::finish`], handing back the handler's panic, so a step that
     /// owes the source an answer sends it before the panic goes on.
-    fn try_finish(&self, after: After) -> std::thread::Result<()> {
+    fn try_finish(&self, after: After) -> Result<(), CaughtPanic> {
         let flushed = self.connection.xcb().flush();
         if after.wake {
             (self.wake)();
@@ -1251,7 +1251,7 @@ impl X11Drag {
         if let Err(error) = flushed {
             contain(&mut || tracing::debug!(%error, "cannot send the XDND transfer's requests"));
         }
-        failure.into_payload().map_or(Ok(()), Err)
+        failure.into_caught().map_or(Ok(()), Err)
     }
 
     /// What the server names `atoms` that the transfer has not asked about
@@ -1361,15 +1361,15 @@ impl X11Drag {
         // replaced goes on: the next position must not offer a drag with
         // none. A failure of a step after it is folded behind the first.
         let mut failure = FirstPanic::new();
-        if let Err(payload) = self.try_finish(after) {
-            failure.record(payload);
+        if let Err(caught) = self.try_finish(after) {
+            failure.absorb(FirstPanic::from(caught));
         }
         if entered {
             match self.watch_source(source) {
                 SourceWatch::Watched => self.learn_types(source, listed, types),
                 SourceWatch::Destroyed => {
-                    if let Err(payload) = self.end_source(source) {
-                        failure.record(payload);
+                    if let Err(caught) = self.end_source(source) {
+                        failure.absorb(FirstPanic::from(caught));
                     }
                 }
                 SourceWatch::Abandoned => {
@@ -1384,8 +1384,8 @@ impl X11Drag {
                             state.end_hover(&self.wire(), &mut after);
                         }
                     }
-                    if let Err(payload) = self.try_finish(after) {
-                        failure.record(payload);
+                    if let Err(caught) = self.try_finish(after) {
+                        failure.absorb(FirstPanic::from(caught));
                     }
                 }
             }
@@ -1440,7 +1440,7 @@ impl X11Drag {
     /// ([`State::source_destroyed`]). A window neither names costs no lock
     /// past the look and sends nothing. The window's handler's panic is
     /// handed back.
-    fn end_source(&self, window: xproto::Window) -> std::thread::Result<()> {
+    fn end_source(&self, window: xproto::Window) -> Result<(), CaughtPanic> {
         self.requestor_gone(window);
         let mut after = After::default();
         {
@@ -1636,7 +1636,7 @@ impl X11Drag {
         self.send(source, self.atoms.status, model::status(window, action));
         self.flush();
         if let Err(failure) = dispatched {
-            std::panic::resume_unwind(failure);
+            failure.raise();
         }
     }
 
@@ -1732,7 +1732,7 @@ impl X11Drag {
             self.abandon_drop(id);
         }
         if let Err(failure) = dispatched {
-            std::panic::resume_unwind(failure);
+            failure.raise();
         }
     }
 
@@ -1759,7 +1759,7 @@ impl X11Drag {
             self.send(source, self.atoms.finished, model::finished(window, None));
         }
         if let Err(failure) = self.try_finish(after) {
-            flui_foundation::panic::discard_payload(failure);
+            drop(failure);
         }
     }
 
@@ -2018,7 +2018,7 @@ impl LoopDrag for X11Drag {
 
     fn window_destroyed(&self, window: xproto::Window) {
         if let Err(failure) = self.end_source(window) {
-            std::panic::resume_unwind(failure);
+            failure.raise();
         }
     }
 

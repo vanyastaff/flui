@@ -937,11 +937,10 @@ impl Reactive {
 /// raises during an unwind too: every caller holds the first failure of a
 /// signal operation, never a later one.
 fn raise(first: FirstPanic) -> ! {
-    std::panic::resume_unwind(
-        first
-            .into_payload()
-            .expect("BUG: raise is called only with a held panic"),
-    )
+    first
+        .into_caught()
+        .expect("BUG: raise is called only with a held panic")
+        .raise()
 }
 
 /// [`raise`] when `first` holds a panic; nothing otherwise.

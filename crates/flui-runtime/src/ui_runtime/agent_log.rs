@@ -17,6 +17,7 @@ use std::collections::VecDeque;
 
 use flui_protocol::events::Event;
 use flui_protocol::log::{LogEntry, LogEntryAdded, LogEntryKind, LogJournal, LogParams};
+use flui_protocol::overlay::SourceLocation;
 
 use super::agent_events::ReaderWakes;
 use crate::frame_failure::{
@@ -87,11 +88,12 @@ impl WindowLog {
 /// The wire record of `report`, numbered `seq`, with the text `detail` keeps.
 fn entry_of(seq: u64, report: &FrameFailureReport, detail: FrameFailureDetail) -> LogEntry {
     let frame_dropped = matches!(report.disposition, FailureDisposition::FrameDropped);
-    let (kind, message, site, path, internal_invariant) = match &report.kind {
+    let (kind, message, site, path, internal_invariant, panic_location) = match &report.kind {
         FrameFailureKind::RecoveredPanic {
             hook,
             message,
             internal_invariant,
+            panic_location,
             context,
             ..
         } => (
@@ -100,11 +102,13 @@ fn entry_of(seq: u64, report: &FrameFailureReport, detail: FrameFailureDetail) -
             Some(hook.to_string()),
             kept(&detail.context_text(context)).filter(|path| !path.is_empty()),
             *internal_invariant,
+            panic_location.as_ref(),
         ),
         FrameFailureKind::PaintPanic {
             site,
             message,
             internal_invariant,
+            panic_location,
             context,
             ..
         } => (
@@ -113,32 +117,38 @@ fn entry_of(seq: u64, report: &FrameFailureReport, detail: FrameFailureDetail) -
             Some(site.to_string()),
             kept(&detail.context_text(context)).filter(|path| !path.is_empty()),
             *internal_invariant,
+            panic_location.as_ref(),
         ),
         FrameFailureKind::CallbackPanic {
             message,
             internal_invariant,
+            panic_location,
         } => (
             LogEntryKind::CallbackPanic,
             kept(message),
             None,
             None,
             *internal_invariant,
+            panic_location.as_ref(),
         ),
         FrameFailureKind::SegmentPanic {
             message,
             phase,
             internal_invariant,
+            panic_location,
         } => (
             LogEntryKind::FramePanic,
             kept(message),
             Some(segment_name(*phase).to_owned()),
             None,
             *internal_invariant,
+            panic_location.as_ref(),
         ),
         FrameFailureKind::SamplingPanic {
             first,
             message,
             internal_invariant,
+            panic_location,
             ..
         } => (
             LogEntryKind::SamplingPanic,
@@ -146,6 +156,7 @@ fn entry_of(seq: u64, report: &FrameFailureReport, detail: FrameFailureDetail) -
             Some(sampling_name(first.stage).to_owned()),
             None,
             *internal_invariant,
+            panic_location.as_ref(),
         ),
         FrameFailureKind::Pipeline { error } => (
             LogEntryKind::PipelineError,
@@ -153,14 +164,18 @@ fn entry_of(seq: u64, report: &FrameFailureReport, detail: FrameFailureDetail) -
             None,
             None,
             false,
+            None,
         ),
-        FrameFailureKind::DeviceLost { .. } => (LogEntryKind::DeviceLost, None, None, None, false),
+        FrameFailureKind::DeviceLost { .. } => {
+            (LogEntryKind::DeviceLost, None, None, None, false, None)
+        }
         FrameFailureKind::GpuFault { fault } => (
             LogEntryKind::GpuFault,
             None,
             Some(fault.name().to_owned()),
             None,
             false,
+            None,
         ),
     };
     let mut entry = LogEntry::new(seq, kind, frame_dropped)
@@ -174,6 +189,14 @@ fn entry_of(seq: u64, report: &FrameFailureReport, detail: FrameFailureDetail) -
     }
     if let Some(path) = path {
         entry = entry.path(path);
+    }
+    // The report already applied the failure-detail policy to the location.
+    if let Some(location) = panic_location {
+        entry = entry.panic_location(SourceLocation::new(
+            location.file().to_owned(),
+            location.line(),
+            location.column(),
+        ));
     }
     entry
 }
@@ -224,9 +247,8 @@ pub(super) fn journal(
         .log
         .next_entry(report, detail);
     let window = super::agent::window_of(state.id());
-    let wakes = state.publish_agent_event(&Event::WindowLogEntryAdded(LogEntryAdded::new(
-        window,
-        entry.clone(),
+    let wakes = state.publish_agent_event(&Event::WindowLogEntryAdded(Box::new(
+        LogEntryAdded::new(window, entry.clone()),
     )));
     if let Some(slot) = state.dev_agent.borrow_mut().as_mut() {
         slot.log.keep(entry);
@@ -248,11 +270,13 @@ mod tests {
     use std::panic::AssertUnwindSafe;
 
     use flui_foundation::PresentationAddress;
+    use flui_foundation::panic::PanicLocation;
     use flui_foundation::testing::CountingWaker;
     use flui_foundation::trail::Trail;
     use flui_foundation::{TreeContext, TreeError};
     use flui_protocol::events::{Event, EventFilter, EventName};
     use flui_protocol::log::{LogEntryKind, LogJournal, LogParams};
+    use flui_protocol::overlay::SourceLocation;
     use flui_rendering::error::RenderError;
 
     use super::ENTRIES_HELD;
@@ -288,17 +312,19 @@ mod tests {
     }
 
     /// The host reports a callback panic it contained: once an agent holds the window, the log
-    /// holds it with its text; before, nothing is kept for an agent that comes later.
+    /// holds it with its text and the line it was raised at; before, nothing is kept for an agent
+    /// that comes later.
     #[test]
     fn a_contained_callback_panic_is_an_entry_once_an_agent_holds_the_window() {
         let (ui_runtime, address) = runtime();
-        ui_runtime.report_contained_panic(address, &"before the agent");
+        ui_runtime.report_contained_panic(address, &"before the agent", None);
         let _window = ui_runtime
             .dev_agent_window(address.presentation_id, &Trail::new())
             .expect("the window is open");
         assert_eq!(read(&ui_runtime, None, None), LogJournal::default());
 
-        ui_runtime.report_contained_panic(address, &"the press failed");
+        let raised = PanicLocation::new("src/press.rs", 12, 5);
+        ui_runtime.report_contained_panic(address, &"the press failed", Some(&raised));
 
         let journal = read(&ui_runtime, None, None);
         assert_eq!(journal.dropped, 0);
@@ -313,10 +339,14 @@ mod tests {
         assert_eq!(entry.site, None);
         assert_eq!(entry.path, None);
         assert!(!entry.internal_invariant);
+        assert_eq!(
+            entry.panic_location,
+            Some(SourceLocation::new("src/press.rs".to_owned(), 12, 5))
+        );
     }
 
-    /// The text of a redacting runtime stays out of the entry, and a `BUG:` panic is a broken
-    /// invariant.
+    /// The text and the line of a redacting runtime stay out of the entry, and a `BUG:` panic is a
+    /// broken invariant.
     #[test]
     fn an_entry_keeps_only_the_text_the_runtime_keeps() {
         let (ui_runtime, address) = runtime();
@@ -325,7 +355,8 @@ mod tests {
             .dev_agent_window(address.presentation_id, &Trail::new())
             .expect("the window is open");
 
-        ui_runtime.report_contained_panic(address, &"BUG: a secret invariant");
+        let raised = PanicLocation::new("src/secret.rs", 7, 9);
+        ui_runtime.report_contained_panic(address, &"BUG: a secret invariant", Some(&raised));
 
         let journal = read(&ui_runtime, None, None);
         let [entry] = journal.entries.as_slice() else {
@@ -333,6 +364,10 @@ mod tests {
         };
         assert_eq!(entry.message, None);
         assert!(entry.internal_invariant);
+        assert_eq!(
+            entry.panic_location, None,
+            "a redacting runtime names no line"
+        );
     }
 
     /// A handler that panics leaves the entry in the journal.
@@ -351,7 +386,7 @@ mod tests {
             reason = "ADR-0287: the test catches the handler's panic the report resumes"
         )]
         let reported = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            ui_runtime.report_contained_panic(address, &"the press failed");
+            ui_runtime.report_contained_panic(address, &"the press failed", None);
         }));
         if let Err(payload) = reported {
             flui_foundation::panic::discard_payload(payload);
@@ -378,7 +413,7 @@ mod tests {
             .expect("the window is open");
         let reported = ENTRIES_HELD + 2;
         for _ in 0..reported {
-            ui_runtime.report_contained_panic(address, &"again");
+            ui_runtime.report_contained_panic(address, &"again", None);
         }
         let last = u64::try_from(reported).expect("a small count");
 
@@ -431,6 +466,7 @@ mod tests {
             admitted_attempt: false,
             message: PanicText::Verbatim(message.into()),
             internal_invariant: false,
+            panic_location: None,
         }
     }
 
@@ -456,6 +492,7 @@ mod tests {
                     message: PanicText::Verbatim("BUG: the scene broke".into()),
                     phase: SegmentPhase::Scene,
                     internal_invariant: true,
+                    panic_location: None,
                 },
                 FrameFailureDetail::Verbatim,
                 (
@@ -498,6 +535,7 @@ mod tests {
                 FrameFailureKind::CallbackPanic {
                     message: PanicText::Verbatim("the press failed".into()),
                     internal_invariant: false,
+                    panic_location: None,
                 },
                 FrameFailureDetail::Verbatim,
                 (
@@ -565,6 +603,7 @@ mod tests {
             site,
             message: PanicText::Verbatim("BUG: the trip failed".into()),
             internal_invariant: true,
+            panic_location: None,
             context: context.clone(),
             unreported: 0,
         };
@@ -684,12 +723,12 @@ mod tests {
         {
             // The slot is borrowed, so the journal's read of it panics.
             let _held = state.dev_agent.borrow_mut();
-            ui_runtime.report_contained_panic(address, &"while the slot is borrowed");
+            ui_runtime.report_contained_panic(address, &"while the slot is borrowed", None);
         }
         assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(read(&ui_runtime, None, None), LogJournal::default());
 
-        ui_runtime.report_contained_panic(address, &"the next one");
+        ui_runtime.report_contained_panic(address, &"the next one", None);
         let journal = read(&ui_runtime, None, None);
         assert_eq!(
             journal
@@ -751,7 +790,7 @@ mod tests {
                 tracing::callsite::rebuild_interest_cache();
                 // The slot is borrowed, so the journal's read of it panics.
                 let _held = state.dev_agent.borrow_mut();
-                ui_runtime.report_contained_panic(address, &"while the slot is borrowed");
+                ui_runtime.report_contained_panic(address, &"while the slot is borrowed", None);
             });
             tracing::callsite::rebuild_interest_cache();
             let fields = fields.0.lock().clone();

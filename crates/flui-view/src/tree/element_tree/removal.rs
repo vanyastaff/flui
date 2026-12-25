@@ -71,7 +71,7 @@ impl ElementTree {
     /// `dispose`; the first panic among them is recorded as the element's
     /// `dispose` failure.
     fn run_unmount_hooks(&self, index: usize, id: ElementId, owner: &mut crate::ElementOwner<'_>) {
-        let Some(payload) = owner.unmount_hooks.run(id) else {
+        let Some(caught) = owner.unmount_hooks.run(id) else {
             return;
         };
         let node = &self.nodes[index];
@@ -82,14 +82,16 @@ impl ElementTree {
             },
             node.element().view_type_id(),
             crate::owner::LifecycleHook::Dispose,
-            payload.as_ref(),
+            caught.payload(),
+            caught.location(),
             "running an unmount hook",
         )
         .with_site(node.element().creation_site());
         // The element is freed right after its hooks run; read its path while it is a node.
         panic.locate_in(self);
         owner.push_recovered_panic(panic);
-        flui_foundation::panic::discard_payload(payload);
+        // Dropping a caught panic destroys its payload under containment.
+        drop(caught);
     }
     /// Forget what the element read and held, now that it leaves for good.
     fn release_reads(dependent: ElementId, owner: &mut crate::ElementOwner<'_>) {

@@ -898,6 +898,7 @@ pub(crate) fn build_item_or_report(
         host_view_type_id,
         LifecycleHook::Build,
         caught.payload(),
+        caught.location(),
         format!("building lazy sliver child {index}"),
     );
     // Classified, the payload is destroyed under containment before the
@@ -929,6 +930,7 @@ fn find_index_or_none(
             host_view_type_id,
             LifecycleHook::LazyIndexLookup,
             payload,
+            caught.held_location(),
             "resolving a lazy sliver child index by key",
         ));
     }

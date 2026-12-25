@@ -133,7 +133,7 @@ impl Window {
         let Some(SlotFailure::Panicked(payload)) = self.sender.take_failure(self.slot) else {
             panic!("the slot's record holds a panic");
         };
-        payload
+        payload.into_payload()
     }
 
     /// The frame after containment draws the scene and leaves the same list

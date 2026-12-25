@@ -14,7 +14,7 @@ use flui_engine::{
     },
 };
 use flui_foundation::PresentationAddress;
-use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::{CaughtPanic, FirstPanic};
 use web_time::Instant;
 
 /// Retry interval when a threaded executor's lifecycle queue is full during a
@@ -282,7 +282,7 @@ impl RasterHost {
                 // by now (`painters`) are that retry's to answer: read again before the next
                 // frame, they would repaint at once, into the same panic.
                 slot.painters = painters;
-                slot.panic.record(payload);
+                slot.panic.absorb(FirstPanic::from(payload));
                 slot.panic.absorb(turned);
                 return SlotTurn::Panicked;
             }
@@ -325,12 +325,9 @@ impl RasterHost {
     }
 
     /// The first panic of `address`'s frames since the last one was taken.
-    pub(super) fn take_frame_panic(
-        &mut self,
-        address: PresentationAddress,
-    ) -> Option<Box<dyn std::any::Any + Send>> {
+    pub(super) fn take_frame_panic(&mut self, address: PresentationAddress) -> Option<CaughtPanic> {
         let slot = self.placed.as_mut()?.slots.get_mut(&address)?;
-        std::mem::replace(&mut slot.panic, FirstPanic::new()).into_payload()
+        std::mem::replace(&mut slot.panic, FirstPanic::new()).into_caught()
     }
 
     /// Where the context's device stands.

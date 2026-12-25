@@ -11,9 +11,10 @@
 //! draw's outcome then means (a frame's settlement, the end of the ticks, a lent scene's answer)
 //! is the caller's.
 
-use std::any::Any;
-
-use flui_foundation::{GpuFault, panic::FirstPanic};
+use flui_foundation::{
+    GpuFault,
+    panic::{CaughtPanic, FirstPanic},
+};
 
 use super::{
     ExecutorSlot, FrameStatus, PresentOutcome, RESET, RasterBackend, RasterCounters, SlotFailure,
@@ -58,7 +59,7 @@ pub(super) enum Drawn {
     /// the caller's to hold or resume. A GPU fault the frame raised before it unwound decides
     /// its `verdict`; without one it is a retry.
     Panicked {
-        payload: Box<dyn Any + Send>,
+        payload: CaughtPanic,
         verdict: FrameStatus,
         fault: Option<GpuFault>,
     },
@@ -107,7 +108,7 @@ pub(super) fn draw<B: RasterBackend>(
     slot: &mut ExecutorSlot,
     state: DrawState<'_>,
     call: impl FnOnce(&mut B, SlotId) -> Result<(PresentOutcome, Option<RasterCounters>), Error>,
-) -> (Drawn, Option<Box<dyn Any + Send>>) {
+) -> (Drawn, Option<CaughtPanic>) {
     let DrawState { shared, rebuilds } = state;
     let id = slot.id;
     let mut caught = FirstPanic::new();
@@ -135,7 +136,7 @@ pub(super) fn draw<B: RasterBackend>(
         None => {
             shared.note_painter_reset();
             let payload = caught
-                .into_payload()
+                .into_caught()
                 .expect("BUG: a contained call that did not return holds its panic");
             let fault = after.contain(|| backend.take_unwound_fault()).flatten();
             let verdict = match fault {
@@ -176,7 +177,7 @@ pub(super) fn draw<B: RasterBackend>(
     if !matches!(drawn, Drawn::Shown { .. }) {
         slot.owe_full(RESET);
     }
-    (drawn, after.into_payload())
+    (drawn, after.into_caught())
 }
 
 /// The status of a draw of `slot` the device refused with `fault`, one more in

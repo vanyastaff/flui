@@ -76,7 +76,6 @@
 //! module happens under it: senders are completed, cancel signals are sent,
 //! loads are spawned and evicted pixels are freed after it is released.
 
-use std::any::Any;
 use std::future::Future;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::Path;
@@ -87,7 +86,7 @@ use std::task::{Context, Poll};
 
 use flui_foundation::IdMint;
 use flui_foundation::memory::MemoryPressureLevel;
-use flui_foundation::panic::{FirstPanic, drop_contained, payload_text};
+use flui_foundation::panic::{CaughtPanic, FirstPanic, drop_contained, payload_text};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_painting::paint::{DecodedImage, Image, ImageRequest, MAX_ENCODED_IMAGE_BYTES};
 use flui_platform::assets::{AssetAuthority, AssetBundle, AssetKey};
@@ -1361,16 +1360,16 @@ impl DecodedImages {
     /// Each request runs outside the lock under containment of its own. One
     /// that panics is left out of the size, and its waiter alone answers
     /// [`ImageLoadErrorKind::Panicked`]. When every request panicked, the
-    /// load is marked [`Sizing::EveryRequestPanicked`], the first panic's
-    /// payload is returned for the decode to fail with, and the later ones
-    /// are discarded.
+    /// load is marked [`Sizing::EveryRequestPanicked`], the first panic is
+    /// returned, with where it was raised, for the decode to fail with, and
+    /// the later ones are discarded.
     fn decode_size(
         &self,
         key: &SourceKey,
         ticket: &Arc<LoadTicket>,
         source_size: (u32, u32),
         floor: SizeFloor,
-    ) -> std::result::Result<(u32, u32), Box<dyn Any + Send>> {
+    ) -> std::result::Result<(u32, u32), CaughtPanic> {
         let requests = {
             let mut state = self.state.lock();
             match state.pending.get_mut(key) {
@@ -1431,7 +1430,7 @@ impl DecodedImages {
             // A held payload is discarded under containment as `first` drops.
             return Ok(size);
         }
-        first.into_payload().map_or(Ok(size), Err)
+        first.into_caught().map_or(Ok(size), Err)
     }
 
     /// Decodes `bytes` on the compute lane once a decode slot is free, behind
@@ -1474,7 +1473,7 @@ impl DecodedImages {
                 Image::decode_at(bytes.as_bytes(), |source_size| {
                     images
                         .decode_size(&key, &ticket, source_size, floor)
-                        .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+                        .unwrap_or_else(|caught| caught.raise())
                 })
                 .map_err(ImageLoadErrorKind::Decode)
             });

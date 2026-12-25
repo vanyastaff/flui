@@ -715,7 +715,7 @@ impl OwnerCore {
                                 .runtime
                                 .as_deref_mut()
                                 .expect("BUG: stop owns runtime lease")
-                                .report_contained_panic(address, payload);
+                                .report_contained_panic(address, payload, failure.held_location());
                         }
                         let incoming = if first.is_held() {
                             RecoveryState::PreservingFailure
@@ -768,7 +768,11 @@ impl OwnerCore {
                                             .runtime
                                             .as_deref()
                                             .expect("BUG: initialization retains its runtime lease")
-                                            .report_contained_panic(address, payload);
+                                            .report_contained_panic(
+                                                address,
+                                                payload,
+                                                first.held_location(),
+                                            );
                                     }
                                     let failed = first.is_held();
                                     owed = lease
@@ -845,7 +849,7 @@ impl OwnerCore {
                         .expect("BUG: active lease retains its runtime until return");
                     let id = runtime.id();
                     if let Some(payload) = failure.held() {
-                        runtime.report_contained_panic(address, payload);
+                        runtime.report_contained_panic(address, payload, failure.held_location());
                     }
                     // A host that shut down during the operation ended the loop:
                     // its failure is terminal too.

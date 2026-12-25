@@ -190,9 +190,10 @@ impl RasterSlot {
             .try_with(|host| host.take_frame_panic(address))
             .flatten()
         {
-            let _reported =
-                caught.contain(|| ui_runtime.report_contained_panic(address, &*payload));
-            flui_foundation::panic::discard_payload(payload);
+            let _reported = caught.contain(|| {
+                ui_runtime.report_contained_panic(address, payload.payload(), payload.location());
+            });
+            drop(payload);
         }
         caught.absorb(self.host.take_deferred_panic());
         caught.resume();

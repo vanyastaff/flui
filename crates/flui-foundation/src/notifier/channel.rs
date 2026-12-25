@@ -858,7 +858,7 @@ impl<Arg> Notifier<Arg> {
                         .unwrap_or("<non-string panic payload>")
                         .to_owned();
                     // Own the failure before diagnostics or nested retirement.
-                    recovery.capture(caught.into_payload());
+                    recovery.capture(caught);
                     recovery.run(|| {
                         tracing::error!(
                             target: "flui.notifier",

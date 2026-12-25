@@ -1093,7 +1093,7 @@ fn a_withheld_frame_retried_over_a_reset_painter_paints_a_new_version() {
                     .try_with(|host| host.take_frame_panic(sibling))
                     .flatten()
                     .expect("the sibling holds its frame's panic");
-                flui_foundation::panic::discard_payload(panic);
+                drop(panic);
             }
         }
         let retried = slot.pump(&mut ui_runtime, web_time::Instant::now(), None);

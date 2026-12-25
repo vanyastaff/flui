@@ -1187,7 +1187,7 @@ pub(super) fn actionability(
             ViewHitTest::Answered {
                 panic: Some(payload),
             } => {
-                hit_panic.record(payload);
+                hit_panic.absorb(FirstPanic::from(payload));
                 return Err(AgentError::HitTestPanicked {
                     element: params.element.element,
                 });
@@ -1639,6 +1639,9 @@ impl UiRuntime {
         state
             .agent_side
             .set(Some(&super::agent_side::AGENT_OWNER_SIDE));
+        // A log entry names the line a contained panic was raised at only once the hook
+        // records it; a process with no agent keeps the hook it had (ADR-0537).
+        flui_foundation::panic::location::install_hook();
         let window = window_of(presentation);
         let is_first = state.dev_agent.borrow().is_none();
         let (port, collecting, trail, fresh) = {
