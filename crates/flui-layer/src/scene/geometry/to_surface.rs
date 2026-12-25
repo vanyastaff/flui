@@ -132,8 +132,7 @@ impl ToSurface {
     /// where one mapped by this stands `held` beside the box it is mapped from
     /// ([`Scope::turned`](super::scope::Scope::turned)). In halves of a pixel, so that a turn that
     /// goes on changes the box alone. Infinite where one axis is stretched past an `f64` against the
-    /// other, and 0
-    /// where the map leaves the plane no area, which shows nothing.
+    /// other, and 0 where the map leaves the plane no area, which shows nothing.
     pub(crate) fn turned(self, held: f64) -> f64 {
         let Some(plane) = self.plane else {
             // A perspective bounds nothing it maps either (`mapped`).
@@ -142,11 +141,16 @@ impl ToSurface {
         if alike(plane) || (held == 0.0 && upright(plane)) {
             return held;
         }
-        // Neither measure follows from the size of the map, whose products can leave the range of
-        // an `f64` on their own. A map of no size is one that scales both axes alike.
-        let size = plane.into_iter().map(f64::abs).fold(0.0, f64::max);
-        let plane = plane.map(|cell| cell / size);
-        let pixels = stretched(plane, held) + beside(plane);
+        // `beside` follows from the size of neither axis of the space, and `stretched` not from the
+        // size of the two together: the products of the cells can leave the range of an `f64`.
+        let [a, b, c, d] = plane;
+        let (across, down) = (a.abs().max(b.abs()), c.abs().max(d.abs()));
+        let unit = [a / across, b / across, c / down, d / down];
+        if across == 0.0 || down == 0.0 || area(unit) == 0.0 {
+            return 0.0;
+        }
+        let size = across.max(down);
+        let pixels = stretched(plane.map(|cell| cell / size), held) + beside(unit);
         // A rounding above a half is no reach.
         ((pixels - LEAN) * 2.0).ceil().max(0.0) / 2.0
     }
@@ -174,21 +178,23 @@ fn beside([a, b, c, d]: [f64; 4]) -> f64 {
 
 /// How far `pixels` of the surface a map ends on reach on the one a map of the linear part `plane`
 /// takes it to, where a pixel of that is as many of the first as the inverse says.
-fn stretched([a, b, c, d]: [f64; 4], pixels: f64) -> f64 {
+fn stretched(plane @ [a, b, c, d]: [f64; 4], pixels: f64) -> f64 {
     if pixels == 0.0 {
         return 0.0;
     }
     let there = (a.abs() + c.abs()).max(b.abs() + d.abs());
     let back = (c.abs() + d.abs()).max(a.abs() + b.abs());
-    pixels_over(pixels * there * back, a * d - b * c)
+    pixels_over(pixels * there * back, area(plane))
 }
 
-/// `length` over the area a map takes a unit square to: 0 for a map that leaves the plane none,
-/// which shows nothing, and infinite where either is past the range of an `f64`.
+/// The area a map of the linear part `plane` takes a unit square to, with the sign of its turn.
+fn area([a, b, c, d]: [f64; 4]) -> f64 {
+    a * d - b * c
+}
+
+/// `length` over the `area` a map takes a unit square to: infinite where the quotient is past the
+/// range of an `f64`.
 fn pixels_over(length: f64, area: f64) -> f64 {
-    if area == 0.0 {
-        return 0.0;
-    }
     let pixels = length / area.abs();
     if pixels.is_finite() {
         pixels
@@ -365,6 +371,13 @@ mod tests {
                 plane([1.0, 1.0, 0.0, 1e-320]),
                 0.5,
                 f64::INFINITY,
+            ),
+            // A map of an area, though the product of its cells over the largest is none.
+            (
+                "a lean past an axis of almost no size",
+                plane([1e200, 1e200, 0.0, 1e-200]),
+                0.0,
+                1.0,
             ),
         ] {
             assert_eq!(ToSurface::of(&map).turned(held), turned, "{named}");
