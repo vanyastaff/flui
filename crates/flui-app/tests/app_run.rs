@@ -15,6 +15,7 @@ use flui_native::testing::HeadlessPlatform;
 use flui_platform::{Launch, OpenTarget, Opened, OpenedFile};
 use flui_protocol::client::{Connection as _, FRAME, VirtualClock as _};
 use flui_protocol::report::{Outcome, UnpassedCheck};
+use flui_protocol::tree::WindowId;
 use flui_protocol::wait::Condition;
 use flui_runtime::frame_failure::{FrameFailureHandler, FrameFailureHandlerFactory};
 use flui_scheduler::{AsyncDriver, TaskToken, TimerHandle};
@@ -391,9 +392,8 @@ pub(crate) fn an_application_that_quits_under_the_end_ends_the_test_clean() {
     t.finish();
 }
 
-/// A step fails for what broke in any window of the application, and says which window it was
-/// where that is not the step's own.
-pub(crate) fn a_failure_names_the_window_it_happened_in() {
+/// The second window of an application, whose state panicked as the user closed it.
+fn settings_that_broke() -> (Tester<AppRun>, AppRun, WindowId) {
     let (run, shared) = start();
     let mut main = Tester::attach_any(run);
     main.tap(&find::button("Settings"));
@@ -405,7 +405,14 @@ pub(crate) fn a_failure_names_the_window_it_happened_in() {
     shared.settings_break.set(true);
     let native = settings.native_window().expect("it is open");
     assert!(native.simulate_close(), "nothing holds the window");
+    (main, settings, window)
+}
 
+/// A step fails for what broke in any window of the application, and says which window it was
+/// where that is not the step's own. With no step left it fails the run, not the check of the end
+/// that happened to come first.
+pub(crate) fn a_failure_names_the_window_it_happened_in() {
+    let (mut main, mut settings, window) = settings_that_broke();
     let error = main
         .try_tap(&find::button("Fade"))
         .expect_err("the settings broke as they closed");
@@ -415,11 +422,22 @@ pub(crate) fn a_failure_names_the_window_it_happened_in() {
     assert!(error.to_string().contains(&why), "{error}");
     assert_eq!(settings.finish(&settings.end_checks()), [], "told once");
     main.finish();
+
+    let (main, _settings, window) = settings_that_broke();
+    let report = main
+        .try_finish()
+        .expect_err("the settings broke as they closed");
+    let why = format!("in window {window}: a callback panicked: the settings broke");
+    assert_eq!(failed(&report.unpassed, "run"), [why], "{report:?}");
+    assert_eq!(report.unpassed.len(), 1, "{report:?}");
 }
 
 /// A timer rings in a window at rest, which is asked for a frame when it is due, and in one nobody
 /// sees, which has no frames: there the loop gives the application its turn. No wait of the
 /// test's keeps either window going.
+/// Red-check: ask no window for a frame, and the resting one hears of the timer a tenth of a
+/// second late, as one whose frames do not come; give no turn at its deadline, and the covered
+/// one never does.
 pub(crate) fn a_timer_rings_in_a_resting_window_and_in_a_covered_one() {
     for covered in [false, true] {
         let (run, shared) = start();
@@ -427,7 +445,8 @@ pub(crate) fn a_timer_rings_in_a_resting_window_and_in_a_covered_one() {
         t.tap(&find::button("Later"));
         let native = t.connection_mut().native_window().expect("it is open");
         native.simulate_occlusion(covered);
-        t.pump_for(LATER * 2);
+        // A window nobody sees may be late: its turns are paced.
+        t.pump_for(if covered { LATER * 2 } else { LATER });
         assert_eq!(*shared.status.borrow(), "Rang", "covered: {covered}");
         native.simulate_occlusion(false);
         t.expect(&find::text("Status: Rang"), matcher::exists());
