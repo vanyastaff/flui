@@ -98,7 +98,7 @@ exception).
 | 9 | `layers` | the walk of the scene and the lowering of each `Layer` and `DrawCommand` |
 | 10 | `frame` | what a frame owes and redraws, `RetainedTarget`, the order of a frame's steps |
 | 10 | `blit` | the copy to the surface, its colour transform, the debug overlays |
-| 11 | `surface` | a window's surface: its lease, configuration, present mode and acquisition |
+| 11 | `surface` | a window's surface: its lease, configuration, present mode, acquisition and the image it lent |
 | 12 | `executor` | slots as the owner sees them: commands, inboxes, settlements, health, ticks, the raster thread |
 | 13 | `gpu_context` | slots as the GPU sees them: the shared device, painter and blitter, warm-up, rebuild |
 | 14 | `headless` | `HeadlessRenderer` |
@@ -151,7 +151,8 @@ offscreen slot's frame and a headless capture:
 3. **Plan.** `FrameProtocol` closes the owed damage over what moved tracks and backdrop filters read,
    and answers a `FramePlan`: nothing, everything into the surface, everything or a region into the
    retained image, or the overlays alone.
-4. **Acquire** the surface's texture, and plan again where that configured the surface.
+4. **Acquire** the surface's texture, the one a frame before failed to show if there is one, and plan again
+   where that configured the surface.
 5. **Record.** The scene is walked once, or once a rect of the region; the walk writes the Command IR.
    Then the frame's text settles its stripes, its fills choose tiles or triangles, and each segment
    joins its runs.
@@ -210,6 +211,7 @@ and outside the counts; an overlay that fails is dropped alone.
 | A slot on the GPU side: target, external textures, timestamps, kept 3D images, undelivered counters | `GpuContext`'s `SlotTable` | a `SlotRecord` under the owner's `SlotId`; its generation makes a stale id reach nothing |
 | A slot on the owner's side: pending frame, size, visibility, settlements | the slot's `SlotInbox` | a mutex held to swap values; the settlement ring is as deep as the slot's placement |
 | A window's surface | `WindowSlot`'s `SurfaceLease` | the surface drops before the target it was made on ([ADR-0063]) |
+| The image a frame draws into | the window's `HeldSurface` | a frame has a handle to its texture and only the present takes it; a frame that fails leaves it to the next, and a new configuration drops it |
 | What a frame owes | the slot's `DamageTracker` | taken out as `OwedDamage`; dropped unpaid it comes back as a full repaint with its reason ([ADR-0460] §3) |
 | The last image of a window | the slot's `RetainedTarget` | one image; valid from a verdict without a fault until a frame writes it or goes past it |
 | A rebuild in progress | the executor's `DeviceRebuilds` | `Healthy`, `Rebuilding` or `GivenUp`; the owner reads the `DeviceHealth` it publishes |

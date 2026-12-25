@@ -93,6 +93,11 @@ impl<S> SurfaceLease<S> {
         self.surface.as_ref()
     }
 
+    /// The current surface, for what changes what it holds: its configuration, its image.
+    pub(crate) fn surface_mut(&mut self) -> Option<&mut S> {
+        self.surface.as_mut()
+    }
+
     /// Whether a surface is held right now.
     ///
     /// Distinct from "the target is available": a released lease whose target

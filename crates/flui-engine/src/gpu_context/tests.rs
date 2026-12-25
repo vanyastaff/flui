@@ -2656,7 +2656,7 @@ fn a_wide_gamut_window_frame_reaches_its_texture_through_the_conversion_blit() {
 }
 
 /// A window frame the submission ledger refuses after its acquisition handed
-/// out a texture answers the refusal: the texture is dropped unpresented, no
+/// out a texture answers the refusal: the texture is left unpresented, no
 /// present is announced and no counters are delivered.
 ///
 /// Red-check: unwrap what `FrameProtocol::run` answers in

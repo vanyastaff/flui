@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (2026-12-17)
 - **Date:** 2026-12-16
-- **Revised:** 2026-12-24: the Confirmation says what a fault leaves of the pipelines (ADR-0513, Failure paths).
+- **Revised:** 2026-12-25: §1 says that the texture of a failed frame goes to the next one. 2026-12-24: the
+  Confirmation says what a fault leaves of the pipelines (ADR-0513, Failure paths).
 - **Superseded-by:** [ADR-0464](ADR-0464-a-retained-frame-draws-into-its-retained-image-in-place-inside-its-one-submission.md)
   for the retained candidate and spare in §1 and §2 only: a fault leaves the single retained image
   invalid (ADR-0464 §2), and streak 1 drops that one image.
@@ -113,7 +114,7 @@ locked twice per frame and once per error.
 - `FrameSubmissionScope::fault(&mut self) -> Option<CapturedFault>` closes the window and is
   read after the frame's last submit and before its commit. With a fault, the frame does not
   commit its retained candidate and drops it with its spare, gives its owed damage back (§3),
-  drops its acquired texture unpresented, and returns
+  leaves its acquired texture unpresented for the next frame (`HeldSurface`), and returns
   `Error::Gpu { fault: GpuFault, message: String }`.
 - When the scope closes on an unwind with a fault captured, the window keeps the fault until the
   backend's `RasterBackend::take_unwound_fault` takes it; the fault decides the frame's status and

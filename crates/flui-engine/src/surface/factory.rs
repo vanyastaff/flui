@@ -21,7 +21,8 @@ use flui_platform::{DisplayConnection, SurfaceTarget};
 
 use crate::{
     error::{Error, Result},
-    surface::layers::{HeldSurface, LayeredChains},
+    surface::held::HeldSurface,
+    surface::layers::LayeredChains,
     surface::lease::{SurfaceLease, probe_target},
     surface::target::WindowTarget,
 };
