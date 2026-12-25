@@ -709,9 +709,14 @@ builds both, with `regions_among_children_are_read_between_them` in `flui-render
 An inline child is kept or walked as any child is (ADR-0483 §2): the regions are formed in the
 paragraph's own walk, and an unchanged child's nodes are taken at its slot.
 
-A paragraph that shows a child reads by regions, as one that routes links does
-(`reads_by_regions`, `paragraph.rs:400`): it is a boundary whose children form their own
-nodes, where a paragraph with neither sets one label (`:1238`).
+A paragraph whose span tree contains a measured placeholder reads by regions, as one that
+routes links does (`reads_by_regions`, `paragraph.rs:400`): it is a boundary whose children
+form their own nodes, where a paragraph with neither sets one label (`:1238`). The test reads
+the span tree and nothing of the layout, as the two tests it joins do on `main` (`:401`,
+`:402`), so the form does not change with the width: a paragraph whose one chip an ellipsis
+hides at a narrow width keeps its regions and their nodes, shows no child (§5), and has the
+same nodes when the window is wide again. A rule that read what the layout shows would trade
+the regions for one label at each such width and take assistive focus with them.
 
 - The text is cut after each measured placeholder's character, beside the cuts a link and an
   accessibility override make today. Each piece is a region of `among_children` whose
@@ -1325,6 +1330,8 @@ Each change carries its `changelog.d` fragment (§8).
   an ellipsis cuts too, and in a long field lays out one block.
 - Good, because the shaper, not a second pass of FLUI's, places a box under bidirectional
   reordering and justification.
+- Good, because a paragraph reads by regions by what its spans hold and not by what a layout
+  shows, so a change of width keeps its nodes.
 - Good, because a store never changes text an input method wrote, and a chip stays through a
   write that hands its character back, by the same rule for a host, an application and
   assistive technology.
@@ -1458,6 +1465,9 @@ Each change carries its `changelog.d` fragment (§8).
   `an_inline_widget_without_semantics_leaves_the_others_nodes_in_place`,
   `a_first_inline_widget_keeps_the_identity_of_the_regions_before_it` (a paragraph with a link
   gains a child after it),
+  `a_paragraph_keeps_its_regions_when_its_only_inline_widget_is_hidden` (the node of each
+  region at a width whose ellipsis hides the chip is the node it has at the widths before
+  and after),
   `a_selectable_paragraph_hosts_a_placeholders_run_in_a_region`,
   `a_selection_crosses_an_inline_widget_as_one_position`,
   `text_copied_across_an_inline_widget_leaves_it_out` (a placeholder left out, a U+FFFC of a
