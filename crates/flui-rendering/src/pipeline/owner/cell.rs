@@ -577,25 +577,21 @@ impl PipelineCell {
         self.with_mut(PipelineOwner::run_layout_alone)
     }
 
-    /// Applies the marks accepted since the last pass, and answers whether a
-    /// layout is waiting for one.
+    /// Adds each node some render object asked a layout of since the last pass
+    /// to `asked`, and answers whether one of them was not in it.
     ///
-    /// A render object may ask another for a layout while it is laid out, through
-    /// the handle that one took when it was attached. A frame driver asks here
-    /// before it takes the tree as settled: a mark left for [`Self::run_frame`]
-    /// is laid out after the last build, so what that layout publishes is built a
-    /// frame late.
+    /// A frame driver asks before it takes the tree as settled: a layout left
+    /// for [`Self::run_frame`] runs after the last build, so what it publishes is
+    /// built a frame late. A node asked again after the pass that served it is
+    /// not new: render objects that ask without end get no pass without end.
     ///
-    /// # Panics
+    /// Reads the marks made through [`LocalRenderInvalidationHandle`]s and
+    /// leaves them to the next pass. A request of another thread is not among
+    /// them.
     ///
-    /// As [`Self::with_mut`]: when a `with`/`with_mut` borrow from this cell
-    /// is live.
-    #[must_use]
-    pub fn layout_is_pending(&self) -> bool {
-        self.with_mut(|owner| {
-            owner.drain_pending_dirty();
-            owner.scheduler.has_layout_work()
-        })
+    /// [`LocalRenderInvalidationHandle`]: crate::pipeline::LocalRenderInvalidationHandle
+    pub fn note_layout_marks(&self, asked: &mut flui_foundation::SlotSet<RenderId>) -> bool {
+        self.with(|owner| owner.local_dirty.note_layout_marks(asked))
     }
 
     /// Reports the semantics diagnostics the last frames queued to `tracing`

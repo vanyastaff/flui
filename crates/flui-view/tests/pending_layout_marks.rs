@@ -30,6 +30,8 @@ struct Link {
     width: Cell<f64>,
     /// The follower asks the leader for a layout in return, so neither is ever done.
     endless: bool,
+    /// The link whose leader the follower gives its width, and asks for a layout.
+    then: Option<Rc<Link>>,
     leader: RefCell<Option<LocalRenderInvalidationHandle>>,
     follower: RefCell<Option<LocalRenderInvalidationHandle>>,
     /// How often the follower was laid out.
@@ -122,6 +124,11 @@ impl RenderBox for LinkedBox {
                 link.follower_layouts.set(link.follower_layouts.get() + 1);
                 if link.endless {
                     ask(&link.leader);
+                }
+                if let Some(then) = &link.then
+                    && then.asked.replace(link.width.get()) != link.width.get()
+                {
+                    ask(&then.leader);
                 }
                 let size = Size::new(link.width.get(), 1.0);
                 if ctx.child_count() > 0 {
@@ -256,46 +263,65 @@ fn a_mark_made_in_the_last_pass_is_laid_out_before_the_last_build() {
     assert_eq!(built_for.get(), 30.0, "the leader alone was laid out anew");
 }
 
-/// More levels than there are charged passes, each of which leaves a mark in the pass that mounts
-/// the level below it.
+/// Each link's follower asks the next link's leader, which asks its own follower: more passes than
+/// may be charged, and each is the first its node asks for.
 #[test]
-fn a_mark_in_an_advancing_pass_is_not_charged() {
-    const LEVELS: usize = 14;
+fn a_chain_of_marks_is_laid_out_in_one_frame() {
+    const LINKS: usize = 8;
 
-    fn level(depth: usize, built_for: &Rc<Cell<f64>>) -> BoxedView {
-        if depth == 0 {
-            return records_width(built_for);
-        }
-        let link = Rc::new(Link {
-            asked: Cell::new(10.0),
+    let mut links: Vec<Rc<Link>> = Vec::new();
+    for _ in 0..LINKS {
+        let then = links.last().cloned();
+        links.push(Rc::new(Link {
+            then,
             ..Link::default()
-        });
-        let built_for = Rc::clone(built_for);
-        LayoutBuilder::new(move |_ctx, _constraints| linked(&link, level(depth - 1, &built_for)))
-            .boxed()
+        }));
     }
-
     let built_for = Rc::new(Cell::new(f64::NAN));
-    let mut trees = declared(&level(LEVELS, &built_for));
+    let page = Linked {
+        link: Rc::clone(&links[0]),
+        side: Side::Both,
+        children: links
+            .iter()
+            .enumerate()
+            .map(|(at, link)| {
+                let below = if at == 0 {
+                    records_width(&built_for)
+                } else {
+                    Row::default().boxed()
+                };
+                linked(link, below).boxed()
+            })
+            .collect(),
+    };
+    let mut trees = declared(&page.boxed());
     assert_eq!(settle(&mut trees), Vec::<String>::new());
-    assert_eq!(built_for.get(), 10.0, "the deepest level, in one frame");
+
+    let first = &links[LINKS - 1];
+    first.asked.set(30.0);
+    ask(&first.leader);
+    assert_eq!(settle(&mut trees), Vec::<String>::new());
+    assert_eq!(links[0].width.get(), 30.0, "the last link");
+    assert_eq!(built_for.get(), 30.0, "and the builder below it");
 }
 
-/// Two render objects that ask each other for a layout in every pass end the frame at its bound,
-/// with one error that says so.
+/// Two render objects that ask each other for a layout in every pass get one pass for it, and what
+/// they ask after that waits for the frame's own layout.
 #[test]
-fn marks_that_never_end_stop_the_frame_at_its_bound() {
+fn a_node_asked_again_gets_no_second_pass() {
     let link = Rc::new(Link {
-        asked: Cell::new(10.0),
         endless: true,
         ..Link::default()
     });
     let mut trees = declared(&linked(&link, Row::default().boxed()).boxed());
-    let errors = settle(&mut trees);
-    assert_eq!(link.follower_layouts.get(), 10, "one layout a charged pass");
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(
-        errors[0].contains("asked for another layout") && errors[0].contains("marked_passes=10"),
-        "{errors:?}"
-    );
+    for layouts in [2, 4] {
+        assert_eq!(settle(&mut trees), Vec::<String>::new());
+        assert_eq!(link.follower_layouts.get(), layouts);
+        assert!(
+            trees
+                .pipeline
+                .with(PipelineOwner::has_pending_invalidations),
+            "the last request is kept"
+        );
+    }
 }

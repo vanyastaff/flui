@@ -246,12 +246,13 @@ While the record is open:
 2. In the same step the commit marks every other table of the record for layout, the header included,
    if a column grew. The marks go through the `LocalRenderInvalidationHandle` each table took when it
    was attached, cloned out of the record first, with no borrow of it held.
-3. **The frame's layout fixpoint runs another pass while a layout mark is pending.** A mark left for
-   `PipelineCell::run_frame` would be laid out after the last build: a `LayoutBuilder` in a cell would
-   paint what it built for the old width, and content rows that grew shorter would leave a gap. A
-   pending mark turns only a pass that would have settled into a charged one; a pass that advanced
-   stays free. ADR-0308 §1 states when a fixpoint settles, and its §3 the report of a frame that did
-   not.
+3. **The frame's layout fixpoint runs another pass while a node is marked for layout.** A mark left
+   for `PipelineCell::run_frame` would be laid out after the last build: a `LayoutBuilder` in a cell
+   would paint what it built for the old width, and content rows that grew shorter would leave a gap.
+   Each node gets such a pass once in a fixpoint, uncharged, and a node marked again waits for the
+   frame's own layout: a charge would spend ten passes and log an error in every frame of a render
+   object that marks itself while it is laid out, as an `AnimatedSize` measured twice in one pass
+   does. ADR-0308 §1 states when a fixpoint settles.
 4. It settles: a width is the largest of a finite set of cells, and a pass in which none grew marks
    nobody.
 
@@ -358,7 +359,8 @@ band is not in the tree: a reader reaches it by scrolling the page's node or by 
   `a_detached_table_leaves_the_record`, `another_record_moves_the_table_to_it` and
   `a_table_of_one_row_fills_a_tight_height_only_with_a_shared_record`.
 - `flui-view`: `a_mark_made_in_the_last_pass_is_laid_out_before_the_last_build`, with a
-  `LayoutBuilder` below the marked node, and `a_mark_in_an_advancing_pass_is_not_charged`.
+  `LayoutBuilder` below the marked node, `a_chain_of_marks_is_laid_out_in_one_frame` and
+  `a_node_asked_again_gets_no_second_pass`.
 - `flui-widgets`: `columns_agree_in_the_first_frame_and_after_a_scroll`,
   `while_open_a_header_cell_that_grows_moves_every_row_in_the_same_frame`,
   `a_later_wider_row_does_not_widen_its_column`, `a_sort_or_a_filter_moves_no_column`,

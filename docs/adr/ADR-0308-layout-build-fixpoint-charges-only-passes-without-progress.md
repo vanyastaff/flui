@@ -6,7 +6,7 @@
   convergence bound, its debug panic and the claim that nesting fits a pass count), and the §8
   sentence that a growing band "must not trip the fixpoint's `BUG:` bound"
 - **Superseded-by:** [ADR-0538](ADR-0538-a-tables-rows-are-lazy-children-of-its-page-and-its-columns-share-one-measured-content.md) §3, in §1
-  only: a pass that rebuilt nothing but leaves a layout mark is charged, as §1 now says
+  only: a pass that rebuilt nothing but marked a node for layout is not the last, as §1 now says
 - **Related:** [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) (lazy slivers share
   the fixpoint and its band budget), [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (the
   fixpoint itself, unchanged)
@@ -67,26 +67,25 @@ it rebuilt (compared by `ElementId`):
   or
 - is no longer in the tree.
 
-Anything else is charged: a pass with global work alone, and a pass that rebuilt and serviced nothing
-but left a layout mark, which one render object made on another while it was laid out
+Anything else that rebuilt is charged, including a pass with global work alone. The rule is the
+private `classify_pass` in `crates/flui-view/src/owner/layout_builder.rs`, returning
+`PassOutcome { Settled, Advanced, Charged }`.
+
+A pass that rebuilt and serviced nothing settles the fixpoint, unless it left a layout mark on a node
+that had not asked for a pass in this fixpoint: that is progress too
 ([ADR-0538](ADR-0538-a-tables-rows-are-lazy-children-of-its-page-and-its-columns-share-one-measured-content.md)
-§3). Such a mark is not left for the frame's own layout, which runs after the last build: a
-`LayoutBuilder` below the marked node would paint what it built for the old constraints. A pass with
-work leaves its marks to the pass it asks for anyway, and is not charged for them. A fixpoint so
-settles on a pass that rebuilt nothing, serviced nothing and left no layout mark. The rule for the
-rebuilt scopes is the private `classify_pass` in `crates/flui-view/src/owner/layout_builder.rs`,
-returning `PassOutcome { Settled, Advanced, Charged }`; `PipelineCell::layout_is_pending` answers for
-the marks.
+§3, `PipelineCell::note_layout_marks`). Left for the frame's own layout, which runs after the last
+build, the mark would have a `LayoutBuilder` below the node paint what it built for the old
+constraints. A node marked again waits for that layout, or for the next frame.
 
 §2. **Bounds.** `drive_fixpoint` stops after `MAX_CHARGED_PASSES` (10) charged passes, counted
 cumulatively, or `MAX_FIXPOINT_PASSES` (256) passes in all, and returns
-`FixpointEnd { Settled, Repeating, PassCap }`. ADR-0017 §7 allowed ten passes in all, so a frame that
-converged under it still converges. Two render objects that ask each other for a layout in every pass
-end as `Repeating`; one that asks once a frame costs one pass, charged once.
+`FixpointEnd { Settled, Repeating, PassCap }`. Charged passes are a subset of the passes that asked
+for another pass under ADR-0017 §7, and 256 is above 10, so every frame that converged before still
+converges.
 
 §3. **An unsettled frame.** On `Repeating` or `PassCap` the frame logs one `tracing::error!` that
-names the end, and for `Repeating` both causes and how many passes a layout mark alone had charged.
-It paints the last laid-out tree, in every profile, with no panic. The log runs after the
+names the end and paints the last laid-out tree, in every profile, with no panic. It runs after the
 lazy eviction, with no pipeline checkout and no registry lock held (a subscriber is user code).
 The leftover work is not rescheduled by the fixpoint.
 
@@ -98,6 +97,11 @@ The leftover work is not rescheduled by the fixpoint.
   in the same pass: the oscillating scope itself is never fresh and never under a rebuilt ancestor.
 - Good, because a run of uncharged repeats strictly deepens the shallowest rebuilt scope, so it is
   no longer than the tree is deep, and fresh scopes need the tree to grow, which §2 caps.
+- Good, because a chain of layouts that ask for layouts ends in its frame at any length below 256,
+  and render objects that ask in every layout cost one pass, not the ten of a charge: `AnimatedSize`
+  laid out twice in one pass (a toolbar's row does so) is such an object.
+- Neutral, because what a node asks for the second time in a frame is laid out after the last build,
+  as every mark was before.
 - Bad, because an oscillating builder whose output contains a nested `LayoutBuilder` leaves that
   scope's bucket dirty, and a dirty bucket requests the next frame (`BuildOwner::has_dirty_elements`
   counts scope buckets). Such content keeps requesting frames, as it did in release builds before;
@@ -119,8 +123,8 @@ The leftover work is not rescheduled by the fixpoint.
   band, global work alone).
 - Rows of layout marks in `crates/flui-view/tests/pending_layout_marks.rs`:
   `a_mark_made_in_the_last_pass_is_laid_out_before_the_last_build` (a `LayoutBuilder` below the marked
-  node), `a_mark_in_an_advancing_pass_is_not_charged` (14 levels, each leaving a mark in the pass that
-  mounts the next) and `marks_that_never_end_stop_the_frame_at_its_bound`.
+  node), `a_chain_of_marks_is_laid_out_in_one_frame` (more links than charged passes) and
+  `a_node_asked_again_gets_no_second_pass`.
 - Public rows in `crates/flui-widgets/tests` (the `reactivity_and_dependencies` and `lazy_slivers`
   tables): `nested_layout_builders_settle_on_their_first_frame` (16 levels, then a rebuild above
   them), `nested_constraint_dependent_layout_builders_settle_after_a_resize` (14 levels padding each
