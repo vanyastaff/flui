@@ -1,6 +1,6 @@
 use flui::painting::styling::{BorderSide, BorderStyle, BoxDecoration};
 use flui::prelude::*;
-use flui::widgets::{RowExtent, SliverTable};
+use flui::widgets::RowExtent;
 
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
