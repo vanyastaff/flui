@@ -34,6 +34,11 @@ impl<T> SurfaceAcquireOutcome<T> {
             Self::Validation => SurfaceAcquireOutcome::Validation,
         }
     }
+
+    /// Whether the answer holds a texture.
+    const fn lends_an_image(&self) -> bool {
+        matches!(self, Self::Success(_) | Self::Suboptimal(_))
+    }
 }
 
 impl From<wgpu::CurrentSurfaceTexture> for SurfaceAcquireOutcome<wgpu::SurfaceTexture> {
@@ -106,12 +111,14 @@ impl AfterPresent<'_> {
 /// refuses its scene, or code it calls unwinds. wgpu 31.0.1 gives the image of
 /// such a frame back to no Vulkan swap chain
 /// (<https://github.com/gfx-rs/wgpu/issues/5723>), so a chain is used up by as
-/// many of them as it has images, and on Direct3D 12 an image dropped by an
-/// unwinding thread stays counted, so later frames are drawn to another buffer
-/// than the one their present shows. A configure makes a new swap chain with
-/// all its images, and is owed before the next acquisition. Keeping the image
-/// for the next frame would spare the configure and lose the surface's answer
-/// to that acquisition: that it is outdated, or that its window is covered.
+/// many of them as it has images. A configure makes a new swap chain with all
+/// its images, and is owed before the next acquisition. Keeping the image for
+/// the next frame would spare the configure and lose the surface's answer to
+/// that acquisition: that it is outdated, or that its window is covered.
+///
+/// No other backend loses the image, and none is configured for it: on
+/// Direct3D 12 a configure would take the picture off the window until the
+/// next present (ADR-0500 §2), and in a browser it would clear the canvas.
 ///
 /// # A suboptimal episode
 ///
@@ -131,14 +138,26 @@ impl AfterPresent<'_> {
 /// owing nothing. A suboptimal frame that fails before it presents leaves the
 /// episode unanswered, and the next suboptimal frame is owed the configure
 /// again.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct OwedConfigures {
-    /// Whether a frame was given an image that no present returned.
+    /// Whether the swap chain never gets back an image dropped without a present.
+    loses_dropped_images: bool,
+    /// Whether a frame was given an image that the swap chain loses unless it is
+    /// presented, and that no present returned.
     has_an_image_out: bool,
     has_answered_suboptimal: bool,
 }
 
 impl OwedConfigures {
+    /// Nothing is owed yet of a surface configured on a device of `backend`.
+    pub(crate) fn on(backend: wgpu::Backend) -> Self {
+        Self {
+            loses_dropped_images: backend == wgpu::Backend::Vulkan,
+            has_an_image_out: false,
+            has_answered_suboptimal: false,
+        }
+    }
+
     /// The surface was configured apart from any acquisition: its swap chain is
     /// a new one, which lent no image.
     pub(crate) const fn configured(&mut self) {
@@ -166,11 +185,11 @@ pub(crate) trait SurfaceAcquireBackend {
 
 /// Acquire the next surface texture, escalating where the surface refuses:
 /// `Outdated`, `Lost` and `Validation` reconfigure and ask once more. A surface
-/// that lent an image no present returned is reconfigured before it is asked
+/// whose swap chain lost an image is reconfigured before it is asked
 /// ([`OwedConfigures`]).
 ///
 /// The answer after a reconfigure is final for this frame, so a surface no
-/// configuration satisfies costs one reconfigure a frame and never a loop
+/// configuration satisfies costs one reconfigure an acquisition and never a loop
 /// inside one.
 ///
 /// # Errors
@@ -188,15 +207,17 @@ pub(crate) fn acquire_surface_texture_with<'e, B>(
 where
     B: SurfaceAcquireBackend,
 {
-    let mut may_reconfigure = true;
+    let mut may_reconfigure = !owed.has_an_image_out;
     if owed.has_an_image_out {
         tracing::debug!("The frame before did not present its texture; reconfiguring");
         backend.reconfigure();
-        owed.has_an_image_out = false;
-        may_reconfigure = false;
+        owed.configured();
     }
     loop {
-        let (frame, owes_configure) = match backend.acquire() {
+        let answer = backend.acquire();
+        // Noted before any event: a subscriber that panics drops the image as well.
+        owed.has_an_image_out = owed.loses_dropped_images && answer.lends_an_image();
+        let (frame, owes_configure) = match answer {
             SurfaceAcquireOutcome::Success(frame) => {
                 owed.has_answered_suboptimal = false;
                 (frame, false)
@@ -238,9 +259,6 @@ where
                 return Err(Error::SurfaceValidation);
             }
         };
-        // A canvas takes its image back when the browser shows the page, whatever became of the
-        // frame (WebGPU, "Expire the current texture"), and a configure would clear it.
-        owed.has_an_image_out = cfg!(not(target_arch = "wasm32"));
         return Ok(Acquired::Texture(
             frame,
             AfterPresent {
@@ -630,7 +648,7 @@ mod surface_acquisition_tests {
     fn acquisition_reconfigures_once_and_reports_what_stays_wrong() {
         for case in cases() {
             let mut surface = ScriptedSurface::new(case.outcomes);
-            let mut owed = OwedConfigures::default();
+            let mut owed = OwedConfigures::on(wgpu::Backend::Vulkan);
             for (index, frame) in case.frames.into_iter().enumerate() {
                 surface.calls.clear();
                 let answer = match acquire_surface_texture_with(&mut surface, &mut owed) {
@@ -663,6 +681,70 @@ mod surface_acquisition_tests {
                 case.name
             );
         }
+    }
+
+    /// Only Vulkan's swap chain loses an image dropped without a present, so on every other
+    /// backend a frame that failed costs the next acquisition nothing, and leaves a suboptimal
+    /// episode as open as it was.
+    ///
+    /// Red-check: note the lent image whatever the backend in `acquire_surface_texture_with`
+    /// and the second frame of the first row configures.
+    #[test]
+    fn a_failed_frame_configures_no_swap_chain_that_gets_its_image_back() {
+        for backend in [
+            wgpu::Backend::Dx12,
+            wgpu::Backend::Metal,
+            wgpu::Backend::Gl,
+            wgpu::Backend::BrowserWebGpu,
+        ] {
+            let mut surface = ScriptedSurface::new(vec![Success(1), Suboptimal(2), Suboptimal(3)]);
+            let mut owed = OwedConfigures::on(backend);
+            for _failed in 0..2 {
+                let answer = acquire_surface_texture_with(&mut surface, &mut owed);
+                assert!(
+                    matches!(answer, Ok(Acquired::Texture(..))),
+                    "{backend:?}: {answer:?}"
+                );
+            }
+            assert_eq!(surface.calls, ["acquire", "acquire"], "{backend:?}");
+
+            surface.calls.clear();
+            let Ok(Acquired::Texture(3, after_present)) =
+                acquire_surface_texture_with(&mut surface, &mut owed)
+            else {
+                panic!("{backend:?}: the third image is lent");
+            };
+            assert!(after_present.settle(&mut surface), "{backend:?}");
+            assert_eq!(surface.calls, CONFIGURED_AFTER, "{backend:?}");
+        }
+    }
+
+    /// A subscriber that panics at the event of a suboptimal image drops the image with the
+    /// acquisition, and the next one configures the surface for it.
+    ///
+    /// Red-check: note the lent image after the match of `acquire_surface_texture_with` and the
+    /// second acquisition configures nothing.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_panic_at_an_acquisitions_event_leaves_its_configure_owed() {
+        use flui_foundation::panic::{FirstPanic, discard_payload};
+
+        use crate::tests::support::PanicAtEvent;
+
+        let mut surface = ScriptedSurface::new(vec![Suboptimal(1), Success(2)]);
+        let mut owed = OwedConfigures::on(wgpu::Backend::Vulkan);
+        let mut caught = FirstPanic::new();
+        let acquired =
+            tracing::subscriber::with_default(PanicAtEvent::new("Surface suboptimal"), || {
+                caught.contain(|| acquire_surface_texture_with(&mut surface, &mut owed).is_ok())
+            });
+        assert_eq!(acquired, None, "the event was raised");
+        discard_payload(caught.into_payload().expect("the subscriber's panic"));
+
+        surface.calls.clear();
+        let answer = acquire_surface_texture_with(&mut surface, &mut owed);
+        assert!(matches!(answer, Ok(Acquired::Texture(2, _))), "{answer:?}");
+        assert_eq!(surface.calls, CONFIGURED_BEFORE);
     }
 
     /// The surface's answer about its own texture is the same answer about

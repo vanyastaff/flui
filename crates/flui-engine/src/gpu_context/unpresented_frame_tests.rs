@@ -1,12 +1,15 @@
-//! A window whose frame fails before its present configures its surface before
+//! On Vulkan, a window whose frame fails before its present configures its surface before
 //! it asks for another image ([`OwedConfigures`]). The order of the calls is
 //! `surface_acquisition_tests`', and a window that shows frames again after
 //! such ones is `tests/window_present.rs`'.
 //!
 //! [`OwedConfigures`]: crate::surface::present::OwedConfigures
 
+use std::sync::atomic::Ordering;
+
 use flui_foundation::FrameStamp;
 use flui_foundation::geometry::{DeviceSize, Rect};
+use flui_foundation::panic::{FirstPanic, discard_payload};
 use flui_layer::{DamageRegion, FullReason, Scene, SceneBuilder};
 use flui_painting::{Canvas, paint::Paint, styling::Color};
 
@@ -29,7 +32,10 @@ struct Lending {
 
 impl Lending {
     fn open() -> Self {
-        let script = AcquireScript::new([], ScriptedAcquire::Success);
+        Self::over(AcquireScript::new([], ScriptedAcquire::Success))
+    }
+
+    fn over(script: AcquireScript) -> Self {
         let (context, slot, _window, refused) = noop_context_with_a_scripted_window(script);
         Self {
             context,
@@ -119,4 +125,29 @@ fn a_resize_after_a_frame_that_failed_is_the_configure_it_owes() {
     assert_eq!(window.configures(), 1);
     window.presents();
     assert_eq!(window.configures(), 0);
+}
+
+/// The image of a frame that unwinds is dropped once the unwind is caught, since wgpu gives
+/// none back to a Direct3D 12 swap chain that a panicking thread drops.
+///
+/// Red-check: hold the image in `WindowSlot::draw_and_present` and not in
+/// `WindowSlot::present`, and the unwinding thread drops it.
+#[test]
+fn a_frame_that_unwinds_gives_its_image_back_outside_the_unwind() {
+    let script = AcquireScript::new([], ScriptedAcquire::Success);
+    let dropped_by_an_unwind = script.dropped_by_an_unwind();
+    let mut window = Lending::over(script);
+    window.context.panic_in_next_frame();
+    let mut caught = FirstPanic::new();
+    let answered = caught.contain(|| window.frame(&square_and_glyph()).is_ok());
+    assert_eq!(answered, None, "the frame unwinds");
+    discard_payload(caught.into_payload().expect("the frame's panic"));
+    assert_eq!(dropped_by_an_unwind.load(Ordering::Relaxed), 0);
+
+    window.presents();
+    assert_eq!(
+        window.configures(),
+        1,
+        "the image was lent before the panic"
+    );
 }

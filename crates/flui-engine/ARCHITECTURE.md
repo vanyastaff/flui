@@ -467,8 +467,9 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
   [ADR-0495]). A mode the driver refuses is dropped for the slot's life, and each presented frame names the
   mode it got.
 - **An acquisition reconfigures once.** What stays wrong after that is the frame's answer. A suboptimal texture
-  is presented, and its surface configured right after. A surface whose last frame ended without a present is
-  configured before it is asked, since wgpu gives that frame's image back to no Vulkan swap chain (`OwedConfigures`).
+  is presented, and its surface configured right after. On Vulkan a surface whose last frame ended without a
+  present is configured before it is asked, since wgpu gives that frame's image back to no Vulkan swap chain
+  (`OwedConfigures`).
 - **Shaders blend in extended sRGB encoding.** A surface is negotiated from HDR to wide gamut to sRGB, and any
   encoding but the working one is converted by the blit ([ADR-0256]).
 - **Backends are tried in the order of the platform's family**, each on an instance of its own: Vulkan then GLES,
