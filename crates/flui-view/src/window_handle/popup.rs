@@ -105,13 +105,15 @@ enum Stage {
     Dismissed,
 }
 
+type Listener = Rc<dyn Fn(PopupEvent)>;
+
 struct Entry {
     id: PopupId,
     stage: Cell<Stage>,
     /// The owner's code, run and dropped with no borrow held. It goes with the
     /// last report it can hear, a dismissal or the window's close, so that an
     /// owner it holds, which holds the popup, is let go of.
-    heard: RefCell<Option<Rc<dyn Fn(PopupEvent)>>>,
+    heard: RefCell<Option<Listener>>,
 }
 
 /// The popups of a window that are open.
