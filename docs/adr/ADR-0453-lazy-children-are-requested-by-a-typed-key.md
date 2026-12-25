@@ -515,7 +515,8 @@ and `take_pending_retain_bands` are removed.
      demand and the set.
 
    No exit drops a request: a key is in the demand, or its child is in the map, or the builder
-   declined it; and the node's id is in the set while a key is in the demand.
+   declined it, or declined a key before it in a source that ends at its first declined key
+   (item 9); and the node's id is in the set while a key is in the demand.
 9. **A key the builder declined is remembered by the object, in the record its layout reads.**
    A host that hears `None` for a key hands the key to the object (`LazyRender::decline`, §3),
    and the object keeps it in one of two records, by what an empty key means to it:
@@ -594,8 +595,12 @@ pub(crate) struct LazyChildren<K: LazyKey> {
     residents: Vec<Resident<K>>,
     /// The buffer a reconcile or a building service fills and swaps with `residents`.
     spare: Vec<Resident<K>>,
-    /// The keys taken from the demand, and how many of them the merge has passed.
+    /// The keys taken from the demand.
     wanted: Vec<K>,
+    /// The keys the builder answered `None` for in this service, ascending.
+    declined: Vec<K>,
+    /// The keys this service took and did not build, ascending: given back to the demand.
+    unbuilt: Vec<K>,
     /* the held and the pinned children resolved for this service, the reconcile's working
        buffers: kept between services */
 }
@@ -607,15 +612,21 @@ struct Resident<K> { key: K, child: ElementId }
 /// What a host needs of a render object whose children it builds on demand.
 pub trait LazyRender: 'static {
     type Key: LazyKey;
+    /// Whether the keys after a declined one have no child either. A list's source ends at its
+    /// first `None` (ADR-0053 item 3); an empty cell of a table says nothing of the next.
+    const ENDS_AT_DECLINE: bool;
     /// The region of the last committed pass: what a service that only evicts reads.
     fn region(&self) -> Option<<Self::Key as LazyKey>::Region>;
     /// `LazyDemand::take` of the object's demand.
     fn take_demand(&mut self, wanted: &mut Vec<Self::Key>)
         -> Option<<Self::Key as LazyKey>::Region>;
-    /// `LazyDemand::restore`, after a service that panicked.
+    /// `LazyDemand::restore`, with the keys a service took and did not build.
     fn restore_demand(&mut self, unbuilt: &mut Vec<Self::Key>);
-    /// The builder answered `None` for `key`.
-    fn decline(&mut self, key: Self::Key) -> RenderUpdateImpact;
+    /// The builder answered `None` for `keys`, ascending. The object records them where its
+    /// layout reads them (§2 item 9); the impact is none when it held them all.
+    fn decline(&mut self, keys: &[Self::Key]) -> RenderUpdateImpact;
+    /// The builder, the key lookup or a count was replaced: `LazyDemand::forget_declined`.
+    fn forget_declined(&mut self) -> RenderUpdateImpact;
     /// The keys a pin holds outside the region, ascending (§6).
     fn set_pinned(&mut self, keys: &[Self::Key]) -> RenderUpdateImpact;
 }
@@ -633,7 +644,8 @@ pub trait LazyMultiBoxRender:
 
 pub(crate) trait ChildManager {
     fn service(&mut self, pass: ServicePass, tree: …, owner: …, pipeline: …) -> Served;
-    /// Gives the keys a service that panicked took and did not reach back to the demand (§9).
+    /// After a service that panicked: gives the keys it took and did not build back to the
+    /// demand, and hands the object the keys it had declined (§9).
     fn restore_unserved(&mut self, pipeline: &PipelineCell);
     fn host(&self) -> Option<ElementId>;
     fn forget_child(&mut self, child: ElementId);
@@ -649,7 +661,8 @@ pub(crate) trait ChildManager {
 pub(crate) enum ServicePass { Build, EvictOnly }
 
 pub(crate) enum Served {
-    /// A child was built, evicted or moved, or the pinned keys changed: the host lays out again.
+    /// A child was built, evicted or moved, the object recorded a key as declined, or the
+    /// pinned keys changed: the host lays out again.
     Worked,
     /// The demand was read and nothing changed.
     Settled,
@@ -675,16 +688,38 @@ pub(crate) enum Served {
     (`needs_resident_refresh`, `sliver_adaptor.rs:752`), not on a scroll, and there it replaces
     the `BTreeMap` and the four vectors `main` builds.
 
-  A guard finishes a merge that unwinds: it appends the residents not yet copied and swaps, with
-  no call of the builder, so the map holds every child that mounted on every exit. The keys the
-  merge had not passed stay in `wanted`, for `restore_unserved`.
+  A guard finishes a merge that unwinds: it appends the residents not yet copied and swaps, and
+  moves the wanted keys no merge had passed into `unbuilt`, with no call of the builder. So on
+  every exit the map holds every child that mounted, and `unbuilt` and `declined` hold what
+  `restore_unserved` hands over.
 - **Its bound is the application's, not the frame's.** The map holds the keys the committed
   region contains and the builder answered, at most the object's window, and the children a
   lease keeps outside it. ADR-0056 states that second set as "unbounded and user-controlled":
   nothing caps how many children a page holds, and this record adds no cap. A resident the
   region does not contain and no lease keeps leaves in the service that reads the region (§6
-  says when that service runs). No more than `MAX_WANTED_PER_PASS` children are built in one
-  pass.
+  says when that service runs).
+- **The cap is the host's, and it counts builds.** A building service builds at most
+  `MAX_BUILT_PER_SERVICE` children, 1,000. A key the builder declines is no build, and neither
+  is a key that is resident. Once a service has built its thousandth child it calls the
+  builder for no further key: it moves the keys it has not reached into `unbuilt`, gives them
+  back with `restore_demand` and answers `Worked`, and its id stays in the set (§2 item 8). So
+  a service leaves a key unbuilt only when it built 1,000 children, and a service that built
+  fewer called the builder for every key it took. The count is in `LazyChildren<K>`, the one
+  body every host shares, and the constant is flui-rendering's, so the harness of
+  flui-objects, which plays the host, builds by the same number.
+- **Why 1,000.** It is the window an object of `main` already has built in one pass where its
+  count means "none" (`sliver_grid.rs:94-109`), so every row of the harness that builds that
+  window keeps its expectation. By the measurement that file records, about 30 µs a tile
+  (`:87-89`), a service is about 30 ms of builds and a frame's six about 0.2 s. A full-screen
+  table of 80 by 20 pixel cells at 1920 by 1080 is 24 by 54 cells, 1,296: two services of
+  its first frame.
+- **The shown keys are built first.** When a service took more keys than the cap, it merges
+  twice: first the wanted keys its region shows (`KeyRegion::shows`, §1), ascending, then,
+  with the builds the first merge left, the others, ascending. A window that lacks more
+  children than a frame builds so fills from what the viewport shows, and the keys of its
+  cache extent wait for a later service. A service that took at most 1,000 keys reaches each
+  of them and merges once. A merge is one pass over the buffer, beside up to a thousand
+  builds.
 - **The contract with the build owner names no key.** `dyn ChildManager` takes the pass kind
   and names a resident by its `ElementId`; the manager reads its own demand (§2). A position
   leaves and enters it only as a `LazySlot`, the one type that holds every key (§4), and the
@@ -712,8 +747,17 @@ pub(crate) enum Served {
   (`child_requests.rs:359-361`) and what the fixpoint counts as a band pass
   (`layout_builder.rs:639-642`). `Settled` marks nothing, spends no pass of ADR-0308 and owes no
   frame. No third answer exists: a host whose demand cannot be read is a `BUG:` (§2 item 8).
-- **What a declined key means is the object's.** A list ends at it (ADR-0053 item 3). The record
-  of the two-axis viewport says what a table does with a cell its builder leaves empty.
+- **A declined key is work once.** `decline` answers an impact only for a key the object did
+  not hold as declined, so the service that first hears `None` for a key answers `Worked`, the
+  pass that follows wants the key no more (§2 item 9), and the service after it answers
+  `Settled`. A host whose builder declines every key comes to rest after those two services.
+- **What a declined key means is the object's, and the host asks one thing of it.**
+  `LazyRender::ENDS_AT_DECLINE` says whether a declined key ends the source. For each of the
+  six objects it does (ADR-0053 item 3): the merge calls the builder for no key after the
+  first it declines, as `main` passes over them (`sliver_adaptor.rs:797-799`), and `decline`
+  clamps the count, which puts those keys past the end of the source. For an object that answers `false` the merge calls the builder for every
+  key it reaches, and `decline` records the declined ones in the object's demand. The record
+  of the two-axis viewport says what a table lays out for a cell with no child.
 
 One service of one host, in order:
 
@@ -721,13 +765,21 @@ One service of one host, in order:
 2. Resolve the held and the pinned children of the tree into the two buffers the host keeps
    (`KeepAliveHolds::held_children` and `pinned_children` answer a `SmallVec` of two inline
    entries on `main`, `keep_alive.rs:62`; they write into a caller's buffer instead).
-3. Reconcile, when the delegate changed (§5).
+3. Reconcile, when the delegate changed (§5). A resident whose key the builder no longer
+   answers leaves, and its key joins the declined keys of step 6, where `main` clamps the count
+   (`sliver_adaptor.rs:770-772`).
 4. Evict every resident the region does not contain and no lease holds. The leases are resolved
    again when the reconcile ran, since its updates may take or release one (`main` does the
    same, `sparse_children.rs:200-208`).
-5. `Build` only: merge the wanted keys in. A key outside the region was dropped by `retain`,
-   and a key that is resident is skipped.
-6. Hand the render object the declined keys and the pinned keys outside the region (§6).
+5. `Build` only: merge the wanted keys in, the shown ones first when they are more than the
+   cap. A key outside the region was dropped by `retain`, a key that is resident is skipped, a
+   key the builder declines goes to `declined`, and a key the cap leaves goes to `unbuilt`.
+6. Hand the render object the declined keys (`decline`) and the pinned keys outside the region
+   (§6).
+7. `Build` only: give the unbuilt keys back (`restore_demand`).
+
+The answer is `Worked` when a step built, evicted or moved a child or an impact of step 6 is not
+none, and `Settled` otherwise.
 
 One service pass of the build owner, around them:
 
@@ -735,8 +787,9 @@ One service pass of the build owner, around them:
 2. Copy the ids of `pending_lazy_hosts` into a buffer the build owner keeps. The set is read,
    not taken.
 3. For each id the set still holds, serve its manager under the pass's `FirstPanic`, as on
-   `main` (`child_requests.rs:311-325`). A building service that returned takes the id out of
-   the set. A service that panicked ends the pass at that host (`:321-324`).
+   `main` (`child_requests.rs:311-325`). A building service that returned with no key left
+   unbuilt takes the id out of the set. A service that panicked ends the pass at that host
+   (`:321-324`).
 4. Build the subtrees of the children just mounted (`:336-338`), mark each host that answered
    `Worked` for layout, and finalize, as on `main`.
 
