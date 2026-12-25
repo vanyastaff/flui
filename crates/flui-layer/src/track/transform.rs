@@ -46,13 +46,13 @@ impl TransformTrack {
         Self(Moves::Offset { x, y })
     }
 
-    /// A scale of both axes by `factor`, about a point that stands still.
+    /// A scale of both axes by `factor`, about a finite point that stands still.
     #[must_use]
     pub const fn scale(factor: MotionTrack, about: Point) -> Self {
         Self(Moves::Scale { factor, about })
     }
 
-    /// A rotation by `turns`, about a point that stands still: `1.0` is one revolution,
+    /// A rotation by `turns`, about a finite point that stands still: `1.0` is one revolution,
     /// clockwise in the y-down plane.
     #[must_use]
     pub const fn rotation(turns: MotionTrack, about: Point) -> Self {

@@ -275,7 +275,8 @@ impl CubicBezierTrack {
         )?;
         track.carry = self.carry * factor;
         track.arrival = self.arrival * factor;
-        if !(track.carry.is_finite() && track.arrival.is_finite()) {
+        let bent = track.carry * self.duration.as_secs_f64();
+        if !(track.carry.is_finite() && bent.is_finite() && track.arrival.is_finite()) {
             return Err(TrackError::NonFinite);
         }
         Ok(track)

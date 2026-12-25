@@ -111,7 +111,7 @@ impl StoredTransform {
 /// [`moving`](Self::moving) each state the motion, and the named shapes
 /// ([`identity`](Self::identity), [`translation`](Self::translation),
 /// [`rotation`](Self::rotation), [`scale`](Self::scale)) are at rest.
-/// Equality compares the motion and the track with the matrix.
+/// Equality compares the motion, the track and the matrix under it.
 ///
 /// A layer stated with [`tracked`](Self::tracked) carries the whole motion of its matrix
 /// (ADR-0439 §2): its matrix is the one it comes to rest at, and [`sample`](Self::sample)
@@ -166,7 +166,8 @@ impl PartialEq for TransformLayer {
     fn eq(&self, other: &Self) -> bool {
         self.motion() == other.motion()
             && self.track == other.track
-            && self.transform() == other.transform()
+            // Not the matrices at rest: a scale that rests at nothing makes every base one.
+            && self.base() == other.base()
     }
 }
 

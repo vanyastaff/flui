@@ -334,6 +334,18 @@ pub(crate) fn a_refused_track_names_its_reason() {
         moving.try_retarget(after(10.0), f64::NAN),
         Err(TrackError::NonFinite)
     );
+    // Every number of the scaled track is finite but what its velocity adds over four seconds.
+    let fast = TrackSample {
+        value: 0.0,
+        velocity: 1.0,
+    };
+    let length = Duration::from_secs(4);
+    let carried =
+        CubicBezierTrack::try_continuing_from(CubicBezier::EASE, START, length, fast, 0.0);
+    assert_eq!(
+        MotionTrack::from(carried.expect("a curve track")).try_scaled(1e308, 0.5),
+        Err(TrackError::NonFinite)
+    );
 }
 
 fn slide(to: Offset<f64>) -> TransformTrack {
@@ -657,6 +669,10 @@ pub(crate) fn a_scale_and_a_turn_go_about_their_point() {
     near(half.transform_point(15.0, 10.0), (20.0, 10.0));
     near(half.transform_point(35.0, 30.0), (30.0, 20.0));
     near(shrink.transform().transform_point(35.0, 30.0), (20.0, 10.0));
+    let aside = Matrix4::translation(100.0, 0.0, 0.0);
+    let elsewhere = TransformLayer::tracked(aside, *shrink.track().expect("a track"));
+    assert_eq!(shrink.transform(), elsewhere.transform());
+    assert_ne!(shrink, elsewhere, "one place at rest, another on the way");
 
     // Ten turns and a quarter: a whole one is none.
     let turn = TransformTrack::rotation(linear(10.0, 10.5), about);
