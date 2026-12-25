@@ -433,7 +433,8 @@ pub fn resolve_path_clip(target: PathClipTarget, size: Size) -> Path {
     given_or_whole_box(resolve_path_clip_target(target, size), size)
 }
 
-/// The path of a [`PaintClip::PathTarget`] for a hit test or the semantics: what the function gave
+/// The path of a [`PaintClip::PathTarget`] for a reader beside the paint, a hit test or the bounds a
+/// `RenderPhysicalShape` answers for assistive technology: what the function gave
 /// the last paint for `size`, so that a pointer moving over the clip does not run it at each
 /// event ([`read_path_clip_target`]).
 #[must_use]

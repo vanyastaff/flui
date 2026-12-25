@@ -241,8 +241,8 @@ impl ClipShape for RSuperellipseClip {
 /// The path a function of the application gives for the size; without a target, the whole box.
 ///
 /// Two of these are equal when their targets and their [identities](Self::with_source) are. The
-/// path itself is kept beside the function in the owner lane: a paint asks for it anew, and the
-/// hits and the semantics read what the paint drew.
+/// path itself is kept beside the function in the owner lane: a paint asks for it anew, and a hit
+/// reads what the paint drew. For assistive technology a clip by a path ends at the whole box.
 #[derive(Clone, PartialEq, Default)]
 pub struct PathClip {
     target: Option<PathClipTarget>,

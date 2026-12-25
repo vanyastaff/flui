@@ -7064,5 +7064,24 @@ fn a_path_clip_is_read_as_the_last_paint_drew_it() {
             .expect("the target is registered");
         assert_eq!(paint(large), Ok(wide(4.0)));
         assert_eq!(read(large), Ok(wide(5.0)));
+
+        // A paint whose question panics drew nothing, so the path of the paint before it is gone.
+        let failing = Rc::new(Cell::new(false));
+        owner
+            .replace_path_clipper(target.clone(), {
+                let (width, failing) = (Rc::clone(&width), Rc::clone(&failing));
+                move |_| {
+                    assert!(!failing.get(), "the function fails");
+                    wide(width.get())
+                }
+            })
+            .expect("the target is registered");
+        assert_eq!(paint(large), Ok(wide(2.0)));
+        failing.set(true);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| paint(large)))
+            .expect_err("the function's panic goes on to the caller");
+        failing.set(false);
+        width.set(6.0);
+        assert_eq!(read(large), Ok(wide(6.0)));
     });
 }

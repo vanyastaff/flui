@@ -77,8 +77,12 @@
   `RenderClipPath` and `RenderShaderMask` are configurations too. A clip is built with `new` for its
   default shape or `of(shape, behavior)` for one of `RectClip`, `OvalClip`, `RRectClip`,
   `RSuperellipseClip` and `PathClip`.
-- **`flui-widgets`**: `ClipOval::clipper` takes a function that gives the `Rect` the ellipse is
-  inscribed in, in place of an `Oval`.
+- **`flui-widgets`**: `ClipOval::clipper` takes the `Rect` the ellipse is inscribed in, in place of an
+  `Oval`.
+- **`flui-objects`**: `RenderPhysicalShape` takes its path as one `PathClip`, by `with_path_clip` and
+  `set_path_clip`, and reads it back by `path_clip`, in place of a target and a source token set apart
+  (`with_path_clip_target`, `with_path_clip_source_token`, their setters, `path_clip_target` and
+  `has_custom_clipper`).
 - **`flui-objects`**: what ignores the pointer in a sliver tree is inspected as a
   `RenderIgnorePointer`.
 - **`flui-rendering`**: a sliver that answers `joins_hits_below` joins the path of a hit below it, as a

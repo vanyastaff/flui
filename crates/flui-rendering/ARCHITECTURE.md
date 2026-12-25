@@ -117,8 +117,9 @@ it.
 The `clip` hook answers one `PaintClip`, and `Mounted` cuts the picture, the hits and the semantics
 by it (`PaintClip::contains`, `PaintClip::approximate_bounds`), so a type cannot cut one of them and
 leave another. The path a function of the application gives is kept beside that function in the owner
-lane of `flui-interaction`: a paint asks for it (`resolve_path_clip`), and the hits and the semantics
-read what the paint drew (`read_path_clip`). A function put in the place of another starts with no path.
+lane of `flui-interaction`: a paint asks for it (`resolve_path_clip`), and a hit reads what the paint
+drew (`read_path_clip`). A function put in the place of another starts with no path. The semantics are cut
+at the bounds alone, and the bounds of a path are taken as the whole box.
 
 `RenderObject::draws_itself` answers whether a node paints more than its child: a wrapper says so by
 its `paint` hook, and every other object by the default. `RenderNode` leaves out the opacity and the
