@@ -56,6 +56,7 @@ members = [
     "examples/web_demo",                     # wasm32 cdylibs; build steps in examples/README.md
     "examples/painting_demo",
     "examples/gallery",                      # Every catalog widget on a page of its own (ADR-0409)
+    "examples/showcase",                     # The README's screens, held as goldens
     "tools/desktop-mcp",                     # MCP server that drives desktop apps
     "tools/flui-inspector",                  # The window that looks into a running app: trees, picture, properties
     "tools/test-desktop",                    # nextest's wrapper that starts each Windows test on its own desktop
@@ -165,7 +166,7 @@ forbid = ["flui-native", "flui-app", "flui-engine", "winit", "wgpu", "tokio"]
 [workspace.package]
 version = "0.1.0-dev"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.101"
 license = "MIT OR Apache-2.0"
 authors = ["Flui Contributors"]
 repository = "https://github.com/vanyastaff/flui"
@@ -668,6 +669,10 @@ pedantic = { level = "warn", priority = -1 }
 # ship-quality waves. `expect_used` stays off — expect() with the BUG:
 # message convention IS the sanctioned invariant idiom.
 unwrap_used = "warn"
+# Clippy 1.101 (pedantic) asks every `#[deprecated]` for `since`. No crate of the workspace has a
+# release whose number would mean anything there: a deprecation is a replacement still under way,
+# tracked by its `docs/gaps.md` entry (AGENTS.md, "A replacement finishes in its own change").
+deprecated_attributes_without_since = "allow"
 # `disallowed-types` in clippy.toml: std SipHash tables give way to `rustc_hash` in every
 # crate; a table keyed by values from outside the process says so with `#[expect]`.
 disallowed_types = "warn"

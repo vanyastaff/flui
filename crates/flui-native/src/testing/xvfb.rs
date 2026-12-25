@@ -8,8 +8,14 @@ use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use flui_foundation::sync::CrossThreadMutex;
+
 /// How long a server just started gets to answer.
 const STARTING: Duration = Duration::from_secs(10);
+
+/// Held while a server starts: two threads of one process try the same numbers, and the one whose
+/// server lost a number would take the other's for its own while the loser still runs.
+static ONE_AT_A_TIME: CrossThreadMutex<()> = CrossThreadMutex::new(());
 
 /// Start Xvfb on a display number no other server holds, with `-nolisten
 /// tcp -noreset` and what `configure` adds (its screen, a process group of
@@ -33,6 +39,7 @@ const STARTING: Duration = Duration::from_secs(10);
 /// When no number is free, or a server started does not answer within ten
 /// seconds; that server is killed first.
 pub fn start(configure: impl Fn(&mut Command)) -> std::io::Result<(Child, String)> {
+    let _one_at_a_time = ONE_AT_A_TIME.lock();
     let first = 100 + std::process::id() % 800;
     for number in (first..first + 200).map(|number| 100 + number % 900) {
         let display = format!(":{number}");
@@ -75,4 +82,38 @@ fn answers(number: u32) -> bool {
     let on_abstract = SocketAddr::from_abstract_name(path.as_bytes())
         .is_ok_and(|address| UnixStream::connect_addr(&address).is_ok());
     on_abstract || UnixStream::connect(&path).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::start;
+
+    /// Two cases of one process that start a server at once each have their own.
+    #[test]
+    fn servers_started_at_once_are_two() {
+        let started: Vec<_> = std::thread::scope(|scope| {
+            // An array: every thread runs before one is waited for.
+            [(); 4]
+                .map(|()| scope.spawn(|| start(|_| {})))
+                .into_iter()
+                .map(|thread| thread.join().expect("a server starts"))
+                .collect()
+        });
+        let mut displays = Vec::new();
+        for server in started {
+            let (mut server, display) = match server {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    eprintln!("skipped: no Xvfb");
+                    return;
+                }
+                server => server.expect("Xvfb starts"),
+            };
+            let _ = server.kill();
+            let _ = server.wait();
+            displays.push(display);
+        }
+        displays.sort();
+        displays.dedup();
+        assert_eq!(displays.len(), 4, "{displays:?}");
+    }
 }

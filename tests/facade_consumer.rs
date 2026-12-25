@@ -448,7 +448,13 @@ fn main() {
         std::fs::write(project.path().join("src/main.rs"), MAIN).expect("write consumer main");
         let mut command = Command::new(env!("CARGO"));
         command
-            .args(["run", "--offline", "--release", "--quiet", "--manifest-path"])
+            .args([
+                "run",
+                "--offline",
+                "--release",
+                "--quiet",
+                "--manifest-path",
+            ])
             .arg(project.path().join("Cargo.toml"))
             .arg("--target-dir")
             .arg(consumer_cache(root))

@@ -2082,14 +2082,13 @@ impl GestureBinding {
                     // A gone target stays inert until the sequence ends;
                     // it never hands this gesture to a new hit path.
                     route.dispatch(scroll, || {})
-                } else if self.scrolls.is_current(surface, scroll.pointer, sequence) {
-                    fresh_result.dispatch_scroll_with_claim(scroll, |route| {
-                        if self.scrolls.is_current(surface, scroll.pointer, sequence) {
-                            *sequence.route.borrow_mut() = Some(route);
-                        }
-                    })
                 } else {
-                    false
+                    self.scrolls.is_current(surface, scroll.pointer, sequence)
+                        && fresh_result.dispatch_scroll_with_claim(scroll, |route| {
+                            if self.scrolls.is_current(surface, scroll.pointer, sequence) {
+                                *sequence.route.borrow_mut() = Some(route);
+                            }
+                        })
                 }
             }
         }
@@ -2236,31 +2235,30 @@ impl GestureBinding {
                                 terminal: None,
                             }),
                         )
-                    } else if self.pan_zooms.is_current(surface, pointer, sequence) {
-                        path.dispatch_pan_zoom_admitted(
-                            gesture,
-                            &|route| {
-                                self.pan_zooms.claim(
-                                    surface,
-                                    pointer,
-                                    sequence,
-                                    route,
-                                    &preserving_failure,
-                                );
-                            },
-                            &|route, ticket| {
-                                self.pan_zooms.stage(
-                                    surface,
-                                    pointer,
-                                    sequence,
-                                    (route, ticket),
-                                    &preserving_failure,
-                                );
-                            },
-                            None,
-                        )
                     } else {
-                        false
+                        self.pan_zooms.is_current(surface, pointer, sequence)
+                            && path.dispatch_pan_zoom_admitted(
+                                gesture,
+                                &|route| {
+                                    self.pan_zooms.claim(
+                                        surface,
+                                        pointer,
+                                        sequence,
+                                        route,
+                                        &preserving_failure,
+                                    );
+                                },
+                                &|route, ticket| {
+                                    self.pan_zooms.stage(
+                                        surface,
+                                        pointer,
+                                        sequence,
+                                        (route, ticket),
+                                        &preserving_failure,
+                                    );
+                                },
+                                None,
+                            )
                     }
                 }
             };

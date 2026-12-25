@@ -212,7 +212,7 @@ fn draw_frames(context: &mut GpuContext, slot: SlotId, frame: &mut FrameStamp, c
         );
         *frame = frame_after(*frame);
     }
-    let _ = context.domain.poll();
+    context.domain.poll();
     retained(&context.memory())
 }
 
@@ -350,7 +350,7 @@ fn an_offscreen_slots_target_is_charged_until_it_detaches() {
             .expect("the slot draws");
     };
     let targets = |context: &mut GpuContext| {
-        let _ = context.domain.poll();
+        context.domain.poll();
         context.memory().holder(MemoryHolderKind::OffscreenTargets)
     };
     draw(&mut context);
@@ -422,7 +422,7 @@ fn a_failed_or_unwound_frame_leaves_only_what_is_still_held() {
             Ok(Ok(_)) => panic!("{row}: the fault let the frame present"),
         };
         assert_eq!(torn, row != "a failed frame", "{row}");
-        let _ = context.domain.poll();
+        context.domain.poll();
         let memory = context.memory();
         assert_eq!(memory.retained, target, "{row}: {memory:?}");
         if torn {

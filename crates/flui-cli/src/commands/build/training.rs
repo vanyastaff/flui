@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::build::error::BuildResult;
 use crate::build::guide::Guide;
-use crate::build::source_paths::release_rustflags;
+use crate::build::rustflags::release_rustflags;
 use crate::build::util::cargo;
 use crate::build::{DesktopBuilder, platform::BuilderContext};
 use crate::commands::test::{Lesson, train};

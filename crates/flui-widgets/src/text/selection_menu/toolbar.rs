@@ -24,8 +24,8 @@ use crate::localization::Directionality;
 use crate::overlay::OverlayHandle;
 use crate::text::selection_area::handles::LinkFollower;
 use crate::{
-    AnchoredLayout, AnchoredPlacement, CustomSingleChildLayout, NoFit, Placed, PlacementArea,
-    PlacementMemory, PlacementSide, Positioned, SizedBox,
+    AnchoredLayout, CustomSingleChildLayout, NoFit, Placed, PlacementArea, PlacementMemory,
+    PlacementSide, PopupPlacement, Positioned, SizedBox,
 };
 
 /// How far the toolbar stands off the line it goes over, and off the
@@ -144,8 +144,8 @@ pub(crate) fn toolbar(
 /// sideways and down to stay [`TOOLBAR_GAP`] inside the overlay less the
 /// keyboard and the safe area. A toolbar with room on neither side keeps its
 /// size on the side with more room and may cover the selection.
-fn toolbar_placement() -> AnchoredPlacement {
-    AnchoredPlacement::new(PlacementSide::Above)
+fn toolbar_placement() -> PopupPlacement {
+    PopupPlacement::new(PlacementSide::Above)
         .fallback(PlacementSide::Below)
         .gap(TOOLBAR_GAP)
         .margin(TOOLBAR_GAP)

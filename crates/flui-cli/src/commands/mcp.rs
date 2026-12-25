@@ -139,6 +139,10 @@ impl std::fmt::Display for IdleTimeout {
 ///
 /// [`CliError::Usage`] for a tool the flags name that the server does not have or the groups do
 /// not grant; an I/O error when stdin or stdout fails.
+#[expect(
+    clippy::bufreader_stdin,
+    reason = "the server moves its input to a reader thread, and a `StdinLock` is not `Send`"
+)]
 pub(crate) fn execute(args: McpArgs) -> CliResult<()> {
     let grant = Grant {
         tiers: args.caps,

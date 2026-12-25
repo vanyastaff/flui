@@ -1412,7 +1412,7 @@ fixes the room first, from its indicators' maximum intrinsic size before layout 
 
 ### R23. One policy places a floating child against its anchor
 
-`AnchoredPlacement` in `flui-widgets`; the popup menu and the selection toolbar use it.
+`PopupPlacement` in `flui-widgets`; the popup menu and the selection toolbar use it.
 
 - Given the anchor's rectangle, the child's size and the area it may use, the policy returns
   the child's position and the side it chose: the preferred side when it fits, the next of an

@@ -3,7 +3,7 @@
 //! frame path, the recordings the cache evicted) since the previous committed
 //! report, a scene lent outside the frames adding to the next.
 //!
-//! Each test drives [`RetainedCapture`](crate::headless::RetainedCapture),
+//! Each test drives [`RetainedCapture`](crate::tests::retained_capture::RetainedCapture),
 //! which runs a window slot's `FrameProtocol` and reports through the
 //! `PainterReports` a `GpuContext` keeps. A pipeline compiled on the frame
 //! path (a fragment program no frame drew before) is the build each test
@@ -21,7 +21,7 @@ use flui_painting::{
     styling::Color,
 };
 
-use crate::headless::{RetainedCapture, SecondPass};
+use crate::tests::retained_capture::{RetainedCapture, SecondPass};
 
 const SIDE: u32 = 32;
 

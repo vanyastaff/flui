@@ -104,6 +104,9 @@ error[E0277]: the trait bound `&str: Borrow<u32>` is not satisfied
    |
 help: the trait `Borrow<str>` is implemented for `String`
   --> $RUST/alloc/src/str.rs
+   |
+   | impl Borrow<str> for String {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 note: required by a bound in `OpenField::<'a, A>::one_of`
   --> $WORKSPACE/crates/flui-semantics/src/arguments.rs
    |

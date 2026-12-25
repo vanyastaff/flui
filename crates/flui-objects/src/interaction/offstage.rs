@@ -249,11 +249,7 @@ impl RenderBox for RenderOffstage {
         if !ctx.is_within_own_size() {
             return false;
         }
-        if self.has_child {
-            ctx.hit_test_child_at_offset(0, Offset::ZERO)
-        } else {
-            false
-        }
+        self.has_child && ctx.hit_test_child_at_offset(0, Offset::ZERO)
     }
 }
 

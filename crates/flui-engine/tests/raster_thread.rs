@@ -269,7 +269,9 @@ fn a_raster_thread_rebuilds_a_lost_device_when_its_backoff_ends() {
     let at = attach(&thread.sender);
     thread
         .backend
-        .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
+        .script_rebuild(ScriptedAnswer::Fail(Error::NoSupportedGpu {
+            tried: Vec::new(),
+        }));
     thread.backend.lose_device();
     // One send, so the thread turns and meets the loss.
     thread.sender.send(frame(at, 1)).expect("accepted");
@@ -688,7 +690,9 @@ fn a_clock_that_panics_is_reported_and_does_not_spin_the_raster_thread() {
     // would pace.
     thread
         .backend
-        .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
+        .script_rebuild(ScriptedAnswer::Fail(Error::NoSupportedGpu {
+            tried: Vec::new(),
+        }));
     thread.backend.lose_device();
     thread.sender.send(frame(at, 1)).expect("accepted");
     eventually("published the loss", || {

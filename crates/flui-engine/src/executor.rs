@@ -144,7 +144,7 @@ use self::{
     inbox::{InboxState, SlotInbox},
     shared::{Lifecycle, SharedState},
 };
-use crate::error::Error;
+use crate::error::{DeviceRequestRefusal, Error};
 
 /// What one [`RasterExecutor::step`] did.
 #[non_exhaustive]
@@ -845,7 +845,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 // No request can be answered here: give up at once instead of
                 // walking the backoff (the web, ADR-0305 §8).
                 self.rebuilds.give_up();
-                failure = Some(Error::GpuUnavailable);
+                failure = Some(Error::DeviceRequestRefused {
+                    cause: DeviceRequestRefusal::NotOnThisBackend,
+                });
                 failed = Some(FailedRebuild::GivenUp);
             } else if let Ok(raw) = self.request_ids.next() {
                 let ticket = DeviceRequestId::new(raw);
@@ -872,7 +874,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 // Every ticket was spent: no request can be told from an
                 // earlier one, so none starts.
                 self.rebuilds.give_up();
-                failure = Some(Error::GpuUnavailable);
+                failure = Some(Error::DeviceRequestRefused {
+                    cause: DeviceRequestRefusal::TicketsExhausted,
+                });
                 failed = Some(FailedRebuild::GivenUp);
             }
         }
@@ -883,7 +887,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 Some(None) if self.rebuilds.is_request_overdue(now) => {
                     // The driver hangs inside the request: the attempt fails,
                     // and its worker is left to end on its own.
-                    failure = Some(Error::GpuUnavailable);
+                    failure = Some(Error::DeviceRequestRefused {
+                        cause: DeviceRequestRefusal::Overdue,
+                    });
                     failed = Some(self.rebuilds.record_failure(now));
                 }
                 Some(None) => {}
