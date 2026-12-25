@@ -394,6 +394,8 @@ pub(crate) fn an_application_that_quits_under_the_end_ends_the_test_clean() {
     let (mut run, shared) = start();
     let app = shared.app.take().expect("the application is up");
     app.request_quit().expect("the loop takes the quit");
+    // The quit takes several turns: the audit's is the one the application goes in.
+    run.app().expect("the test goes on").run_owner_turn();
     let unsettled = run.end_checks().settle(false);
     assert_eq!(run.finish(&unsettled), [], "nor of an audit alone");
 }
