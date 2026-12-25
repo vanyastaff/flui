@@ -223,6 +223,16 @@ impl ReconcileEvent {
 /// filter by this exact string.
 pub const RECONCILE_TARGET: &str = "flui.tree.reconcile";
 
+/// Whether a subscriber listens on [`RECONCILE_TARGET`].
+///
+/// A caller builds a [`ReconcileEvent`] only when this answers `true`: the
+/// event's `child_key` hashes the child's key, and a reconcile of a long
+/// keyed list would otherwise hash every key again for events nobody reads.
+#[must_use]
+pub fn enabled() -> bool {
+    tracing::enabled!(target: RECONCILE_TARGET, tracing::Level::TRACE)
+}
+
 /// Emit `event` to the `flui.tree.reconcile` target as typed primitives.
 ///
 /// Field names match the table in the module docs. Each primitive is
@@ -232,8 +242,9 @@ pub const RECONCILE_TARGET: &str = "flui.tree.reconcile";
 /// module, behind the `testing` feature) reads structured values
 /// without parsing Debug-format strings.
 ///
-/// Cost is zero when no subscriber is installed (tracing's per-target
-/// short-circuit fires before the field values are computed).
+/// Formatting the fields costs nothing when no subscriber is installed
+/// (tracing's per-target short-circuit fires before the field values are
+/// computed); building `event` is the caller's, gated by [`enabled`].
 pub fn emit(event: &ReconcileEvent) {
     // `view_type_id = ?event.view_type_id` keeps the `TypeId` Debug-format
     // INSIDE `event!`, so it runs only when the callsite is enabled — a

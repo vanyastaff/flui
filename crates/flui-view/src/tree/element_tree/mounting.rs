@@ -654,12 +654,16 @@ impl ElementTree {
         // GlobalKey-retake path above already emitted `Reparent` and returned
         // early, so the two dispositions can never double-fire for one
         // new-side view (the reconciler must NOT also emit `Mount`).
-        super::super::reconcile_event::emit(&super::super::reconcile_event::ReconcileEvent::mount(
-            parent,
-            slot,
-            view.view_type_id(),
-            view.key().map(ViewKey::key_hash),
-        ));
+        if super::super::reconcile_event::enabled() {
+            super::super::reconcile_event::emit(
+                &super::super::reconcile_event::ReconcileEvent::mount(
+                    parent,
+                    slot,
+                    view.view_type_id(),
+                    view.key().map(ViewKey::key_hash),
+                ),
+            );
+        }
 
         // ADR-0040: same single-mint funnel as the tracing Mount above — the
         // GlobalKey-retake early-return can never reach this point, so a

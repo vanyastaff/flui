@@ -498,3 +498,87 @@ pub(crate) fn object_keys_follow_retained_allocations_through_reorder() {
         "keys retain the source allocation"
     );
 }
+
+thread_local! {
+    /// The calls of [`HashCounted`]'s `Hash` on this thread.
+    static KEY_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A key value that counts each hash taken of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HashCounted(u32);
+
+impl std::hash::Hash for HashCounted {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        KEY_HASHES.with(|count| count.set(count.get() + 1));
+        self.0.hash(state);
+    }
+}
+
+fn counted_rows(ids: impl IntoIterator<Item = u32>) -> MultiBox {
+    MultiBox::host(
+        0,
+        ids.into_iter()
+            .map(|id| {
+                KeyedLeafBox {
+                    key: ValueKey::new(HashCounted(id)),
+                }
+                .boxed()
+            })
+            .collect(),
+    )
+}
+
+/// Filtering keyed children to their even half hashes each key once, to
+/// index the old children and to look each new one up, and no more: no
+/// subscriber listens for the reconcile's events, so none is built, and a
+/// candidate is matched by `key_eq` alone. A mount hashes nothing.
+#[serial]
+pub(crate) fn a_keyed_filter_hashes_each_key_once_for_its_index() {
+    // The binary installs a global subscriber for its captures: this case runs
+    // under none, with the callsite cache made to ask the thread's dispatcher.
+    flui_testing::log_capture::disarm_interest_cache();
+    tracing::dispatcher::with_default(&tracing::Dispatch::none(), filter_hashing_each_key_once);
+}
+
+fn filter_hashing_each_key_once() {
+    const ROWS: u32 = 10;
+    let pipeline = PipelineCell::new(PipelineOwner::new(
+        flui_rendering::TextContextHandle::standalone(),
+    ));
+    let mut owner = BuildOwner::new();
+    let mut tree = ElementTree::new();
+    KEY_HASHES.with(|count| count.set(0));
+    let root_id = tree.mount_root_with_pipeline_owner(
+        &counted_rows(0..ROWS).boxed(),
+        Some(pipeline),
+        &mut owner.element_owner_mut(),
+    );
+    owner.schedule_build_for(root_id, 0, flui_view::RebuildReason::InitialMount);
+    owner.build_scope(&mut tree);
+    let before = direct_children_in_slot_order(&tree, root_id);
+    assert_eq!(before.len(), ROWS as usize);
+    assert_eq!(
+        KEY_HASHES.with(std::cell::Cell::get),
+        0,
+        "a mount hashes no key"
+    );
+
+    tree.update(
+        root_id,
+        &counted_rows((0..ROWS).filter(|id| id % 2 == 0)),
+        &mut owner.element_owner_mut(),
+    );
+    owner.schedule_build_for(root_id, 0, flui_view::RebuildReason::ParentUpdate);
+    owner.build_scope(&mut tree);
+
+    let kept: Vec<ElementId> = before.iter().copied().step_by(2).collect();
+    assert_eq!(
+        direct_children_in_slot_order(&tree, root_id),
+        kept,
+        "each even row keeps its element"
+    );
+    // Row 0 matches in place; the old rows 1 to 9 are indexed, and the new rows
+    // 2, 4, 6 and 8 are looked up.
+    assert_eq!(KEY_HASHES.with(std::cell::Cell::get), 9 + 4);
+}

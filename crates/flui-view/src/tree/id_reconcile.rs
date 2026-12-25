@@ -73,7 +73,7 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, RenderId};
 
 use super::element_tree::{ElementTree, ProvisionalOrder};
-use super::reconcile_event::{ReconcileEvent, emit as emit_event};
+use super::reconcile_event::{self, ReconcileEvent, emit as emit_event};
 use crate::RebuildReason;
 use crate::key::hash_index::KeyHashIndex;
 use crate::view::{ElementBase, View};
@@ -369,12 +369,14 @@ impl Pass {
         let new_slot = self.placed.len();
         let id = self.unclaimed[old_slot]
             .expect("BUG: a pass updates only a child it found unclaimed at its slot");
-        let (old_view_type, old_key_hash) = {
+        // What an `Unmount` of a substituted child names, read before the update
+        // replaces the view, and only for a subscriber: the hash is the key's code.
+        let substituted = reconcile_event::enabled().then(|| {
             let resident = tree
                 .get(id)
                 .expect("BUG: a reconcile update candidate must resolve before its bounded update");
             (resident.element().view_type_id(), resident.key_hash())
-        };
+        });
 
         let now =
             tree.update_or_substitute(id, new, new_slot, owner, "updating child during reconcile");
@@ -383,12 +385,14 @@ impl Pass {
             // The substitute emitted its own `Mount`, and has no prior
             // identity to move.
             self.place(now, RebuildReason::InitialMount);
-            emit_event(&ReconcileEvent::unmount(
-                parent_id,
-                old_slot,
-                old_view_type,
-                old_key_hash,
-            ));
+            if let Some((old_view_type, old_key_hash)) = substituted {
+                emit_event(&ReconcileEvent::unmount(
+                    parent_id,
+                    old_slot,
+                    old_view_type,
+                    old_key_hash,
+                ));
+            }
             return;
         }
         self.place(id, RebuildReason::ParentUpdate);
@@ -405,16 +409,26 @@ impl Pass {
         {
             owner.reserve_global_key(parent_id, id, key);
         }
-        let key_hash = key.map(flui_foundation::ViewKey::key_hash);
-        let view_type = new.view_type_id();
         if old_slot == new_slot {
-            emit_event(&ReconcileEvent::reuse(
-                parent_id, new_slot, view_type, key_hash,
-            ));
+            if reconcile_event::enabled() {
+                let key_hash = key.map(flui_foundation::ViewKey::key_hash);
+                emit_event(&ReconcileEvent::reuse(
+                    parent_id,
+                    new_slot,
+                    new.view_type_id(),
+                    key_hash,
+                ));
+            }
         } else {
-            emit_event(&ReconcileEvent::reorder(
-                parent_id, new_slot, view_type, key_hash,
-            ));
+            if reconcile_event::enabled() {
+                let key_hash = key.map(flui_foundation::ViewKey::key_hash);
+                emit_event(&ReconcileEvent::reorder(
+                    parent_id,
+                    new_slot,
+                    new.view_type_id(),
+                    key_hash,
+                ));
+            }
             // ADR-0040: a keyed match pulled the surviving child across slots,
             // or the bottom slice shifted because the middle resized.
             crate::owner::emit_observation(owner.tree_observer, |o| {
@@ -436,12 +450,14 @@ impl Pass {
             return;
         };
         // Capture identity before the slab frees the slot, and hash the key, which
-        // is code of the application, while the child is in the list.
-        let view_type = view_type_of(tree, old_id);
-        let key_hash = key_hash_of(tree, old_id);
+        // is code of the application, while the child is in the list; only for a
+        // subscriber, since nothing else reads them.
+        let unmounted = reconcile_event::enabled()
+            .then(|| Some((view_type_of(tree, old_id)?, key_hash_of(tree, old_id))))
+            .flatten();
         self.unclaimed[old_slot] = None;
         remove_child(tree, old_id, owner);
-        if let Some(view_type) = view_type {
+        if let Some((view_type, key_hash)) = unmounted {
             emit_event(&ReconcileEvent::unmount(
                 self.parent,
                 old_slot,
@@ -526,11 +542,11 @@ impl Pass {
 /// held by the caller. A stale / absent `old_id` is treated as
 /// not-updatable (returns `false`), never a panic.
 ///
-/// Key comparison is two-stage:
-/// 1. hash equality (cheap, the hash of [`ElementBase::current_key`]);
-/// 2. on a hash hit where both sides are keyed, a semantic
-///    [`ViewKey::key_eq`](flui_foundation::ViewKey::key_eq) check via
-///    [`ElementBase::current_key`] to reject `u64` collisions.
+/// Two keyless views match; a keyed one matches only a keyed one that
+/// [`ViewKey::key_eq`](flui_foundation::ViewKey::key_eq) calls equal. No
+/// hash is compared first: `key_eq` is a type check and one comparison,
+/// where a hash of each side is two passes of the key's `Hash` (SipHash for
+/// a `ValueKey`), and a claim from [`KeyHashIndex`] already matched hashes.
 pub(crate) fn can_update_by_id(tree: &ElementTree, old_id: ElementId, new: &dyn View) -> bool {
     let Some(node) = tree.get(old_id) else {
         return false;
@@ -540,23 +556,11 @@ pub(crate) fn can_update_by_id(tree: &ElementTree, old_id: ElementId, new: &dyn 
     if old.view_type_id() != new.view_type_id() {
         return false;
     }
-    // Stage 1: hash quick check. Both keyless (`None == None`) proceeds;
-    // one-side-keyed (`None != Some`) rejects; both-keyed-unequal-hash
-    // rejects without calling `key_eq`.
-    let old_key = old.current_key();
-    if old_key.map(flui_foundation::ViewKey::key_hash)
-        != new.key().map(flui_foundation::ViewKey::key_hash)
-    {
-        return false;
+    match (old.current_key(), new.key()) {
+        (None, None) => true,
+        (Some(old_key), Some(new_key)) => new_key.key_eq(old_key),
+        (None, Some(_)) | (Some(_), None) => false,
     }
-    // Stage 2: reachable only when both keyless or both keyed with equal
-    // hash. The keyless case (common) short-circuits.
-    let Some(new_key) = new.key() else {
-        return true;
-    };
-    // Both keyed with equal hashes: a `u64` collision is rejected by asking
-    // the keys themselves.
-    old_key.is_some_and(|old_key| new_key.key_eq(old_key))
 }
 
 /// The key hash of the slab child `old_id`, or `None` if it is keyless
