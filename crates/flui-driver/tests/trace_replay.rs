@@ -968,3 +968,63 @@ fn a_replay_misses_what_a_window_it_has_not_held() {
         ("session.holds", "/windows/1")
     );
 }
+
+/// Adds `by` to each number of a published tree in `value`; how many there were.
+fn publish_more(value: &mut Value, by: u64) -> usize {
+    match value {
+        Value::Object(fields) => fields
+            .iter_mut()
+            .map(|(name, field)| {
+                let number = if name == "delta" {
+                    vec![field.get("from").cloned(), field.get("to").cloned()]
+                } else {
+                    Vec::new()
+                };
+                for (end, number) in ["from", "to"].into_iter().zip(number) {
+                    let number = number.and_then(|number| number.as_u64());
+                    field[end] = json!(number.expect("a delta's revision") + by);
+                }
+                let ends = if name == "delta" { 2 } else { 0 };
+                match field.as_u64() {
+                    Some(number) if name == "revision" => {
+                        *field = json!(number + by);
+                        1
+                    }
+                    _ => ends + publish_more(field, by),
+                }
+            })
+            .sum(),
+        Value::Array(items) => items.iter_mut().map(|item| publish_more(item, by)).sum(),
+        _ => 0,
+    }
+}
+
+/// How many trees the window published before an answer is the run's own: an application that drew
+/// more frames then shows the same.
+#[test]
+fn a_replay_leaves_out_how_many_trees_were_published() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "published");
+    record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
+        driver.main_window()?.read()?;
+        let button = json!({ "locator": Locator::named("Increment") });
+        driver.call_value("element.locate", button.clone())?;
+        driver
+            .call_value(
+                "element.tap",
+                json!({ "target": button, "snapshot": "delta" }),
+            )
+            .map(drop)
+    });
+    let mut numbers = Vec::new();
+    rewrite(&dir, |row| {
+        if let Some(ok) = row.pointer_mut("/result/ok") {
+            numbers.push(publish_more(ok, 7));
+        }
+    });
+    numbers.retain(|&count| count > 0);
+    assert_eq!(numbers, [1, 1, 2], "of the read, the match and the delta");
+    let trace = Trace::open(&dir).expect("it reads");
+    let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    assert!(report.matched(), "{report:?}");
+}

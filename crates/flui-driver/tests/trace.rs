@@ -1048,6 +1048,8 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "dead",
         "modifiers",
         "named",
+        // The names of the events an app tells of.
+        "events",
         // What an app says of its build: FLUI's version and the processor it was built for.
         "arch",
         "flui",

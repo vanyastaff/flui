@@ -171,16 +171,30 @@ mod lane {
     }
 
     impl Synthetic {
-        /// The device of `kind`, made on first use.
-        fn of(&mut self, kind: PointerKind) -> Result<&SyntheticDevice> {
-            let slot = match kind {
+        /// Makes the device of `kind` if there is none yet; whether it made one.
+        fn make(&mut self, kind: PointerKind) -> Result<bool> {
+            if self.slot(kind).is_some() {
+                return Ok(false);
+            }
+            let made = SyntheticDevice::create(kind, &self.own)?;
+            *self.slot(kind) = Some(made);
+            Ok(true)
+        }
+
+        fn slot(&mut self, kind: PointerKind) -> &mut Option<SyntheticDevice> {
+            match kind {
                 PointerKind::Touch => &mut self.touch,
                 _ => &mut self.pen,
-            };
-            if slot.is_none() {
-                *slot = Some(SyntheticDevice::create(kind, &self.own)?);
             }
-            Ok(slot.as_ref().expect("BUG: the device was made just above"))
+        }
+
+        /// The device of `kind`, made on first use.
+        fn of(&mut self, kind: PointerKind) -> Result<&SyntheticDevice> {
+            self.make(kind)?;
+            Ok(self
+                .slot(kind)
+                .as_ref()
+                .expect("BUG: the device was made just above"))
         }
     }
 
@@ -415,13 +429,16 @@ mod lane {
                     device: kind,
                     to,
                 } => {
-                    // Made before the desktop is read: the first of a kind may take a while.
-                    if let Some(kind) = kind_of(*kind) {
-                        self.synthetic.of(kind)?;
-                    }
                     self.checked(window, Some(*to))?;
                     match kind_of(*kind) {
-                        Some(kind) => self.inject_move(pointer, kind, *to),
+                        Some(kind) => {
+                            // A pen hovers, so its first move makes its device. That takes a while,
+                            // in which the desktop may have changed.
+                            if kind == PointerKind::Pen && self.synthetic.make(kind)? {
+                                self.checked(window, Some(*to))?;
+                            }
+                            self.inject_move(pointer, kind, *to)
+                        }
                         None => aim::aim_move(self, *to),
                     }
                 }
@@ -435,9 +452,11 @@ mod lane {
                         aim::aim_press(self, *at)?;
                         return self.mouse_button(*button, true, delivered);
                     };
-                    // Made before the aim is read: the first of a kind may take a while.
-                    self.synthetic.of(kind)?;
                     aim::admitted(self, *at)?;
+                    // Making the first of a kind takes a while, in which the desktop may have changed.
+                    if self.synthetic.make(kind)? {
+                        aim::admitted(self, *at)?;
+                    }
                     let device = self.synthetic.of(kind)?;
                     self.contacts.down(pointer, kind, *at, |frame| {
                         delivered
@@ -482,9 +501,10 @@ mod lane {
         }
 
         fn inject_move(&mut self, pointer: &str, kind: PointerKind, to: DevicePoint) -> Result<()> {
-            let device = self.synthetic.of(kind)?;
+            // A finger that is not down sends nothing, and makes no device.
+            let synthetic = &mut self.synthetic;
             self.contacts
-                .move_to(pointer, kind, to, |frame| device.inject(frame))
+                .move_to(pointer, kind, to, |frame| synthetic.of(kind)?.inject(frame))
         }
     }
 

@@ -53,10 +53,10 @@ vocabulary! {
         #[cfg_attr(feature = "serde", serde(rename = "events.gap"))]
         EventsGap => "events.gap",
         /// One row of a recording, of its input layer. Sent unasked to the connection that
-        /// started it (`recording.start`): a subscription that selects it selects nothing.
+        /// started it (`recording.start`).
         #[cfg_attr(feature = "serde", serde(rename = "recording.row"))]
         RecordingRow => "recording.row",
-        /// One line of a recording's native layer. Sent as its rows are, under the same rule.
+        /// One line of a recording's native layer. Sent unasked, as its rows are.
         #[cfg_attr(feature = "serde", serde(rename = "recording.native_line"))]
         RecordingNativeLine => "recording.native_line",
         /// The process applied a version of the code, or failed to (ADR-0393 §5). The
@@ -64,6 +64,18 @@ vocabulary! {
         /// wait, which watches one window, never sees one.
         #[cfg_attr(feature = "serde", serde(rename = "app.reloaded"))]
         AppReloaded => "app.reloaded",
+    }
+}
+
+impl EventName {
+    /// Whether a conversation is sent the event without asking: a filter that names it selects
+    /// nothing, and is refused (ADR-0421 §8).
+    #[must_use]
+    pub const fn is_sent_unasked(self) -> bool {
+        matches!(
+            self,
+            Self::EventsGap | Self::RecordingRow | Self::RecordingNativeLine
+        )
     }
 }
 
@@ -557,4 +569,15 @@ pub struct AnnouncementEvent {
     pub window: WindowId,
     /// What it said.
     pub announcement: Announcement,
+}
+
+impl AnnouncementEvent {
+    /// `window` spoke `announcement`.
+    #[must_use]
+    pub const fn new(window: WindowId, announcement: Announcement) -> Self {
+        Self {
+            window,
+            announcement,
+        }
+    }
 }
