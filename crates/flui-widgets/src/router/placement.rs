@@ -1,6 +1,7 @@
-//! How a Router's entries become pages: one page per entry in no run and
-//! one shell per run on the outer navigator, and one page per entry of a run
-//! on the navigator of the run's `Outlet` (ADR-0443 §2).
+//! How a Router's entries become pages: the outer navigator shows one page
+//! per entry in no run and one shell per run, and the navigator of a run's
+//! `Outlet` one page per entry of the run in no run inside it and one shell
+//! per run inside it (ADR-0443 §2).
 //!
 //! An edit builds the pages it adds ([`RouterShared::prepare`]), commits the
 //! entries, then brings each navigator to what the entries say it shows

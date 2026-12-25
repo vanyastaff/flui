@@ -3771,8 +3771,8 @@ continues the run of the entry below the one it replaces, so a replaced
 bottom entry takes its shell with it. A pop a navigator makes reaches the
 stack through the Router's observer on that navigator: an `Entry` page
 forgets its entry, a `Shell` page every entry of its run. A Router pop takes
-the popup that covers the most levels, then the run's top entry: first
-a popup on the outer navigator, then one on an `Outlet`'s, outermost first. A Back
+a popup before the run's top entry: one on the outer navigator, then one on an
+`Outlet`'s, outermost first. A Back
 descends into the `Outlet`'s navigator as into any navigator built in a
 page, so it pops the run's top entry first and the shell with the run's
 last. A page on a navigator built in another page is current only while

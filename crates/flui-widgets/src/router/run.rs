@@ -5,7 +5,8 @@
 //! A **run** is a maximal sequence of consecutive entries that are the same
 //! `#[nest]` variant with the same printed prefix. The outer navigator shows
 //! one page per entry in no run and one shell page per run; the shell's
-//! `Outlet` shows the run's entries on a navigator of its own. The Router's
+//! `Outlet` shows the run's entries on a navigator of its own, a run inside
+//! the run as one shell page again. The Router's
 //! state owns the entries, the runs and the map from every page, at every
 //! level, to what it shows; an `Outlet` owns only its navigator and its page
 //! function.
