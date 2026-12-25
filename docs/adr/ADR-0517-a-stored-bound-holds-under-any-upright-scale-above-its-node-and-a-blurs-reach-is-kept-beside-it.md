@@ -4,13 +4,14 @@
 - **Date:** 2026-12-24
 - **Supersedes:** [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   §8 for its stored bounds only (two bounds for each node, one read where the chain above scales by
-  less than 1); §8's paint stands
+  less than 1)
 - **Related:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   §4 (what a stored bound is for, and how a patch refits it),
   [ADR-0437](ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md)
   (a chain takes each transform by what it makes of the plane),
   [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) §3
-  (the paint walk's own measure of the same pixel)
+  and [ADR-0539](ADR-0539-a-clip-hides-what-lies-more-than-a-unit-past-it-whatever-map-stands-above.md)
+  (the paint walk's own rule for the same pixel)
 - **Revised:** 2026-12-25: how far a turned pixel stands beside what a clip left is kept with the bound,
   in pixels, so a turn inside a content holds under a scale above it too, and a reader of the whole
   chain adds the same distance where it grew the box by a pixel's reach

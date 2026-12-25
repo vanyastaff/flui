@@ -7,7 +7,8 @@
   record states their rule whole, with §4 new: a hidden subtree that owes a paint is no longer
   painted to learn that a clip hides it.
 - **Superseded-by:** [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
-  §8 for §3's edge at a content's root and the Consequences bullet on a scale below 1 only;
+  §8, and [ADR-0539](ADR-0539-a-clip-hides-what-lies-more-than-a-unit-past-it-whatever-map-stands-above.md) in its place, for §3's edge, with
+  the field `edge` of `Learned` in §4 and the Consequences bullet on a scale below 1 only;
   [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) §6 for
   what a node's own effects make of its reach and of the cull below it (§1, §2, §3), the maps above a
   node blurred by its own filter (§3) and when a refused patch is known (§7) only
@@ -16,7 +17,7 @@
   [ADR-0406](ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
   (a retained result equals its recomputation),
   [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
-  §8 (the scale above a content, which §3's edge does not know yet),
+  §8 (the scale above a content, which it gave §3's edge),
   [ADR-0441](ADR-0441-a-viewport-is-a-repaint-boundary.md) (a viewport is a repaint boundary),
   [ADR-0478](ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md)
   (a paint that panics; a measure is one)
@@ -513,9 +514,7 @@ painted again. Three things keep the two equal:
 - Bad, because a scale below 1 that the scene applies above the content (a transform of a
   boundary above this one) is not known to a paint. Under one the edge is narrower than a device
   pixel, a child up to `1/scale` units past a clip is left out, and the pixel the clip's antialiased
-  edge shares with it lacks the child's part in every frame
-  ([gaps](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)). ADR-0425 §8
-  decides where the edge then comes from.
+  edge shares with it lacks the child's part in every frame.
 - Bad, because a child that holds anything pinned is painted and stays in the content on every repaint
   of its boundary: a leader (a visibility or a geometry observer mounts one, a text field's handles
   follow one), a follower, an annotated region, a shader mask, a backdrop filter or a paint that
@@ -549,8 +548,8 @@ Tests of `flui-rendering` (`tests/paint_reach.rs` where no other file is named, 
   `a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again`;
 - §3: `a_child_a_clip_hides_is_left_out_of_the_scene_and_of_the_next_paint`,
   `a_scroll_brings_in_what_was_left_out_and_leaves_out_what_it_hides`,
-  `ink_within_a_device_pixel_of_a_clip_is_not_left_out`,
-  `a_clip_under_a_transform_hides_by_the_device_pixel_there`,
+  `a_clip_hides_what_is_a_unit_past_it_at_every_pixel_ratio`,
+  `a_map_above_a_clip_changes_none_of_the_children_it_hides`,
   `a_clip_hides_through_a_group_that_keeps_the_reach_of_what_it_skipped`,
   `a_child_left_out_at_one_place_is_painted_with_its_effect_at_another`,
   `a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_view`,
@@ -560,7 +559,7 @@ Tests of `flui-rendering` (`tests/paint_reach.rs` where no other file is named, 
   `a_layout_that_fails_below_a_hidden_child_still_owes_its_paint`,
   `a_paint_that_unwinds_forgets_every_reach`,
   `a_reach_kept_among_siblings_is_forgotten_by_a_paint_as_an_only_child`; in
-  `tests/left_out_children.rs`, `a_transform_that_shrinks_lets_a_clean_child_reach_farther`,
+  `tests/left_out_children.rs`, `a_transform_that_shrinks_leaves_out_the_same_clean_child`,
   `between_clips_that_share_no_point_a_transform_shows_nothing`,
   `a_child_that_holds_an_empty_boundary_below_a_transform_stays`,
   `a_child_taken_out_at_one_place_leaves_no_count_behind`;

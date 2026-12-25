@@ -407,7 +407,9 @@ clip, an unclipped child, and the resumed parent run through a real frame and GP
 
 The paint walk returns how far each subtree's ink reaches (`Reach`, `src/pipeline/owner/paint/reach.rs`)
 and carries down the rect that shows through the fragment clips open around a child (`Cull`), each
-clip's own grown by a device pixel (and at least a logical one of the content). At a parent with
+clip's own grown by one unit of the content (`EDGE`,
+[ADR-0539](../../docs/adr/ADR-0539-a-clip-hides-what-lies-more-than-a-unit-past-it-whatever-map-stands-above.md)).
+At a parent with
 several children, a child of which no part shows there is not in the boundary's content
 ([ADR-0490](../../docs/adr/ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)): a clean
 one whose kept reach is hidden is not walked; one that owes a paint and is laid out where the clips
@@ -448,10 +450,12 @@ update that stays on it patches the layer, and one that leaves it is a paint. A 
 anything else no measure answers for below one that has a length. A filter that colours transparent
 pixels shows wherever its clips do, with no ink under it.
 
-The device pixel is measured where the child is (`Edge`): by the pixel ratio at the content's
-root, wider under a transform scope that shrinks, and without a measure under a node's own
-transform effect, where a clip then hides nothing. An update of a node's effects
-that keeps their kinds and the step of a filter's reach patches the content and records nothing. One
+That unit follows from no map. A clip hides the same children under every pixel ratio and every transform
+above it, one across a repaint boundary, one the content records and one that is an effect, so a change of
+any of them owes no paint and drops no reach
+(`a_map_above_a_clip_changes_none_of_the_children_it_hides`).
+
+An update of a node's effects
 the content cannot be patched for (an effect comes or goes, a step is left, the node was left out) is
 served by a paint, and that
 paint records the chunks below the node again, since a transform that comes or goes moves
