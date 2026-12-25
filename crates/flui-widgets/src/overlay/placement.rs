@@ -232,7 +232,7 @@ impl AnchoredLayout {
         let popup = self.popup.as_ref().and_then(|on| on.popup.upgrade());
         // A child with no area is no page to show.
         if let Some((popup, extent)) = popup.zip(WindowExtent::try_new(child_size).ok()) {
-            let page = PopupPage::new(extent, self.anchor, self.placement.clone())
+            let page = PopupPage::new(extent, self.anchor, self.placement)
                 .at(Point::ZERO + placed.offset)
                 .direction(self.direction);
             popup.lay_out(page);

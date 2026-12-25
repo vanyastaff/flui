@@ -670,6 +670,10 @@ The popups follow the acknowledged tree just before that refresh (`follow_popups
 at a later settlement: each shows the page the tree holds for it, and what it had open over a page it lost
 ends before the new one shows (ADR-0536 §6, `a_queued_page_takes_input_once_its_frame_settles`,
 `a_page_that_takes_a_popup_over_ends_the_press_on_the_last`).
+Between the layout of a frame and its paint `show_popups` asks the window for each popup whose page was laid
+out or stands elsewhere since it was asked last (ADR-0536 §3), at the point the tree puts the page's corner
+(`a_menu_at_the_window_edge_opens_past_it`), and a published state of the window does the same, since a
+minimized window keeps no request (`a_popup_opened_while_minimized_is_shown_on_return`).
 The refresh is told the presentation's hit revision at the time its hit tests read tracks
 (`PipelineOwner::hit_revision`), so after a frame that changed nothing a resting pointer is not
 probed. A surface's binding is not part of that revision, since a rebind or a release already

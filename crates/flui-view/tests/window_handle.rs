@@ -1018,7 +1018,7 @@ fn a_laid_out_popup_the_window_refuses_is_dismissed() {
 #[test]
 fn a_window_that_changed_under_its_popup_takes_it_away() {
     let displays = DisplayRegistry::new();
-    let mut display = |key| {
+    let display = |key| {
         displays
             .mint(&DisplayKey::Injected(key))
             .expect("a display")

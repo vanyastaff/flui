@@ -248,8 +248,8 @@ hands placement to the system.
   field a positioner drops.
 - `flui-widgets`, through scenarios over the headless host with a named screen:
   `a_menu_at_the_window_edge_opens_past_it` (the page on a surface, past the edge, in the opening
-  frame), `a_menu_falls_back_into_the_overlay_where_no_surface_is_offered` (no screen named),
-  `a_press_past_the_window_edge_hits_the_page`, `the_popup_page_reads_the_theme_and_focus_of_its_window`
+  frame, where a press hits it), `a_menu_falls_back_into_the_overlay_where_no_surface_is_offered` (no screen named),
+  `the_popup_page_reads_the_theme_and_focus_of_its_window`
   (on a surface, with a field focused in it), `two_dismissals_pop_the_route_once` (a dismissal then the
   parent hidden, one result, the page under the route kept), `a_press_in_another_window_dismisses_the_menu`,
   `a_resized_window_dismisses_its_menus`, `a_popup_opened_while_minimized_is_shown_on_return`,
