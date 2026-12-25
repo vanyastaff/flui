@@ -701,7 +701,7 @@ the list with the children would make a paragraph lose the text around a chip wh
 one.
 
 The list is a third key namespace (`RegionPlacement`,
-`pipeline/owner/semantics/regions.rs:19`), and the readers of both lists today read the three
+`pipeline/owner/semantics/regions.rs:20`), and the readers of both lists today read the three
 in that order: the callbacks kept (`semantics.rs:937`), the check that a region hosts its runs
 (`debug_assert_hosted_runs`, `:1240`) and the test that everything lies inside the node's clip
 (`:955`). The type is `flui-semantics`' and the walk `flui-rendering`'s; the paragraph change
@@ -723,7 +723,7 @@ nodes, where a paragraph with neither sets one label (`:1238`).
   region into another namespace, and no node changes its identity for it.
 - **A region's key is ADR-0282's:** a text stretch, a link's first piece or a later piece, each
   counted in text order (`RegionIdentity`, `paragraph/links.rs:505`, the stretch's count at
-  `:437`). The cut after a placeholder ends a stretch, so a child inserted into the text
+  `:439`). The cut after a placeholder ends a stretch, so a child inserted into the text
   renumbers the stretches after it, as a link inserted there does on `main`: the nodes of
   those stretches are new nodes, and assistive focus on one of them is lost with the edit of
   the span tree. The runs they host keep their identities, since a run is matched by its text
@@ -911,7 +911,7 @@ of the placeholders is decided in three steps, the same for every caller:
    only them on `main` (`text/ime.rs:82`).
 2. **A stretch the text does not place.** Inside repeated text the same change can be read
    at more than one place: taking the shared end first gives another stretch than taking the
-   shared start first. Where the two stretches hold the same placeholders, the first is used.
+   shared start first. Where the two stretches hold the same placeholders, step 1's is used.
    Where they hold different ones, the text does not say which placeholders the write
    covered, and the stretch is widened to run from the start of the earlier to the end of the
    later, so that it holds every placeholder either reading covers. Two adjacent chips of
@@ -1034,8 +1034,11 @@ deletion puts a chip back under the id it had, the child keyed by that id is the
 user removed, and the application's data for it is still the right one. Putting a stretch
 back is a writer of its own beside `replace`, private to the crate: the ids it restores were
 removed from this value by the step it reverses, so none is in the value twice. A step is
-found by comparing two values, text and ids (`Step::between`, `:132`), so a change of ids
-alone is a step, and the bytes a history is bounded by (`:16`, `:20`) count a step's ids.
+found by comparing two values (`Step::between`, `:132`), and its ends are where the text and
+the ids both agree, where they are where the text agrees today. Of three adjacent chips with
+the second deleted, the step so holds the second and the third, not the last character alone,
+and its undo leaves the three ids in their places. A change of ids alone is a step for the
+same reason, and the bytes a history is bounded by (`:16`, `:20`) count a step's ids.
 
 Three readers of the text as a string, and what each answers:
 
@@ -1357,8 +1360,9 @@ Each change carries its `changelog.d` fragment (§8).
 
 ### Confirmation
 
-- **The compiler.** `EditingText` has no public field, so no crate writes its text or its list
-  outside `replace` and `insert_placeholder`. `PlaceholderId` has no public constructor.
+- **The compiler.** `EditingText` has no public field, so no other crate writes its text or
+  its list outside `replace` and `insert_placeholder`, and inside `flui-widgets` the history's
+  restore is the one writer beside them. `PlaceholderId` has no public constructor.
   `EditingText` is not `Clone`: a case of `crates/flui-widgets/tests/ui/`, run by
   `compiler_guards.rs`, clones one and pins the diagnostic. `TextSpan.children` is
   `Vec<InlineSpan>`, so a walker that reads only text spans does not compile. `TextKey::of`
