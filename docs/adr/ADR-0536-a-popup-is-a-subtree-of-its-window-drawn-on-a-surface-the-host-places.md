@@ -43,7 +43,7 @@ dismissal destroys a popup whenever its parent is not the foreground window, whi
 gives a popup a window of its own and still places it against the window, clamped into it (`JetBrains/compose-multiplatform-core@f39822e6`
 `compose/ui/ui/src/skikoMain/kotlin/androidx/compose/ui/window/Popup.skiko.kt:570`), so the menu never leaves; its tracker records content past the parent taking no mouse events on macOS
 (CMP-10891) and popups left on top of other applications on Linux (CMP-10456). winit's unreleased master takes an xdg-style
-positioner on Wayland, Win32 and macOS and has no X11 popup; GPUI takes one on Wayland alone, and its's dropped parent does not close its popups first, a protocol error
+positioner on Wayland, Win32 and macOS and has no X11 popup; GPUI takes one on Wayland alone, and a parent it drops does not close its popups first, a protocol error
 ([gpui#830](https://github.com/zed-industries/gpui/issues/830)).
 
 What does an application author write once, so that a menu leaves its window where the system can show it and stays
