@@ -26,7 +26,7 @@ use smallvec::SmallVec;
 
 use super::__derive::Nest;
 use super::level::{LevelHost, RouteValue, RunRouter};
-use super::placement::RoutedPage;
+use super::placement::{Follows, RoutedPage};
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterScope};
 use super::stack_core::StackCore;
@@ -110,11 +110,8 @@ pub(super) struct RunRecord {
     /// disposed, and takes the run over this way. Bounded by the `Outlet`s
     /// mounted under the run's shell: each withdraws its wait when it leaves.
     pub(super) waiting: Vec<RunWaiter>,
-    /// Whether the `Outlet`'s navigator may not show the run's entries yet: an
-    /// edit committed them and has not brought it into step, or a page's user
-    /// code panicked before it did. The next push or pop does so first, since
-    /// both take the navigator to be in step.
-    pub(super) behind: bool,
+    /// How the `Outlet`'s navigator follows the run's entries.
+    pub(super) follows: Follows,
     /// The scope of the shell page that was built and may yet mount no
     /// `Outlet`, until that has been looked for.
     pub(super) awaiting: Option<Rc<RunScopeData>>,
@@ -128,7 +125,7 @@ impl RunRecord {
             outlet: None,
             unplaced: Vec::new(),
             waiting: Vec::new(),
-            behind: false,
+            follows: Follows::InStep,
             awaiting: None,
         }
     }

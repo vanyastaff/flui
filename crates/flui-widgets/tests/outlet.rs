@@ -36,8 +36,8 @@ use flui_view::GlobalKey;
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    AnimatedBuilder, Column, Expanded, LayoutBuilder, Nested, Outlet, PageHandle, PopScope,
-    PopupRoute, SizedBox, ValueListenableBuilder,
+    AnimatedBuilder, Column, Expanded, LayoutBuilder, Nested, Outlet, PageError, PageHandle,
+    PopScope, PopupRoute, SizedBox, ValueListenableBuilder,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -1698,14 +1698,40 @@ fn perf_a_nested_push_allocates_no_more_than_a_flat_push() {
     );
 }
 
+/// A waker whose wake panics.
+struct Fails;
+
+impl std::task::Wake for Fails {
+    fn wake(self: std::sync::Arc<Self>) {
+        panic!("the waker fails");
+    }
+}
+
+#[test]
+fn a_go_moves_the_pages_though_a_result_it_ends_wakes_a_panic() {
+    // Layout 5 shows no `Outlet` here.
+    let (mut t, seen, _) = open_laid_out(vec![AppRoute::Home], 5);
+    let router = seen.router();
+    assert_eq!(router.push(settings(SettingsRoute::Index)), Ok(()));
+    let mut privacy = std::pin::pin!(
+        router
+            .push_for_result::<i32>(settings(SettingsRoute::Privacy))
+            .expect("the Router takes the push"),
+    );
+    settle(&mut t);
+    let waker = std::task::Waker::from(std::sync::Arc::new(Fails));
+    let mut poll = std::task::Context::from_waker(&waker);
+    assert!(privacy.as_mut().poll(&mut poll).is_pending());
+    let shell = seen.shells.borrow().last().expect("a shell").1.clone();
+    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go("/")));
+    assert!(gone.is_err(), "the waker's panic reaches the caller");
+    settle(&mut t);
+    assert_eq!(router.stack(), [AppRoute::Home]);
+    assert_eq!(shell.pop(), Err(PageError::Gone), "the shell has left");
+}
+
 #[test]
 fn a_pop_is_told_though_the_result_it_ends_wakes_a_panic() {
-    struct Fails;
-    impl std::task::Wake for Fails {
-        fn wake(self: std::sync::Arc<Self>) {
-            panic!("the waker fails");
-        }
-    }
     // Layout 5 shows no `Outlet` here.
     let (mut t, seen, _) = open_laid_out(vec![AppRoute::Home], 5);
     let router = seen.router();

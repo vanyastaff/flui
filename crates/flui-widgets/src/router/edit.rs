@@ -91,7 +91,7 @@ impl<R: Routable> RouterShared<R> {
     }
 
     /// The key of the top entry.
-    pub(super) fn top_key(&self) -> Option<EntryKey> {
+    fn top_key(&self) -> Option<EntryKey> {
         self.stack.borrow().last().map(|top| top.key)
     }
 
@@ -116,7 +116,7 @@ impl<R: Routable> RouterShared<R> {
         let _told = self.announce_on_exit();
         self.require_current(within)?;
         // It builds pages, whose code may navigate.
-        self.catch_up_outer();
+        self.end_cut_syncs();
         self.require_current(within)?;
         let mut started = StartedRuns::new();
         let mut entry = RouterEntry {
@@ -309,6 +309,8 @@ impl<R: Routable> RouterShared<R> {
         let (kept, matched, current) = prefix;
         self.require_current(within)?;
         if matched == target.0.len() && kept == current {
+            // A panic may have left other pages on the screen.
+            self.end_cut_syncs();
             return Ok(());
         }
         let held = held_within(self.top_entry().as_ref(), within);

@@ -1,3 +1,4 @@
 ### Fixed
 
-- A `go` or a replacement on a Router whose page panics in a `PopScope` callback as it leaves no longer strands pages of the old stack on the screen: the next push, pop or Back takes them off.
+- A `go` on a Router whose page panics in a `PopScope` callback as it leaves, or that ends a `RouteResult` whose waker panics, no longer strands pages of the old stack on the screen: the next push, `go`, pop or Back takes them off, and a system Back that does is handled.
+- A push or a pop made in the `PopScope` callback of a page a `go` takes off is kept: the `go` no longer pops the pages it left or placed.

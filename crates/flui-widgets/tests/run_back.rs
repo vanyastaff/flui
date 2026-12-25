@@ -25,8 +25,8 @@ use flui_testing::scenario::{HeldPointer, Tester};
 use flui_widgets::__test_access::LocalHistoryEntry;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    Nested, Offstage, Outlet, PageHandle, PageTransitions, ParallaxPageTransition, PopScope,
-    SizedBox,
+    Nested, Offstage, Outlet, PageError, PageHandle, PageTransitions, ParallaxPageTransition,
+    PopScope, SizedBox,
 };
 
 use crate::navigator::local_history::HandleProbe;
@@ -39,6 +39,8 @@ enum AppRoute {
     Home,
     #[route("/note/:id")]
     Note { id: u32 },
+    #[route("/note/:id/more")]
+    More { id: u32 },
     #[nest("/settings")]
     Settings(Nested<PaneRoute>),
 }
@@ -156,7 +158,7 @@ fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
     let pages = Rc::clone(seen);
     Router::from_stack(stack, move |route: &AppRoute, ctx: &dyn BuildContext| {
         *pages.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
-        if *route == AppRoute::Home {
+        if matches!(route, AppRoute::Home | AppRoute::More { .. }) {
             return SizedBox::new(10.0, 10.0).boxed();
         }
         if let AppRoute::Note { id } = *route {
@@ -650,13 +652,16 @@ fn an_entry_of_the_shells_own_history_waits_for_the_runs_last_page() {
 
 #[test]
 fn an_edit_ends_the_go_a_panic_cut_short_on_the_outer_pages() {
-    let edits: [(&str, Back); 3] = [
+    let edits: [(&str, Back); 4] = [
         ("pop", |seen, _, _| seen.router().pop() == Ok(false)),
-        ("a system Back", |_, _, app| !app.back()),
+        // It takes the pages the user still sees.
+        ("a system Back", |_, _, app| app.back()),
+        ("the same go", |seen, _, _| seen.router().go("/") == Ok(())),
         ("push", |seen, _, app| {
             assert_eq!(seen.router().push(AppRoute::Note { id: 0 }), Ok(()));
             settle(app);
             assert!(page(&seen.index).is_current());
+            assert_eq!(page(&seen.privacy).pop(), Err(PageError::Gone));
             seen.router().pop() == Ok(true)
         }),
     ];
@@ -679,7 +684,60 @@ fn an_edit_ends_the_go_a_panic_cut_short_on_the_outer_pages() {
         settle(&mut app);
         assert_eq!(seen.stack(), [AppRoute::Home], "{name}");
         for cell in [&seen.privacy, &seen.note] {
-            assert!(!page(cell).is_current(), "{name}: the notes have left");
+            assert_eq!(
+                page(cell).pop(),
+                Err(PageError::Gone),
+                "{name}: the notes have left"
+            );
         }
+    }
+}
+
+/// An edit a page's scope makes as the page leaves.
+type OnLeave = fn(&RouterHandle<AppRoute>);
+
+#[test]
+fn an_edit_from_the_scope_of_a_page_a_go_takes_off_is_kept() {
+    let [first, second, third] = [0, 1, 2].map(|id| AppRoute::Note { id });
+    let more = AppRoute::More { id: 0 };
+    let cases: [(&str, Vec<AppRoute>, &str, OnLeave, Vec<AppRoute>); 3] = [
+        (
+            "a push",
+            vec![AppRoute::Home, second.clone(), third.clone()],
+            "/",
+            |router| assert_eq!(router.push(AppRoute::Note { id: 0 }), Ok(())),
+            vec![AppRoute::Home, first.clone()],
+        ),
+        (
+            "a push, one page leaving",
+            vec![AppRoute::Home, third.clone()],
+            "/",
+            |router| assert_eq!(router.push(AppRoute::Note { id: 0 }), Ok(())),
+            vec![AppRoute::Home, first.clone()],
+        ),
+        (
+            "a pop",
+            vec![AppRoute::Home, first.clone(), more, second, third],
+            "/note/0/more",
+            |router| assert_eq!(router.pop(), Ok(true)),
+            vec![AppRoute::Home, first],
+        ),
+    ];
+    for (name, stack, location, edit, after) in cases {
+        let seen = Rc::new(Seen::default());
+        let mut app = open(stack, &seen);
+        let router = seen.router();
+        *seen.on_leave.borrow_mut() = Some(Box::new({
+            let router = router.clone();
+            move || edit(&router)
+        }));
+        assert_eq!(router.go(location), Ok(()), "{name}");
+        assert!(seen.on_leave.borrow().is_none(), "{name}: the scope ran");
+        settle(&mut app);
+        assert_eq!(seen.stack(), after, "{name}");
+        assert!(
+            page(&seen.index).is_current(),
+            "{name}: the last edit shows"
+        );
     }
 }

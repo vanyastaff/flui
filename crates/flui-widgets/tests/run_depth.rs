@@ -1049,3 +1049,52 @@ fn pushes_of_each_level_in_one_frame_are_all_placed() {
         assert_eq!(app.seen.siblings(name), 2, "{name}");
     }
 }
+
+#[test]
+fn an_edit_ends_the_cut_sync_of_a_run_below_the_top_one() {
+    let stack = vec![
+        AppRoute::Home,
+        shop(1, ShopRoute::Front),
+        shop(1, ShopRoute::Cart),
+    ];
+    let mut app = App::open(stack);
+    go_cut_short(&mut app, "cart", "/shop/1/item/7");
+    let router = handle(&app.seen.app);
+    assert_eq!(router.push(AppRoute::Home), Ok(()));
+    assert_eq!(router.pop(), Ok(true));
+    app.settle();
+    assert_eq!(app.current(), ["item 7", "overview", "shop 1"]);
+}
+
+/// Push a page from a hook that stays set, so that a page built inside the push
+/// runs it again.
+fn push_again(router: &RouterHandle<AppRoute>, pushes: &Rc<Cell<u32>>) {
+    pushes.set(pushes.get() + 1);
+    assert!(pushes.get() < 100, "the page is built for ever");
+    let (inner, count) = (router.clone(), Rc::clone(pushes));
+    HOOK.set(Some(Rc::new(move || push_again(&inner, &count))));
+    assert_eq!(router.push(shop(1, ShopRoute::Cart)), Ok(()));
+}
+#[test]
+fn a_page_that_navigates_at_each_printing_is_built_once_by_the_edit_that_ends_a_cut_sync() {
+    let stack = vec![
+        AppRoute::Home,
+        shop(1, ShopRoute::Front),
+        shop(1, ShopRoute::Cart),
+    ];
+    let mut app = App::open(stack);
+    go_cut_short(&mut app, "cart", "/shop/1/deal/5");
+    let router = handle(&app.seen.app);
+    let pushes = Rc::new(Cell::new(0));
+    let pushed = {
+        let (inner, pushes) = (router.clone(), Rc::clone(&pushes));
+        hooked(
+            move || push_again(&inner, &pushes),
+            || router.push(AppRoute::Home),
+        )
+    };
+    assert_eq!(pushed, Ok(()));
+    app.settle();
+    assert!(pushes.get() > 0, "the deal was printed");
+    assert_eq!(router.stack().last(), Some(&AppRoute::Home));
+}
