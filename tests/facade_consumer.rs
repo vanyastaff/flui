@@ -147,10 +147,10 @@ fn compile_consumer(dependencies: toml::Table, source: &str) -> Output {
     run_consumer(dependencies, None, source, "check")
 }
 
-/// The features of `flui-painting` in the normal graph of a consumer that
+/// The features of the crate `of` in the normal graph of a consumer that
 /// depends on `package` (the facade, or `flui-sdk` as a package does), at
 /// `path`, with its defaults and `features`.
-fn painting_features_of_a_consumer(package: &str, path: &Path, features: &[&str]) -> Vec<String> {
+fn features_of_a_consumer(of: &str, package: &str, path: &Path, features: &[&str]) -> Vec<String> {
     let mut framework = dependency(package, path, true);
     framework
         .as_table_mut()
@@ -182,11 +182,11 @@ fn painting_features_of_a_consumer(package: &str, path: &Path, features: &[&str]
         String::from_utf8_lossy(&output.stderr)
     );
     let graph = String::from_utf8_lossy(&output.stdout);
-    let painting = graph
+    let resolved = graph
         .lines()
-        .find(|line| line.starts_with("flui-painting v"))
-        .unwrap_or_else(|| panic!("no `flui-painting` in the graph:\n{graph}"));
-    let (_package, enabled) = painting
+        .find(|line| line.starts_with(&format!("{of} v")))
+        .unwrap_or_else(|| panic!("no `{of}` in the graph:\n{graph}"));
+    let (_package, enabled) = resolved
         .split_once('|')
         .expect("the format separates the package from its features");
     enabled
@@ -236,7 +236,7 @@ fn an_icon_face_reaches_a_consumer_only_with_its_catalog_or_its_feature() {
             true,
         ),
     ] {
-        let enabled = painting_features_of_a_consumer(package, path, features);
+        let enabled = features_of_a_consumer("flui-painting", package, path, features);
         let has = |feature: &str| enabled.iter().any(|name| name == feature);
         assert!(
             has("bundled-fonts"),
@@ -248,6 +248,35 @@ fn an_icon_face_reaches_a_consumer_only_with_its_catalog_or_its_feature() {
             "the icon faces with {package} {features:?}: {enabled:?}"
         );
     }
+}
+
+/// The headless host's doubles (`flui_native::testing`, its `scripted` feature)
+/// reach a consumer through the facade's `testing` alone, which `golden` turns
+/// on too: with every other feature on they do not exist. The compile-fail case
+/// `headless_doubles_need_scripted` says how the refusal reads, in a build of
+/// this package alone; a workspace build turns `testing` on.
+#[test]
+fn the_headless_doubles_reach_a_consumer_only_through_testing() {
+    let Some(root) = checkout_root() else { return };
+    let manifest: toml::Table = std::fs::read_to_string(root.join("Cargo.toml"))
+        .expect("read the facade's manifest")
+        .parse()
+        .expect("the facade's manifest is TOML");
+    let features: Vec<&str> = manifest["features"]
+        .as_table()
+        .expect("the facade's features")
+        .keys()
+        .map(String::as_str)
+        .filter(|feature| !["testing", "golden"].contains(feature))
+        .collect();
+    assert!(features.contains(&"native"), "{features:?}");
+    let scripted = |features: &[&str]| {
+        features_of_a_consumer("flui-native", "flui", root, features)
+            .iter()
+            .any(|feature| feature == "scripted")
+    };
+    assert!(!scripted(&features), "`scripted` came with {features:?}");
+    assert!(scripted(&["testing"]), "`testing` brings no doubles");
 }
 
 #[test]

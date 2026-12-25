@@ -57,7 +57,8 @@ fn thread_boundary_ui() {
     // The core host's test doubles are named at `flui_native::testing`, which exists
     // only with its `scripted` feature. The facade's `testing` turns it on through
     // flui-app, and a workspace build has that on for the examples' tests, so the
-    // refusal is checked by a build of this package alone.
+    // refusal is read in a build of this package alone. CI holds the rule itself in
+    // `the_headless_doubles_reach_a_consumer_only_through_testing`.
     const HEADLESS_DOUBLES: &str = "tests/ui/native/headless_doubles_need_scripted.rs";
     if cfg!(feature = "testing") {
         cases.pass(HEADLESS_DOUBLES);
