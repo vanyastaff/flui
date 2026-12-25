@@ -14,14 +14,12 @@ use crate::__private::SaltingChildKey as _;
 // The `SliverList` type lives in `flui-view` (co-located with its element
 // implementation).  Re-exporting it here keeps the widgets-crate API surface
 // unchanged: users `use flui_widgets::SliverList` as before.
+use flui_view::element::FindKey;
 pub use flui_view::element::SliverList;
 
 // ============================================================================
 // SliverChildBuilderDelegate
 // ============================================================================
-
-/// A delegate's key → index callback.
-pub(crate) type FindIndexByKey = Rc<dyn Fn(&dyn flui_foundation::ViewKey) -> Option<usize>>;
 
 /// Delegate that builds sliver list items on demand.
 ///
@@ -51,7 +49,7 @@ pub struct SliverChildBuilderDelegate {
     /// Maps an item's key to its current index, so a keyed item whose data moved out of
     /// the resident band keeps its state. Moves within the band need no
     /// callback.
-    pub(crate) find_index_by_key: Option<FindIndexByKey>,
+    pub(crate) find_index_by_key: Option<FindKey<usize>>,
 }
 
 impl SliverChildBuilderDelegate {

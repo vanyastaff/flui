@@ -68,13 +68,18 @@ const MAX_CHARGED_PASSES: usize = 10;
 /// about this many levels of nesting.
 const MAX_FIXPOINT_PASSES: usize = 256;
 
-/// How many fixpoint passes may service lazy-sliver child requests in one
+/// How many fixpoint passes may service lazy children in one
 /// frame before the rest is deferred to the next frame.
 ///
 /// A band settles in two or three passes once the extent estimate adapts
-/// (request the band → lay it out → one more round when the measured sizes
+/// (name the band → lay it out → one more round when the measured sizes
 /// move the band edge); the budget leaves headroom for a heterogeneous list
-/// whose mean keeps shifting. A pass that services a band is never charged
+/// whose mean keeps shifting, and lets a window that lacks more children than
+/// one service builds
+/// ([`MAX_BUILT_PER_SERVICE`](flui_rendering::lazy::MAX_BUILT_PER_SERVICE))
+/// fill over several services: 6,000 children in a frame. Each frame of such a
+/// window lays out and paints every child built so far. A pass that services a
+/// band is never charged
 /// against [`MAX_CHARGED_PASSES`]: this budget is what bounds those passes.
 pub(crate) const MAX_LAZY_BAND_PASSES: usize = 6;
 
@@ -662,17 +667,26 @@ impl BuildOwner {
             })
         };
         if lazy_budget_exhausted {
-            tracing::warn!(
-                passes = self.lazy_band_pass_budget,
-                "lazy sliver band did not settle within the frame's pass budget; \
-                 the remaining requests are deferred to the next frame"
-            );
-            // Evict before paint. The last pass's bands are applied with
+            let passes = self.lazy_band_pass_budget;
+            if self.left_lazy_keys_unbuilt() {
+                tracing::debug!(
+                    passes,
+                    "a lazy window lacks more children than a frame builds; \
+                     the next frame goes on"
+                );
+            } else {
+                tracing::warn!(
+                    passes,
+                    "lazy sliver band did not settle within the frame's pass budget; \
+                     the remaining children are deferred to the next frame"
+                );
+            }
+            // Evict before paint. The last pass's regions are applied with
             // no builds, and the slivers they touched are marked for the
-            // final `run_frame`'s layout — so a resident the band dropped
+            // final `run_frame`'s layout, so a resident the region dropped
             // is gone before anything paints, hit-tests, or assembles
-            // semantics over it. The requests stay queued for the
-            // post-frame service, as the deferral intends.
+            // semantics over it. The wanted children stay with their render
+            // objects for the post-frame service, as the deferral intends.
             self.service_child_requests_evict_only(tree, pipeline);
         }
         // Lazy eviction runs first, so the error below reports a tree that is

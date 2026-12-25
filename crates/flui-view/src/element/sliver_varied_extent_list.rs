@@ -2,13 +2,12 @@
 //! [`SliverVariedExtentList`]: a lazily built list whose items take the extent a delegate
 //! gives each of them.
 
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use flui_objects::{ItemExtentDelegate, Placement, RenderSliverVariedExtentList, StickyRows};
 
-use super::sliver_adaptor::{ItemCount, LazyMultiBoxRender, SliverMultiBoxAdaptor};
-use crate::BoxedView;
+use super::lazy_render::{ItemBuilder, LazyMultiBoxRender};
+use super::sliver_adaptor::{ItemCount, SliverMultiBoxAdaptor};
 
 /// The configuration of a [`SliverVariedExtentList`]: the delegate that gives each item its
 /// extent, shared across rebuilds so an unchanged one keeps its identity, and the headers of
@@ -72,22 +71,11 @@ impl LazyMultiBoxRender for RenderSliverVariedExtentList {
         RenderSliverVariedExtentList::set_collection_label(self, label)
     }
 
-    fn set_pinned_indices(
-        &mut self,
-        pinned: &BTreeSet<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        RenderSliverVariedExtentList::set_pinned_indices(self, pinned)
-    }
-
     fn set_placement(
         &mut self,
         placement: Option<&Placement>,
     ) -> flui_rendering::RenderUpdateImpact {
         RenderSliverVariedExtentList::set_placement(self, placement)
-    }
-
-    fn kept_outside_band(&self) -> Option<usize> {
-        RenderSliverVariedExtentList::kept_outside_band(self)
     }
 }
 
@@ -103,7 +91,7 @@ impl SliverVariedExtentList {
     pub fn new(
         item_count: impl Into<ItemCount>,
         delegate: Rc<dyn ItemExtentDelegate>,
-        builder: Rc<dyn Fn(usize) -> Option<BoxedView>>,
+        builder: ItemBuilder<usize>,
     ) -> Self {
         SliverMultiBoxAdaptor::with_config(VariedExtentConfig::new(delegate), item_count, builder)
     }

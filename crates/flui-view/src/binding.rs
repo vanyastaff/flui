@@ -395,7 +395,11 @@ impl WidgetsBinding {
         let mut inner = self.inner.write();
         let mut caught = FirstPanic::new();
         if caught
-            .contain(|| inner.element_tree.replay_mounts(&*observer))
+            .contain(|| {
+                inner
+                    .element_tree
+                    .replay_mounts(&inner.build_owner, &*observer);
+            })
             .is_some()
         {
             inner.build_owner.set_tree_observer(observer);

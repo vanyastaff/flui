@@ -130,7 +130,7 @@ impl BuildOwner {
 impl ElementTree {
     /// Replay the live tree as synthetic `ElementMounted`, pre-order from the root
     /// (parked inactive keyed elements are not replayed).
-    pub fn replay_mounts(&self, observer: &dyn TreeObserver);
+    pub fn replay_mounts(&self, owner: &BuildOwner, observer: &dyn TreeObserver);
 }
 impl WidgetsBinding {
     /// Under ONE `inner` write guard: replay, then install. Frame drives hold the same

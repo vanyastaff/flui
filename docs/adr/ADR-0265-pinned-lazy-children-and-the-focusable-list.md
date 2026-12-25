@@ -71,9 +71,10 @@ same way.
 
 ### §2 The sliver lays the pinned child out, and nothing else sees it
 
-Each lazy sliver keeps a `PinnedChildren` (`crates/flui-objects/src/sliver/pinned.rs`). After the
-band, it lays out every attached child whose index is pinned and outside the band, other than a
-list's stuck header (below), under the band's child constraints, at the place the band would give
+Each lazy sliver keeps a `PinnedChildren<K>` (`crates/flui-objects/src/sliver/pinned.rs`). After
+the band, it lays out every attached child whose key is pinned and that its region does not hold
+(a list's stuck header is the region's kept key), under the band's child constraints, at the place
+the band would give
 it: the virtualizer's offset for that index in `RenderSliverList` and
 `RenderSliverVariedExtentList` (the varied-extent list lays it out at its answer: the index's, or
 one asked once for a row the index holds none for and kept beside the index, since a pin moves no

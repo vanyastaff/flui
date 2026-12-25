@@ -482,8 +482,8 @@ A render object that wants its hidden children skipped clips in its fragment
 
 ### Set positions belong to members and totals belong to collection containers
 
-The sparse host stamps `SliverSlot { logical, semantic }` into each resident's
-parent data. A missing semantic position denotes a non-member, such as a
+The lazy host stamps a `LazySlot` (ADR-0453 §4) into each resident's parent data, which for a list
+holds a `SliverSlot { logical, semantic }`. A missing semantic position denotes a non-member, such as a
 separator. Automatic membership retains the host's generational `RenderId` and
 does not allocate an indexing render node. Explicit `IndexedSemantics` inside a
 row's semantics boundary takes precedence after fragment folding.

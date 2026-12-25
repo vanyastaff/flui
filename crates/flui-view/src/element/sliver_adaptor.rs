@@ -1,4 +1,4 @@
-//! `SliverAdaptorElement<R>` — element-tree backend shared by every lazy
+//! `SliverAdaptorElement<R>`: element-tree backend shared by every lazy
 //! multi-box sliver.
 //!
 //! # What this is
@@ -10,34 +10,30 @@
 //! [`LazyMultiBoxRender`]:
 //!
 //! - **Render half** (`flui-objects`): a concrete `RenderSliver` implementor
-//!   (`RenderSliverList`, `RenderSliverGrid`, …) — emits build requests via
-//!   `SliverLayoutContext::request_child_build` for absent slots, and emits
-//!   `emit_retain_band` for eviction.
-//! - **Element half** (this module): [`SliverAdaptorElement<R>`] — registered
-//!   as a `ChildManager` in `BuildOwner`; receives the post-layout requests
-//!   and retain-bands via `service_child_requests` and drives `SparseChildren`
-//!   to build or evict lazy children.
+//!   states what it needs in its [`LazyDemand`](flui_rendering::lazy::LazyDemand)
+//!   as it lays out: the absent children it wants and the region it keeps.
+//! - **Element half** (this module): [`SliverAdaptorElement<R>`], whose manager
+//!   is registered as a `ChildManager` in `BuildOwner`, takes that demand
+//!   between two layout passes and has [`LazyChildren`] build and evict.
 //!
 //! A render object joins this family by implementing [`LazyMultiBoxRender`]
 //! (its `Config` associated type carries whatever configuration knob the view
-//! exposes — a per-item extent estimate, a grid delegate, …) and pairing it
-//! with a `pub type Alias = SliverMultiBoxAdaptor<TheRenderObject>;` — no new
-//! manager, behavior, or element type is needed. [`SliverList`] and
-//! [`SliverGrid`] are the two production instances today.
+//! exposes: a per-item extent estimate, a grid delegate, …) and pairing it
+//! with a `pub type Alias = SliverMultiBoxAdaptor<TheRenderObject>;`. No new
+//! manager, behavior, or element type is needed.
 //!
 //! # Lifecycle
 //!
 //! 1. **first build**: the inner `RenderBehavior` creates the render object,
 //!    and then `SliverAdaptorBehavior::register_manager` registers
 //!    `Rc::clone(&self.manager)` in `BuildOwner::child_manager_registry` keyed
-//!    by the sliver's `RenderId`. The generic `RenderBehavior` has no way to
+//!    by the sliver's `RenderId`, and has the keep-alive table lay the sliver
+//!    out when a hold ends. The generic `RenderBehavior` has no way to
 //!    reach this element's child-manager.
-//! 2. **service**: `BuildOwner::service_child_requests` drains the
-//!    `PipelineOwner`'s pending buffers, groups by `RenderId`, and calls
-//!    [`SliverAdaptorManager::service`] — which evicts out-of-band children
-//!    via `SparseChildren::retain_band` and builds new ones via
-//!    `SparseChildren::ensure`.
-//! 3. **unmount**: the tree's owned-child walk snapshots sparse residents and
+//! 2. **service**: `BuildOwner::service_child_requests` goes through the
+//!    render objects whose demand is owed and calls
+//!    [`SliverAdaptorManager::service`].
+//! 3. **unmount**: the tree's owned-child walk snapshots the residents and
 //!    retires descendants before their host. [`SliverAdaptorBehavior::on_unmount`]
 //!    then unregisters the manager and removes the render object. Dense
 //!    reconciliation still sees an empty `child_ids` list.
@@ -45,32 +41,31 @@
 //! # Invariant: host `child_ids` stays empty
 //!
 //! `build_into_views` returns `ChildViews::none()` so the dense reconciler in
-//! `build_scope` never touches the lazy children. The lazy children live only
-//! in `SparseChildren::by_logical_index`; they are managed by
-//! `service_child_requests`, and a resident whose lifecycle hook panics as it
-//! rebuilds is replaced through `sparse_children::replace_failed_resident`,
-//! which re-points that map.
+//! `build_scope` never touches the lazy children. They live only in
+//! [`LazyChildren`]; they are managed by `service_child_requests`, and a
+//! resident whose lifecycle hook panics as it rebuilds is replaced through
+//! `failed_child::replace_failed_child`, which re-points that map.
 
-use std::{cell::RefCell, collections::BTreeSet, fmt, marker::PhantomData, rc::Rc};
+use std::{cell::RefCell, fmt, marker::PhantomData, rc::Rc};
 
-use flui_foundation::{ElementId, RenderId, ViewKey};
+use flui_foundation::{ElementId, RenderId, ViewKey, panic::FirstPanic};
 use flui_objects::{
     CarouselConfig, CarouselItemFrames, Placement, RenderSliverCarousel,
     RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList, StickyRows,
 };
 use flui_rendering::{
-    parent_data::SliverMultiBoxAdaptorParentData, pipeline::PipelineCell, protocol::SliverProtocol,
-    traits::RenderSliver,
+    RenderUpdateImpact, lazy::LazyKey, parent_data::LazySlot, pipeline::PipelineCell,
+    protocol::SliverProtocol,
 };
 use flui_semantics::SetSize;
 
-use super::sparse_children::{ReconcileSource, build_item_or_report};
 use super::{
     Variable,
     behavior::{ElementBehavior, RenderBehavior, finish_render_build, should_build_render},
-    child_manager::ChildManager,
+    child_manager::{ChildManager, Served, ServicePass},
     generic::ElementCore,
-    sparse_children::SparseChildren,
+    lazy_children::{ChildSource, LazyChildren, ServiceScope},
+    lazy_render::{FindKey, ItemBuilder, LazyMultiBoxRender},
     unified::Element,
 };
 use crate::{
@@ -79,102 +74,6 @@ use crate::{
     tree::ElementTree,
     view::{RenderView, View},
 };
-
-/// A delegate's key → index callback.
-pub(crate) type FindIndexByKey = Rc<dyn Fn(&dyn ViewKey) -> Option<usize>>;
-
-/// A delegate's item factory: the view at a logical index, `None` past the end.
-pub(crate) type ItemBuilder = Rc<dyn Fn(usize) -> Option<BoxedView>>;
-
-// ============================================================================
-// LAZY MULTI-BOX RENDER TRAIT
-// ============================================================================
-
-/// A render object that [`SliverMultiBoxAdaptor<R>`] can drive as a lazy,
-/// element-built multi-child sliver.
-///
-/// Implementing this trait is the entire cost of joining the lazy-adaptor
-/// family: no new `ChildManager`, `ElementBehavior`, or element type alias is
-/// needed — the crate-private `SliverAdaptorManager<R>` and
-/// `SliverAdaptorBehavior<R>` are generic over any `R: LazyMultiBoxRender`.
-///
-/// `RenderSliverList` and `RenderSliverGrid` (both in `flui-objects`) are
-/// the two production implementors, paired with the [`SliverList`] and
-/// [`SliverGrid`] view aliases respectively.
-pub trait LazyMultiBoxRender:
-    RenderSliver<Arity = Variable, ParentData = SliverMultiBoxAdaptorParentData> + 'static
-{
-    /// The render-object-specific configuration the view carries — a
-    /// per-item extent estimate for a list, a grid delegate for a grid, …
-    type Config: Clone + std::fmt::Debug + 'static;
-
-    /// Label naming this render family, used only for `Debug`/log output
-    /// (the view's `Debug` impl and [`ElementBehavior::debug_kind`]).
-    const KIND: &'static str;
-
-    /// Construct a new render object over `item_count` items configured by
-    /// `config`. Mirrors the render object's own `new` constructor.
-    fn create(config: &Self::Config, item_count: usize) -> Self;
-
-    /// Apply a changed `config` to an existing render object.
-    ///
-    /// The adaptor's [`RenderView::update_render_object`] ORs the result with
-    /// `set_item_count`'s impact and an unconditional
-    /// [`RenderUpdateImpact::LAYOUT`](flui_rendering::RenderUpdateImpact::LAYOUT) —
-    /// the builder closure is opaque and reconciliation cannot compare its
-    /// behavior, so every replacement conservatively refreshes resident
-    /// children and relayouts them.
-    fn update(&mut self, config: &Self::Config) -> flui_rendering::RenderUpdateImpact;
-
-    /// The render object's current item count (the data-source length as
-    /// last told).
-    fn item_count(&self) -> usize;
-
-    /// Update the known item count. Call when the data-source length changes.
-    fn set_item_count(&mut self, item_count: usize) -> flui_rendering::RenderUpdateImpact;
-
-    /// Installs the effective semantic mapping's declared member count.
-    /// Unknown totals remain unknown even when layout probes a finite length.
-    fn set_semantic_set_size(&mut self, count: Option<usize>)
-    -> flui_rendering::RenderUpdateImpact;
-
-    /// Names the collection for assistive technology: the label of the list
-    /// or grid node the render object publishes. `None` publishes no name.
-    fn set_collection_label(
-        &mut self,
-        label: Option<&std::sync::Arc<str>>,
-    ) -> flui_rendering::RenderUpdateImpact;
-
-    /// Installs the logical indices of the attached children that are pinned
-    /// ([`KeepAliveHandle::pin`](crate::owner::KeepAliveHandle::pin)) and lie
-    /// outside the retained band. The render object lays each of them out at
-    /// its estimated offset after the band, keeps it out of its geometry,
-    /// anchor and measured extents, and skips it in paint and hit testing.
-    /// An index with no attached child is ignored.
-    fn set_pinned_indices(
-        &mut self,
-        pinned: &BTreeSet<usize>,
-    ) -> flui_rendering::RenderUpdateImpact;
-
-    /// Animate children into new positions when the owner's roster changes
-    /// (see [`Placement`]); `None` places them at once. A render object that
-    /// cannot animate placement ignores it, which is the default.
-    fn set_placement(
-        &mut self,
-        placement: Option<&Placement>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let _ = placement;
-        flui_rendering::RenderUpdateImpact::NONE
-    }
-
-    /// The one index the last layout wants built though it lies outside the band it retained
-    /// (a list's stuck header), or `None`, which is the default. The element keeps it with the
-    /// children a keep-alive lease holds: its reconcile updates it, its eviction spares it and
-    /// a build request for it is admitted.
-    fn kept_outside_band(&self) -> Option<usize> {
-        None
-    }
-}
 
 /// Whether an update must re-consult the delegate for the resident children.
 ///
@@ -221,7 +120,7 @@ pub struct StaticChildren {
     /// adaptors built over one delegate carry the same `Rc`s, which is what
     /// the adaptor's update compares to decide whether the residents need
     /// a refresh (identity of the children decides).
-    delegate_pair: std::cell::OnceCell<(ItemBuilder, FindIndexByKey)>,
+    delegate_pair: std::cell::OnceCell<(ItemBuilder<usize>, FindKey<usize>)>,
 }
 
 impl Drop for StaticChildren {
@@ -320,17 +219,17 @@ impl StaticChildren {
 
     /// The builder and key callback an adaptor takes — the same pair every
     /// time for one delegate, so adaptors built over it compare as unchanged.
-    fn delegate_pair(self: &Rc<Self>) -> (ItemBuilder, FindIndexByKey) {
+    fn delegate_pair(self: &Rc<Self>) -> (ItemBuilder<usize>, FindKey<usize>) {
         let (builder, find) = self.delegate_pair.get_or_init(|| {
             // The closures hold a weak reference: a strong one would keep
             // the delegate alive through its own cache, a cycle nothing
             // could break.
             let weak = Rc::downgrade(self);
-            let builder: ItemBuilder = {
+            let builder: ItemBuilder<usize> = {
                 let weak = weak.clone();
                 Rc::new(move |index: usize| weak.upgrade().and_then(|this| this.build(index)))
             };
-            let find: FindIndexByKey = Rc::new(move |key: &dyn ViewKey| {
+            let find: FindKey<usize> = Rc::new(move |key: &dyn ViewKey| {
                 weak.upgrade().and_then(|this| this.find_index_by_key(key))
             });
             (builder, find)
@@ -380,7 +279,7 @@ impl<R: LazyMultiBoxRender> SliverMultiBoxAdaptor<R> {
 ///
 /// [`has_children`](RenderView::has_children) returns `false` so
 /// `build_into_views` returns `ChildViews::none()`. The dense reconciler must
-/// never touch the lazy children — they are managed by `SparseChildren`
+/// never touch the lazy children: they are managed by `LazyChildren`
 /// via `BuildOwner::service_child_requests`.
 pub struct SliverMultiBoxAdaptor<R: LazyMultiBoxRender> {
     /// Render-object-specific configuration (the per-item extent estimate
@@ -396,13 +295,13 @@ pub struct SliverMultiBoxAdaptor<R: LazyMultiBoxRender> {
     pub(crate) item_count: ItemCount,
     /// Given a logical index, produces the item's view. Returns `None` when
     /// the index is past the end of the data source.
-    pub(crate) builder: Rc<dyn Fn(usize) -> Option<BoxedView>>,
+    pub(crate) builder: ItemBuilder<usize>,
     /// Maps an item's key to its current index in the data source, so a
     /// keyed child whose data moved *out of the resident band* is still
     /// found and its state kept. Keyed
     /// moves *within* the band need no callback: the reconcile matches
     /// residents by key on its own.
-    pub(crate) find_index_by_key: Option<FindIndexByKey>,
+    pub(crate) find_index_by_key: Option<FindKey<usize>>,
     /// How these children map onto the semantic set a screen reader announces,
     /// or `None` for the default — every child a member, at its own logical
     /// index, in a set as large as `item_count`.
@@ -464,7 +363,7 @@ impl<R: LazyMultiBoxRender> SliverMultiBoxAdaptor<R> {
     pub fn with_config(
         config: R::Config,
         item_count: impl Into<ItemCount>,
-        builder: Rc<dyn Fn(usize) -> Option<BoxedView>>,
+        builder: ItemBuilder<usize>,
     ) -> Self {
         let item_count = item_count.into();
         Self {
@@ -621,7 +520,7 @@ impl<R: LazyMultiBoxRender> RenderView for SliverMultiBoxAdaptor<R> {
     }
 
     fn visit_child_views(&self, _visitor: &mut dyn FnMut(&BoxedView)) {
-        // No dense children to visit — this element only hosts lazy/sparse children.
+        // No dense children to visit — this element only hosts lazy children.
     }
 }
 
@@ -654,285 +553,199 @@ impl<R: LazyMultiBoxRender> crate::element::RenderElementBase for SliverAdaptorE
 }
 
 // ============================================================================
-// MANAGER
-// ============================================================================
+
+/// The host element of a lazy sliver and the render object it serves.
+#[derive(Clone, Copy, Debug)]
+struct HostAt {
+    element: ElementId,
+    render_id: RenderId,
+}
 
 /// The `ChildManager` implementation shared by every live lazy multi-box
 /// adaptor element, generic over the render object family `R`.
 ///
-/// Holds the `SparseChildren` bookkeeping, the host element id, and the item
-/// builder. Called by `BuildOwner::service_child_requests` after each layout
-/// pass; not reachable from any other path (single-threaded call site).
+/// It reads and writes the render object for [`LazyChildren`], which holds the
+/// children and does the work of a service. Called by
+/// `BuildOwner::service_child_requests` between two layout passes; not
+/// reachable from any other path (single-threaded call site).
 pub(crate) struct SliverAdaptorManager<R: LazyMultiBoxRender> {
-    /// Sparse logical-index → ElementId map for built children.
-    sparse_children: SparseChildren,
-    /// The element id of the adaptor host element. `None` until the host's
-    /// first build stamps it, which comes before `service` runs.
-    host_element_id: Option<ElementId>,
+    /// The children, by logical index.
+    children: LazyChildren<usize>,
+    /// The host and its render object. `None` until the host's first build
+    /// registers the manager, which comes before a service runs, and after
+    /// the host unmounted.
+    at: Option<HostAt>,
     /// Item factory. `Rc` so it's shared with [`SliverMultiBoxAdaptor<R>`]
-    /// and the behavior without cloning the closure.
-    builder: Rc<dyn Fn(usize) -> Option<BoxedView>>,
+    /// without cloning the closure.
+    builder: ItemBuilder<usize>,
     /// The view's key → index callback, if any (see
     /// [`SliverMultiBoxAdaptor::find_index_by_key`]).
-    find_index_by_key: Option<FindIndexByKey>,
-    /// The sliver's render id, for clamping its item count when the builder
-    /// declines an index below it (the data source shrank).
-    render_id: Option<RenderId>,
-    /// Set by [`SliverAdaptorBehavior::on_view_updated`] whenever the parent
-    /// hands this element a new view; consumed (and cleared) by the next
-    /// `service` call, which re-consults `builder` for every currently-
-    /// resident index via `SparseChildren::reconcile`. A delegate change
-    /// re-builds every resident child, not only newly-visible ones.
-    ///
-    /// The "next `service` call" is guaranteed to land in the SAME frame as
-    /// the view update, on two legs that must both stay unconditional: this
-    /// adaptor's render update includes layout because its builder delegate
-    /// conservatively rebuilds resident children, and every `R`'s
-    /// `perform_layout` emits its retain band on every layout pass (list) or
-    /// every exit path (grid: empty grid, window-past-end, and the normal
-    /// path) — so the frame's `service_child_requests` pass never takes its
-    /// empty early-return after a sliver view update. An early-out added to
-    /// either leg turns this flag into deferred-forever work.
-    needs_resident_refresh: bool,
+    find_key: Option<FindKey<usize>>,
+    /// The view's semantic-set mapping: with an index of `children`, the
+    /// position of that child.
+    semantics: SemanticSetMapping,
     /// Ties this manager to its render object family without storing an `R`
-    /// value — the manager never owns a render object, only reads/writes one
-    /// through `pipeline` by `render_id`.
+    /// value: the manager never owns a render object, only reads and writes
+    /// one through `pipeline` by its id.
     _render: PhantomData<R>,
 }
 
-impl<R: LazyMultiBoxRender> std::fmt::Debug for SliverAdaptorManager<R> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<R: LazyMultiBoxRender> fmt::Debug for SliverAdaptorManager<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SliverAdaptorManager")
-            .field("built_children", &self.sparse_children.len())
-            .field("host_element_id", &self.host_element_id)
-            .field("render_id", &self.render_id)
-            .field("needs_resident_refresh", &self.needs_resident_refresh)
+            .field("at", &self.at)
+            .field("children", &self.children.len())
+            .field("semantics", &self.semantics)
             .finish_non_exhaustive()
     }
+}
+
+/// Lends the render object of the lazy host at `at` to `visit`.
+///
+/// # Panics
+///
+/// Panics when the object is another type or is lent already. The build owner
+/// serves a host whose node is in the render tree, and lends an object to one
+/// reader at a time.
+fn with_render_object<R: LazyMultiBoxRender>(
+    pipeline: &PipelineCell,
+    at: HostAt,
+    visit: impl FnOnce(&mut R) -> RenderUpdateImpact,
+) -> RenderUpdateImpact {
+    let HostAt { element, render_id } = at;
+    pipeline
+        .update_render_object::<R>(render_id, visit)
+        .unwrap_or_else(|| {
+            panic!(
+                "BUG: the lazy host {element:?} cannot be lent its render object {render_id:?}, \
+                 a {}",
+                R::KIND
+            )
+        })
 }
 
 impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
     fn service(
         &mut self,
-        requested_indices: &[usize],
-        retain_first: usize,
-        retain_last: usize,
+        pass: ServicePass,
         tree: &mut ElementTree,
         owner: &mut ElementOwner<'_>,
         pipeline: &PipelineCell,
-    ) -> bool {
-        let Some(host) = self.host_element_id else {
-            // service called before mount: programming-contract violation;
-            // warn loudly but do not panic (production robustness).
-            tracing::warn!("SliverAdaptorManager::service called before host element was mounted");
-            return false;
+    ) -> Served {
+        let at = self
+            .at
+            .expect("BUG: a registered child manager knows its host");
+        let wanted = self.children.begin();
+        let mut region = None;
+        let mut item_count = 0;
+        let _unchanged = with_render_object::<R>(pipeline, at, |render_object| {
+            region = match pass {
+                ServicePass::Build => render_object.take_demand(wanted),
+                ServicePass::EvictOnly => render_object.region(),
+            };
+            item_count = render_object.item_count();
+            RenderUpdateImpact::NONE
+        });
+        let Some(region) = region else {
+            return Served::Settled;
         };
-        // Resolved once for this service pass — see `SparseChildren::reconcile`'s
-        // identical computation for why it is the host's `view_type_id`, not an
-        // item's: a lazy-delegate panic (the item builder here) has no item view
-        // to name yet.
-        let host_view_type_id = tree
-            .get(host)
-            .map(|node| node.element().view_type_id())
-            .expect("BUG: host must be live while its own ChildManager services it");
+        // A host moved by a `GlobalKey` has attached its render object again since the last
+        // service, and the earlier handle refuses every mark.
+        watch_for_releases(at, owner, pipeline);
 
-        // The kept set, resolved to its residents before the reconcile can
-        // move one: the reconcile and the build admission below read it, and
-        // the band eviction reads its kept index and resolves the holds again,
-        // since the reconcile's updates may take or release one.
-        let kept = self
-            .sparse_children
-            .kept_outside_band(self.kept_index(pipeline), tree, owner);
-        // Reconcile against the (possibly just-updated) delegate BEFORE
-        // evicting by band: a keyed resident whose old index falls outside
-        // the new band but whose data moved inside it is relocated by the
-        // reconcile, and only then does the band eviction judge it — by its
-        // new index. Evicting first destroyed such a resident and the
-        // request pass mounted fresh state.
-        let refresh_did_work = if self.needs_resident_refresh {
-            owner.global_key_reservations.note_items_refresh(host);
-            let outcome = self.sparse_children.reconcile(
-                ReconcileSource {
-                    builder: &*self.builder,
-                    find_index_by_key: self.find_index_by_key.as_deref(),
-                    item_count: self.item_count(pipeline),
-                    retain_band: (retain_first, retain_last),
-                    kept: &kept,
-                },
-                host,
+        let host_view_type = tree
+            .get(at.element)
+            .map(|node| node.element().view_type_id())
+            .expect("BUG: a lazy host is live while its children are served");
+        let worked = self.children.serve(
+            region,
+            &ChildSource {
+                builder: &*self.builder,
+                find_key: self.find_key.as_deref(),
+                holds: &|index| index < item_count,
+                slot_of: &|index| LazySlot::Index(self.semantics.slot_for(index)),
+                ends_at_decline: R::ENDS_AT_DECLINE,
+            },
+            &mut ServiceScope {
+                host: at.element,
+                host_view_type,
                 tree,
                 owner,
-                pipeline,
-            );
-            // Spent once every resident is refreshed: a pass that panicked on
-            // the way is owed again.
-            self.needs_resident_refresh = false;
-            let clamped = outcome
-                .end_reached_at
-                .is_some_and(|end| self.clamp_render_item_count(end, pipeline));
-            outcome.did_work || clamped
+            },
+        );
+
+        let outcome = self.children.outcome();
+        let unbuilt = !outcome.unbuilt.is_empty();
+        let impact = with_render_object::<R>(pipeline, at, |render_object| {
+            let declined = if outcome.declined.is_empty() {
+                RenderUpdateImpact::NONE
+            } else {
+                render_object.decline(outcome.declined)
+            };
+            if unbuilt && pass == ServicePass::Build {
+                render_object.restore_demand(outcome.unbuilt);
+            }
+            declined | render_object.set_pinned(outcome.pinned)
+        });
+        if worked || !impact.is_none() {
+            Served::Worked { unbuilt }
         } else {
-            false
-        };
-        // Then evict what the retain band no longer covers. An index that
-        // falls outside the band and was also requested (a mid-scroll jump)
-        // is correctly evicted then not rebuilt.
-        let retain_did_work =
-            self.sparse_children
-                .retain_band(retain_first, retain_last, &kept, tree, owner);
-        // Build each requested index that is (a) within the retain band or the
-        // kept index and (b) not already built. We check first to avoid calling the builder
-        // for already-present indices (idempotency without closure overhead)
-        // and to accurately track whether any new child was mounted.
-        let mut any_new_build = false;
-        let mut reached_end_at: Option<usize> = None;
-        for &logical_index in requested_indices {
-            if (logical_index < retain_first || logical_index >= retain_last)
-                && !kept.admits(logical_index)
-            {
-                // Fell outside the band we just retained and is not the kept
-                // index: skip.
-                continue;
-            }
-            if reached_end_at.is_some_and(|end| logical_index >= end) {
-                continue;
-            }
-            if self.sparse_children.get(logical_index).is_some() {
-                // Already built — no work needed.
-                continue;
-            }
-            match build_item_or_report(
-                &*self.builder,
-                logical_index,
-                host,
-                host_view_type_id,
-                tree,
-                owner,
-            ) {
-                Some(view) => {
-                    self.sparse_children
-                        .ensure(logical_index, &view, host, tree, owner, pipeline);
-                    any_new_build = true;
-                }
-                None => {
-                    // The builder declined: the data source ends here. The
-                    // render object's count follows, so the next pass reports
-                    // the real extent and the viewport clamps.
-                    reached_end_at =
-                        Some(reached_end_at.map_or(logical_index, |end| end.min(logical_index)));
-                }
-            }
+            Served::Settled
         }
-        let count_clamped = reached_end_at
-            .is_some_and(|end_index| self.clamp_render_item_count(end_index, pipeline));
-        let pins_changed = self.sync_pinned(retain_first, retain_last, host, tree, owner, pipeline);
-        retain_did_work || refresh_did_work || any_new_build || count_clamped || pins_changed
+    }
+
+    fn restore_unserved(&mut self, pipeline: &PipelineCell) {
+        let Some(at) = self.at else {
+            return;
+        };
+        let outcome = self.children.outcome();
+        // An object that cannot be lent is what the service panicked for, and its demand was
+        // not taken.
+        let _lent = pipeline.update_render_object::<R>(at.render_id, |render_object| {
+            let declined = if outcome.declined.is_empty() {
+                RenderUpdateImpact::NONE
+            } else {
+                render_object.decline(outcome.declined)
+            };
+            render_object.restore_demand(outcome.unbuilt);
+            declined
+        });
     }
 
     fn host(&self) -> Option<ElementId> {
-        self.host_element_id
+        self.at.map(|at| at.element)
     }
 
     fn forget_child(&mut self, child: ElementId) {
-        self.sparse_children.forget(child);
+        self.children.forget(child);
     }
 
-    fn holds_resident(&self, logical_index: usize, child: ElementId) -> bool {
-        self.sparse_children.get(logical_index) == Some(child)
+    fn resident_slot(&self, child: ElementId) -> Option<LazySlot> {
+        let index = self.children.key_of(child)?;
+        Some(LazySlot::Index(self.semantics.slot_for(index)))
     }
 
-    fn seat_resident(&mut self, logical_index: usize, child: ElementId) {
-        self.sparse_children.seat(logical_index, child);
+    fn seat_resident(&mut self, slot: LazySlot, child: ElementId) {
+        let index = usize::of_slot(slot)
+            .expect("BUG: a sliver's host is handed back the index it answered");
+        self.children.seat(index, child);
     }
 
     fn extend_children(&self, out: &mut Vec<ElementId>) {
-        out.extend(self.sparse_children.iter_built().map(|(_, child)| child));
+        out.extend(self.children.iter());
     }
 
     fn retire_children(&mut self) {
-        self.sparse_children = SparseChildren::new();
+        self.children.clear();
     }
 }
 
-impl<R: LazyMultiBoxRender> SliverAdaptorManager<R> {
-    /// Hand the render object the logical indices of this host's pinned
-    /// residents outside `[retain_first, retain_last)`, and watch for pins on
-    /// its behalf so a pin taken or released later lays it out again. Returns
-    /// whether the render object's pinned set changed.
-    fn sync_pinned(
-        &mut self,
-        retain_first: usize,
-        retain_last: usize,
-        host: ElementId,
-        tree: &ElementTree,
-        owner: &ElementOwner<'_>,
-        pipeline: &PipelineCell,
-    ) -> bool {
-        let Some(render_id) = self.render_id else {
-            return false;
-        };
-        let pinned_children = owner.keep_alive.pinned_children(tree);
-        let pinned: BTreeSet<usize> = self
-            .sparse_children
-            .iter_built()
-            .filter(|(index, child)| {
-                (*index < retain_first || *index >= retain_last) && pinned_children.contains(child)
-            })
-            .map(|(index, _)| index)
-            .collect();
-        pipeline.with_mut(|pipeline_owner| {
-            if let Some(handle) = pipeline_owner.local_render_invalidation_handle(render_id) {
-                owner.keep_alive.watch_pins(host, handle);
-            }
-            pipeline_owner
-                .update_render_object::<R>(render_id, |render_object| {
-                    render_object.set_pinned_indices(&pinned)
-                })
-                .is_some_and(|impact| !impact.is_none())
-        })
-    }
-
-    /// The index the render object's last layout wants built outside its band
-    /// ([`LazyMultiBoxRender::kept_outside_band`]).
-    fn kept_index(&self, pipeline: &PipelineCell) -> Option<usize> {
-        let render_id = self.render_id?;
-        pipeline.with(|owner| {
-            owner
-                .render_object::<R>(render_id)
-                .and_then(R::kept_outside_band)
-        })
-    }
-
-    /// The render object's current item count (the manager's view of the
-    /// data source length).
-    fn item_count(&self, pipeline: &PipelineCell) -> usize {
-        let Some(render_id) = self.render_id else {
-            return usize::MAX;
-        };
-        pipeline.with(|owner| {
-            owner
-                .render_object::<R>(render_id)
-                .map_or(usize::MAX, R::item_count)
-        })
-    }
-
-    /// Clamp the render object's item count to `end_index` when the builder
-    /// declined that index. Returns whether the count changed.
-    fn clamp_render_item_count(&mut self, end_index: usize, pipeline: &PipelineCell) -> bool {
-        let Some(render_id) = self.render_id else {
-            return false;
-        };
-        pipeline.with_mut(|owner| {
-            owner
-                .update_render_object::<R>(render_id, |render_object| {
-                    if end_index < render_object.item_count() {
-                        render_object.set_item_count(end_index)
-                    } else {
-                        flui_rendering::RenderUpdateImpact::NONE
-                    }
-                })
-                .is_some_and(|impact| !impact.is_none())
-        })
+/// Has the keep-alive table lay the sliver at `at` out when a hold ends.
+fn watch_for_releases(at: HostAt, owner: &ElementOwner<'_>, pipeline: &PipelineCell) {
+    let handle = pipeline
+        .with(|pipeline_owner| pipeline_owner.local_render_invalidation_handle(at.render_id));
+    if let Some(handle) = handle {
+        owner.keep_alive.watch(at.element, handle);
     }
 }
 
@@ -945,21 +758,14 @@ impl<R: LazyMultiBoxRender> SliverAdaptorManager<R> {
 ///
 /// Wraps [`RenderBehavior<SliverMultiBoxAdaptor<R>>`] (which handles
 /// render-object creation and removal) and additionally:
-/// - **first build**: stamps `host_element_id` on the manager and registers it in
-///   `BuildOwner::child_manager_registry` keyed by the sliver's `RenderId`, which
-///   the generic `RenderBehavior` cannot do: it does not reach the manager.
+/// - **first build**: stamps the host and its render object on the manager and
+///   registers it in `BuildOwner::child_manager_registry` keyed by the
+///   sliver's `RenderId`, which the generic `RenderBehavior` cannot do: it
+///   does not reach the manager.
 /// - **unmount**: retires the host after the owned-child walk visits residents (needed
 ///   because the host's own `child_ids` stays empty, so the normal
 ///   dense-unmount walk can't reach them) and unregisters from the registry.
 pub(crate) struct SliverAdaptorBehavior<R: LazyMultiBoxRender> {
-    /// This delegate's semantic-set mapping, cached off the view.
-    ///
-    /// Deliberately NOT on the manager, though cached for the same reason
-    /// `builder` is: `sliver_slot_for_child` runs from inside
-    /// `SparseChildren`'s own work, which already holds the manager borrow,
-    /// so borrowing it there again fails (as a mutex it deadlocked six
-    /// lazy-sliver tests). A plain field needs no borrow at all.
-    semantics: SemanticSetMapping,
     /// Handles the render object's creation / update / removal.
     inner: RenderBehavior<SliverMultiBoxAdaptor<R>>,
     /// Shared manager; `Rc` lets `create` insert a clone into the registry
@@ -967,12 +773,11 @@ pub(crate) struct SliverAdaptorBehavior<R: LazyMultiBoxRender> {
     manager: Rc<RefCell<SliverAdaptorManager<R>>>,
 }
 
-impl<R: LazyMultiBoxRender> std::fmt::Debug for SliverAdaptorBehavior<R> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<R: LazyMultiBoxRender> fmt::Debug for SliverAdaptorBehavior<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SliverAdaptorBehavior")
             .field("render_id", &self.inner.render_id)
-            .field("semantics", &self.semantics)
-            .field("manager", &*self.manager.borrow())
+            .field("manager", &self.manager)
             .finish()
     }
 }
@@ -981,23 +786,21 @@ impl<R: LazyMultiBoxRender> SliverAdaptorBehavior<R> {
     fn new(view: &SliverMultiBoxAdaptor<R>) -> Self {
         Self {
             inner: RenderBehavior::new(),
-            semantics: view.effective_semantics(),
             manager: Rc::new(RefCell::new(SliverAdaptorManager {
-                sparse_children: SparseChildren::new(),
-                host_element_id: None,
+                children: LazyChildren::new(),
+                at: None,
                 builder: Rc::clone(&view.builder),
-                find_index_by_key: view.find_index_by_key.clone(),
-                render_id: None,
-                needs_resident_refresh: false,
+                find_key: view.find_index_by_key.clone(),
+                semantics: view.effective_semantics(),
                 _render: PhantomData,
             })),
         }
     }
 
-    /// Schedules the layout that carries a resident refresh.
+    /// Schedules the layout that carries a reconcile.
     ///
-    /// Setting `needs_resident_refresh` on its own is inert: the refresh runs
-    /// *inside* the service pass that follows a layout, so a sliver left clean
+    /// Marking the children stale on its own is inert: the reconcile runs
+    /// *inside* the service that follows a layout, so a sliver left clean
     /// keeps handing out the slots it was stamped with until something
     /// unrelated lays it out.
     fn schedule_resident_refresh(&self, core: &ElementCore<SliverMultiBoxAdaptor<R>, Variable>) {
@@ -1013,53 +816,34 @@ where
         From<Box<dyn flui_rendering::traits::RenderObject<SliverProtocol>>>,
 {
     /// Registers the manager under the render object the first build created,
-    /// and stamps `host_element_id` on it for later `service` calls.
+    /// and has the keep-alive table lay that object out when a hold ends.
     fn register_manager(
         &mut self,
         core: &ElementCore<SliverMultiBoxAdaptor<R>, Variable>,
         owner: &mut ElementOwner<'_>,
     ) {
-        // The element is slab-stamped: `ElementTree::insert` does it before any
-        // build.
-        if let Some(self_id) = core.self_id() {
-            self.manager.borrow_mut().host_element_id = Some(self_id);
-        } else {
+        // The registration belongs here and not in the generic
+        // `RenderBehavior`, since only this behavior knows about the
+        // child-manager registry. A registered manager always knows both its
+        // element and its render object.
+        let (Some(element), Some(render_id), Some(pipeline)) =
+            (core.self_id(), self.inner.render_id, core.pipeline_owner())
+        else {
+            // No PipelineOwner in scope (a pure-element test), so no render
+            // object states a demand.
             tracing::warn!(
-                "SliverAdaptorBehavior: no self_id stamped; \
-                 ChildManager service will be a no-op"
+                "a lazy sliver has no render object; its child manager is not registered"
             );
-        }
-
-        // The manager is keyed by the sliver's RenderId. This
-        // registration belongs here, not in the generic `RenderBehavior`, since
-        // only this behavior knows about the child-manager registry. The
-        // manager's own `render_id` is stamped here too, independent of
-        // whether `self_id` was available above, so a manager that IS
-        // registered always has the `render_id` its `item_count` /
-        // `clamp_render_item_count` need; those two half-states must not
-        // travel together.
-        match self.inner.render_id {
-            Some(render_id) => {
-                self.manager.borrow_mut().render_id = Some(render_id);
-                owner.register_child_manager(
-                    render_id,
-                    Rc::clone(&self.manager) as Rc<RefCell<dyn ChildManager>>,
-                );
-                tracing::debug!(
-                    ?render_id,
-                    "SliverAdaptorBehavior: registered child manager"
-                );
-            }
-            None => {
-                // Happens when there is no PipelineOwner in scope (e.g. in
-                // a pure-element test). `service_child_requests` will find no
-                // entry for this sliver and skip it gracefully.
-                tracing::warn!(
-                    "SliverAdaptorBehavior: no render_id (no PipelineOwner); \
-                     child manager not registered"
-                );
-            }
-        }
+            return;
+        };
+        let at = HostAt { element, render_id };
+        self.manager.borrow_mut().at = Some(at);
+        owner.register_child_manager(
+            render_id,
+            Rc::clone(&self.manager) as Rc<RefCell<dyn ChildManager>>,
+        );
+        watch_for_releases(at, owner, pipeline);
+        tracing::debug!(?render_id, "registered the child manager of a lazy sliver");
     }
 }
 
@@ -1099,13 +883,13 @@ where
     }
 
     /// Unregisters the manager and removes the render object after the owned
-    /// child walk has retired its sparse descendants.
+    /// child walk has retired its residents.
     fn on_unmount(
         &mut self,
         core: &mut ElementCore<SliverMultiBoxAdaptor<R>, Variable>,
         owner: &mut ElementOwner<'_>,
     ) {
-        // The ownership walk retires sparse descendants before this host.
+        // The ownership walk retires the residents before this host.
         // Dense reconcile slots stay empty; there is no deferred second teardown.
 
         // Unregister from the child-manager registry so no future
@@ -1117,7 +901,7 @@ where
                 "SliverAdaptorBehavior: unregistered child manager"
             );
         }
-        self.manager.borrow_mut().render_id = None;
+        self.manager.borrow_mut().at = None;
 
         // Remove the render object via the inner behavior.
         self.inner.on_unmount(core, owner);
@@ -1131,6 +915,8 @@ where
         self.inner.on_update(core, owner);
     }
 
+    /// Hands the manager the delegate of the new view, and has the residents
+    /// updated from it in the service that follows the layout scheduled here.
     fn on_view_updated(
         &mut self,
         core: &ElementCore<SliverMultiBoxAdaptor<R>, Variable>,
@@ -1141,88 +927,38 @@ where
         // update schedules (`RenderView::update_render_object`).
         self.inner.on_view_updated(core, old_view, owner);
 
-        // Refresh the stored builder and flag the resident children for
-        // re-consultation on the next `service` call — see
-        // `SliverAdaptorManager::needs_resident_refresh`'s doc comment for
-        // the contract and why it is needed at all
-        // (`SparseChildren::ensure` is otherwise idempotent for an
-        // already-built index, so without this an already-resident child
-        // would show stale content forever across a `pump_widget` root-swap
-        // that changes the backing item list/builder).
-        // Before the early return: the mapping can change while the delegate
-        // does not — same static children, same count, a different numbering —
-        // and a stale mapping announces a set that is no longer there.
-        let incoming = core.view().effective_semantics();
-        let semantics_changed = self.semantics.differs_from(&incoming);
-        self.semantics = incoming;
-        if semantics_changed {
-            // Residents keep the slot they were stamped with until something
-            // reconciles them. Nothing else here would.
-            self.manager.borrow_mut().needs_resident_refresh = true;
-        }
-
-        if !delegate_changed(old_view, core.view()) {
-            // Same builder, same key callback, same count: the residents
-            // cannot read differently. A builder delegate is a fresh closure
-            // per build and never compares equal, so it always refreshes.
-            //
-            // A changed mapping is the exception, and it is why this is not a
-            // bare return. The residents read the same content but must
-            // announce different positions; the refresh flagged above only
-            // runs in the service pass that follows a layout, and no layout is
-            // scheduled below this point. Without this the new numbering waits
-            // for an unrelated layout to carry it, and until one arrives every
-            // resident announces the set it was stamped with.
-            if semantics_changed {
-                self.schedule_resident_refresh(core);
+        let view = core.view();
+        // A builder delegate is a fresh closure per build and never compares
+        // equal, so it always refreshes the residents. The same static
+        // children read the same.
+        let delegate_changed = delegate_changed(old_view, view);
+        // What the manager held is the application's to drop, so it goes when
+        // this returns, after the manager's borrow has ended.
+        let _replaced = {
+            let mut manager = self.manager.borrow_mut();
+            // The mapping can change while the delegate does not: same static
+            // children, same count, a different numbering. The residents then
+            // read the same content and announce different positions, and the
+            // reconcile is what stamps them.
+            let semantics = view.effective_semantics();
+            let semantics_changed = manager.semantics.differs_from(&semantics);
+            if !delegate_changed && !semantics_changed {
+                return;
             }
-            return;
-        }
-        let mut manager = self.manager.borrow_mut();
-        manager.builder = Rc::clone(&core.view().builder);
-        manager
-            .find_index_by_key
-            .clone_from(&core.view().find_index_by_key);
-        manager.needs_resident_refresh = true;
-        drop(manager);
-
-        // A changed delegate under `ItemCount::Unknown` may mean a changed
-        // length, and nothing else can discover a GROWN one: the manager's
-        // clamp only ever shrinks the count (it fires when a requested index
-        // returns `None`), so a paged feed that gained a page — the case this
-        // variant's own doc names — would never have its new indices
-        // requested.
-        //
-        // The check is ONE builder call, not a re-search. `delegate_changed`
-        // is true on every rebuild for a builder delegate (a fresh closure
-        // never compares equal, exactly as `SliverChildBuilderDelegate.
-        // shouldRebuild` is always true), so re-probing here unconditionally
-        // would restore the per-rebuild search this design exists to avoid.
-        // Asking the builder for the index one past the end is O(1) and
-        // answers the only question that matters: `None` means the length is
-        // unchanged or shrank, and the clamp already handles shrinking;
-        // `Some` means it grew, and only then is a full search worth running.
-        if core.view().item_count == ItemCount::Unknown
-            && let (Some(render_id), Some(pipeline)) = (self.inner.render_id, core.pipeline_owner())
-        {
-            let builder = &*core.view().builder;
-            let current = pipeline.with(|pipeline_owner| {
-                pipeline_owner
-                    .render_object::<R>(render_id)
-                    .map(R::item_count)
+            manager.children.mark_stale();
+            let semantics = std::mem::replace(&mut manager.semantics, semantics);
+            let delegate = delegate_changed.then(|| {
+                (
+                    std::mem::replace(&mut manager.builder, Rc::clone(&view.builder)),
+                    std::mem::replace(&mut manager.find_key, view.find_index_by_key.clone()),
+                )
             });
-            if let Some(current) = current
-                && let Some(grown) = regrown_item_count(current, builder)
-            {
-                pipeline.with_mut(|pipeline_owner| {
-                    let _ = pipeline_owner.update_render_object::<R>(render_id, |render_object| {
-                        render_object.set_item_count(grown)
-                    });
-                });
-            }
+            (semantics, delegate)
+        };
+        if delegate_changed {
+            self.renew_source(core);
         }
-
-        // The refresh runs in the service pass after a layout: a delegate
+        // The reconcile runs in the service after a layout: a delegate
         // swap with an unchanged count and config would otherwise leave the
         // sliver clean and the residents stale until something else laid it
         // out.
@@ -1232,12 +968,66 @@ where
     fn render_id(&self) -> Option<RenderId> {
         self.inner.render_id()
     }
-    fn hosts_sparse_children(&self) -> bool {
+
+    fn hosts_lazy_children(&self) -> bool {
         true
     }
 
-    fn sliver_slot_for_child(&self, logical: usize) -> flui_rendering::parent_data::SliverSlot {
-        self.semantics.slot_for(logical)
+    /// # Panics
+    ///
+    /// Panics with a `BUG:` inside a service of this host, which writes the
+    /// map this reads: a service hands the positions it writes down by value.
+    fn lazy_slot_of(&self, child: ElementId) -> Option<LazySlot> {
+        let manager = self.manager.try_borrow().unwrap_or_else(|_| {
+            panic!(
+                "BUG: the lazy host of {:?} was asked for the position of {child:?} while it \
+                 serves its children",
+                self.inner.render_id
+            )
+        });
+        manager.resident_slot(child)
+    }
+}
+
+impl<R: LazyMultiBoxRender> SliverAdaptorBehavior<R> {
+    /// Tells the render object that its builder was replaced: the keys the
+    /// earlier one declined are asked for again, and a source of unknown
+    /// length that grew has its new length.
+    fn renew_source(&self, core: &ElementCore<SliverMultiBoxAdaptor<R>, Variable>) {
+        let (Some(render_id), Some(pipeline)) = (self.inner.render_id, core.pipeline_owner())
+        else {
+            return;
+        };
+        // A changed delegate under `ItemCount::Unknown` may mean a changed
+        // length, and nothing else can discover a GROWN one: a declined index
+        // only ever shrinks the count, so a paged feed that gained a page
+        // (the case this variant's own doc names) would never have its new
+        // indices requested.
+        //
+        // The check is ONE builder call, not a re-search. `delegate_changed`
+        // is true on every rebuild for a builder delegate, so re-probing here
+        // unconditionally would restore the per-rebuild search this design
+        // exists to avoid. Asking the builder for the index one past the end
+        // is O(1) and answers the only question that matters: `None` means
+        // the length is unchanged or shrank, and a declined index already
+        // handles shrinking; `Some` means it grew, and only then is a full
+        // search worth running.
+        let grown = if core.view().item_count == ItemCount::Unknown {
+            let current = pipeline.with(|pipeline_owner| {
+                pipeline_owner
+                    .render_object::<R>(render_id)
+                    .map(R::item_count)
+            });
+            current.and_then(|current| regrown_item_count(current, &*core.view().builder))
+        } else {
+            None
+        };
+        let _lent = pipeline.update_render_object::<R>(render_id, |render_object| {
+            let forgotten = render_object.forget_declined();
+            grown.map_or(forgotten, |count| {
+                forgotten | render_object.set_item_count(count)
+            })
+        });
     }
 }
 
@@ -1316,12 +1106,6 @@ impl LazyMultiBoxRender for RenderSliverList {
     ) -> flui_rendering::RenderUpdateImpact {
         RenderSliverList::set_collection_label(self, label)
     }
-    fn set_pinned_indices(
-        &mut self,
-        pinned: &BTreeSet<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        RenderSliverList::set_pinned_indices(self, pinned)
-    }
     type Config = ListConfig;
 
     const KIND: &'static str = "SliverList";
@@ -1351,10 +1135,6 @@ impl LazyMultiBoxRender for RenderSliverList {
     ) -> flui_rendering::RenderUpdateImpact {
         RenderSliverList::set_placement(self, placement)
     }
-
-    fn kept_outside_band(&self) -> Option<usize> {
-        RenderSliverList::kept_outside_band(self)
-    }
 }
 
 /// The new length of an [`ItemCount::Unknown`] source that has grown past
@@ -1381,7 +1161,7 @@ fn regrown_item_count(
     if current == usize::MAX {
         return None;
     }
-    super::sparse_children::item_exists(builder, current).then(|| probe_item_count(builder))
+    item_exists(builder, current).then(|| probe_item_count(builder))
 }
 
 /// How many items a lazy sliver has, when the caller knows.
@@ -1466,7 +1246,7 @@ impl From<usize> for ItemCount {
 pub fn probe_item_count(builder: &dyn Fn(usize) -> Option<BoxedView>) -> usize {
     // `lo` is a count known to be reachable (every index below it exists);
     // `hi` is a count known to be past the end, once the loop settles.
-    let exists = |index: usize| super::sparse_children::item_exists(builder, index);
+    let exists = |index: usize| item_exists(builder, index);
     if !exists(0) {
         return 0;
     }
@@ -1517,7 +1297,7 @@ impl SliverList {
     pub fn new(
         item_count: impl Into<ItemCount>,
         item_extent_estimate: f64,
-        builder: Rc<dyn Fn(usize) -> Option<BoxedView>>,
+        builder: ItemBuilder<usize>,
     ) -> Self {
         assert!(
             item_extent_estimate.is_finite() && item_extent_estimate > 0.0,
@@ -1553,14 +1333,14 @@ impl SliverList {
     pub fn separated(
         item_count: usize,
         item_extent_estimate: f64,
-        item_builder: Rc<dyn Fn(usize) -> Option<BoxedView>>,
-        separator_builder: Rc<dyn Fn(usize) -> Option<BoxedView>>,
+        item_builder: ItemBuilder<usize>,
+        separator_builder: ItemBuilder<usize>,
     ) -> Self {
         let child_count = item_count
             .checked_mul(2)
             .expect("BUG: item_count so large the interleaved child count overflows usize")
             .saturating_sub(1);
-        let builder: Rc<dyn Fn(usize) -> Option<BoxedView>> = Rc::new(move |index: usize| {
+        let builder: ItemBuilder<usize> = Rc::new(move |index: usize| {
             // Out-of-range consultation answers `None` before either
             // user builder runs.
             if index >= child_count {
@@ -1602,8 +1382,7 @@ impl SliverList {
     /// Logical index `i` serves `children[i]`.
     ///
     /// The lazy-adaptor protocol may re-consult the builder for an
-    /// already-resident index (`SparseChildren::refresh_resident`, driven by
-    /// `SliverAdaptorManager`'s internal `needs_resident_refresh` flag), so
+    /// already-resident index (a reconcile, after a delegate change), so
     /// an owned `Vec<BoxedView>` cannot be handed out by value more than
     /// once. Each call instead clones the stored [`BoxedView`], which shares
     /// its allocation: every call hands back the same view, the one a
@@ -1656,12 +1435,6 @@ impl LazyMultiBoxRender for RenderSliverGrid {
     ) -> flui_rendering::RenderUpdateImpact {
         RenderSliverGrid::set_collection_label(self, label)
     }
-    fn set_pinned_indices(
-        &mut self,
-        pinned: &BTreeSet<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        RenderSliverGrid::set_pinned_indices(self, pinned)
-    }
     type Config = Rc<dyn flui_rendering::delegates::SliverGridDelegate>;
 
     const KIND: &'static str = "SliverGrid";
@@ -1702,7 +1475,7 @@ impl SliverGrid {
     pub fn new(
         grid_delegate: impl flui_rendering::delegates::SliverGridDelegate + 'static,
         item_count: usize,
-        builder: Rc<dyn Fn(usize) -> Option<BoxedView>>,
+        builder: ItemBuilder<usize>,
     ) -> Self {
         let grid_delegate: Rc<dyn flui_rendering::delegates::SliverGridDelegate> =
             Rc::new(grid_delegate);
@@ -1768,12 +1541,6 @@ impl LazyMultiBoxRender for RenderSliverFixedExtentList {
     ) -> flui_rendering::RenderUpdateImpact {
         RenderSliverFixedExtentList::set_collection_label(self, label)
     }
-    fn set_pinned_indices(
-        &mut self,
-        pinned: &BTreeSet<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        RenderSliverFixedExtentList::set_pinned_indices(self, pinned)
-    }
     type Config = FixedExtentConfig;
 
     const KIND: &'static str = "SliverFixedExtentList";
@@ -1806,11 +1573,7 @@ impl SliverFixedExtentList {
     ///
     /// Panics if `item_extent` is not finite or not greater than zero.
     #[must_use]
-    pub fn new(
-        item_extent: f64,
-        item_count: usize,
-        builder: Rc<dyn Fn(usize) -> Option<BoxedView>>,
-    ) -> Self {
+    pub fn new(item_extent: f64, item_count: usize, builder: ItemBuilder<usize>) -> Self {
         assert!(
             item_extent.is_finite() && item_extent > 0.0,
             "item_extent must be finite and positive, got {item_extent}",
@@ -1861,12 +1624,6 @@ impl LazyMultiBoxRender for RenderSliverCarousel {
     ) -> flui_rendering::RenderUpdateImpact {
         RenderSliverCarousel::set_semantic_set_size(self, count)
     }
-    fn set_pinned_indices(
-        &mut self,
-        pinned: &BTreeSet<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        RenderSliverCarousel::set_pinned_indices(self, pinned)
-    }
     fn set_collection_label(
         &mut self,
         label: Option<&std::sync::Arc<str>>,
@@ -1896,193 +1653,24 @@ impl LazyMultiBoxRender for RenderSliverCarousel {
 
 /// A lazily built carousel: items at one large extent, each masked to the keyline it passes.
 pub type SliverCarousel = SliverMultiBoxAdaptor<RenderSliverCarousel>;
-// ============================================================================
-// UNIT TESTS
-// ============================================================================
-
-#[cfg(test)]
-mod tests {
-
-    use flui_foundation::ElementId;
-    use flui_objects::RenderSizedBox;
-    use flui_rendering::pipeline::PipelineOwner;
-    use flui_rendering::protocol::BoxProtocol;
-
-    use super::*;
-    use crate::view::{RenderView, ViewExt};
-    use crate::{owner::BuildOwner, tree::ElementTree};
-
-    // -------------------------------------------------------------------------
-    // Shared test fixture — minimal item view used as a list placeholder.
-    // Defined at module level to satisfy `clippy::items_after_statements`.
-    // -------------------------------------------------------------------------
-
-    #[derive(Clone)]
-    pub(super) struct ItemView;
-
-    impl RenderView for ItemView {
-        type Protocol = BoxProtocol;
-        type RenderObject = RenderSizedBox;
-        fn create_render_object(
-            &self,
-            _ctx: &crate::RenderObjectContext<'_>,
-        ) -> Self::RenderObject {
-            RenderSizedBox::new(Some(48.0), Some(48.0))
-        }
-        fn update_render_object(
-            &self,
-            _ctx: &crate::RenderObjectContext<'_>,
-            _: &mut Self::RenderObject,
-        ) -> flui_rendering::RenderUpdateImpact {
-            flui_rendering::RenderUpdateImpact::NONE
-        }
-    }
-
-    impl View for ItemView {
-        fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind {
-            crate::element::ElementKind::render_variable(self)
-        }
-    }
-
-    fn make_builder(item_count: usize) -> Rc<dyn Fn(usize) -> Option<BoxedView>> {
-        Rc::new(move |idx: usize| {
-            if idx < item_count {
-                Some(BoxedView::new(ItemView))
-            } else {
-                None
-            }
-        })
-    }
-
-    // -------------------------------------------------------------------------
-    // Tests
-    // -------------------------------------------------------------------------
-
-    // -------------------------------------------------------------------------
-    // `SliverList::separated`
-    // -------------------------------------------------------------------------
-
-    // -------------------------------------------------------------------------
-    // `SliverList::list`
-    // -------------------------------------------------------------------------
-
-    // =========================================================================
-    // Helper: minimal tree wired to a PipelineOwner, for service + round-trip.
-    // =========================================================================
-
-    /// Mount a render-bearing `ItemView` root wired to a fresh `PipelineOwner`.
-    /// Returns `(tree, build_owner, pipeline, host_element_id)`.
-    fn host_tree() -> (ElementTree, BuildOwner, PipelineCell, ElementId) {
-        let pipeline = PipelineCell::new(PipelineOwner::new(
-            flui_rendering::TextContextHandle::standalone(),
-        ));
-        let mut build_owner = BuildOwner::new();
-        let mut tree = ElementTree::new();
-        let host = tree.mount_root_with_pipeline_owner(
-            &ItemView.boxed(),
-            Some(pipeline.clone()),
-            &mut build_owner.element_owner_mut(),
-        );
-        (tree, build_owner, pipeline, host)
-    }
-
-    /// Construct a bare `SliverAdaptorManager<RenderSliverList>` for direct
-    /// unit-testing (bypassing the behavior's `create` wiring).
-    fn list_manager(host: ElementId, item_count: usize) -> SliverAdaptorManager<RenderSliverList> {
-        SliverAdaptorManager {
-            sparse_children: SparseChildren::new(),
-            host_element_id: Some(host),
-            builder: make_builder(item_count),
-            find_index_by_key: None,
-            render_id: None,
-            needs_resident_refresh: false,
-            _render: PhantomData,
-        }
-    }
-
-    // =========================================================================
-    // Test gap 6a: `ChildManager::service` bool-return unit tests.
-    // =========================================================================
-
-    /// The post-layout service path is a production mount path, not a count
-    /// probe: a requested item's builder panic must be both substituted and
-    /// recorded exactly once.
-    #[test]
-    fn service_records_a_requested_panicking_item_as_one_lazy_delegate_panic() {
-        let (mut tree, mut build_owner, pipeline, host) = host_tree();
-        let mut manager = list_manager(host, 3);
-        manager.builder = Rc::new(|index| {
-            assert_ne!(index, 1, "requested item builder panic");
-            Some(BoxedView::new(ItemView))
-        });
-
-        let did_work = manager.service(
-            &[1],
-            0,
-            2,
-            &mut tree,
-            &mut build_owner.element_owner_mut(),
-            &pipeline,
-        );
-
-        assert!(did_work, "the substituted requested item was mounted");
-        let recovered = build_owner.take_recovered_panics();
-        assert_eq!(recovered.len(), 1, "one builder call yields one record");
-        assert_eq!(recovered[0].hook, crate::owner::LifecycleHook::Build);
-        assert!(matches!(
-            recovered[0].at,
-            crate::owner::RecoveredAt::LazyDelegate {
-                host: recorded_host,
-                index: Some(1),
-                ..
-            } if recorded_host == host
-        ));
-    }
-
-    // =========================================================================
-    // `needs_resident_refresh` → `refresh_resident`: the builder-staleness fix.
-    // =========================================================================
-
-    // =========================================================================
-    // `needs_resident_refresh` → `refresh_resident`: the grid sister fix.
-    // Mirrors the two `refresh_resident_*` tests above exactly, driving
-    // `SliverAdaptorManager<RenderSliverGrid>::service` instead of the
-    // list manager's — confirming by construction that the shared, generic
-    // manager behaves identically for both render families.
-    // =========================================================================
-
-    // =========================================================================
-    // Test gap 6b: register/unregister round-trip via element lifecycle.
-    // =========================================================================
-}
-
-#[cfg(test)]
-mod probe_tests {
-    use super::probe_item_count;
-    use crate::BoxedView;
-    use std::cell::RefCell;
-
-    /// A builder over `0..len` that records every index it was asked for.
-    fn counting(len: usize, calls: &RefCell<Vec<usize>>) -> impl Fn(usize) -> Option<BoxedView> {
-        move |index| {
-            calls.borrow_mut().push(index);
-            (index < len).then(|| BoxedView::new(super::tests::ItemView))
-        }
-    }
-
-    #[test]
-    fn the_probe_finds_the_exact_end_for_every_small_length() {
-        // Exhaustive over the range where the doubling and bisection phases
-        // interleave differently — off-by-one here is the whole risk.
-        for len in 0..=64 {
-            let calls = RefCell::new(Vec::new());
-            assert_eq!(
-                probe_item_count(&counting(len, &calls)),
-                len,
-                "probe disagreed for len {len}",
-            );
-        }
-    }
+/// Whether `builder` yields an item at `index`, for the two callers that build a view only to
+/// learn whether an index exists ([`regrown_item_count`] and [`probe_item_count`]).
+///
+/// A builder that panics counts the index as **present**: the item exists and
+/// renders an error view, and truncating the list at a panicking index would
+/// silently shorten it because one row threw. The substitute view itself is
+/// never made, so a probe calls no error-view factory for a view it throws
+/// away.
+///
+/// A probe's panic is unreported by design: an index a probe hits either goes
+/// on to be built again by a service, which does report it, or it is never
+/// mounted at all, and then no content was affected. Reporting it here too
+/// would count one failing builder as two failures. Its payload is destroyed
+/// under containment.
+fn item_exists(builder: &dyn Fn(usize) -> Option<BoxedView>, index: usize) -> bool {
+    FirstPanic::new()
+        .contain(|| builder(index))
+        .is_none_or(|view| view.is_some())
 }
 
 /// How a delegate's logical indices map onto the semantic set a screen reader
@@ -2222,5 +1810,54 @@ fn set_size_of(item_count: ItemCount) -> SetSize {
     match item_count {
         ItemCount::Exact(count) => SetSize::Known(count),
         ItemCount::Unknown => SetSize::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::{ItemBuilder, item_exists, probe_item_count};
+    use crate::view::ErrorView;
+    use crate::{BoxedView, FrameworkError};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn item() -> BoxedView {
+        BoxedView::new(ErrorView::from_error(&FrameworkError::new("an item")))
+    }
+
+    /// A builder over `0..len` that records every index it was asked for.
+    fn counting(len: usize, calls: &RefCell<Vec<usize>>) -> impl Fn(usize) -> Option<BoxedView> {
+        move |index| {
+            calls.borrow_mut().push(index);
+            (index < len).then(item)
+        }
+    }
+
+    #[test]
+    fn the_probe_finds_the_exact_end_for_every_small_length() {
+        // Exhaustive over the range where the doubling and bisection phases
+        // interleave differently — off-by-one here is the whole risk.
+        for len in 0..=64 {
+            let calls = RefCell::new(Vec::new());
+            assert_eq!(
+                probe_item_count(&counting(len, &calls)),
+                len,
+                "probe disagreed for len {len}",
+            );
+        }
+    }
+
+    #[test]
+    fn a_panicking_builder_counts_as_present_for_that_index_only() {
+        let builder: ItemBuilder<usize> = Rc::new(|index| {
+            assert!(index != 1, "boom");
+            (index < 3).then(item)
+        });
+        assert!(item_exists(&*builder, 0));
+        assert!(
+            item_exists(&*builder, 1),
+            "a panicking index is present: it renders an error view, and the list is not truncated there"
+        );
+        assert!(!item_exists(&*builder, 3), "past the end is absent");
     }
 }

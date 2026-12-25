@@ -83,7 +83,7 @@ laid out.
    panics an item can still throw are in its own `View::create_element`, which
    `ElementTree::insert` calls, and in the hooks its update and its builds run
    (`create_render_object` and `update_render_object` among them, ADR-0494).
-   Both call sites in `SparseChildren` bound the mount and the update, the
+   Both call sites in `LazyChildren` bound the mount and the update, the
    build pass bounds a build (`replace_failed_resident`), and all of them
    substitute the same error view at the same index.
 

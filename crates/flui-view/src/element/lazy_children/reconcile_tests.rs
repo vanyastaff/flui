@@ -1,17 +1,19 @@
 //! The two-phase reconcile's bookkeeping, at the element tier: the
 //! scenarios the in-place remap could not survive (a shift of two keyed
 //! residents, a swap), the children kept outside the band (the render
-//! object's kept index, a hold taken after the kept set formed), plus the
+//! object's kept index, a hold taken during the reconcile), plus the
 //! panic boundary.
 
 use std::rc::Rc;
 
 use flui_foundation::{ValueKey, ViewKey};
 use flui_objects::RenderSizedBox;
+use flui_rendering::lazy::IndexBand;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 
-use super::{FindIndexByKeyRef, ReconcileOutcome, ReconcileSource, SparseChildren, item_exists};
+use super::tests::{Request, build_at, child_at, in_service};
+use super::{KeyLookup, LazyChildren, ServiceScope};
 use crate::view::{RenderView, View, ViewExt};
 use crate::{BoxedView, owner::BuildOwner, tree::ElementTree};
 
@@ -79,7 +81,7 @@ struct Fixture {
     owner: BuildOwner,
     pipeline: PipelineCell,
     host: flui_foundation::ElementId,
-    sparse: SparseChildren,
+    children: LazyChildren<usize>,
 }
 
 fn fixture() -> Fixture {
@@ -99,7 +101,7 @@ fn fixture() -> Fixture {
         owner,
         pipeline,
         host,
-        sparse: SparseChildren::new(),
+        children: LazyChildren::new(),
     }
 }
 
@@ -118,15 +120,7 @@ fn index_of(fx: &Fixture, id: flui_foundation::ElementId) -> Option<usize> {
 fn seed(fx: &mut Fixture, ids: &[(usize, u32)]) -> Vec<flui_foundation::ElementId> {
     let mut out = Vec::new();
     for &(index, id) in ids {
-        let mut element_owner = fx.owner.element_owner_mut();
-        let id = fx.sparse.ensure(
-            index,
-            &KeyedBox::new(id).boxed(),
-            fx.host,
-            &mut fx.tree,
-            &mut element_owner,
-            &fx.pipeline,
-        );
+        let id = ensure_at(fx, index, &KeyedBox::new(id).boxed());
         fx.owner.build_alone(&mut fx.tree, id);
         out.push(id);
     }
@@ -165,19 +159,7 @@ fn keyless_residents_outside_the_band_are_carried_over_not_rebuilt() {
     let mut fx = fixture();
     // Keyless residents at 0 and 1, a keyed one (id 7) at 2; the band
     // moves to [4, 8) and the keyed item's data moves to index 5.
-    let plain = {
-        let mut element_owner = fx.owner.element_owner_mut();
-        [0usize, 1].map(|index| {
-            fx.sparse.ensure(
-                index,
-                &PlainBox.boxed(),
-                fx.host,
-                &mut fx.tree,
-                &mut element_owner,
-                &fx.pipeline,
-            )
-        })
-    };
+    let plain = [0usize, 1].map(|index| ensure_at(&mut fx, index, &PlainBox.boxed()));
     let keyed = seed(&mut fx, &[(2, 7)])[0];
     let built = Rc::new(std::cell::RefCell::new(Vec::<usize>::new()));
     let builder: Rc<dyn Fn(usize) -> Option<BoxedView>> = {
@@ -191,48 +173,36 @@ fn keyless_residents_outside_the_band_are_carried_over_not_rebuilt() {
         })
     };
     let find = |key: &dyn ViewKey| (key.key_eq(&ValueKey::new(7u32))).then_some(5);
-    let outcome = {
-        let mut element_owner = fx.owner.element_owner_mut();
-        let kept = fx.sparse.kept_outside_band(None, &fx.tree, &element_owner);
-        fx.sparse.reconcile(
-            ReconcileSource {
-                builder: &*builder,
-                find_index_by_key: Some(&find),
-                item_count: 100,
-                retain_band: (4, 8),
-                kept: &kept,
-            },
-            fx.host,
-            &mut fx.tree,
-            &mut element_owner,
-            &fx.pipeline,
-        )
-    };
-    assert!(outcome.did_work);
+    let did_work = reconcile_from(&mut fx, None, &*builder, Some(&find));
+    assert!(did_work);
     let built = built.borrow();
     assert!(
         !built.contains(&0) && !built.contains(&1),
         "the builder must not run for keyless residents outside the band; built={built:?}"
     );
     assert_eq!(
-        fx.sparse.get(0),
+        child_at(&fx.children, 0),
         Some(plain[0]),
         "carried over, not evicted here"
     );
     assert_eq!(
-        fx.sparse.get(1),
+        child_at(&fx.children, 1),
         Some(plain[1]),
         "carried over, not evicted here"
     );
-    assert_eq!(fx.sparse.get(2), None, "the keyed resident left index 2");
     assert_eq!(
-        fx.sparse.get(5),
+        child_at(&fx.children, 2),
+        None,
+        "the keyed resident left index 2"
+    );
+    assert_eq!(
+        child_at(&fx.children, 5),
         Some(keyed),
         "the keyed resident moved into the band"
     );
     assert_eq!(index_of(&fx, keyed), Some(5));
     assert_eq!(
-        fx.sparse.len(),
+        fx.children.len(),
         3,
         "nothing mounted fresh: index 2 was out of band"
     );
@@ -256,9 +226,13 @@ fn a_keyed_resident_moves_onto_the_index_of_a_carried_over_one() {
     let find = |key: &dyn ViewKey| (key.key_eq(&ValueKey::new(7u32))).then_some(1);
     reconcile_from(&mut fx, None, &builder, Some(&find));
 
-    assert_eq!(fx.sparse.get(0), Some(plain[0]), "carried over");
-    assert_eq!(fx.sparse.get(1), Some(keyed), "the keyed resident moved");
-    assert_eq!(fx.sparse.get(2), None);
+    assert_eq!(child_at(&fx.children, 0), Some(plain[0]), "carried over");
+    assert_eq!(
+        child_at(&fx.children, 1),
+        Some(keyed),
+        "the keyed resident moved"
+    );
+    assert_eq!(child_at(&fx.children, 2), None);
     assert!(
         fx.tree.get(plain[1]).is_none(),
         "its predecessor is evicted"
@@ -322,9 +296,9 @@ fn a_reconcile_reports_what_changes_the_layout() {
                 .find(|(_, id)| key.key_eq(&ValueKey::new(*id)))
                 .map(|(index, _)| *index)
         };
-        let did_work = reconcile_from(&mut fx, None, &builder, Some(&find)).did_work;
+        let did_work = reconcile_from(&mut fx, None, &builder, Some(&find));
         let residents: Vec<_> = (0..10)
-            .filter_map(|index| Some((index, fx.sparse.get(index)?)))
+            .filter_map(|index| Some((index, child_at(&fx.children, index)?)))
             .collect();
         (did_work, residents)
     };
@@ -379,10 +353,10 @@ fn a_reconcile_that_stops_has_moved_every_survivor() {
     .expect_err("the panic of the factory goes on");
 
     for (index, child) in (5..).zip(moved) {
-        assert_eq!(fx.sparse.get(index), Some(child));
+        assert_eq!(child_at(&fx.children, index), Some(child));
         assert_eq!(index_of(&fx, child), Some(index));
     }
-    assert_eq!(fx.sparse.len(), 3, "the index that failed is vacant");
+    assert_eq!(fx.children.len(), 3, "the index that failed is vacant");
 }
 
 /// The type of the view an element was mounted from.
@@ -394,30 +368,16 @@ fn view_type_of(fx: &Fixture, id: flui_foundation::ElementId) -> std::any::TypeI
         .view_type_id()
 }
 
-/// Mount `view` at `index` the way the band walker does.
+/// Mount `view` at `index` as a service that wants it does.
 fn ensure_at(fx: &mut Fixture, index: usize, view: &BoxedView) -> flui_foundation::ElementId {
-    let mut element_owner = fx.owner.element_owner_mut();
-    fx.sparse.ensure(
+    build_at(
+        &mut fx.children,
         index,
         view,
         fx.host,
         &mut fx.tree,
-        &mut element_owner,
-        &fx.pipeline,
+        &mut fx.owner,
     )
-}
-
-fn a_panicking_builder_counts_as_present_for_that_index_only() {
-    let builder: Rc<dyn Fn(usize) -> Option<BoxedView>> = Rc::new(|i| {
-        assert!(i != 1, "boom");
-        (i < 3).then(|| BoxedView::new(KeyedBox::new(i as u32)))
-    });
-    assert!(item_exists(&*builder, 0));
-    assert!(
-        item_exists(&*builder, 1),
-        "a panicking index is present: it renders an error view, and the list is not truncated there"
-    );
-    assert!(!item_exists(&*builder, 3), "past the end is absent");
 }
 
 /// Reconciles `fx`'s residents against `builder` with `[4, 8)` as the band
@@ -430,29 +390,30 @@ fn reconcile_keeping(
     reconcile_from(fx, kept_index, builder, None);
 }
 
-/// [`reconcile_keeping`] of a delegate that finds a moved item with `find`.
+/// [`reconcile_keeping`] of a delegate that finds a moved item with `find`. Says whether the
+/// reconcile did work.
 fn reconcile_from(
     fx: &mut Fixture,
     kept_index: Option<usize>,
     builder: &dyn Fn(usize) -> Option<BoxedView>,
-    find: Option<FindIndexByKeyRef<'_>>,
-) -> ReconcileOutcome {
-    let mut element_owner = fx.owner.element_owner_mut();
-    let kept = fx
-        .sparse
-        .kept_outside_band(kept_index, &fx.tree, &element_owner);
-    fx.sparse.reconcile(
-        ReconcileSource {
-            builder,
-            find_index_by_key: find,
-            item_count: 100,
-            retain_band: (4, 8),
-            kept: &kept,
-        },
+    find: Option<&KeyLookup<'_, usize>>,
+) -> bool {
+    let request = Request {
+        region: IndexBand::new(4..8).keeping(kept_index),
+        wanted: &[],
+        builder,
+        find,
+    };
+    in_service(
+        &mut fx.children,
         fx.host,
         &mut fx.tree,
-        &mut element_owner,
-        &fx.pipeline,
+        &mut fx.owner,
+        &request,
+        |children, region, source, scope: &mut ServiceScope<'_, '_>| {
+            children.resolve_held(scope);
+            children.reconcile(region, source, scope)
+        },
     )
 }
 
@@ -476,7 +437,11 @@ fn the_kept_index_is_rebuilt_not_carried_over() {
         [0],
         "the kept index is built, the carried-over neighbour is not"
     );
-    assert_eq!(fx.sparse.get(0), Some(plain[0]), "updated in place");
+    assert_eq!(
+        child_at(&fx.children, 0),
+        Some(plain[0]),
+        "updated in place"
+    );
 }
 
 /// A view of another type at the kept index replaces its resident in the
@@ -491,17 +456,14 @@ fn the_kept_index_is_mounted_outside_the_band() {
         )))
     };
     reconcile_keeping(&mut fx, Some(0), &builder);
-    let new = fx
-        .sparse
-        .get(0)
-        .expect("the kept index holds the view built for it");
+    let new = child_at(&fx.children, 0).expect("the kept index holds the view built for it");
     assert_ne!(new, old, "the resident of the old type is replaced");
     assert_eq!(view_type_of(&fx, new), std::any::TypeId::of::<KeyedBox>());
 }
 
 /// A fixture whose host is a lazy list, so a keep-alive hold on one of
 /// its children resolves to that child.
-fn sparse_host_fixture() -> Fixture {
+fn lazy_host_fixture() -> Fixture {
     let pipeline = PipelineCell::new(PipelineOwner::new(
         flui_rendering::TextContextHandle::standalone(),
     ));
@@ -518,27 +480,46 @@ fn sparse_host_fixture() -> Fixture {
         owner,
         pipeline,
         host,
-        sparse: SparseChildren::new(),
+        children: LazyChildren::new(),
     }
 }
 
-/// A hold taken after the kept set formed, as a `did_update_view` in the
-/// reconcile takes one, keeps its child through the band eviction: the
-/// eviction resolves the holds itself. The unheld child beside it goes.
-fn the_band_eviction_spares_a_child_held_after_the_kept_set_formed() {
-    let mut fx = sparse_host_fixture();
+/// A hold taken while the reconcile runs, as a `did_update_view` or a build takes one, keeps its
+/// child through the eviction of the same service: the eviction resolves the holds again. The
+/// unheld child beside it goes.
+fn the_eviction_spares_a_child_held_during_the_reconcile() {
+    let mut fx = lazy_host_fixture();
     let held = ensure_at(&mut fx, 0, &PlainBox.boxed());
     ensure_at(&mut fx, 1, &PlainBox.boxed());
+    ensure_at(&mut fx, 4, &PlainBox.boxed());
     let handle = fx.owner.keep_alive.handle(held);
-    let mut element_owner = fx.owner.element_owner_mut();
-    let kept = fx.sparse.kept_outside_band(None, &fx.tree, &element_owner);
-    let _lease = handle.hold();
-    let evicted = fx
-        .sparse
-        .retain_band(4, 8, &kept, &mut fx.tree, &mut element_owner);
-    assert!(evicted, "the unheld child outside the band is evicted");
-    assert_eq!(fx.sparse.get(0), Some(held), "the held child is kept");
-    assert_eq!(fx.sparse.get(1), None);
+    let lease = std::cell::RefCell::new(None);
+    let request = Request {
+        region: IndexBand::new(4..8),
+        wanted: &[],
+        builder: &|index| {
+            assert_eq!(index, 4, "the others are carried over");
+            lease.replace(Some(handle.hold()));
+            Some(PlainBox.boxed())
+        },
+        find: None,
+    };
+    fx.children.mark_stale();
+    let worked = in_service(
+        &mut fx.children,
+        fx.host,
+        &mut fx.tree,
+        &mut fx.owner,
+        &request,
+        LazyChildren::serve,
+    );
+    assert!(worked, "the unheld child outside the region is evicted");
+    assert_eq!(
+        child_at(&fx.children, 0),
+        Some(held),
+        "the held child is kept"
+    );
+    assert_eq!(child_at(&fx.children, 1), None);
 }
 
 #[test]
@@ -563,10 +544,6 @@ fn sparse_reconcile_containment_matrix() {
                 a_reconcile_reports_what_changes_the_layout as fn(),
             ),
             (
-                "a_panicking_builder_counts_as_present_for_that_index_only",
-                a_panicking_builder_counts_as_present_for_that_index_only as fn(),
-            ),
-            (
                 "the_kept_index_is_rebuilt_not_carried_over",
                 the_kept_index_is_rebuilt_not_carried_over as fn(),
             ),
@@ -575,8 +552,8 @@ fn sparse_reconcile_containment_matrix() {
                 the_kept_index_is_mounted_outside_the_band as fn(),
             ),
             (
-                "the_band_eviction_spares_a_child_held_after_the_kept_set_formed",
-                the_band_eviction_spares_a_child_held_after_the_kept_set_formed as fn(),
+                "the_eviction_spares_a_child_held_during_the_reconcile",
+                the_eviction_spares_a_child_held_during_the_reconcile as fn(),
             ),
         ],
     );

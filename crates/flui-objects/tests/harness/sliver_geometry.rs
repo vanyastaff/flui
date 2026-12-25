@@ -40,11 +40,14 @@ use flui_objects::{
 };
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
+use flui_rendering::lazy::IndexBand;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::testing::{
     LayoutRun, ParentDataSeed, Probe, RenderTester, TreeNode, box_node, sliver_node,
 };
 use flui_rendering::view::{OffsetWriteCause, ScrollPosition};
+
+use super::lazy_demand::take_demand;
 
 /// The viewport's main-axis extent unless a table says otherwise.
 const VIEWPORT_MAIN: f64 = 100.0;
@@ -1616,22 +1619,18 @@ pub(super) fn harness_sliver_padding_cache_offset_stops_at_cache_window_end() {
         VIEWPORT_MAIN,
         vec![list, adapter(TopToBottom, 500.0, "filler")],
     );
-    let _ = run.owner_mut().take_pending_retain_bands();
     let vp = run.root();
     run.update::<RenderViewport<ScrollPosition>>(vp, |viewport| {
         let _ = viewport.set_offset(ScrollPosition::fixed(150.0));
     });
     run.relayout();
-    let bands = run.owner_mut().take_pending_retain_bands();
     let vlist_id = run.id("vlist");
-    let (_, first, last) = bands
-        .into_iter()
-        .find(|&(id, _, _)| id == vlist_id)
-        .expect("RenderSliverList emits retain band");
+    let (_, band) = take_demand::<RenderSliverList>(run.owner_mut(), vlist_id)
+        .expect("the scrolled layout settles a band");
     assert_eq!(
-        (first, last),
-        (0, 13),
-        "RenderSliverList at s = 150 (window [0, 500], 40 px items) must retain 0..13, not overshoot to 0..17"
+        band.showing(0..13),
+        IndexBand::new(0..13),
+        "RenderSliverList at s = 150 (window [0, 500], 40 px items) must keep 0..13, not overshoot to 0..17"
     );
 }
 

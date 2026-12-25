@@ -7,7 +7,7 @@
 //! - ElementCore<V, A> for common element logic
 //! - B: ElementBehavior<V, A> for view-specific build logic
 
-use flui_rendering::parent_data::SliverSlot;
+use flui_rendering::parent_data::LazySlot;
 use std::{
     any::{Any, TypeId},
     marker::PhantomData,
@@ -214,12 +214,12 @@ where
         self.core.pipeline_owner().cloned()
     }
 
-    fn sliver_slot_for_child(&self, logical: usize) -> SliverSlot {
-        self.behavior.sliver_slot_for_child(logical)
+    fn lazy_slot_of(&self, child: ElementId) -> Option<LazySlot> {
+        self.behavior.lazy_slot_of(child)
     }
 
-    fn hosts_sparse_children(&self) -> bool {
-        self.behavior.hosts_sparse_children()
+    fn hosts_lazy_children(&self) -> bool {
+        self.behavior.hosts_lazy_children()
     }
 
     // ========================================================================

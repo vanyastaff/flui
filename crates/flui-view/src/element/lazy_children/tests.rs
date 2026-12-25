@@ -4,15 +4,17 @@ use std::sync::{
 };
 
 use flui_foundation::geometry::Size;
-use flui_foundation::{Leaf, ViewKey};
+use flui_foundation::{ElementId, Leaf, ViewKey};
 use flui_objects::RenderSizedBox;
+use flui_rendering::lazy::IndexBand;
+use flui_rendering::parent_data::{LazySlot, SliverSlot};
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::{BoxLayoutContext, parent_data::BoxParentData, traits::RenderBox};
 
-use super::SparseChildren;
-use crate::GlobalKey;
+use super::{ChildSource, KeyLookup, LazyChildren, ServiceScope};
 use crate::owner::RecoveredAt;
 use crate::view::{RenderView, View, ViewExt};
+use crate::{BoxedView, GlobalKey};
 use crate::{owner::BuildOwner, tree::ElementTree};
 
 /// A minimal render-bearing leaf view used as both host and child in these
@@ -117,7 +119,7 @@ impl View for GlobalKeyedLeafBox {
 }
 
 /// Mount a render-bearing host root wired to a fresh `PipelineOwner`, and
-/// return everything the tests drive `SparseChildren` against.
+/// return everything the tests drive `LazyChildren` against.
 fn host_tree() -> (
     ElementTree,
     BuildOwner,
@@ -138,13 +140,85 @@ fn host_tree() -> (
     (tree, build_owner, pipeline, host)
 }
 
+/// What one service of a test's host is asked for.
+pub(super) struct Request<'a> {
+    pub(super) region: IndexBand,
+    pub(super) wanted: &'a [usize],
+    pub(super) builder: &'a dyn Fn(usize) -> Option<BoxedView>,
+    pub(super) find: Option<&'a KeyLookup<'a, usize>>,
+}
+
+/// Runs `run` over `children` as a service of `host` does, with `request`'s delegate as a source
+/// of a hundred items, which may hold no item at some index.
+pub(super) fn in_service<T>(
+    children: &mut LazyChildren<usize>,
+    host: ElementId,
+    tree: &mut ElementTree,
+    owner: &mut BuildOwner,
+    request: &Request<'_>,
+    run: impl FnOnce(
+        &mut LazyChildren<usize>,
+        IndexBand,
+        &ChildSource<'_, usize>,
+        &mut ServiceScope<'_, '_>,
+    ) -> T,
+) -> T {
+    children.begin().extend_from_slice(request.wanted);
+    run(
+        children,
+        request.region,
+        &ChildSource {
+            builder: request.builder,
+            find_key: request.find,
+            holds: &|index| index < 100,
+            slot_of: &|index| LazySlot::Index(SliverSlot::identity(index)),
+            ends_at_decline: false,
+        },
+        &mut ServiceScope {
+            host,
+            host_view_type: std::any::TypeId::of::<LeafBox>(),
+            tree,
+            owner: &mut owner.element_owner_mut(),
+        },
+    )
+}
+
+/// Builds `view` at `index` of `children`, which may hold every index.
+pub(super) fn build_at(
+    children: &mut LazyChildren<usize>,
+    index: usize,
+    view: &BoxedView,
+    host: ElementId,
+    tree: &mut ElementTree,
+    owner: &mut BuildOwner,
+) -> ElementId {
+    let request = Request {
+        region: IndexBand::new(0..100),
+        wanted: &[index],
+        builder: &|_| Some(view.clone()),
+        find: None,
+    };
+    let built = in_service(children, host, tree, owner, &request, LazyChildren::serve);
+    assert!(built, "index {index} is built");
+    child_at(children, index).expect("a built child stands at its index")
+}
+
+/// The child at `index`.
+pub(super) fn child_at(children: &LazyChildren<usize>, index: usize) -> Option<ElementId> {
+    children
+        .residents
+        .iter()
+        .find(|resident| resident.key == index)
+        .map(|resident| resident.child)
+}
+
 /// A GlobalKey moving between two lazy hosts preserves the element's
 /// identity and updates its parent. Lazy hosts keep resident children in
-/// `SparseChildren`, so relocation must not require membership in the
-/// donor's dense `child_ids` list. `ensure` supplies the reconciliation guard
+/// `LazyChildren`, so relocation must not require membership in the
+/// donor's dense `child_ids` list. The mount supplies the reconciliation guard
 /// needed to move the child's render subtree.
 fn a_global_key_moving_between_lazy_hosts_relocates_instead_of_panicking() {
-    let (mut tree, mut build_owner, pipeline, host_a) = host_tree();
+    let (mut tree, mut build_owner, _pipeline, host_a) = host_tree();
     let host_b = tree.insert(
         &LeafBox { side: 10.0 }.boxed(),
         host_a,
@@ -158,26 +232,26 @@ fn a_global_key_moving_between_lazy_hosts_relocates_instead_of_panicking() {
         detach_count: Arc::new(AtomicUsize::new(0)),
     };
 
-    let mut list_a = SparseChildren::new();
-    let first = list_a.ensure(
+    let mut list_a = LazyChildren::new();
+    let first = build_at(
+        &mut list_a,
         0,
         &keyed_item.clone().boxed(),
         host_a,
         &mut tree,
-        &mut build_owner.element_owner_mut(),
-        &pipeline,
+        &mut build_owner,
     );
 
     // The same key surfacing under a different lazy host — a keyed item
     // scrolled from one list into another.
-    let mut list_b = SparseChildren::new();
-    let moved = list_b.ensure(
+    let mut list_b = LazyChildren::new();
+    let moved = build_at(
+        &mut list_b,
         0,
         &keyed_item.boxed(),
         host_b,
         &mut tree,
-        &mut build_owner.element_owner_mut(),
-        &pipeline,
+        &mut build_owner,
     );
 
     assert_eq!(
@@ -240,21 +314,21 @@ impl crate::ViewState<GlobalKeyedPanicsOnActivate> for GlobalKeyedPanicsOnActiva
 /// element live and reparented but reported nowhere: the undo found
 /// nothing armed and removed nothing, stranding it.
 fn a_panicking_activate_removes_the_reactivated_element_instead_of_stranding_it() {
-    let (mut tree, mut build_owner, pipeline, host) = host_tree();
+    let (mut tree, mut build_owner, _pipeline, host) = host_tree();
     let pre_mount_count = tree.len();
     let item = GlobalKeyedPanicsOnActivate {
         key: GlobalKey::<GlobalKeyedPanicsOnActivate>::new(),
         armed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
 
-    let mut children = SparseChildren::new();
-    let first = children.ensure(
+    let mut children = LazyChildren::new();
+    let first = build_at(
+        &mut children,
         0,
         &item.clone().boxed(),
         host,
         &mut tree,
-        &mut build_owner.element_owner_mut(),
-        &pipeline,
+        &mut build_owner,
     );
     // Drive the first build so `init_state` actually runs before the
     // retake — `StatefulBehavior::on_activate` is
@@ -266,22 +340,35 @@ fn a_panicking_activate_removes_the_reactivated_element_instead_of_stranding_it(
 
     // Evict: the `GlobalKey` makes this a soft removal, so the element
     // waits in the inactive queue for a retake instead of being freed.
-    children.evict(0, &mut tree, &mut build_owner.element_owner_mut());
+    let evict_all = Request {
+        region: IndexBand::default(),
+        wanted: &[],
+        builder: &|_| None,
+        find: None,
+    };
+    in_service(
+        &mut children,
+        host,
+        &mut tree,
+        &mut build_owner,
+        &evict_all,
+        LazyChildren::serve,
+    );
     assert!(
         tree.get(first).is_some(),
         "a globally-keyed eviction is a soft removal — the slab entry survives"
     );
 
     item.armed.store(true, std::sync::atomic::Ordering::SeqCst);
-    // Re-ensured at a DIFFERENT index within the same frame — the retake
+    // Built again at a DIFFERENT index within the same frame — the retake
     // still resolves by GlobalKey, not by index.
-    let recovered = children.ensure(
+    let recovered = build_at(
+        &mut children,
         1,
         &item.clone().boxed(),
         host,
         &mut tree,
-        &mut build_owner.element_owner_mut(),
-        &pipeline,
+        &mut build_owner,
     );
 
     assert_ne!(
@@ -338,6 +425,44 @@ fn a_panicking_activate_removes_the_reactivated_element_instead_of_stranding_it(
             parent: None,
             ..
         } if element == first
+    ));
+}
+
+/// A service mounts what it builds, so a wanted item whose builder panics gets its error view and
+/// is recorded once, at the position it was built for.
+#[test]
+fn service_records_a_requested_panicking_item_as_one_lazy_delegate_panic() {
+    let (mut tree, mut build_owner, _pipeline, host) = host_tree();
+    let mut children = LazyChildren::new();
+    let request = Request {
+        region: IndexBand::new(0..3),
+        wanted: &[1],
+        builder: &|index| {
+            assert_ne!(index, 1, "requested item builder panic");
+            Some(LeafBox { side: 1.0 }.boxed())
+        },
+        find: None,
+    };
+    let worked = in_service(
+        &mut children,
+        host,
+        &mut tree,
+        &mut build_owner,
+        &request,
+        LazyChildren::serve,
+    );
+
+    assert!(worked, "the substituted item was mounted");
+    let recovered = build_owner.take_recovered_panics();
+    assert_eq!(recovered.len(), 1, "one builder call yields one record");
+    assert_eq!(recovered[0].hook, crate::owner::LifecycleHook::Build);
+    assert!(matches!(
+        recovered[0].at,
+        RecoveredAt::LazyDelegate {
+            host: recorded_host,
+            slot: Some(slot),
+            ..
+        } if recorded_host == host && slot == LazySlot::Index(SliverSlot::identity(1))
     ));
 }
 

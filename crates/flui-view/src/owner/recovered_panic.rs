@@ -10,11 +10,10 @@
 //! bounded-retake `activate`, `deactivate`, and `did_unmount_render_object`
 //! (`StatefulBehavior`/`RenderBehavior` in `element/behavior.rs`; a direct
 //! public activation remains unbounded and unrecorded); and a
-//! lazy sliver host's own delegate — the item builder
-//! (`sparse_children::build_item_or_report`, on the mount path only; the
-//! count-probe callers in `sliver_adaptor.rs` stay unreported by design,
-//! see `item_exists`'s doc) and `find_index_by_key`
-//! (`sparse_children::find_index_or_none`) — catches
+//! lazy host's own delegate: the item builder
+//! (`lazy_children::build_item_or_report`; the count probes in
+//! `sliver_adaptor.rs` stay unreported by design, see `item_exists`'s doc)
+//! and the key lookup (`lazy_children::find_key_or_none`) — catches
 //! a user lifecycle-hook panic and applies that seam's local outcome
 //! (substitution, removal cleanup, or declining a lazy move) rather than
 //! letting the unwind abort the containing operation. Recovery is not
@@ -50,8 +49,9 @@ use flui_foundation::{
     CreationSite, ElementId, TreeContext,
     panic::{is_internal_invariant, payload_text},
 };
+use flui_rendering::parent_data::LazySlot;
 
-use crate::tree::ElementTree;
+use crate::tree::{ChildPlace, ElementTree};
 use crate::view::FrameworkError;
 
 /// Which `ViewState`/view lifecycle hook a [`RecoveredPanic`] was caught
@@ -104,13 +104,13 @@ pub enum LifecycleHook {
     /// object is still attached, just before it is removed from the
     /// render tree.
     UnmountRenderObject,
-    /// A lazy sliver delegate's `find_index_by_key` — a distinct user hook
+    /// A lazy host's key lookup (`find_index_by_key` of a list) — a distinct user hook
     /// from the item builder (`Self::Build`): it searches the whole data
     /// source for a key rather than building one item, and a panic there
     /// declines the move (answers `None`, the same outcome a genuine
     /// "not found" produces) instead of substituting a view, since there is
-    /// no single index to substitute at.
-    LazyIndexLookup,
+    /// no single position to substitute at.
+    LazyKeyLookup,
     /// A `provide` hook (`StatelessView::provide`, `ViewState::provide`) or
     /// the `ProvidedValue::update_should_notify` of a value it published,
     /// run right before the element's build.
@@ -134,7 +134,7 @@ impl fmt::Display for LifecycleHook {
             Self::Deactivate => "deactivate",
             Self::Dispose => "dispose",
             Self::UnmountRenderObject => "did_unmount_render_object",
-            Self::LazyIndexLookup => "find_index_by_key",
+            Self::LazyKeyLookup => "find_key",
             Self::Provide => "provide",
         })
     }
@@ -190,22 +190,26 @@ pub enum RecoveredAt {
         substitute: ElementId,
         /// The parent `element`/`substitute` is mounted under.
         parent: ElementId,
-        /// The slot `element`/`substitute` occupies under `parent`.
+        /// The slot `element`/`substitute` occupies under `parent`; 0 under a lazy host,
+        /// whose child has a position in its stead.
         slot: usize,
+        /// The position `element`/`substitute` occupies under a lazy host; `None` under a
+        /// parent that lists its children.
+        lazy_slot: Option<LazySlot>,
     },
     /// A lazy host's delegate panicked before any element existed for it:
-    /// the item builder (`index: Some`) or the delegate's `find_index_by_key`
-    /// (`index: None`). The host mounts the substitute itself (builder) or
+    /// the item builder (`slot: Some`) or the delegate's key lookup
+    /// (`slot: None`). The host mounts the substitute itself (builder) or
     /// declines the move (key lookup) — neither path has an `ElementId` of
     /// its own to report.
     #[non_exhaustive]
     LazyDelegate {
         /// The lazy sliver host whose delegate panicked.
         host: ElementId,
-        /// The logical index the panicking item builder was building, or
-        /// `None` for a `find_index_by_key` panic (which has no single
-        /// index — it searches the whole data source).
-        index: Option<usize>,
+        /// The position the panicking item builder was called with, or
+        /// `None` for a panic of the key lookup, which has no single position:
+        /// it searches the whole data source.
+        slot: Option<LazySlot>,
     },
 }
 
@@ -436,10 +440,15 @@ impl StagedRecoveredPanic {
     }
 
     /// Record that the rebuild drain replaced the failed element with `substitute` at
-    /// `(parent, slot)`. A panic of a render view's own hook (`create_render_object`,
+    /// `place` under `parent`. A panic of a render view's own hook (`create_render_object`,
     /// `update_render_object`), run as its element builds, is `Substituted`, as the mount and
     /// update windows report one; any other hook keeps its behavior-level attribution.
-    pub(crate) fn substituted_by(&mut self, substitute: ElementId, parent: ElementId, slot: usize) {
+    pub(crate) fn substituted_by(
+        &mut self,
+        substitute: ElementId,
+        parent: ElementId,
+        place: ChildPlace,
+    ) {
         if !matches!(self.0.hook, LifecycleHook::Mount | LifecycleHook::Update) {
             return;
         }
@@ -448,7 +457,8 @@ impl StagedRecoveredPanic {
                 element: Some(element),
                 substitute,
                 parent,
-                slot,
+                slot: place.tree_slot(),
+                lazy_slot: place.lazy_slot(),
             };
         }
     }

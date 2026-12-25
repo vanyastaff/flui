@@ -4,7 +4,7 @@
 //! view type (Stateless, Proxy, Stateful, Render). Behaviors encapsulate the
 //! view-specific logic while the unified Element handles all common operations.
 
-use flui_rendering::parent_data::SliverSlot;
+use flui_rendering::parent_data::LazySlot;
 use std::{any::TypeId, marker::PhantomData, rc::Rc};
 
 use flui_foundation::panic::FirstPanic;
@@ -525,32 +525,23 @@ where
     fn render_id(&self) -> Option<flui_foundation::RenderId> {
         None
     }
-    /// Whether this element hosts lazy (sparse) sliver children whose
-    /// insert slot is their logical data-source index.
+
+    /// Whether this element hosts lazy children, which it builds on its render
+    /// object's demand.
     ///
-    /// Only the lazy-sliver adaptor behaviors answer `true`. A render object
-    /// created below such a host carries the slot of the host's direct child
-    /// in its `SliverMultiBoxAdaptorParentData` from the moment it attaches
+    /// Only the lazy adaptor behaviors answer `true`. A render object
+    /// created below such a host carries the position of the host's direct
+    /// child in its parent data from the moment it attaches
     /// (`ElementTree::render_place`).
-    fn hosts_sparse_children(&self) -> bool {
+    fn hosts_lazy_children(&self) -> bool {
         false
     }
 
-    /// The slot a sparse host hands its child at `logical` — both the logical
-    /// index and the child's position in the semantic set.
-    ///
-    /// Only consulted when [`Self::hosts_sparse_children`] answers `true`. The
-    /// default is the 1:1 mapping, which is every delegate FLUI ships: one set
-    /// member per logical index. A delegate that materialises non-members —
-    /// separators, the shape `ListView.separated` takes — overrides this and
-    /// answers [`SliverSlot::unindexed`] for them, so a screen reader counts
-    /// the members and nothing else.
-    ///
-    /// The two halves are minted together here, and travel together from here
-    /// on, because the failure they exist to prevent is precisely a semantic
-    /// position that drifts from the row it describes.
-    fn sliver_slot_for_child(&self, logical: usize) -> SliverSlot {
-        SliverSlot::identity(logical)
+    /// The position of the resident `child`, for a behavior that hosts lazy
+    /// children; `None` for one that is no resident.
+    fn lazy_slot_of(&self, child: flui_foundation::ElementId) -> Option<LazySlot> {
+        let _ = child;
+        None
     }
 
     /// The parent-data this element contributes to its render child's nearest
@@ -1457,7 +1448,7 @@ where
 
     /// A view swap pushes nothing here. The dispatch that swapped the view
     /// marked the element dirty, and every caller of an element update
-    /// schedules a dirty child (the dense and sparse reconcilers, and what
+    /// schedules a dirty child (the dense and lazy reconcilers, and what
     /// inserts a child a `GlobalKey` retake brought: the reconcile through its
     /// result, a first build at once), so `build_into_views`
     /// runs in the same drain and pushes the configuration once, with the tree

@@ -1,14 +1,13 @@
 //! [`RenderTreeSliver`] as a [`LazyMultiBoxRender`], and its view alias [`SliverTree`]: a lazily
 //! built list of a tree's visible rows.
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::rc::Rc;
 
 use flui_objects::{RenderTreeSliver, TreeIndentation, TreeReveal, TreeRowDelegate};
 
-use super::sliver_adaptor::{LazyMultiBoxRender, SliverMultiBoxAdaptor};
-use crate::BoxedView;
+use super::lazy_render::{ItemBuilder, LazyMultiBoxRender};
+use super::sliver_adaptor::SliverMultiBoxAdaptor;
 
 /// What a [`SliverTree`] hands its render object on each build: the revision of the rows, the
 /// indentation per level and the blocks that reveal or hide.
@@ -85,13 +84,6 @@ impl LazyMultiBoxRender for RenderTreeSliver {
     ) -> flui_rendering::RenderUpdateImpact {
         RenderTreeSliver::set_collection_label(self, label)
     }
-
-    fn set_pinned_indices(
-        &mut self,
-        pinned: &BTreeSet<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        RenderTreeSliver::set_pinned_indices(self, pinned)
-    }
 }
 
 /// A lazily built list of a tree's visible rows; see [`RenderTreeSliver`] for where a row lies
@@ -101,7 +93,7 @@ pub type SliverTree = SliverMultiBoxAdaptor<RenderTreeSliver>;
 impl SliverTree {
     /// The rows of `config`, each built on demand by `builder`.
     #[must_use]
-    pub fn new(config: SliverTreeConfig, builder: Rc<dyn Fn(usize) -> Option<BoxedView>>) -> Self {
+    pub fn new(config: SliverTreeConfig, builder: ItemBuilder<usize>) -> Self {
         let count = config.rows.len();
         SliverMultiBoxAdaptor::with_config(config, count, builder)
     }

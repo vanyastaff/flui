@@ -60,8 +60,8 @@ objects, so their materialised child count was unbounded, and the parity pin for
    the request strategy (the object cannot observe an insert failing mid-layout), so the
    fixed-extent list never emits one. Divergence: a non-monotone builder truncates at its first
    `None` where Flutter teleports. ADR-0051 keeps the measured list's anchor-stationary correction.
-4. **The frame owns the committed band.** Paint, hit-test and semantics never see a resident
-   outside the last committed band: the fixpoint evicts before it paints when the budget trips,
+4. **The frame owns the committed region.** Paint, hit-test and semantics never see a resident
+   outside the last committed region: the fixpoint evicts before it paints when the budget trips,
    and the walk lays out everything it positions (ADR-0017 amendment). ADR-0056 amends this:
    a child held by a keep-alive lease is not evicted but stays attached and unlaid, and the
    placed-generation stamp is what keeps it out of paint, hit-test and semantics.

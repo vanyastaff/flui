@@ -8,6 +8,7 @@ use flui_foundation::geometry::{AxisDirection, Size};
 use flui_foundation::{ElementId, RebuildReason};
 use flui_objects::{RenderSizedBox, RenderViewport};
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::parent_data::LazySlot;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::SceneHost;
@@ -151,15 +152,28 @@ fn sliver_host(tree: &ElementTree, root: ElementId, place: usize) -> ElementId {
     tree.get(root).expect("live viewport").child_ids()[place]
 }
 
-/// `(logical index, element, view type)` for every element parented on the sliver host.
+/// `(logical index, element, view type)` for every element parented on the sliver host, which
+/// answers the index: the tree slot of a lazy child holds none.
 fn residents(tree: &ElementTree, host: ElementId) -> Vec<(usize, ElementId, TypeId)> {
+    let sliver = tree.get(host).expect("live host").element();
     let mut residents: Vec<_> = tree
         .iter_nodes()
         .filter(|(_, node)| node.parent() == Some(host))
-        .map(|(id, node)| (node.slot(), id, node.element().view_type_id()))
+        .map(|(id, node)| {
+            let index = index_of(sliver.lazy_slot_of(id));
+            (index, id, node.element().view_type_id())
+        })
         .collect();
     residents.sort_by_key(|(index, _, _)| *index);
     residents
+}
+
+/// The logical index `slot` holds.
+pub(crate) fn index_of(slot: Option<LazySlot>) -> usize {
+    let Some(LazySlot::Index(slot)) = slot else {
+        panic!("a child of a lazy list has an index: {slot:?}");
+    };
+    slot.logical
 }
 
 fn assert_item_residents(tree: &ElementTree, host: ElementId) -> Vec<ElementId> {
@@ -306,14 +320,15 @@ impl LazyList {
             substitute: recorded_substitute,
             parent,
             slot,
+            lazy_slot,
             ..
         } = panic.at
         else {
             panic!("the panic names a substituted resident: {:?}", panic.at);
         };
         assert_eq!(
-            (recorded_substitute, parent, slot),
-            (substitute, self.host, PANICKING_INDEX),
+            (recorded_substitute, parent, slot, index_of(lazy_slot)),
+            (substitute, self.host, 0, PANICKING_INDEX),
             "the panic names the substitute and its logical index"
         );
         assert!(

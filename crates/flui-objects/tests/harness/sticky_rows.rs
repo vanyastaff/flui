@@ -11,7 +11,6 @@
 //! attached, which is where the element would keep the stuck header.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use flui_foundation::Leaf;
@@ -184,21 +183,23 @@ fn rect_in_root(run: &FrameRun, label: &str) -> Rect {
     Rect::from_origin_size(origin, size)
 }
 
-/// The index the list labelled `list` keeps outside its band.
+/// The index the list labelled `list` keeps outside its band: the one the region it committed
+/// is the same region with.
 fn kept(run: &FrameRun, list: List) -> Option<usize> {
     let id = run.id("list");
-    match list {
-        List::Measured => run
-            .owner()
+    let owner = run.owner();
+    let demand = match list {
+        List::Measured => owner
             .render_object::<RenderSliverList>(id)
             .expect("a measured list")
-            .kept_outside_band(),
-        List::Authored => run
-            .owner()
+            .demand(),
+        List::Authored => owner
             .render_object::<RenderSliverVariedExtentList>(id)
             .expect("an authored list")
-            .kept_outside_band(),
-    }
+            .demand(),
+    };
+    let band = demand.region().expect("a layout settled a region");
+    (0..COUNT).find(|&index| band.keeping(Some(index)) == band)
 }
 
 /// The scroll offset of the viewport labelled `viewport`.
@@ -671,20 +672,20 @@ pub(super) fn harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_
     let axis = AxisDirection::TopToBottom;
     for list_kind in LISTS {
         let layouts = Rc::new(Cell::new(0));
-        let pinned = BTreeSet::from([0]);
+        let pinned = [0];
         let rows = Some(headers());
         let node = match list_kind {
             List::Measured => {
                 let mut render = RenderSliverList::new(COUNT, ROW);
                 let _impact = render.set_sticky_rows(rows.as_ref());
-                let _impact = render.set_pinned_indices(&pinned);
+                let _impact = render.set_pinned(&pinned);
                 sliver_node(render)
             }
             List::Authored => {
                 let mut render =
                     RenderSliverVariedExtentList::new(Rc::new(Extents { header: ROW }), COUNT);
                 let _impact = render.set_sticky_rows(rows.as_ref());
-                let _impact = render.set_pinned_indices(&pinned);
+                let _impact = render.set_pinned(&pinned);
                 sliver_node(render)
             }
         };

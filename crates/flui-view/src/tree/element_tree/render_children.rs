@@ -1,10 +1,11 @@
-//! Render-tree wiring of the element tree: render-parent order after a build, lazy sliver children, and render subtree relocation.
+//! Render-tree wiring of the element tree: render-parent order after a build, the positions of a lazy host's children, and render subtree relocation.
 
 use flui_foundation::arena::{FrameArena, FrameVec};
 use flui_foundation::{ElementId, RenderId};
-use flui_rendering::{parent_data::SliverMultiBoxAdaptorParentData, pipeline::PipelineCell};
+use flui_rendering::parent_data::{LazySlot, lazy_slot_of};
+use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 
-use super::{ElementNode, ElementTree, InheritedScope, compute_inherited_scope};
+use super::{ChildPlace, ElementNode, ElementTree, InheritedScope, compute_inherited_scope};
 
 /// Render-bearing elements and parentless non-render roots whose direct render
 /// frontiers need post-build slot-order synchronization.
@@ -30,22 +31,37 @@ impl DirtyRenderOrder {
     }
 }
 
-fn append_sparse_sliver_children<A: std::alloc::Allocator + Copy>(
+/// Writes the position `slot` into the parent data of the render object `render_id`, a first
+/// render descendant of a lazy host's child.
+///
+/// The host's render object reads it at its next layout. The stamp reports no impact, so it
+/// marks nothing: whoever moved the child marks the host.
+pub(crate) fn stamp_lazy_slot(owner: &mut PipelineOwner, render_id: RenderId, slot: LazySlot) {
+    let _ = owner.update_parent_data(render_id, |data| {
+        slot.stamp(data);
+        flui_rendering::RenderUpdateImpact::NONE
+    });
+}
+
+/// Appends to `desired_children` the children of `parent_render` that carry a position a lazy
+/// host gave and are not in it yet, in the order of their positions.
+///
+/// A lazy host's children stay out of `ElementNode::child_ids`, so the element walk does not
+/// reach them.
+fn append_lazy_children<A: std::alloc::Allocator + Copy>(
     render_tree: &flui_rendering::storage::RenderTree,
     parent_render: RenderId,
     desired_children: &mut Vec<RenderId, A>,
 ) {
-    // Lazy sliver children intentionally stay out of ElementNode::child_ids;
-    // their render order is recovered from SliverMultiBoxAdaptorParentData.
     let Some(parent_node) = render_tree.get(parent_render) else {
         return;
     };
 
-    // A child the walk did not reach is a lazy sliver child when its parent
-    // data says so; most parents have none, so membership in the walk's own
-    // list is built only once the first such child turns up.
+    // Most parents have no lazy child, so membership in the walk's own list is built only once
+    // the first one turns up.
     let mut desired_membership: Option<flui_foundation::SlotSet<RenderId>> = None;
-    let mut sparse_children: Vec<(usize, RenderId), A> = Vec::new_in(*desired_children.allocator());
+    let mut lazy_children: Vec<(LazySlot, RenderId), A> =
+        Vec::new_in(*desired_children.allocator());
     for &child in parent_node.children() {
         let Some(child_node) = render_tree.get(child) else {
             continue;
@@ -53,11 +69,7 @@ fn append_sparse_sliver_children<A: std::alloc::Allocator + Copy>(
         if render_tree.parent(child) != Some(parent_render) {
             continue;
         }
-        let Some(index) = child_node
-            .parent_data()
-            .and_then(|data| data.downcast_ref::<SliverMultiBoxAdaptorParentData>())
-            .map(|data| data.index)
-        else {
+        let Some(slot) = child_node.parent_data().and_then(lazy_slot_of) else {
             continue;
         };
         let desired = desired_membership.get_or_insert_with(|| {
@@ -68,25 +80,25 @@ fn append_sparse_sliver_children<A: std::alloc::Allocator + Copy>(
             desired
         });
         if !desired.contains(child) {
-            if sparse_children.capacity() == 0 {
-                // Reserved before the sparse list, so in an arena the sparse list frees last.
+            if lazy_children.capacity() == 0 {
+                // Reserved before the lazy list, so in an arena the lazy list frees last.
                 desired_children.reserve(parent_node.children().len());
             }
-            sparse_children.push((index, child));
+            lazy_children.push((slot, child));
         }
     }
 
-    sparse_children.sort_unstable_by_key(|&(index, child)| (index, child));
-    desired_children.reserve(sparse_children.len());
-    for &(_, child) in &sparse_children {
+    lazy_children.sort_unstable();
+    desired_children.reserve(lazy_children.len());
+    for &(_, child) in &lazy_children {
         desired_children.push(child);
     }
 }
 
-/// The lazy sliver child `from` lives inside — the direct child of the nearest
-/// element that hosts sparse children.
+/// The lazy child `from` lives inside: the direct child of the nearest
+/// element that hosts lazy children.
 ///
-/// The walk asks each parent whether it hosts sparse children, so the inner of
+/// The walk asks each parent whether it hosts lazy children, so the inner of
 /// two nested lists is found first.
 ///
 /// Self-inclusive, because an item whose parent is the host is itself that
@@ -99,14 +111,14 @@ fn append_sparse_sliver_children<A: std::alloc::Allocator + Copy>(
 /// a holder grafted between slivers is re-targeted rather than pinning the row
 /// it left). Two copies of this rule would drift, and the drift would be a
 /// silent leak.
-pub(crate) fn enclosing_sparse_child(tree: &ElementTree, from: ElementId) -> Option<ElementId> {
+pub(crate) fn enclosing_lazy_child(tree: &ElementTree, from: ElementId) -> Option<ElementId> {
     let mut current_id = from;
     loop {
         let parent_id = tree.get(current_id)?.parent()?;
         let hosts = tree
             .get(parent_id)?
             .element_opt()
-            .is_some_and(crate::view::ElementBase::hosts_sparse_children);
+            .is_some_and(crate::view::ElementBase::hosts_lazy_children);
         if hosts {
             return Some(current_id);
         }
@@ -175,11 +187,12 @@ impl ElementTree {
     pub(super) fn synchronize_destination_render_children_for_relocation(
         &mut self,
         parent_id: ElementId,
+        place: ChildPlace,
         provisional_children: &[ElementId],
         frontier: &[(ElementId, RenderId)],
     ) -> usize {
         let mut render_element_id = Some(parent_id);
-        let (render_element_id, render_parent_id, hosts_sparse, pipeline) = loop {
+        let (render_element_id, render_parent_id, hosts_lazy, pipeline) = loop {
             let Some(element_id) = render_element_id else {
                 return 0;
             };
@@ -193,31 +206,33 @@ impl ElementTree {
                 break (
                     element_id,
                     render_id,
-                    node.element().hosts_sparse_children(),
+                    node.element().hosts_lazy_children(),
                     pipeline,
                 );
             }
             render_element_id = node.parent();
         };
 
-        if hosts_sparse {
-            let arriving: Vec<(RenderId, Option<flui_rendering::parent_data::SliverSlot>)> =
-                frontier
-                    .iter()
-                    .map(|&(element_id, render_id)| {
-                        let slot = self.render_place(element_id).sliver_slot;
-                        (render_id, slot)
-                    })
-                    .collect();
+        if hosts_lazy {
+            let arriving: Vec<(LazySlot, RenderId)> = frontier
+                .iter()
+                .filter_map(|&(element_id, render_id)| {
+                    // The host's own mount hands the position down; a graft deeper under a
+                    // resident asks for it.
+                    let slot = place
+                        .lazy_slot()
+                        .or_else(|| self.lazy_slot_at(self.render_place(element_id)))?;
+                    Some((slot, render_id))
+                })
+                .collect();
             pipeline.with_mut(|owner| {
                 let mut arriving_set = flui_foundation::SlotSet::new();
-                let mut sparse_ordered = Vec::with_capacity(arriving.len());
-                for &(render_id, slot) in &arriving {
+                for &(_, render_id) in frontier {
                     arriving_set.insert(render_id);
-                    if let Some(slot) = slot {
-                        crate::element::behavior_commons::stamp_sliver_slot(owner, render_id, slot);
-                        sparse_ordered.push((slot.logical, render_id));
-                    }
+                }
+                let mut lazy_ordered = arriving;
+                for &(slot, render_id) in &lazy_ordered {
+                    stamp_lazy_slot(owner, render_id, slot);
                 }
                 if let Some(parent_node) = owner.render_tree().get(render_parent_id) {
                     for &child in parent_node.children() {
@@ -226,20 +241,19 @@ impl ElementTree {
                         {
                             continue;
                         }
-                        if let Some(index) = owner
+                        if let Some(slot) = owner
                             .render_tree()
                             .get(child)
                             .and_then(|node| node.parent_data())
-                            .and_then(|data| data.downcast_ref::<SliverMultiBoxAdaptorParentData>())
-                            .map(|data| data.index)
+                            .and_then(lazy_slot_of)
                         {
-                            sparse_ordered.push((index, child));
+                            lazy_ordered.push((slot, child));
                         }
                     }
                 }
-                sparse_ordered.sort_unstable_by_key(|&(index, child)| (index, child));
+                lazy_ordered.sort_unstable();
                 let desired_children: Vec<RenderId> =
-                    sparse_ordered.into_iter().map(|(_, child)| child).collect();
+                    lazy_ordered.into_iter().map(|(_, child)| child).collect();
                 let _ = owner.set_render_children(render_parent_id, &desired_children);
             });
             return frontier.len() + 1;
@@ -272,11 +286,7 @@ impl ElementTree {
         }
 
         pipeline.with_mut(|owner| {
-            append_sparse_sliver_children(
-                owner.render_tree(),
-                render_parent_id,
-                &mut desired_children,
-            );
+            append_lazy_children(owner.render_tree(), render_parent_id, &mut desired_children);
             let _ = owner.set_render_children(render_parent_id, &desired_children);
         });
         visited
@@ -410,7 +420,7 @@ impl ElementTree {
                     }
                     desired_children.clear();
                     desired_children.extend_from_slice(&flat_children[start..end]);
-                    append_sparse_sliver_children(
+                    append_lazy_children(
                         edit.tree(),
                         render_parent_id,
                         &mut desired_children,
@@ -449,19 +459,34 @@ impl ElementTree {
         visited
     }
 
-    /// Move a lazy sliver's resident child to a new logical index without
-    /// remounting it: the node's slot becomes `new_slot`, which a render object
-    /// created below it later reads, and the enclosing sliver host is marked so
-    /// its render children settle into the updated index order. The caller
-    /// re-stamps the render descendants that exist (`stamp_logical_index`).
-    pub(crate) fn relocate_sparse_child(&mut self, id: ElementId, new_slot: usize) {
-        let mut parent = None;
-        if let Some(node) = self.get_mut(id) {
-            node.slot = new_slot;
-            parent = node.parent();
-        }
-        if let Some(parent_id) = parent {
-            self.mark_render_reorder_needed_for(parent_id);
+    /// Writes the position `slot` of the lazy child `id` into the parent data of its first render
+    /// descendants. A child whose first build has not run has none, and its render object takes
+    /// the position from the host as it is created.
+    pub(crate) fn stamp_lazy_child(&self, id: ElementId, slot: LazySlot) {
+        let Some(frontier) = collect_render_frontier(self, id) else {
+            return;
+        };
+        let Some(pipeline) = self
+            .get(id)
+            .and_then(|node| node.element().pipeline_owner())
+        else {
+            return;
+        };
+        pipeline.with_mut(|owner| {
+            for (_, render_id) in frontier {
+                stamp_lazy_slot(owner, render_id, slot);
+            }
+        });
+    }
+
+    /// Moves the lazy child `id` to the position `slot` without remounting it: its first render
+    /// descendants carry the position, and the host is marked so that its render children settle
+    /// into the order of the positions. No element is written, since the host's map is what
+    /// holds the position.
+    pub(crate) fn relocate_lazy_child(&mut self, id: ElementId, slot: LazySlot) {
+        self.stamp_lazy_child(id, slot);
+        if let Some(host) = self.get(id).and_then(ElementNode::parent) {
+            self.mark_render_reorder_needed_for(host);
         }
     }
 

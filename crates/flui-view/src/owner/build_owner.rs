@@ -294,6 +294,9 @@ pub struct BuildOwner {
     /// long service call.
     pub(crate) child_manager_registry: ChildManagerRegistry,
 
+    /// What serving the lazy hosts keeps between passes.
+    lazy_service: child_requests::LazyServiceState,
+
     /// The build phase's scratch lists (ADR-0328 §3), reset as the render-edge sync ends.
     frame_arena: flui_foundation::arena::FrameArena,
 
@@ -478,6 +481,7 @@ impl BuildOwner {
             element_counts: ElementCounts::default(),
             build_profiles: BuildProfiles::default(),
             child_manager_registry: RefCell::new(FxHashMap::default()),
+            lazy_service: child_requests::LazyServiceState::default(),
             frame_arena: flui_foundation::arena::FrameArena::new(),
             layout_builder_registry: LayoutBuilderRegistry::default(),
             lazy_band_pass_budget: super::layout_builder::MAX_LAZY_BAND_PASSES,

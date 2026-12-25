@@ -125,7 +125,7 @@ pub struct ElementOwner<'a> {
     /// `crate::tree::element_tree`.
     pub(crate) global_keys: &'a mut GlobalKeyRegistry,
 
-    /// Keep-alive holds — consulted by `SparseChildren::retain_band` to decide
+    /// Keep-alive holds — consulted by a lazy host's eviction to decide
     /// which out-of-band children survive, and cleared as holders unmount.
     /// A clone of the owner's table (one `Rc`), not a borrow, so it does not
     /// contend with the other split-borrow fields.
@@ -820,7 +820,7 @@ impl ElementOwner<'_> {
     /// one list, which the retake path rejects earlier as a duplicate), so a
     /// refused borrow here is a bug worth a loud debug failure, never a
     /// release-build panic.
-    pub(crate) fn forget_sparse_child(&self, host_render_id: RenderId, child: ElementId) {
+    pub(crate) fn forget_lazy_child(&self, host_render_id: RenderId, child: ElementId) {
         let manager = self
             .child_manager_registry
             .borrow()
@@ -834,7 +834,7 @@ impl ElementOwner<'_> {
         } else {
             debug_assert!(
                 false,
-                "BUG: forget_sparse_child re-entered a lazy sliver's own service pass"
+                "BUG: forget_lazy_child re-entered a lazy sliver's own service pass"
             );
             tracing::error!(
                 ?host_render_id,

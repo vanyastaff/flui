@@ -173,8 +173,8 @@ impl BuildOwner {
             && self.dirty_elements.is_empty()
             && !self.external_inbox.has_pending()
         {
-            // Settle any pending render-order marks (such as a sparse-sliver
-            // index swap whose items skipped rebuild) without allocating the
+            // Settle any pending render-order marks (such as a lazy host's
+            // key swap whose items skipped rebuild) without allocating the
             // lazy scoped queues.
             tree.reorder_render_children_after_build(&mut self.frame_arena);
             return;
@@ -259,8 +259,9 @@ impl BuildOwner {
         let mut element_owner = self.element_owner_mut();
         let SeatedReplacement {
             element: substitute,
+            place: seat,
             wake,
-        } = crate::element::sparse_children::replace_failed_child(
+        } = crate::element::failed_child::replace_failed_child(
             parent,
             slot,
             failed,
@@ -268,7 +269,7 @@ impl BuildOwner {
             tree,
             &mut element_owner,
         );
-        staged.substituted_by(substitute, parent, slot);
+        staged.substituted_by(substitute, parent, seat);
         // The first failure is on record before a later one goes on.
         element_owner.commit_staged_lifecycle_panic(staged);
         if wake.is_held() { Err(wake) } else { Ok(()) }
@@ -297,7 +298,7 @@ impl BuildOwner {
             return false;
         };
         caught.contain(|| {
-            crate::element::sparse_children::withdraw_failed_child(
+            crate::element::failed_child::withdraw_failed_child(
                 parent,
                 substitute,
                 tree,

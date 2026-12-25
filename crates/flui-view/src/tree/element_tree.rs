@@ -26,6 +26,7 @@ use inherited_scope::compute_inherited_scope;
 mod activation;
 #[cfg(any(flui_dev_reload, feature = "testing"))]
 mod adoption;
+mod child_place;
 mod element_node;
 mod global_key_retake;
 mod mounting;
@@ -33,11 +34,12 @@ mod removal;
 mod render_children;
 mod render_place;
 
+pub(crate) use child_place::ChildPlace;
 pub use element_node::ElementNode;
 pub(crate) use mounting::{InsertedChild, ProvisionalOrder, SeatedReplacement};
 use removal::RemovalScratch;
 pub(crate) use removal::SubtreeRemoval;
-pub(crate) use render_children::enclosing_sparse_child;
+pub(crate) use render_children::{enclosing_lazy_child, stamp_lazy_slot};
 pub(crate) use render_place::RenderPlace;
 
 /// Slab-based Element tree storage.
@@ -266,14 +268,21 @@ impl ElementTree {
     }
 
     /// Replay the live tree as synthetic `ElementMounted` events, in
-    /// pre-order (parent before children, `child_ids` slot order) — the
+    /// pre-order (parent before children, in child order) — the
     /// baseline for a mid-run observer attach (ADR-0040 §3).
     ///
-    /// Walks from the root via `child_ids`, so soft-removed keyed elements
+    /// Walks each element's owned children from the root: the ones it lists,
+    /// and the residents of a lazy host in the order of their positions, which
+    /// `owner`'s managers hold. A resident is replayed with slot 0, as its own
+    /// mount reported it. Soft-removed keyed elements
     /// parked in the inactive queue are NOT replayed. The caller
     /// (`WidgetsBinding::install_tree_observer`) holds the UI runtime write lock
     /// across replay + install, so no mutation can interleave.
-    pub fn replay_mounts(&self, observer: &dyn flui_foundation::observe::TreeObserver) {
+    pub fn replay_mounts(
+        &self,
+        owner: &crate::owner::BuildOwner,
+        observer: &dyn flui_foundation::observe::TreeObserver,
+    ) {
         let Some(root) = self.root else {
             return;
         };
@@ -288,8 +297,7 @@ impl ElementTree {
                 node.slot(),
                 node.element().view_type_id(),
             ));
-            // Reverse push keeps pre-order on a LIFO stack.
-            stack.extend(node.child_ids().iter().rev().copied());
+            self.stack_owned_children(id, &owner.child_manager_registry, &mut stack);
         }
     }
 
@@ -619,7 +627,7 @@ mod tests {
         );
     }
 
-    fn active_retake_wires_provisional_order_and_sparse_merge_end_to_end() {
+    fn active_retake_wires_provisional_order_and_lazy_merge_end_to_end() {
         type BoxObject =
             Box<dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::BoxProtocol>>;
         let mut tree = ElementTree::new();
@@ -670,27 +678,27 @@ mod tests {
             .element()
             .render_id()
             .expect("destination render id");
-        let (sparse_late, sparse_early) = pipeline.with_mut(|owner| {
-            let sparse_late = owner
+        let (lazy_late, lazy_early) = pipeline.with_mut(|owner| {
+            let lazy_late = owner
                 .insert_child_render_object(
                     destination_render,
                     Box::new(flui_objects::RenderSizedBox::shrink()) as BoxObject,
                 )
-                .expect("late sparse child");
-            let sparse_early = owner
+                .expect("late lazy child");
+            let lazy_early = owner
                 .insert_child_render_object(
                     destination_render,
                     Box::new(flui_objects::RenderSizedBox::shrink()) as BoxObject,
                 )
-                .expect("early sparse child");
-            for (id, index, what) in [(sparse_late, 9, "late"), (sparse_early, 3, "early")] {
+                .expect("early lazy child");
+            for (id, index, what) in [(lazy_late, 9, "late"), (lazy_early, 3, "early")] {
                 let stamped = owner.update_parent_data(id, |slot| {
                     slot.set(Box::new(SliverMultiBoxAdaptorParentData::new(index)));
                     flui_rendering::RenderUpdateImpact::NONE
                 });
-                assert!(stamped.is_some(), "{what} sparse node");
+                assert!(stamped.is_some(), "{what} lazy node");
             }
-            (sparse_late, sparse_early)
+            (lazy_late, lazy_early)
         });
 
         let _guard = tree.begin_reconcile(destination);
@@ -698,7 +706,7 @@ mod tests {
             .mount_or_substitute(
                 &keyed.boxed(),
                 destination,
-                1,
+                ChildPlace::Dense(1),
                 &mut owner.element_owner_mut(),
                 ProvisionalOrder::during_reconcile(&[prefix], &[Some(suffix)]),
                 "retaking child during reconcile test",
@@ -721,7 +729,7 @@ mod tests {
             .map(|element_id| tree.get(element_id).unwrap().element().render_id().unwrap());
         let expected = dense
             .into_iter()
-            .chain([sparse_early, sparse_late])
+            .chain([lazy_early, lazy_late])
             .collect::<Vec<_>>();
         pipeline.with(|owner| {
             assert_eq!(
@@ -994,8 +1002,8 @@ mod tests {
                     removing_an_unkeyed_subtree_deactivates_a_keyed_descendant as fn(),
                 ),
                 (
-                    "active_retake_wires_provisional_order_and_sparse_merge_end_to_end",
-                    active_retake_wires_provisional_order_and_sparse_merge_end_to_end as fn(),
+                    "active_retake_wires_provisional_order_and_lazy_merge_end_to_end",
+                    active_retake_wires_provisional_order_and_lazy_merge_end_to_end as fn(),
                 ),
                 (
                     "stale_id_after_slot_reuse_resolves_none",
@@ -1019,8 +1027,8 @@ mod tests {
                     post_build_render_reorder_visits_only_dirty_render_frontiers as fn(),
                 ),
                 (
-                    "dirty_render_order_covers_roots_inactive_tokens_and_sparse_slivers",
-                    dirty_render_order_covers_roots_inactive_tokens_and_sparse_slivers as fn(),
+                    "dirty_render_order_covers_roots_inactive_tokens_and_lazy_slivers",
+                    dirty_render_order_covers_roots_inactive_tokens_and_lazy_slivers as fn(),
                 ),
             ],
         );
@@ -1301,7 +1309,7 @@ mod tests {
         }
     }
 
-    fn dirty_render_order_covers_roots_inactive_tokens_and_sparse_slivers() {
+    fn dirty_render_order_covers_roots_inactive_tokens_and_lazy_slivers() {
         let mut arena = flui_foundation::arena::FrameArena::new();
 
         // 1a. A renderless root without a PipelineOwner records and clears `dirty_render_order.roots`
@@ -1433,7 +1441,7 @@ mod tests {
         }
 
         // 3. GlobalKey retake into a component sparse child of a `SliverList` attaches and stamps
-        //    the relocated render node, and `relocate_sparse_child` re-sorts the sliver's children.
+        //    the relocated render node, and `relocate_lazy_child` re-sorts the sliver's children.
         {
             type BoxObject = Box<
                 dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::BoxProtocol>,
@@ -1467,10 +1475,10 @@ mod tests {
             tree.get_mut(donor).unwrap().set_child_ids(&[candidate]);
             let _ = tree.reorder_render_children_after_build(&mut arena);
 
-            // Mount a sparse component child at logical slot 2 under `sliver`, plus an existing
-            // sparse render sibling at slot 5.
+            // Mount a component child at index 2 under `sliver`, beside a
+            // render sibling at index 5.
             let sliver_render = tree.get(sliver).unwrap().element().render_id().unwrap();
-            let existing_sparse = pipeline.with_mut(|p| {
+            let existing_lazy = pipeline.with_mut(|p| {
                 let id = p
                     .insert_child_render_object(
                         sliver_render,
@@ -1483,23 +1491,31 @@ mod tests {
                 });
                 id
             });
-            let sparse_component = tree.insert(
+            let at = |index: usize| {
+                flui_rendering::parent_data::LazySlot::Index(
+                    flui_rendering::parent_data::SliverSlot::identity(index),
+                )
+            };
+            let lazy_component = tree.insert_at(
                 &leaf("item2").boxed(),
                 sliver,
-                2,
+                ChildPlace::Lazy(at(2)),
                 &mut owner.element_owner_mut(),
             );
+            owner.child_manager_registry.borrow()[&sliver_render]
+                .borrow_mut()
+                .seat_resident(at(2), lazy_component);
 
-            let guard = tree.begin_reconcile(sparse_component);
+            let guard = tree.begin_reconcile(lazy_component);
             let retaken = tree.insert(
                 &KeyedRenderHost { key }.boxed(),
-                sparse_component,
+                lazy_component,
                 0,
                 &mut owner.element_owner_mut(),
             );
             drop(guard);
             assert_eq!(retaken, candidate);
-            tree.get_mut(sparse_component)
+            tree.get_mut(lazy_component)
                 .unwrap()
                 .set_child_ids(&[retaken]);
             let _ = tree.reorder_render_children_after_build(&mut arena);
@@ -1509,29 +1525,19 @@ mod tests {
                 assert_eq!(p.render_tree().parent(retaken_render), Some(sliver_render));
                 assert_eq!(
                     p.render_tree().get(sliver_render).unwrap().children(),
-                    &[retaken_render, existing_sparse]
+                    &[retaken_render, existing_lazy]
                 );
             });
 
-            // Now relocate `sparse_component` from logical slot 2 to slot 8 and restamp:
-            // `relocate_sparse_child` marks `sliver` so `reorder_render_children_after_build`
-            // settles `[existing_sparse (5), retaken_render (8)]`.
-            tree.relocate_sparse_child(sparse_component, 8);
-            pipeline.with_mut(|p| {
-                crate::element::behavior_commons::stamp_sliver_slot(
-                    p,
-                    retaken_render,
-                    flui_rendering::parent_data::SliverSlot {
-                        logical: 8,
-                        semantic: Some(8),
-                    },
-                );
-            });
+            // Now relocate `lazy_component` from index 2 to index 8: the move stamps the render
+            // node and marks `sliver`, so `reorder_render_children_after_build` settles
+            // `[existing_lazy (5), retaken_render (8)]`.
+            tree.relocate_lazy_child(lazy_component, at(8));
             let _ = tree.reorder_render_children_after_build(&mut arena);
             pipeline.with(|p| {
                 assert_eq!(
                     p.render_tree().get(sliver_render).unwrap().children(),
-                    &[existing_sparse, retaken_render]
+                    &[existing_lazy, retaken_render]
                 );
             });
         }

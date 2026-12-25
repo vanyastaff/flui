@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::fmt;
+use std::ops::Range;
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Axis, Rect, Size};
@@ -14,6 +15,7 @@ use flui_foundation::{ChangeNotifier, Subscription, Variable};
 use flui_rendering::{
     constraints::{SliverConstraints, SliverGeometry, child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
+    lazy::{IndexBand, LazyDemand},
     parent_data::SliverMultiBoxAdaptorParentData,
     protocol::ChildLayout,
     traits::{RenderSliver, SemanticsClip},
@@ -22,7 +24,7 @@ use flui_rendering::{
 use super::geometry::{CarouselGeometry, mask_rect};
 use super::layout::CarouselLayout;
 use crate::shown::{PartsBuilder, SliverParts};
-use crate::sliver::logical_slot_map::LogicalSlotMap;
+use crate::sliver::key_slots::KeySlots;
 use crate::sliver::pinned::{PinnedChildren, PinnedPlace};
 
 /// Where each laid-out item of a carousel was last masked, for the item's own content to
@@ -143,7 +145,7 @@ impl CarouselConfig {
 /// vertical scroll axis, each clipped to the size of the keyline it passes.
 ///
 /// The element tree builds the items: the sliver lays out those whose centre is between the
-/// first and last keylines, one more on each side, requests the absent ones and retains that
+/// first and last keylines, one more on each side, names the absent ones it wants and keeps that
 /// window. A tap lands on an item only inside its mask, and the item's semantics are clipped
 /// to the mask, so neither finds an item where it is not drawn. The largest masks paint in
 /// front.
@@ -151,14 +153,14 @@ impl CarouselConfig {
 /// The keylines need a bounded viewport: under an unbounded main axis (a shrink-wrapping
 /// viewport) the sliver publishes zero geometry and logs a warning once, instead of deriving
 /// an infinite extent.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct RenderSliverCarousel {
     config: CarouselConfig,
     item_count: usize,
     frames: CarouselItemFrames,
     /// The geometry of the last pass, kept while viewport, configuration and count stay.
     geometry: Option<(f64, CarouselGeometry)>,
-    logical_to_slot: LogicalSlotMap,
+    slots: KeySlots<usize>,
     /// The items the last layout shows, each masked, the largest last; and its pinned
     /// residents, announced.
     shown: SliverParts,
@@ -168,8 +170,29 @@ pub struct RenderSliverCarousel {
     collection: Option<flui_semantics::SemanticsCollection>,
     /// The collection's accessible name (`set_collection_label`).
     collection_label: Option<std::sync::Arc<str>>,
-    /// The pinned residents outside the window (`set_pinned_indices`).
-    pinned: PinnedChildren,
+    /// The pinned residents outside the window (`set_pinned`).
+    pinned: PinnedChildren<usize>,
+    /// The items the last layout keeps built, and the absent ones it wants.
+    demand: LazyDemand<usize>,
+}
+
+impl Clone for RenderSliverCarousel {
+    fn clone(&self) -> Self {
+        Self {
+            config: self.config.clone(),
+            item_count: self.item_count,
+            frames: self.frames.clone(),
+            geometry: self.geometry.clone(),
+            slots: KeySlots::new(), // transient: reset each pass
+            shown: self.shown.clone(),
+            axis: self.axis,
+            warned_unbounded: self.warned_unbounded,
+            collection: self.collection,
+            collection_label: self.collection_label.clone(),
+            pinned: self.pinned.clone(),
+            demand: LazyDemand::new(), // transient: stated by each pass
+        }
+    }
 }
 
 impl RenderSliverCarousel {
@@ -182,13 +205,14 @@ impl RenderSliverCarousel {
             item_count,
             frames,
             geometry: None,
-            logical_to_slot: LogicalSlotMap::new(),
+            slots: KeySlots::new(),
             shown: SliverParts::new(),
             axis: Axis::Horizontal,
             warned_unbounded: false,
             collection: None,
             collection_label: None,
             pinned: PinnedChildren::default(),
+            demand: LazyDemand::new(),
         }
     }
 
@@ -251,14 +275,24 @@ impl RenderSliverCarousel {
         flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
-    /// The logical indices of pinned residents outside the window. Each is
+    /// The indices of the pinned residents outside the window, ascending. Each is
     /// laid out where the keylines place it and announced, but neither painted
     /// nor hit-tested (ADR-0265).
-    pub fn set_pinned_indices(
-        &mut self,
-        pinned: &std::collections::BTreeSet<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        self.pinned.set(pinned)
+    pub fn set_pinned(&mut self, indices: &[usize]) -> flui_rendering::RenderUpdateImpact {
+        self.pinned.set(indices)
+    }
+
+    /// What the last layout asked of the host that builds this sliver's children. It is the
+    /// host's to read: a second reader takes the host's keys, and the next layout names them
+    /// again.
+    pub fn demand_mut(&mut self) -> &mut LazyDemand<usize> {
+        &mut self.demand
+    }
+
+    /// What the last layout asked of the host, to read: the region it keeps.
+    #[must_use]
+    pub const fn demand(&self) -> &LazyDemand<usize> {
+        &self.demand
     }
 
     /// The number of items.
@@ -297,11 +331,12 @@ impl RenderSliverCarousel {
 
     /// The geometry of a pass that shows nothing, its record left empty.
     fn nothing(
-        &self,
+        &mut self,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
     ) -> SliverGeometry {
         self.frames.replace(&[]);
-        ctx.emit_retain_band(0, 0);
+        let demand = ctx.demand_pass(&mut self.demand);
+        ctx.retain(demand, IndexBand::default());
         SliverGeometry::new(0.0, 0.0, 0.0)
     }
 }
@@ -370,20 +405,22 @@ impl RenderSliverCarousel {
             return Ok((self.nothing(ctx), pass));
         };
 
-        self.logical_to_slot.clear();
-        for slot in 0..ctx.child_count() {
-            if let Some(data) = ctx.child_parent_data(slot) {
-                self.logical_to_slot.insert(data.index, slot);
-            }
-        }
+        self.slots.rebuild(ctx);
         let extent = geometry.item_extent();
         let child_constraints = constraints.as_box_constraints(extent, extent, None);
         let mut placed: SmallVec<[(usize, usize, f64, super::geometry::CarouselItemPlacement); 8]> =
             SmallVec::new();
+        // The run of items some of whose mask lies in the viewport.
+        let mut shown: Option<Range<usize>> = None;
+        let mut demand = ctx.demand_pass(&mut self.demand);
         for index in first..=last {
-            if let Some(slot) = self.logical_to_slot.get(index) {
+            let placement = geometry.place_with(&keylines, index, offset);
+            let half = placement.mask_extent / 2.0;
+            if half > 0.0 && placement.center + half > 0.0 && placement.center - half < viewport {
+                shown = Some(shown.map_or(index, |run| run.start)..index + 1);
+            }
+            if let Some(slot) = self.slots.get(index) {
                 ctx.layout_box_child(slot, child_constraints)?;
-                let placement = geometry.place_with(&keylines, index, offset);
                 let layout_offset = offset + placement.center - extent / 2.0;
                 if let Some(data) = ctx.child_parent_data_mut(slot) {
                     data.layout_offset = layout_offset;
@@ -391,7 +428,7 @@ impl RenderSliverCarousel {
                 placed.push((index, slot, layout_offset, placement));
                 continue;
             }
-            match ctx.request_child_build(index) {
+            match demand.want(index) {
                 ChildLayout::NoChild => {
                     self.item_count = index;
                     last = index.saturating_sub(1);
@@ -401,7 +438,10 @@ impl RenderSliverCarousel {
                 _ => {}
             }
         }
-        ctx.emit_retain_band(first, last + 1);
+        ctx.retain(
+            demand,
+            IndexBand::new(first..last + 1).showing(shown.unwrap_or_default()),
+        );
 
         let scroll_extent = geometry.max_offset() + viewport;
         let paint_extent = self.calculate_paint_offset(&constraints, 0.0, scroll_extent);

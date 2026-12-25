@@ -98,7 +98,7 @@ impl ElementTree {
         // A keep-alive lease normally releases through its own `Drop` when the
         // holder's state drops. An element can be torn down without that
         // happening in the same step, and a stranded holder would keep
-        // resolving to whatever sparse child it last sat under, so the unmount
+        // resolving to whatever lazy child it last sat under, so the unmount
         // seam clears it too. This is the liveness half of the lease.
         //
         // There is no matching "forget the held child" step: nothing records a
@@ -110,8 +110,8 @@ impl ElementTree {
     }
 
     /// Appends `id`'s complete owned child graph to `out`, in child order:
-    /// its dense children, then the sparse ones its child manager holds,
-    /// without exposing sparse rows to dense reconciliation. Internal manager
+    /// its dense children, then the lazy ones its child manager holds,
+    /// without exposing lazy children to dense reconciliation. Internal manager
     /// guards end before lifecycle work. Appending into the caller's buffer
     /// lets a subtree walk reuse one stack instead of a list per node.
     pub(crate) fn extend_owned_children(
@@ -124,7 +124,7 @@ impl ElementTree {
             return;
         };
         out.extend_from_slice(node.child_ids());
-        if node.element().hosts_sparse_children()
+        if node.element().hosts_lazy_children()
             && let Some(render_id) = node.element().render_id()
             && let Some(manager) = registry.borrow().get(&render_id).cloned()
         {
@@ -166,7 +166,7 @@ impl ElementTree {
         }
     }
 
-    pub(crate) fn retire_sparse_children(
+    pub(crate) fn retire_lazy_children(
         &self,
         ids: &[ElementId],
         registry: &crate::element::child_manager::ChildManagerRegistry,
@@ -327,7 +327,7 @@ impl ElementTree {
 
     /// Remove `id` and its entire descendant subtree.
     ///
-    /// Used by [`crate::element::sparse_children::SparseChildren::evict`] to
+    /// Used by a lazy host to
     /// evict a lazy sliver child together with all of its own descendant
     /// elements and render nodes (e.g. a `Container(Padding(Text))` child
     /// produces three elements; a single-node `remove` would leak the inner
@@ -498,7 +498,7 @@ impl ElementTree {
     /// took: the keyed descendants soft-removed, then every other element
     /// freed deepest first, the root last.
     ///
-    /// A panic on the way, of a state's destructor or of a retired sparse
+    /// A panic on the way, of a state's destructor or of a retired lazy
     /// child's, stops nothing: the first is handed back once every element has
     /// left.
     fn unmount_snapshot(
@@ -524,7 +524,7 @@ impl ElementTree {
             })
             .is_none()
         {}
-        failure.contain(|| self.retire_sparse_children(subtree, owner.child_manager_registry));
+        failure.contain(|| self.retire_lazy_children(subtree, owner.child_manager_registry));
 
         // Free descendants deepest-first -- `subtree[0]` is the root itself
         // (removed below, last); iterating the rest in reverse visits each

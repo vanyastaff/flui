@@ -14,7 +14,7 @@ recorded so far.
 
 | Object | FLUI module | Notes |
 |---|---|---|
-| `RenderSliverFixedExtentList` | [`src/sliver/sliver_fixed_extent_list.rs`](src/sliver/sliver_fixed_extent_list.rs) | Index math + request-strategy retain band; see mapping decision below. |
+| `RenderSliverFixedExtentList` | [`src/sliver/sliver_fixed_extent_list.rs`](src/sliver/sliver_fixed_extent_list.rs) | Index math over the band its demand states; see mapping decision below. |
 | `RenderSliverGrid` | [`src/sliver/sliver_grid.rs`](src/sliver/sliver_grid.rs) | Delegate-windowed geometry + the same finite-domain scroll-window policy. |
 | `RenderViewport` | [`src/sliver/viewport/viewport.rs`](src/sliver/viewport/viewport.rs) | `center`/`anchor` layout over the shared `ViewportCore` ([`src/sliver/viewport/core.rs`](src/sliver/viewport/core.rs)): child walk, paint, hit testing, clips. |
 | `RenderShrinkWrappingViewport` | [`src/sliver/viewport/shrink_wrapping.rs`](src/sliver/viewport/shrink_wrapping.rs) | Main axis sized to its slivers, over the same `ViewportCore`. |
@@ -866,7 +866,7 @@ only what the child painted; it pushes the mask only mid-sweep.
 ### Non-finite scroll-window edges never reach `f32 as usize`
 
 **Rule:** Rust's `f32 as usize` saturates (`+∞ → usize::MAX`, `NaN → 0`), so
-malformed scroll/cache constraints can silently mint a retain band or build window at
+malformed scroll/cache constraints can silently mint a band to build and keep at
 `usize::MAX` and freeze the viewport without a crisp error.
 
 **Choice:** `RenderSliverFixedExtentList` and `RenderSliverGrid` share one
@@ -874,7 +874,7 @@ finite-domain policy for the cache-extended window:
 
 | Edge | Value | Behavior |
 |------|-------|----------|
-| Leading (`scroll_offset + cache_origin`) | `NaN` or `+∞` | Reject: empty retain band `(0, 0)`, report the declared scroll extent, `tracing::error!` naming the render object and constraint fields. |
+| Leading (`scroll_offset + cache_origin`) | `NaN` or `+∞` | Reject: the empty `IndexBand`, report the declared scroll extent, `tracing::error!` naming the render object and constraint fields. |
 | Leading | `−∞` or negative finite | Clamp to `0` via `.max(0.0)` — same as a negative finite offset; layout proceeds from the origin. |
 | Trailing (`leading + remaining_cache_extent`) | Finite | Normal index conversion, clamped to `item_count − 1`. |
 | Trailing | `+∞` | Intentional unbounded window (shrink-wrap); existing `MAX_UNBOUNDED_WINDOW_CHILDREN` / `UNBOUNDED_SENTINEL_WINDOW` truncation. |
@@ -1238,11 +1238,10 @@ pin these rules, and the tree sliver is one of the shown family's lazy slivers
 ### Lazy slivers lay out a pinned child outside the band
 
 `RenderSliverList`, `RenderSliverVariedExtentList`, `RenderTreeSliver`, `RenderSliverFixedExtentList`,
-`RenderSliverGrid` and `RenderSliverCarousel` share `PinnedChildren`
-(`sliver/pinned.rs`). The element side hands each the logical
-indices of its pinned residents outside the retained band
-(`set_pinned_indices`); after the band, the sliver lays every such attached
-child out under the band's child constraints, at the place the band would give
+`RenderSliverGrid` and `RenderSliverCarousel` share `PinnedChildren<K>`
+(`sliver/pinned.rs`). The host hands each the indices of its pinned residents outside the
+region it committed (`set_pinned`), ascending; after the band, the sliver lays every such
+attached child out under the band's child constraints, at the place the band would give
 it: the virtualizer's offset (`RenderSliverList` at the extent its index
 holds; the varied-extent list at its answer, asked once for a row the index
 holds none for and kept beside it, since a pin moves no offset; the tree sliver

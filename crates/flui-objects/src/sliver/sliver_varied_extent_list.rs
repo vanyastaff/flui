@@ -48,7 +48,7 @@
 //!
 //! With [`StickyRows`] the header of the section at the leading edge is painted there over the
 //! rows until the next header pushes it off (`super::band_parts`); a header the band has left is
-//! asked once like any item, kept built through [`RenderSliverVariedExtentList::kept_outside_band`]
+//! asked once like any item, kept built by the region the list commits ([`IndexBand::keeping`])
 //! and laid out at its answer. Its extent is the list's scroll obstruction, and
 //! [`RenderSliverVariedExtentList::reveal_offset`] reveals an item below it.
 //!
@@ -64,6 +64,7 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_rendering::{
     constraints::{SliverGeometry, child_paint_offset, grid_child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
+    lazy::{IndexBand, LazyDemand},
     parent_data::SliverMultiBoxAdaptorParentData,
     pipeline::LocalRenderInvalidationHandle,
     protocol::ChildLayout,
@@ -74,12 +75,12 @@ use flui_rendering::{
 use super::answer_settlement::{AnswerSettlement, Settled};
 use super::band_parts::{BandParts, add_correction};
 use super::item_extent::{ItemAnswers, ItemExtentDelegate, ItemExtentDimensions};
-use super::logical_slot_map::LogicalSlotMap;
+use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
 use super::sticky_rows::{StickyRows, replace_sticky_rows, sticky_obstruction_before};
 use super::virtualized_band::{
-    AuthoredExtents, BandExtents, constraints_to_scroll_window, walk_virtualizer_band,
+    AuthoredExtents, BandExtents, WalkedBand, constraints_to_scroll_window, walk_virtualizer_band,
 };
 use crate::shown::{PartsBuilder, SliverParts};
 
@@ -92,8 +93,8 @@ const FIRST_ESTIMATE: f64 = 50.0;
 /// (see the module documentation).
 ///
 /// The element tree builds the children: `SliverAdaptorElement<RenderSliverVariedExtentList>`
-/// in `flui-view` services the build requests this object emits for the absent items of its
-/// band and evicts the children outside the band it retains.
+/// in `flui-view` serves the list's [`demand`](Self::demand), building the absent items of its band
+/// and evicting the children outside it.
 ///
 /// # Construction
 ///
@@ -137,7 +138,7 @@ pub struct RenderSliverVariedExtentList {
     virtualizer: Virtualizer,
     /// Logical → dense-slot map rebuilt from parent data on every pass; a field to reuse the
     /// allocation.
-    logical_to_slot: LogicalSlotMap,
+    slots: KeySlots<usize>,
     /// What a change of answers owes the viewport: stale answers, whether a layout has shown
     /// the list, and the point a layout that has not returned took.
     settlement: AnswerSettlement,
@@ -152,12 +153,12 @@ pub struct RenderSliverVariedExtentList {
     placement: PlacementTrack,
     /// The children the last pass positioned; a field to reuse the allocation.
     placed: Vec<Placed>,
-    /// The pinned residents outside the band (`set_pinned_indices`).
-    pinned: PinnedChildren,
+    /// The pinned residents outside the band (`set_pinned`).
+    pinned: PinnedChildren<usize>,
+    /// The items the last layout keeps built, and the absent ones it wants.
+    demand: LazyDemand<usize>,
     /// The headers of the list's sections, when its rows stick (`set_sticky_rows`).
     sticky: Option<Rc<StickyRows>>,
-    /// The stuck header the last layout wants built outside its band.
-    kept_outside_band: Option<usize>,
 }
 
 impl RenderSliverVariedExtentList {
@@ -172,15 +173,15 @@ impl RenderSliverVariedExtentList {
             delegate,
             dimensions: None,
             virtualizer: Virtualizer::new(item_count, FIRST_ESTIMATE),
-            logical_to_slot: LogicalSlotMap::new(),
+            slots: KeySlots::new(),
             settlement: AnswerSettlement::new(),
             shown: SliverParts::new(),
             warned_unbounded: None,
             placement: PlacementTrack::default(),
             placed: Vec::new(),
             pinned: PinnedChildren::default(),
+            demand: LazyDemand::new(),
             sticky: None,
-            kept_outside_band: None,
         }
     }
 
@@ -226,21 +227,13 @@ impl RenderSliverVariedExtentList {
 
     /// Sticks the header of the section at the leading edge, or none with `None`: the header
     /// of the first visible item is painted at the leading edge over the rows until the next
-    /// header pushes it off, stays built while the band has left it
-    /// ([`kept_outside_band`](Self::kept_outside_band)), and its extent is the list's scroll
-    /// obstruction. Headers equal to the ones held, shared or not, are no change.
+    /// header pushes it off, stays built while the band has left it, and its extent is the list's
+    /// scroll obstruction. Headers equal to the ones held, shared or not, are no change.
     pub fn set_sticky_rows(
         &mut self,
         sticky: Option<&Rc<StickyRows>>,
     ) -> flui_rendering::RenderUpdateImpact {
         replace_sticky_rows(&mut self.sticky, sticky)
-    }
-
-    /// The stuck header the last layout wants built though it lies outside the band it
-    /// retained, which the element keeps beside the children a keep-alive lease holds.
-    #[must_use]
-    pub fn kept_outside_band(&self) -> Option<usize> {
-        self.kept_outside_band
     }
 
     /// Replaces the delegate. Every answer is forgotten and asked again when the new delegate
@@ -317,15 +310,25 @@ impl RenderSliverVariedExtentList {
         self.placement.set(placement)
     }
 
-    /// The logical indices of pinned residents outside the band. Each is laid out after the
+    /// The indices of the pinned residents outside the band, ascending. Each is laid out after the
     /// band at its offset and its answer (one the index holds, or one asked once and kept
     /// beside the index), adds nothing to the geometry or the anchor, and is
     /// announced: semantics keeps it, and paint and hit testing do not reach it.
-    pub fn set_pinned_indices(
-        &mut self,
-        pinned: &std::collections::BTreeSet<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        self.pinned.set(pinned)
+    pub fn set_pinned(&mut self, indices: &[usize]) -> flui_rendering::RenderUpdateImpact {
+        self.pinned.set(indices)
+    }
+
+    /// What the last layout asked of the host that builds this sliver's children. It is the
+    /// host's to read: a second reader takes the host's keys, and the next layout names them
+    /// again.
+    pub fn demand_mut(&mut self) -> &mut LazyDemand<usize> {
+        &mut self.demand
+    }
+
+    /// What the last layout asked of the host, to read: the region it keeps.
+    #[must_use]
+    pub const fn demand(&self) -> &LazyDemand<usize> {
+        &self.demand
     }
 
     /// Marks the answers stale when the dimensions changed and the delegate reads them, then
@@ -377,19 +380,22 @@ impl RenderSliverVariedExtentList {
         // The walk measures its moves against the first item it shows, and returns them on its
         // geometry; the settlement's measure replaces that once a layout has shown the rows.
         let mut walk_moves = 0.0;
-        let (mut geometry, cache_first, cache_last) = walk_virtualizer_band(
+        let mut demand = ctx.demand_pass(&mut self.demand);
+        let WalkedBand {
+            mut geometry,
+            band,
+            shown,
+        } = walk_virtualizer_band(
             &mut self.virtualizer,
-            &mut self.logical_to_slot,
+            &mut self.slots,
             &mut self.item_count,
             &mut walk_moves,
             &mut self.warned_unbounded,
             &constraints,
             ctx,
             &extents,
-            // Absent strategy: a request the element tree services between layout passes of
-            // this frame's fixpoint.
-            &mut |logical_i, _dense_count, _box_constraints, ctx| {
-                let outcome = ctx.request_child_build(logical_i);
+            &mut |index| {
+                let outcome = demand.want(index);
                 requested |= matches!(outcome, ChildLayout::Scheduled);
                 outcome
             },
@@ -424,10 +430,10 @@ impl RenderSliverVariedExtentList {
         }
         let outside_band = self
             .pinned
-            .indices()
+            .keys()
             .iter()
             .copied()
-            .filter(|index| !(cache_first..cache_last).contains(index));
+            .filter(|index| !band.contains(index));
         self.settlement
             .ask_pinned(&self.virtualizer, &answers, &dimensions, outside_band)?;
         let item_count = self.item_count;
@@ -443,7 +449,7 @@ impl RenderSliverVariedExtentList {
         let stuck = BandParts {
             constraints: &constraints,
             geometry: &geometry,
-            band: cache_first..cache_last,
+            band: band.clone(),
             placed: &self.placed,
             sticky,
         }
@@ -451,6 +457,7 @@ impl RenderSliverVariedExtentList {
             &mut self.virtualizer,
             ctx,
             &mut pass,
+            &mut demand,
             &self.pinned,
             |virtualizer, index| {
                 (index < item_count).then(|| {
@@ -477,8 +484,10 @@ impl RenderSliverVariedExtentList {
         } else {
             add_correction(&mut geometry, sticky_moves);
         }
-        self.kept_outside_band = stuck.kept_outside_band;
-        ctx.emit_retain_band(cache_first, cache_last);
+        ctx.retain(
+            demand,
+            IndexBand::new(band).showing(shown).keeping(stuck.kept),
+        );
         // Nothing fails past this point: what the walk moved the point leaves on the geometry.
         self.settlement.close();
         Ok((
@@ -546,7 +555,6 @@ impl RenderSliver for RenderSliverVariedExtentList {
         ctx: &mut SliverLayoutContext<'_, Variable, Self::ParentData>,
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
-        self.kept_outside_band = None;
         let pass = self.shown.begin(&constraints);
         let laid_out = self.lay_out(ctx, pass);
         self.shown.commit(laid_out)

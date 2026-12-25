@@ -11,7 +11,6 @@
 //! under `Clip::None`. Its extent goes into none of the sliver's geometry,
 //! anchor or measured extents.
 
-use std::collections::BTreeSet;
 use std::ops::Range;
 
 use flui_foundation::Variable;
@@ -19,8 +18,10 @@ use flui_foundation::geometry::Offset;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::SliverLayoutContext;
-use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
+use flui_rendering::lazy::LazyKey;
+use flui_rendering::parent_data::{LazyParentData, SliverMultiBoxAdaptorParentData};
 use flui_rendering::virtualization::Virtualizer;
+use smallvec::SmallVec;
 
 use super::item_extent::{ExtentAnswers, ItemExtentDimensions, asked_extent};
 use super::virtualized_band::stored_extent;
@@ -34,30 +35,47 @@ pub(super) struct PinnedPlace {
     pub(super) paint_offset: Offset,
 }
 
-/// The pinned indices a lazy sliver was told about.
-#[derive(Clone, Debug, Default)]
-pub(super) struct PinnedChildren {
-    indices: BTreeSet<usize>,
+/// The keys of the pinned children a lazy sliver was told about, ascending.
+///
+/// A list pins the few rows that hold the keyboard focus or a drag, so the keys lie inline.
+#[derive(Clone, Debug)]
+pub(super) struct PinnedChildren<K> {
+    keys: SmallVec<[K; 2]>,
 }
 
-impl PinnedChildren {
-    /// Replace the pinned indices. A change relays out the sliver and
+impl<K> Default for PinnedChildren<K> {
+    fn default() -> Self {
+        Self {
+            keys: SmallVec::new(),
+        }
+    }
+}
+
+impl<K: LazyKey> PinnedChildren<K> {
+    /// Replace the pinned keys, given ascending. A change relays out the sliver and
     /// republishes its semantics, since a pinned child joins the tree.
-    pub(super) fn set(&mut self, indices: &BTreeSet<usize>) -> RenderUpdateImpact {
-        if self.indices == *indices {
+    pub(super) fn set(&mut self, keys: &[K]) -> RenderUpdateImpact {
+        debug_assert!(
+            keys.is_sorted(),
+            "BUG: pinned keys are handed over ascending"
+        );
+        if self.keys.as_slice() == keys {
             return RenderUpdateImpact::NONE;
         }
-        self.indices.clone_from(indices);
+        self.keys.clear();
+        self.keys.extend_from_slice(keys);
         RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS
     }
 
-    /// The pinned indices, inside the band or outside it.
-    pub(super) fn indices(&self) -> &BTreeSet<usize> {
-        &self.indices
+    /// The pinned keys, ascending.
+    pub(super) fn keys(&self) -> &[K] {
+        &self.keys
     }
+}
 
+impl PinnedChildren<usize> {
     /// Lay out and place every pinned index outside `band` that has an
-    /// attached child, at the place `place` gives for its logical index, and
+    /// attached child, at the place `place` gives for its index, and
     /// announce each slot laid out on `pass`. An index `place` has no place
     /// for (past the end of the data) is skipped.
     pub(super) fn lay_out(
@@ -67,14 +85,14 @@ impl PinnedChildren {
         pass: &mut PartsBuilder,
         mut place: impl FnMut(usize) -> Option<PinnedPlace>,
     ) -> flui_rendering::RenderResult<()> {
-        if self.indices.is_empty() {
+        if self.keys.is_empty() {
             return Ok(());
         }
         for slot in 0..ctx.child_count() {
-            let Some(index) = ctx.child_parent_data(slot).map(|data| data.index) else {
+            let Some(index) = ctx.child_parent_data(slot).map(LazyParentData::key) else {
                 continue;
             };
-            if band.contains(&index) || !self.indices.contains(&index) {
+            if band.contains(&index) || self.keys.binary_search(&index).is_err() {
                 continue;
             }
             let Some(at) = place(index) else {

@@ -7,7 +7,7 @@
 
 use std::any::{Any, TypeId};
 
-use flui_rendering::parent_data::SliverSlot;
+use flui_rendering::parent_data::LazySlot;
 
 /// An element's depth in the element tree (root = 0), as stamped by
 /// [`ElementTree`](crate::tree::ElementTree).
@@ -723,23 +723,24 @@ pub trait ElementBase: Any + 'static {
         None
     }
 
-    /// The slot this element would hand a sparse child at `logical`.
+    /// The position of `child`, a direct child of this element, when the
+    /// element hosts lazy children and `child` is a resident. Default `None`.
     ///
-    /// A sparse host's render child takes it whether it is that child or a
-    /// first render descendant of it (`ElementTree::render_place`,
-    /// `SparseChildren`). Default is the 1:1 mapping.
-    fn sliver_slot_for_child(&self, logical: usize) -> SliverSlot {
-        SliverSlot::identity(logical)
+    /// A lazy host answers from the one record of its children, which it
+    /// writes while it serves its render object's demand: a question asked
+    /// from inside that service is a bug, and panics.
+    fn lazy_slot_of(&self, child: flui_foundation::ElementId) -> Option<LazySlot> {
+        let _ = child;
+        None
     }
-    /// Whether this element hosts lazy sliver children — i.e. it is the
-    /// adaptor whose `SparseChildren` mounts and evicts them.
+
+    /// Whether this element hosts lazy children: it builds and evicts them on
+    /// its render object's demand, and lists none of them among its children.
     ///
-    /// The discriminator for "which element is *the* sparse child": that is the
-    /// direct child of the nearest element answering `true` here. A slot alone
-    /// cannot answer it, because a component element passes its slot down to
-    /// its own children, so several elements in one item carry the same value.
+    /// The discriminator for "which element is *the* lazy child": that is the
+    /// direct child of the nearest element answering `true` here.
     /// Default `false`.
-    fn hosts_sparse_children(&self) -> bool {
+    fn hosts_lazy_children(&self) -> bool {
         false
     }
 

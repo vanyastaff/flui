@@ -10,9 +10,12 @@
 pub(crate) mod async_slot;
 mod async_snapshot;
 pub(crate) mod child_manager;
+pub(crate) mod failed_child;
 pub(crate) mod future_builder;
 mod inherited_access;
 pub(crate) mod layout_builder;
+pub(crate) mod lazy_children;
+mod lazy_render;
 mod lifecycle;
 pub(crate) mod notification;
 pub(crate) mod provided;
@@ -24,7 +27,7 @@ pub(crate) mod sliver_layout_builder;
 pub(crate) mod sliver_persistent_header;
 mod sliver_tree;
 mod sliver_varied_extent_list;
-pub(crate) mod sparse_children;
+
 mod stateful_render;
 pub(crate) mod stream_builder;
 
@@ -62,6 +65,7 @@ pub use kind::{
     RenderElementBase, RootElementBase, StatefulElementBase, StatelessElementBase,
 };
 pub use layout_builder::LayoutBuilder;
+pub use lazy_render::{FindKey, ItemBuilder, LazyMultiBoxRender, LazyRender};
 pub use lifecycle::Lifecycle;
 // The notifications are named at the crate root; the notifiable-element
 // trait is the element side of their dispatch.
@@ -76,9 +80,9 @@ pub(crate) use render_object_element::RenderTreeRootElement;
 // `SliverGrid`, `SliverFixedExtentList`, `SliverCarousel`, `SliverVariedExtentList` and
 // `SliverTree` are the in-tree instantiations.
 pub use sliver_adaptor::{
-    CarouselSliverConfig, FixedExtentConfig, ItemCount, LazyMultiBoxRender, ListConfig,
-    SemanticSetMapping, SliverCarousel, SliverFixedExtentList, SliverGrid, SliverList,
-    SliverMultiBoxAdaptor, StaticChildren, probe_item_count,
+    CarouselSliverConfig, FixedExtentConfig, ItemCount, ListConfig, SemanticSetMapping,
+    SliverCarousel, SliverFixedExtentList, SliverGrid, SliverList, SliverMultiBoxAdaptor,
+    StaticChildren, probe_item_count,
 };
 pub use sliver_layout_builder::SliverLayoutBuilder;
 pub use sliver_persistent_header::{

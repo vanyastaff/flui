@@ -22,12 +22,14 @@ use flui_objects::{
 };
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
+use flui_rendering::lazy::IndexBand;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::testing::{
     FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode, box_node, sliver_node,
 };
 use flui_rendering::view::{CacheExtentStyle, ScrollPosition};
 
+use super::lazy_demand::{LazySliverObject, take_demand, take_wanted};
 use super::sliver_testing::{FailingBox, Failure};
 
 /// What an [`Extents`] answers for an index under some dimensions.
@@ -237,17 +239,10 @@ fn sorted(mut indices: Vec<usize>) -> Vec<usize> {
     indices
 }
 
-/// The distinct indices the walk requested since the last call.
+/// The absent indices the last walk wanted, ascending, unless they were already read.
 fn requested(run: &mut FrameRun) -> Vec<usize> {
-    let mut indices: Vec<usize> = run
-        .owner_mut()
-        .take_pending_child_requests()
-        .into_iter()
-        .map(|(_, index)| index)
-        .collect();
-    indices.sort_unstable();
-    indices.dedup();
-    indices
+    let list = run.id("list");
+    take_wanted::<RenderSliverVariedExtentList>(run.owner_mut(), list)
 }
 
 /// Each item lies at the sum of the extents before it, along each of the four axis directions:
@@ -625,10 +620,9 @@ pub(super) fn harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent(
     ));
     let list_id = run.id("list");
     run.update::<RenderSliverVariedExtentList>(list_id, |list| {
-        let _impact = list.pin(&std::collections::BTreeSet::from([1]));
+        let _impact = list.set_pinned(&[1]);
     });
     scroll_to(&mut run, 5_000.0);
-    let _ = requested(&mut run);
     let pinned = run.id("item1");
     assert_eq!(
         run.box_geometry(pinned),
@@ -647,7 +641,6 @@ pub(super) fn harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent(
             ));
         });
         run.pump();
-        let _ = requested(&mut run);
         assert!(
             !take(&asked).contains(&0),
             "precondition: the walk asks no row near the start"
@@ -659,7 +652,6 @@ pub(super) fn harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent(
         );
     }
     scroll_to(&mut run, 0.0);
-    let _ = requested(&mut run);
     assert!(
         !take(&asked).contains(&1),
         "the band that reaches the pinned row stores the answer held for it, asking nothing again"
@@ -670,7 +662,6 @@ pub(super) fn harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent(
         "row 1 stored at its answer"
     );
     scroll_to(&mut run, 5_000.0);
-    let _ = requested(&mut run);
     assert!(
         !take(&asked).contains(&1),
         "a pinned row the index holds an answer for is not asked again"
@@ -682,10 +673,7 @@ pub(super) fn harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent(
 /// outside the band, exactly as it is in the band: its offsets subtract to 99.99999999999989.
 /// The viewport runs bottom to top, where a child's paint offset reads its extent, scrolled to
 /// 500, with a cache that reaches item 1 and then with none.
-fn pinned_at_its_stored_extent<T: PinnedIndices + 'static>(
-    case: &str,
-    sliver: impl Fn() -> TreeNode,
-) {
+fn pinned_at_its_stored_extent<T: LazySliverObject>(case: &str, sliver: impl Fn() -> TreeNode) {
     let run = frame(cached(AxisDirection::TopToBottom, 0.0, 2_000.0, sliver()));
     assert_eq!(
         run.offset(run.id("item1")).dy,
@@ -701,7 +689,7 @@ fn pinned_at_its_stored_extent<T: PinnedIndices + 'static>(
     let mut run = frame(cached(AxisDirection::BottomToTop, 0.0, 2_000.0, sliver()));
     let list_id = run.id("list");
     run.update::<T>(list_id, |list| {
-        let _impact = list.pin(&std::collections::BTreeSet::from([1]));
+        let _impact = list.set_pinned(&[1]);
     });
     scroll_to(&mut run, 500.0);
     assert_eq!(
@@ -718,30 +706,11 @@ fn pinned_at_its_stored_extent<T: PinnedIndices + 'static>(
         let _impact = viewport.set_cache_extent(0.0, CacheExtentStyle::Pixel);
     });
     run.pump();
-    let _ = requested(&mut run);
     assert_eq!(
         (run.offset(item), run.box_geometry(item)),
         in_band,
         "{case}: pinned outside the band, where it is laid out and painted"
     );
-}
-
-/// A lazy list that keeps pinned residents outside its band.
-trait PinnedIndices {
-    /// Pins `indices`.
-    fn pin(&mut self, indices: &std::collections::BTreeSet<usize>) -> RenderUpdateImpact;
-}
-
-impl PinnedIndices for RenderSliverVariedExtentList {
-    fn pin(&mut self, indices: &std::collections::BTreeSet<usize>) -> RenderUpdateImpact {
-        self.set_pinned_indices(indices)
-    }
-}
-
-impl PinnedIndices for RenderSliverList {
-    fn pin(&mut self, indices: &std::collections::BTreeSet<usize>) -> RenderUpdateImpact {
-        self.set_pinned_indices(indices)
-    }
 }
 
 /// An answer that is NaN, infinite or negative fails the list's layout, below the eager limit
@@ -935,7 +904,7 @@ pub(super) fn harness_varied_extent_list_of_zero_extents_builds_a_bounded_window
 }
 
 /// An endless source (`usize::MAX`) asks only the items its window reaches, at the top and a
-/// million pixels down, where the window covers about twenty 50 px items, and retains that
+/// million pixels down, where the window covers about twenty 50 px items, and keeps that
 /// band. Rows whose answers raise the estimate of the rows above the window reach back over
 /// them only as far as the band's limit.
 pub(super) fn harness_varied_extent_list_with_an_endless_source_asks_only_its_window() {
@@ -949,7 +918,6 @@ pub(super) fn harness_varied_extent_list_with_an_endless_source_asks_only_its_wi
         !top.is_empty() && top.iter().all(|&index| index < 20),
         "the top window: {top:?}"
     );
-    let _ = run.owner_mut().take_pending_retain_bands();
     scroll_to(&mut run, 1_000_000.0);
     let deep = take(&asked);
     assert!(
@@ -959,10 +927,13 @@ pub(super) fn harness_varied_extent_list_with_an_endless_source_asks_only_its_wi
     let (Some(&first), Some(&last)) = (deep.iter().min(), deep.iter().max()) else {
         unreachable!("the deep window asks something");
     };
+    let list_id = run.id("list");
+    let (_, band) = take_demand::<RenderSliverVariedExtentList>(run.owner_mut(), list_id)
+        .expect("the deep layout settles a band");
     assert_eq!(
-        run.owner_mut().take_pending_retain_bands().last(),
-        Some(&(run.id("list"), first, last + 1)),
-        "the list retains the band it asked"
+        band.showing(first..last + 1),
+        IndexBand::new(first..last + 1),
+        "the list keeps the band it asked"
     );
 
     let asked = Asked::default();
@@ -1700,7 +1671,7 @@ pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_inte
     ));
     let list_id = run.id("list");
     run.update::<RenderSliverVariedExtentList>(list_id, |list| {
-        let _impact = list.pin(&std::collections::BTreeSet::from([1]));
+        let _impact = list.set_pinned(&[1]);
     });
     scroll_to(&mut run, 600_000.0);
     assert!(

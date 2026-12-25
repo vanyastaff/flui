@@ -1,29 +1,27 @@
-//! Shared virtualizer band-walk for the request-strategy lazy lists
-//! ([`super::sliver_list::RenderSliverList`] and
-//! [`super::sliver_varied_extent_list::RenderSliverVariedExtentList`]).
+//! Shared virtualizer band-walk for the lazy lists
+//! ([`super::sliver_list::RenderSliverList`],
+//! [`super::sliver_varied_extent_list::RenderSliverVariedExtentList`] and
+//! [`super::sliver_tree::RenderSliverTree`]).
 //!
 //! ## Sharing contract
 //!
-//! [`walk_virtualizer_band`] handles everything the request strategy needs:
-//! virtualizer sync, band query, logical↔dense-slot reconciliation, geometry
-//! computation, and anchor correction. Off-band eviction is NOT one of
-//! those — the element tree owns it, driven by the retained band this
-//! function returns (the caller forwards it to `ctx.emit_retain_band`); the
-//! render side never disposes a child itself, which is what avoids an ABA
-//! double-remove between the render and element sides.
+//! [`walk_virtualizer_band`] syncs the virtualizer, queries the band, finds the
+//! child at each index, computes the geometry and corrects the anchor. It
+//! returns the band and the part of it the viewport shows, which the caller
+//! commits as its region (`ctx.retain`): the element tree evicts what the region
+//! does not contain, and the render side never disposes a child itself, so no
+//! child is removed twice.
 //!
 //! Where an item's extent comes from is the caller's [`BandExtents`]: a
 //! resident's own size ([`BandExtents::Measured`]) or a delegate's answer
-//! ([`BandExtents::Authored`]). The one piece still delegated to the caller is
-//! what to do with an in-band index that has **no** currently-attached child:
-//!
-//! - `on_absent(logical_i, dense_count, box_constraints, ctx)`: decides what
-//!   to do with a missing in-band item (request it, etc.).
+//! ([`BandExtents::Authored`]). What an in-band index with no attached child
+//! asks for is the caller's `on_absent`: a key of its demand.
 
 use std::cell::Cell;
+use std::ops::Range;
 
 use super::item_extent::{ExtentAnswers, ItemExtentDimensions, asked_extent};
-use super::logical_slot_map::LogicalSlotMap;
+use super::key_slots::KeySlots;
 use super::placement::Placed;
 use super::sliver_grid::{MAX_UNBOUNDED_WINDOW_CHILDREN, UNBOUNDED_SENTINEL_WINDOW};
 
@@ -554,12 +552,12 @@ impl BandExtents<'_> {
         virtualizer: &Virtualizer,
         index: usize,
         last: usize,
-        logical_to_slot: &LogicalSlotMap,
+        slots: &KeySlots<usize>,
     ) -> usize {
         match self {
             Self::Measured => index,
             Self::Authored(AuthoredExtents { rows, .. }) => {
-                let resident = logical_to_slot.first_in(index..last).unwrap_or(last);
+                let resident = slots.first_in(index..last).unwrap_or(last);
                 next_visible_taking_room(virtualizer, *rows, index, last).min(resident)
             }
         }
@@ -677,19 +675,31 @@ pub(super) fn take_anchor_correction(pending_correction: &mut f64) -> Option<f64
 // SHARED BAND-WALK
 // ============================================================================
 
+/// What [`walk_virtualizer_band`] leaves for the rest of the caller's pass.
+pub(super) struct WalkedBand {
+    /// The geometry of the pass.
+    pub(super) geometry: SliverGeometry,
+    /// The indices the pass keeps built: the queried cache band, clamped by a
+    /// count that shrank during the walk.
+    pub(super) band: Range<usize>,
+    /// The indices the viewport shows, without its cache extent, under the
+    /// extents the walk settled.
+    pub(super) shown: Range<usize>,
+}
+
 /// Drives the full virtualized-band layout pass for one sliver scroll frame.
 ///
-/// This is the request strategy's shared geometry engine, used by
-/// [`super::sliver_list::RenderSliverList`] and
-/// [`super::sliver_varied_extent_list::RenderSliverVariedExtentList`]. The
-/// extent source and the absent-in-band action are the points delegated to
-/// the caller.
+/// This is the lazy lists' shared geometry engine, used by
+/// [`super::sliver_list::RenderSliverList`],
+/// [`super::sliver_varied_extent_list::RenderSliverVariedExtentList`] and
+/// [`super::sliver_tree::RenderSliverTree`]. The extent source and the
+/// absent-in-band action are the points delegated to the caller.
 ///
 /// ## Parameters
 ///
 /// - `virtualizer`: per-item extent store with `O(log n)` range queries.
-/// - `logical_to_slot`: logical-index → dense-slot map; cleared and rebuilt
-///   on each pass.  Kept on the caller to reuse its [`LogicalSlotMap`] buffer.
+/// - `slots`: the table from a child's index to its slot, rebuilt here from the
+///   children's parent data.  Kept on the caller to reuse its [`KeySlots`] buffer.
 /// - `item_count`: total known item count.  May be shrunken mid-pass by the
 ///   `NoChild` outcome of `on_absent`.
 /// - `pending_correction`: the anchor-correction accumulator (see
@@ -697,23 +707,11 @@ pub(super) fn take_anchor_correction(pending_correction: &mut f64) -> Option<f64
 /// - `constraints`: sliver constraints for this layout pass.
 /// - `ctx`: live sliver layout context wired to the pipeline.
 /// - `extents`: where an item's extent comes from ([`BandExtents`]).
-/// - `on_absent(logical_i, dense_count, box_constraints, ctx)`: strategy for
-///   each in-band index that has **no** attached child.  `dense_count` is the
-///   pre-loop child count; the request strategy ignores it — the element
-///   tree decides placement once it services the request.
+/// - `on_absent(logical_i)`: names an in-band index that has **no** attached
+///   child, which the lists want built.
 /// - `placed`: cleared, then filled with every in-band child this pass
 ///   positioned, in slot order and at its undisplaced content position, for
 ///   a placement track and for the caller's shown record.
-///
-/// ## Returns
-///
-/// `(geometry, cache_first, cache_last)`:
-/// - `geometry` — the [`SliverGeometry`] for this pass.
-/// - `cache_first` / `cache_last` — the `[first, last)` logical-index band
-///   that was retained this pass (the `Virtualizer::query` result, clamped
-///   by any mid-pass `item_count` shrink via `NoChild`).  The caller forwards
-///   these to `ctx.emit_retain_band(cache_first, cache_last)` so the element
-///   tree can evict everything outside the band.
 ///
 /// # Errors
 ///
@@ -723,9 +721,9 @@ pub(super) fn take_anchor_correction(pending_correction: &mut f64) -> Option<f64
     clippy::too_many_arguments,
     reason = "each argument is a distinct borrow of the caller's layout state or its context; bundling them would add a struct that exists only for this one call"
 )]
-pub(super) fn walk_virtualizer_band<'ctx, G>(
+pub(super) fn walk_virtualizer_band(
     virtualizer: &mut Virtualizer,
-    logical_to_slot: &mut LogicalSlotMap,
+    slots: &mut KeySlots<usize>,
     item_count: &mut usize,
     pending_correction: &mut f64,
     // Latches the count already warned about, so an unbounded window that
@@ -733,19 +731,11 @@ pub(super) fn walk_virtualizer_band<'ctx, G>(
     // discipline as the fixed-extent list's `warned_truncation_for`.
     warned_unbounded: &mut Option<usize>,
     constraints: &SliverConstraints,
-    ctx: &mut SliverLayoutContext<'ctx, Variable, SliverMultiBoxAdaptorParentData>,
+    ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
     extents: &BandExtents<'_>,
-    on_absent: &mut G,
+    on_absent: &mut impl FnMut(usize) -> ChildLayout,
     placed: &mut Vec<Placed>,
-) -> flui_rendering::RenderResult<(SliverGeometry, usize, usize)>
-where
-    G: FnMut(
-        usize, // logical_i
-        usize, // dense_count (pre-loop; ignored by the request strategy)
-        BoxConstraints,
-        &mut SliverLayoutContext<'ctx, Variable, SliverMultiBoxAdaptorParentData>,
-    ) -> ChildLayout,
-{
+) -> flui_rendering::RenderResult<WalkedBand> {
     // ── 1. Sync virtualizer count ──────────────────────────────────────────
     virtualizer.set_count(*item_count);
     let window = extents.window(virtualizer, constraints);
@@ -791,45 +781,23 @@ where
         range.cache_last.min(band_ceiling),
     );
 
-    // ── 3. Build logical → dense-slot map from current parent data ─────────
-    // O(K) where K = currently attached child count (bounded by viewport).
-    logical_to_slot.clear();
-    let dense_count = ctx.child_count();
-    for slot in 0..dense_count {
-        if let Some(pd) = ctx.child_parent_data(slot) {
-            let previous = logical_to_slot.insert(pd.index, slot);
-            // Two attached children carrying one logical index would leave
-            // one of them unpositioned and painted at a stale offset. Every
-            // path that stamps an index (adopt-time, relocation, a keyed
-            // remap) owes uniqueness; a collision here is a bug in one of
-            // them, not a state to tolerate quietly.
-            debug_assert!(
-                previous.is_none(),
-                "BUG: lazy sliver has two attached children stamped with logical index {} \
-                 (dense slots {:?} and {slot})",
-                pd.index,
-                previous,
-            );
-        }
-    }
+    // ── 3. Build the key → dense-slot table from current parent data ───────
+    slots.rebuild(ctx);
 
     // ── 4. Lay out in-band children + dispatch the absent strategy ─────────
-    // The constraints an absent item's request carries: cross axis tight,
-    // main axis unbounded. The request strategy ignores them.
-    let box_constraints = constraints.as_box_constraints(0.0, f64::INFINITY, None);
     // Anchor = first visible item this pass.  Feeds `set_measured` so that
     // re-measuring an item above the viewport emits an `AnchorCorrection`
     // that keeps the viewport pixel-stationary.
     let anchor = (range.first, 0.0_f64);
 
-    let mut next = extents.next_in_band(virtualizer, cache_first, cache_last, logical_to_slot);
+    let mut next = extents.next_in_band(virtualizer, cache_first, cache_last, slots);
     while next < cache_last {
         let logical_i = next;
         if logical_i >= *item_count {
             break;
         }
 
-        let slot = logical_to_slot.get(logical_i);
+        let slot = slots.get(logical_i);
         let resident = extents.settle(
             ctx,
             virtualizer,
@@ -839,7 +807,7 @@ where
             anchor,
             pending_correction,
         )?;
-        next = extents.next_in_band(virtualizer, logical_i + 1, cache_last, logical_to_slot);
+        next = extents.next_in_band(virtualizer, logical_i + 1, cache_last, slots);
         if !resident && extents.builds_absent(virtualizer, logical_i) {
             // Absent: strategy owns the complete decision.
             // match_same_arms: `Scheduled`'s empty body is kept separate from
@@ -850,12 +818,12 @@ where
                 clippy::match_same_arms,
                 reason = "the empty `Scheduled` arm documents the variant and must not merge into the `#[non_exhaustive]` wildcard, which would absorb future variants"
             )]
-            match on_absent(logical_i, dense_count, box_constraints, ctx) {
+            match on_absent(logical_i) {
                 ChildLayout::Scheduled => {
-                    // Parked for the element tree to service between layout
+                    // Built by the element tree between layout
                     // passes of this frame's fixpoint. Use the virtualizer
                     // extent this pass; a measured list learns the real one
-                    // once the request is serviced and a later pass lays it out.
+                    // once the child is built and a later pass lays it out.
                 }
                 ChildLayout::NoChild => {
                     // Strategy declined — end of data.  Clamp count to actual.
@@ -864,7 +832,7 @@ where
                     break;
                 }
                 ChildLayout::Unwired => {
-                    // No request sink wired — expected in Direct/test contexts;
+                    // No pipeline lays the list out: a direct or a test context;
                     // a production consumer that hits this arm has a wiring bug.
                     break;
                 }
@@ -914,7 +882,7 @@ where
     // is at worst a child the re-run evicts next pass, never a lost one.
     //
     // An index the widening pulls in that is ALREADY attached is laid out
-    // here, exactly as step 4 lays out the first query's residents: step 7
+    // here, exactly as step 4 lays out the first query's residents: step 6
     // positions every in-band child from the virtualizer's extents, and a
     // resident positioned from an extent this pass never measured (its
     // view changed size, or the pass adapted the hint under it) would be
@@ -956,11 +924,10 @@ where
             if span_first >= span_last {
                 continue;
             }
-            let mut next =
-                extents.next_in_band(virtualizer, span_first, span_last, logical_to_slot);
+            let mut next = extents.next_in_band(virtualizer, span_first, span_last, slots);
             while !stop && next < span_last {
                 let logical_i = next;
-                let slot = logical_to_slot.get(logical_i);
+                let slot = slots.get(logical_i);
                 let resident = extents.settle(
                     ctx,
                     virtualizer,
@@ -970,11 +937,11 @@ where
                     anchor,
                     pending_correction,
                 )?;
-                next = extents.next_in_band(virtualizer, logical_i + 1, span_last, logical_to_slot);
+                next = extents.next_in_band(virtualizer, logical_i + 1, span_last, slots);
                 if resident || !extents.builds_absent(virtualizer, logical_i) {
                     continue;
                 }
-                match on_absent(logical_i, dense_count, box_constraints, ctx) {
+                match on_absent(logical_i) {
                     ChildLayout::NoChild => {
                         *item_count = logical_i;
                         virtualizer.set_count(logical_i);
@@ -1003,22 +970,15 @@ where
     // in-band check → disposed instead of panicking on `offset_of`.
     let cache_last = cache_last.min(*item_count);
 
-    // ── 5. The attached count this pass positions ─────────────────────────
-    // Off-band eviction is not this function's job: the element tree drives
-    // it via `SparseChildren::retain_band` using the `cache_first`/
-    // `cache_last` band this function returns, which is what avoids an ABA
-    // double-remove between the render and element sides.
-    let dense_now = ctx.child_count();
-
-    // ── 6. Compute geometry ────────────────────────────────────────────────
+    // ── 5. Compute geometry ────────────────────────────────────────────────
     let geometry = band_geometry(constraints, virtualizer.total_extent().value());
 
-    // ── 7. Write layout_offset to parent data and position in-band children ─
+    // ── 6. Write layout_offset to parent data and position in-band children ─
     // Run after geometry is known so `child_paint_offset` clips in the same
     // pass, computing `virtualizer.offset_of` once per in-band slot with no
     // intermediate `slot_to_logical` allocation.
     placed.clear();
-    for slot in 0..dense_now {
+    for slot in 0..ctx.child_count() {
         let Some(logical_i) = ctx.child_parent_data(slot).map(|pd| pd.index) else {
             continue;
         };
@@ -1027,7 +987,6 @@ where
         }
         let layout_offset = virtualizer.offset_of(logical_i);
         if let Some(pd) = ctx.child_parent_data_mut(slot) {
-            pd.index = logical_i;
             pd.layout_offset = layout_offset;
         }
         let item_extent = stored_extent(virtualizer, logical_i);
@@ -1042,13 +1001,16 @@ where
         });
     }
 
-    // ── 8. Anchor correction ────────────────────────────────────────────────
+    // ── 7. Anchor correction ────────────────────────────────────────────────
     let geometry = match take_anchor_correction(pending_correction) {
         Some(correction) => geometry.with_scroll_offset_correction(correction),
         None => geometry,
     };
 
-    // Return the geometry and the retained band so the caller can forward it
-    // to `ctx.emit_retain_band`.
-    Ok((geometry, cache_first, cache_last))
+    let visible = virtualizer.query(&extents.window(virtualizer, constraints));
+    Ok(WalkedBand {
+        geometry,
+        band: cache_first..cache_last,
+        shown: visible.first..visible.last,
+    })
 }

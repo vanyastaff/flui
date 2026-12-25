@@ -1,8 +1,8 @@
-//! `RenderSliverGrid` — request-strategy lazily-virtualized 2-D grid sliver.
+//! `RenderSliverGrid`: a lazily built two-dimensional grid sliver.
 //!
 //! # Design
 //!
-//! Combines the **request-strategy seam** of `RenderSliverList` with
+//! Combines the lazily built children of `RenderSliverList` with
 //! **delegate-windowed geometry**: layout geometry (tile size, row count,
 //! cross-axis column positions) comes from a [`SliverGridDelegate`], while
 //! child construction and eviction are owned by the element tree (ADR-0053).
@@ -22,8 +22,8 @@
 //! An infinite window end (a shrink-wrapping viewport in an unbounded parent)
 //! means "no upper bound", which could be served by looping until the
 //! builder returns nothing. That loop would call the builder mid-layout; this
-//! render object cannot — it emits build *requests* the element tree services
-//! on a later pass — so it has no way to discover the builder's end within the
+//! render object cannot: it names the children it wants, which the element tree builds
+//! before a later pass, so it has no way to discover the builder's end within the
 //! frame that must commit a size. A count past
 //! [`MAX_UNBOUNDED_WINDOW_CHILDREN`] is therefore read as that sentinel and
 //! served a small bounded window ([`UNBOUNDED_SENTINEL_WINDOW`]) instead,
@@ -41,12 +41,13 @@
 //!
 //! # Lifecycle
 //!
-//! The owning multi-box-adaptor element services `request_child_build`
-//! through its `ChildManager` and mounts the requested tiles. A standalone
-//! render tree must provide children or service those requests itself;
+//! The owning multi-box-adaptor element builds the tiles the grid's demand
+//! names, through its `ChildManager`. A standalone render tree must provide
+//! children or read [`RenderSliverGrid::demand_mut`] itself;
 //! the render object never constructs views during layout.
 
 use std::fmt;
+use std::ops::Range;
 use std::rc::Rc;
 
 use flui_foundation::Variable;
@@ -57,13 +58,14 @@ use flui_rendering::{
     constraints::{SliverConstraints, SliverGeometry, grid_child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
     delegates::{SliverGridDelegate, SliverGridLayout},
+    lazy::{IndexBand, LazyDemand, MAX_ABSENT_KEYS, MAX_BUILT_PER_SERVICE},
     parent_data::SliverMultiBoxAdaptorParentData,
     pipeline::LocalRenderInvalidationHandle,
     protocol::ChildLayout,
     traits::RenderSliver,
 };
 
-use super::logical_slot_map::LogicalSlotMap;
+use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
 use crate::shown::{PartsBuilder, SliverParts};
@@ -79,9 +81,9 @@ use crate::shown::{PartsBuilder, SliverParts};
 /// This separates a sentinel from a length. It is deliberately NOT a "large
 /// grids are too slow" budget: every count at or below it is laid out in full,
 /// however large. The hazard it guards is specific — with no finite window end
-/// the request loop runs `first..=last` in a single pass, so a declared
+/// the layout walks `first..=last` in a single pass, so a declared
 /// `usize::MAX` (the conventional stand-in for an undefined item count)
-/// would enqueue ~2^64 build requests before the frame could
+/// would name ~2^64 tiles before the frame could
 /// return.
 ///
 /// The value sits above every count that can render at all. Measured on the
@@ -97,7 +99,7 @@ pub(super) const MAX_UNBOUNDED_WINDOW_CHILDREN: usize = 1_000_000;
 /// conflating the two is a bug. The threshold has to be high, since no
 /// genuine data-source length may fall past it; the window served once it
 /// trips has to be small, because layout runs EVERY FRAME. Serving a
-/// threshold-sized window meant enqueueing a million build requests per frame
+/// threshold-sized window meant wanting a million tiles per frame
 /// — survivable once, an out-of-memory kill after a few, which is how this
 /// was found.
 ///
@@ -105,15 +107,20 @@ pub(super) const MAX_UNBOUNDED_WINDOW_CHILDREN: usize = 1_000_000;
 /// box", so the requirements that remain are that the answer be bounded,
 /// stable across frames, and large enough to fill any viewport it is asked to
 /// fill. A thousand tiles clears the last by a wide margin, and it converges:
-/// the requests are serviced once and every later frame finds them resident.
+/// one service builds them and every later frame finds them resident.
 pub(super) const UNBOUNDED_SENTINEL_WINDOW: usize = 1_000;
+
+// One service of a host builds the window an undefined count gets whole, and a demand holds
+// every tile of the largest window a real count lays out.
+const _: () = assert!(UNBOUNDED_SENTINEL_WINDOW <= MAX_BUILT_PER_SERVICE);
+const _: () = assert!(MAX_UNBOUNDED_WINDOW_CHILDREN <= MAX_ABSENT_KEYS);
 
 /// Classification of the cache-extended scroll window before any float→index
 /// conversion. Shared policy with `RenderSliverFixedExtentList` — see
 /// [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §Mapping decisions.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum CacheWindow {
-    /// `NaN` or `+∞` leading edge — empty retain band.
+    /// `NaN` or `+∞` leading edge: an empty band.
     PoisonLeading,
     /// Finite leading and trailing edges.
     Bounded { cache_start: f64, cache_end: f64 },
@@ -164,6 +171,24 @@ fn pinned_place(
     }
 }
 
+/// The indices of the tiles the paint window covers, of a window that ends with tile `last`.
+fn shown_run(
+    tile_layout: &SliverGridLayout,
+    constraints: &SliverConstraints,
+    last: usize,
+) -> Range<usize> {
+    let start = tile_layout.min_child_index_for_scroll_offset(constraints.scroll_offset);
+    let end = constraints.scroll_offset + constraints.remaining_paint_extent;
+    if end.is_finite() {
+        start
+            ..tile_layout
+                .max_child_index_for_scroll_offset(end)
+                .saturating_add(1)
+    } else {
+        start..last.saturating_add(1)
+    }
+}
+
 /// Geometry returned on a poisonous window: extent from the declared count,
 /// matching `max_paint_extent`, zero paint otherwise.
 fn poison_window_geometry(tile_layout: &SliverGridLayout, item_count: usize) -> SliverGeometry {
@@ -171,12 +196,11 @@ fn poison_window_geometry(tile_layout: &SliverGridLayout, item_count: usize) -> 
     SliverGeometry::new(scroll_extent, 0.0, 0.0).with_max_paint_extent(scroll_extent)
 }
 
-/// A request-strategy lazily-virtualized 2-D grid sliver.
+/// A lazily built two-dimensional grid sliver.
 ///
 /// Layout geometry is delegated to a [`SliverGridDelegate`]; children are
-/// built on demand by the element tree's `ChildManager` in
-/// response to [`SliverLayoutContext::request_child_build`] calls emitted
-/// during layout.
+/// built by the element tree's `ChildManager` from the demand each layout
+/// states ([`demand_mut`](Self::demand_mut)).
 ///
 /// # Construction
 ///
@@ -196,8 +220,8 @@ pub struct RenderSliverGrid {
     /// The collection's accessible name, published on its list or grid node.
     collection_label: Option<std::sync::Arc<str>>,
     /// Logical-index → dense-slot map rebuilt each pass from parent-data.
-    /// Kept as a field to reuse its [`LogicalSlotMap`] buffer across passes.
-    logical_to_slot: LogicalSlotMap,
+    /// Kept as a field to reuse its buffer across passes.
+    slots: KeySlots<usize>,
     /// The tiles the last layout positioned in its window, shown, and the
     /// pinned residents it laid out outside it, announced. Paint, hit testing
     /// and the semantics visit read it.
@@ -216,20 +240,32 @@ pub struct RenderSliverGrid {
     placement: PlacementTrack,
     /// The tiles the last pass positioned. Kept to reuse the allocation.
     placed: Vec<Placed>,
-    /// The pinned residents outside the window (`set_pinned_indices`).
-    pinned: PinnedChildren,
+    /// The pinned residents outside the window (`set_pinned`).
+    pinned: PinnedChildren<usize>,
+    /// The items the last layout keeps built, and the absent ones it wants.
+    demand: LazyDemand<usize>,
 }
 
 impl RenderSliverGrid {
-    /// The logical indices of pinned residents outside the window. Each is
+    /// The indices of the pinned residents outside the window, ascending. Each is
     /// laid out after the window in its own cell, adds nothing to the
     /// geometry, and is announced: semantics keeps it, and paint and hit
     /// testing do not reach it.
-    pub fn set_pinned_indices(
-        &mut self,
-        pinned: &std::collections::BTreeSet<usize>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        self.pinned.set(pinned)
+    pub fn set_pinned(&mut self, indices: &[usize]) -> flui_rendering::RenderUpdateImpact {
+        self.pinned.set(indices)
+    }
+
+    /// What the last layout asked of the host that builds this sliver's children. It is the
+    /// host's to read: a second reader takes the host's keys, and the next layout names them
+    /// again.
+    pub fn demand_mut(&mut self) -> &mut LazyDemand<usize> {
+        &mut self.demand
+    }
+
+    /// What the last layout asked of the host, to read: the region it keeps.
+    #[must_use]
+    pub const fn demand(&self) -> &LazyDemand<usize> {
+        &self.demand
     }
 
     /// Names the collection for assistive technology: the label of the list
@@ -279,12 +315,13 @@ impl RenderSliverGrid {
             item_count,
             collection: None,
             collection_label: None,
-            logical_to_slot: LogicalSlotMap::new(),
+            slots: KeySlots::new(),
             shown: SliverParts::new(),
             warned_truncation_for: None,
             placement: PlacementTrack::default(),
             placed: Vec::new(),
             pinned: PinnedChildren::default(),
+            demand: LazyDemand::new(),
         }
     }
 
@@ -354,7 +391,7 @@ impl Clone for RenderSliverGrid {
             collection_label: self.collection_label.clone(),
             grid_delegate: self.grid_delegate.clone(),
             item_count: self.item_count,
-            logical_to_slot: LogicalSlotMap::new(), // transient: reset each pass
+            slots: KeySlots::new(), // transient: reset each pass
             shown: self.shown.clone(),
             // Carried, not reset: it tracks a configuration, so a clone that
             // dropped it would re-report the same misconfiguration.
@@ -362,6 +399,7 @@ impl Clone for RenderSliverGrid {
             placement: self.placement.clone(),
             placed: Vec::new(),
             pinned: self.pinned.clone(),
+            demand: LazyDemand::new(), // transient: stated by each pass
         }
     }
 }
@@ -392,7 +430,8 @@ impl RenderSliverGrid {
 
         // ── 1. Empty grid ─────────────────────────────────────────────────────
         if self.item_count == 0 {
-            ctx.emit_retain_band(0, 0);
+            let demand = ctx.demand_pass(&mut self.demand);
+            ctx.retain(demand, IndexBand::default());
             return Ok((SliverGeometry::ZERO, pass));
         }
 
@@ -411,9 +450,10 @@ impl RenderSliverGrid {
                     item_count = self.item_count,
                     render_object = "RenderSliverGrid",
                     "lazy grid received a NaN or +∞ leading cache/scroll edge; \
-                 emitting an empty retain band so index math cannot saturate to usize::MAX"
+                 keeping no tile so index math cannot saturate to usize::MAX"
                 );
-                ctx.emit_retain_band(0, 0);
+                let demand = ctx.demand_pass(&mut self.demand);
+                ctx.retain(demand, IndexBand::default());
                 return Ok((poison_window_geometry(&tile_layout, self.item_count), pass));
             }
             CacheWindow::PoisonTrailing { .. } => {
@@ -424,9 +464,10 @@ impl RenderSliverGrid {
                     item_count = self.item_count,
                     render_object = "RenderSliverGrid",
                     "lazy grid received a non-finite trailing cache edge that is not \
-                 +∞; emitting an empty retain band so index math cannot saturate to usize::MAX"
+                 +∞; keeping no tile so index math cannot saturate to usize::MAX"
                 );
-                ctx.emit_retain_band(0, 0);
+                let demand = ctx.demand_pass(&mut self.demand);
+                ctx.retain(demand, IndexBand::default());
                 return Ok((poison_window_geometry(&tile_layout, self.item_count), pass));
             }
             CacheWindow::Bounded {
@@ -450,8 +491,8 @@ impl RenderSliverGrid {
                 // because `item_count` is whatever the caller declared rather
                 // than a count of mounted children, and `usize::MAX` is the
                 // conventional stand-in for an undefined item count. The
-                // request loop below is synchronous, so an
-                // unbounded count would ask for ~2^64 build requests in a
+                // loop below is synchronous, so an
+                // unbounded count would name ~2^64 tiles in a
                 // single frame.
                 //
                 // [`MAX_UNBOUNDED_WINDOW_CHILDREN`] bounds that, and it draws
@@ -501,8 +542,9 @@ impl RenderSliverGrid {
         // Guard: window is entirely past the last item (e.g. scrolled to end).
         if first_in_window > last_in_window {
             let scroll_extent = tile_layout.compute_max_scroll_offset(effective_item_count);
-            // Empty retain band tells the element tree to evict all off-window children.
-            ctx.emit_retain_band(first_in_window, first_in_window);
+            // An empty region tells the element tree to evict every tile nothing holds.
+            let demand = ctx.demand_pass(&mut self.demand);
+            ctx.retain(demand, IndexBand::new(first_in_window..first_in_window));
             let geometry =
                 SliverGeometry::new(scroll_extent, 0.0, 0.0).with_max_paint_extent(scroll_extent);
             // A pinned tile stays laid out in its own cell, however far the grid is behind.
@@ -514,24 +556,8 @@ impl RenderSliverGrid {
             return Ok((geometry, pass));
         }
 
-        // ── 4. Reconcile logical-index → dense-slot from parent data ──────────
-        // O(K) where K = currently attached child count (bounded by viewport).
-        self.logical_to_slot.clear();
-        let dense_child_count = ctx.child_count();
-        for slot in 0..dense_child_count {
-            if let Some(pd) = ctx.child_parent_data(slot) {
-                let previous = self.logical_to_slot.insert(pd.index, slot);
-                // Same invariant as the list's band walk: one attached child
-                // per logical index, or one of them paints at a stale offset.
-                debug_assert!(
-                    previous.is_none(),
-                    "BUG: lazy grid has two attached children stamped with logical index {} \
-                 (dense slots {:?} and {slot})",
-                    pd.index,
-                    previous,
-                );
-            }
-        }
+        // ── 4. The index → dense-slot table from parent data ──────────────────
+        self.slots.rebuild(ctx);
 
         // ── 5. Tight tile box constraints ────────────────────────────────────
         // All tiles are constrained tightly by the delegate — they do not
@@ -542,23 +568,32 @@ impl RenderSliverGrid {
             Some(tile_layout.child_cross_axis_extent),
         );
 
-        // ── 6. Layout pass: resident → re-layout; absent → request ───────────
+        // ── 6. Layout pass: resident → re-layout; absent → wanted ─────────────
         // This render object carries no owned child-source factory — the
         // element tree owns construction.
         let mut requested = false;
+        let mut demand = ctx.demand_pass(&mut self.demand);
         for logical_index in first_in_window..=last_in_window {
-            if let Some(slot) = self.logical_to_slot.get(logical_index) {
+            if let Some(slot) = self.slots.get(logical_index) {
                 ctx.layout_box_child(slot, tile_constraints)?;
             } else {
-                // Absent — emit a build request.  The element tree's
+                // Absent. The element tree's
                 // `SliverAdaptorManager<RenderSliverGrid>::service` builds it between
                 // layout passes of this frame's fixpoint.
-                requested |= matches!(
-                    ctx.request_child_build(logical_index),
-                    ChildLayout::Scheduled
-                );
+                requested |= matches!(demand.want(logical_index), ChildLayout::Scheduled);
             }
         }
+
+        // Committed before a pinned tile can fail, and after every tile of the
+        // window was laid out: a window that failed keeps the last region.
+        ctx.retain(
+            demand,
+            IndexBand::new(first_in_window..last_in_window + 1).showing(shown_run(
+                &tile_layout,
+                &constraints,
+                last_in_window,
+            )),
+        );
 
         // ── 7. Deterministic scroll extent ────────────────────────────────────
         // Unlike a list, the delegate gives exact extent from item_count — no
@@ -588,12 +623,12 @@ impl RenderSliverGrid {
             );
 
         // ── 9. Position and show resident tiles ──────────────────────────────
-        // Use the `logical_to_slot` map from step 4; no new arena children are
-        // added during a request-strategy layout pass (the element tree inserts
-        // them between frames).
+        // Use the `slots` map from step 4; no new arena children are
+        // added during a layout pass (the element tree inserts
+        // them between passes).
         self.placed.clear();
         for logical_index in first_in_window..=last_in_window {
-            if let Some(slot) = self.logical_to_slot.get(logical_index) {
+            if let Some(slot) = self.slots.get(logical_index) {
                 let tile_scroll_offset = tile_layout.scroll_offset_of_child(logical_index);
                 let tile_cross_offset = tile_layout.cross_axis_offset_of_child(logical_index);
                 self.placed.push(Placed {
@@ -616,20 +651,12 @@ impl RenderSliverGrid {
                 );
 
                 if let Some(pd) = ctx.child_parent_data_mut(slot) {
-                    pd.index = logical_index;
                     pd.layout_offset = tile_scroll_offset;
                 }
                 pass.show(slot, None);
             }
         }
         pass.order_by_slot();
-
-        // ── 10. Emit retain band for element-side eviction ────────────────────
-        // [first_in_window, last_in_window+1) is the half-open retained range.
-        // `SparseChildren::retain_band` on the element side evicts any logical
-        // index outside this band. The render side never disposes a child
-        // itself, which is what avoids an ABA double-remove between the two.
-        ctx.emit_retain_band(first_in_window, last_in_window + 1);
 
         if self.placement.is_active() {
             self.placement.place(

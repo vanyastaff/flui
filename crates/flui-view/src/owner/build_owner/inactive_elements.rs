@@ -224,7 +224,7 @@ impl BuildOwner {
             });
         }
 
-        tree.retire_sparse_children(&elements_to_unmount, &self.child_manager_registry);
+        tree.retire_lazy_children(&elements_to_unmount, &self.child_manager_registry);
 
         // Build the split-borrow handle once for the entire unmount sweep.
         // The handle survives `tree.get_mut` borrows because it points into
