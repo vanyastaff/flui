@@ -27,8 +27,8 @@ pub use owner::{
     AppliedScene, AttachRenderSubtreesError, AttachRenderSubtreesFailure,
     DetachRenderSubtreesError, DetachedRenderSubtrees, FramePass, HitQuery, InsertedRenderObject,
     LayoutPremise, LeaderGeometry, LeaderWatch, PAINT_PANIC_REPORT_BOUND, PaintPanic,
-    PaintPanicSite, ParentDataSlot, PipelineCell, PipelineCounters, PipelineOwner, PresentedKind,
-    PresentedNode, PresentedPlacement, ReleaseDetachedRenderSubtreesError,
+    PaintPanicSite, ParentDataSlot, PipelineCell, PipelineCounters, PipelineOwner, PopupRoot,
+    PresentedKind, PresentedNode, PresentedPlacement, ReleaseDetachedRenderSubtreesError,
     ReleaseDetachedRenderSubtreesFailure, RenderChildrenEdit, TakenPaintPanics, WeakPipelineCell,
 };
 pub use phase::{Layout, PaintPhase, PipelinePhase, Semantics};

@@ -328,3 +328,32 @@ fn a_popup_page_is_presented_whole_and_is_no_chrome_of_its_window() {
 
     assert_eq!(run.owner().input_regions(), Vec::<InputRegion>::new());
 }
+
+/// The pages the tree under its root holds, in the order they came: one taken out of its parent's
+/// children stands in no window until it is put back.
+#[test]
+fn a_page_out_of_the_tree_is_no_popup_root() {
+    let ids = IdMint::<PopupId>::new();
+    let popup = |label| {
+        let id = ids.next().expect("an id");
+        let page = box_node(Mounted::new(RenderPopup::new(id))).label(label);
+        (id, page.child(box_node(RenderColoredBox::red(5.0, 5.0))))
+    };
+    let ((menu, first), (submenu, second)) = (popup("menu"), popup("submenu"));
+    let tree = box_node(RenderStack::new()).label("stack");
+    let tree = tree.child(first).child(second);
+    let mut run = RenderTester::mount(tree)
+        .with_constraints(BoxConstraints::tight(WINDOW))
+        .run_frame();
+    let shown = |run: &FrameRun| -> Vec<_> {
+        let roots = run.owner().popup_roots();
+        roots.map(|root| (root.popup, root.node)).collect()
+    };
+    let (stack, first, second) = (run.id("stack"), run.id("menu"), run.id("submenu"));
+    assert_eq!(shown(&run), [(menu, first), (submenu, second)]);
+
+    run.owner_mut().set_render_children(stack, &[second]);
+    assert_eq!(shown(&run), [(submenu, second)]);
+    run.owner_mut().set_render_children(stack, &[first, second]);
+    assert_eq!(shown(&run), [(menu, first), (submenu, second)]);
+}

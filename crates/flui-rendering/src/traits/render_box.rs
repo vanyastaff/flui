@@ -1,7 +1,7 @@
 //! RenderBox trait for 2D box layout with Arity-based child management.
 
-use flui_foundation::Arity;
 use flui_foundation::geometry::Size;
+use flui_foundation::{Arity, PopupId};
 
 use crate::layout::Targets;
 use crate::{
@@ -448,11 +448,11 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         false
     }
 
-    /// Whether this node's subtree is shown on the surface of a popup of its window.
+    /// The popup of its window on whose surface this node's subtree is shown, if on one.
     ///
-    /// Default: `false`. See [`RenderObject::is_popup_boundary`].
-    fn is_popup_boundary(&self) -> bool {
-        false
+    /// Default: `None`. See [`RenderObject::popup`].
+    fn popup(&self) -> Option<PopupId> {
+        None
     }
 
     /// Whether this render object should suppress all child painting. Whatever
@@ -881,8 +881,8 @@ where
         <T as RenderBox>::is_paint_anchor(self)
     }
 
-    fn is_popup_boundary(&self) -> bool {
-        <T as RenderBox>::is_popup_boundary(self)
+    fn popup(&self) -> Option<PopupId> {
+        <T as RenderBox>::popup(self)
     }
 
     fn skip_paint(&self) -> bool {
