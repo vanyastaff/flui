@@ -410,9 +410,12 @@ fn a_page_pops_from_the_scope_of_the_page_that_leaves_above_it() {
     }
 }
 
+/// A pop made from a page's scope: whether it was handled.
+type SeenPop = fn(&Seen) -> bool;
+
 #[test]
 fn a_run_pops_one_entry_from_the_scope_of_the_page_that_leaves_above_it() {
-    let ways: [(&str, fn(&Seen) -> bool); 4] = [
+    let ways: [(&str, SeenPop); 4] = [
         ("its top page pops", |seen| {
             page(&seen.privacy).pop() == Ok(true)
         }),
