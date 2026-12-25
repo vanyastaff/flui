@@ -316,7 +316,7 @@ impl Window {
 struct Expected {
     pixels: Pixels,
     /// How far each channel moves for one step of the glyph's coverage, a byte. The sampler
-    /// weighs texels in 256ths, so it may answer a texel at its centre one step off, and the
+    /// weighs texels in steps of 1/256, so it may answer a texel at its centre one step off, and the
     /// correction makes up to six levels of that step where dark ink is nearly whole.
     slack: Vec<[f64; 4]>,
 }
