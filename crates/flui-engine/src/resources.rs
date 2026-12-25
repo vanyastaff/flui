@@ -620,7 +620,7 @@ impl GpuResources {
     /// Idle bytes of the pooled offscreen textures and capacity bytes of the
     /// vertex/index buffer pool, apart: `(textures, buffers)`.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn transient_scratch_bytes(&mut self) -> (usize, usize) {
+    pub(crate) fn transient_scratch_bytes(&self) -> (usize, usize) {
         (
             usize::try_from(self.layer_texture_pool.idle_bytes()).unwrap_or(usize::MAX),
             self.buffer_pool.total_capacity_bytes(),

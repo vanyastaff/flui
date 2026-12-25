@@ -316,12 +316,7 @@ impl TexturePool {
 
     /// Whether [`Self::acquire`] of this size and format would take an idle
     /// texture rather than create one.
-    pub(crate) fn holds_idle(
-        &mut self,
-        width: u32,
-        height: u32,
-        format: wgpu::TextureFormat,
-    ) -> bool {
+    pub(crate) fn holds_idle(&self, width: u32, height: u32, format: wgpu::TextureFormat) -> bool {
         let desc = TextureDesc {
             width: width.max(1),
             height: height.max(1),
