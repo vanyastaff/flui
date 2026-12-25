@@ -23,7 +23,7 @@ use crate::navigator::lifecycle::{RetiredValues, Terminal};
 use super::handle::{RouterError, RouterHandle};
 use super::placement::{RoutedPage, StartedRuns};
 use super::routable::Routable;
-use super::run::{EntryKey, Keys, PushedResult, RunKey, RunPath, RunRecord, Shown};
+use super::run::{EntryKey, Keys, LeaveResult, PushedResult, RunKey, RunPath, RunRecord, Shown};
 use super::stack_core::StackCore;
 use crate::navigator::{
     Navigator, NavigatorHandle, NavigatorObserver, PageHandle, RouteAnimation, RouteId,
@@ -676,6 +676,17 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
         // shared state alive past the unmount; it is retired here, out of
         // its cell, rather than with the shared state.
         drop(Terminal::new(self.shared.on_unknown.take()));
+        // The entries stay for a handle to read, but the results of those no
+        // `Outlet` placed end with the tree, as the navigators end theirs.
+        let unplaced: Vec<LeaveResult> = self
+            .shared
+            .runs
+            .borrow_mut()
+            .values_mut()
+            .flat_map(|record| std::mem::take(&mut record.unplaced))
+            .map(|(_, result)| result)
+            .collect();
+        drop(RouterRetiredValues(unplaced));
     }
 }
 

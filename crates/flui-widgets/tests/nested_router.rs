@@ -550,7 +550,7 @@ fn a_shell_follows_the_bottom_an_edit_made_across_another_leaves() {
     // its page, and the outer edit, whose entries were read before, wins.
     let (mut t, seen) = open();
     let run = seen.settings();
-    let across = run.clone();
+    let across = run;
     DETOUR.set(Some(Box::new(move || assert_eq!(across.go("/"), Ok(())))));
     assert_eq!(seen.router().replace(detour()), Ok(()));
     settle(&mut t);

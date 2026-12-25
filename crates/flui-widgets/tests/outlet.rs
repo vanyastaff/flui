@@ -1472,6 +1472,20 @@ fn a_result_of_an_entry_no_outlet_placed_waits_for_that_entry_to_leave() {
 }
 
 #[test]
+fn a_result_of_an_entry_no_outlet_placed_ends_when_the_router_unmounts() {
+    let (t, seen, _) = open(vec![AppRoute::Home]);
+    let router = seen.router();
+    assert_eq!(router.push(settings(SettingsRoute::Index)), Ok(()));
+    let privacy = router
+        .push_for_result::<i32>(settings(SettingsRoute::Privacy))
+        .expect("the Router takes the push");
+    assert_eq!(privacy.try_take(), None);
+    drop(t);
+    // The handle is still held, and keeps the entries to read.
+    assert_eq!(router.stack().len(), 3);
+    assert_eq!(privacy.try_take(), Some(Ok(None)));
+}
+#[test]
 fn a_go_to_the_stack_shown_tells_nobody() {
     let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
     let router = seen.router();
