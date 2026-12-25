@@ -319,7 +319,7 @@ fn draws_that_share_a_scissor_look_as_under_their_own() {
                 .expect("the frame renders")
         };
         let (own, shared) = (frame(true), frame(false));
-        // One level is a rounding, which a GPU may settle otherwise for a box in a call with others.
+        // A GPU may round a box in a call with others one level apart: an Apple M1 does, in one pixel.
         let worst = farthest(&own.pixels, &shared.pixels);
         assert!(worst.0 <= 1, "seed {seed}: {worst:?} levels off, x, y");
         assert!(shared.work.draws <= own.work.draws, "seed {seed}");
