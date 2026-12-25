@@ -1715,12 +1715,12 @@ impl NavigatorHandle {
     /// outermost one of their stack, or this one where they are of none.
     /// `None` once the stack has let them go.
     pub(super) fn popup_host(&self) -> Option<NavigatorHandle> {
-        if matches!(&*self.shared.pages_of.borrow(), PagesOf::Navigator) {
-            return Some(self.clone());
-        }
-        self.page_stack()?
-            .popup_host()
-            .filter(NavigatorHandle::is_mounted)
+        let stack = match &*self.shared.pages_of.borrow() {
+            PagesOf::Navigator => return Some(self.clone()),
+            PagesOf::Stack(stack) => stack.upgrade()?,
+            PagesOf::Released => return None,
+        };
+        stack.popup_host().filter(NavigatorHandle::is_mounted)
     }
 
     /// The stack this navigator's pages belong to.

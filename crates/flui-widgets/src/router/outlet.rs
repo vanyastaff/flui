@@ -35,6 +35,9 @@ use crate::navigator::{Navigator, NavigatorHandle, RouteAnimation, RouteTransiti
 /// nothing and reports it once with `tracing::error!`, naming both types.
 /// A second `Outlet` for one run shows nothing while the first shows the
 /// run, and takes the run over when the first leaves.
+/// A shell that mounts no `Outlet` by the end of the frame that first lays it
+/// out is reported once too, unless one of another child type reported itself:
+/// its run stays on the stack with no page shown.
 ///
 /// ```
 /// use flui_widgets::prelude::*;
@@ -234,6 +237,7 @@ impl<C: Routable> OutletState<C> {
         }
         self.unregister();
         let Some(level) = level else {
+            scope.mismatched.set(true);
             self.report(format_args!(
                 "an `Outlet<{}>` is mounted under a run of `{}` (variant `{}`), and shows nothing",
                 type_name::<C>(),
