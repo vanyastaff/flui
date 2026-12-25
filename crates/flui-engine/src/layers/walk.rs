@@ -309,7 +309,8 @@ fn close_until<V: SceneVisitor>(
 ///
 /// A display list or an effect layer whose recording meets a fault of its own
 /// is left out inside its [`ChunkScope`] and counted in the answer
-/// (ADR-0463); every other error is the frame's.
+/// (ADR-0463), and so is one the slot holds for a panic (ADR-0540 §2); every
+/// other error is the frame's.
 ///
 /// [`ChunkScope`]: crate::painter::ChunkScope
 pub(crate) fn record_scene(
@@ -428,6 +429,30 @@ pub(crate) fn record_pass(
                     self.error.get_or_insert(error);
                 }
             }
+        }
+
+        /// Begins the recording of the entry at `site`, so that an unwind says which entry it
+        /// was, or leaves it out where the slot holds it for a panic (ADR-0540 §2).
+        fn begin_entry(&mut self, site: Site<'_>, item: &Item<'_>) -> bool {
+            let Site::Entry(version, at) = site else {
+                return true;
+            };
+            if self.backend.painter_mut().begin_entry(version, at) {
+                return true;
+            }
+            let (local, textures) = match item {
+                Item::Chunk(chunk) => (chunk.commands().bounds(), chunk.textures()),
+                Item::Layer(_) | Item::Placed(_) => (None, &[][..]),
+            };
+            let bounds = self.backend.painter().left_out_bounds(local);
+            // A texture registered after the panic owes the list its region, as one that was
+            // refused for the texture is owed it (ADR-0463 §3).
+            for texture in textures {
+                (self.backend.painter_mut()).note_missing_texture(*texture, bounds);
+            }
+            let kind = flui_foundation::LayerFault::Panicked;
+            self.left_out.note(site.key(), kind, || bounds);
+            false
         }
 
         fn enter_layer(&mut self, site: Site<'_>, layer: &Layer) -> Step {
@@ -563,6 +588,9 @@ pub(crate) fn record_pass(
                         .sync_scene_node(id, node.content());
                 }
             }
+            if !self.begin_entry(site, item) {
+                return Step::SkipSubtree;
+            }
             let step = match item {
                 Item::Layer(layer) => self.enter_layer(site, layer),
                 Item::Placed(offset) => {
@@ -611,6 +639,9 @@ pub(crate) fn record_pass(
                     Step::Descend
                 }
             };
+            if let Site::Entry(version, _) = site {
+                self.backend.painter_mut().end_entry(version);
+            }
             if step == Step::Descend
                 && let Err(error) = self.backend.painter().recording_result()
             {

@@ -1,7 +1,7 @@
 //! The owner's side of the executor: it mints slot ids, sends commands and
 //! drains each slot's record (ADR-0305 §3, §4).
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{any::Any, cell::RefCell, rc::Rc, sync::Arc};
 
 use flui_foundation::{
     SurfaceGeneration,
@@ -431,12 +431,24 @@ impl RasterSender {
         (self.inbox(slot)).is_some_and(|inbox| std::mem::take(&mut inbox.lock().tracks_cut))
     }
 
-    /// Whether the image `slot` shows lacks glyphs that had no room and have it now, taken once: a
-    /// frame of the scene the slot shows draws them (ADR-0511 §2). A scene asks once, until a draw
-    /// owes none, and a scene whose tracks still move asks at the draw that shows them at rest.
+    /// Whether the image `slot` shows lacks something a frame of the same scene may draw, taken
+    /// once: glyphs that had no room and have it now (ADR-0511 §2), for which a scene asks once
+    /// until a draw owes none, or display lists and effect layers that wait to be tried again
+    /// after a panic (ADR-0540 §2). A scene whose tracks still move asks at the draw that shows
+    /// them at rest.
     #[must_use]
     pub fn take_redraw_owed(&self, slot: SlotId) -> bool {
         (self.inbox(slot)).is_some_and(|inbox| std::mem::take(&mut inbox.lock().redraw_owed))
+    }
+
+    /// The first panic a frame of `slot` left a display list or an effect layer out for since
+    /// the last take, for the owner to report where the slot's presentation is. It is no
+    /// failure of the slot ([`Self::take_failure`]): the frame was drawn without what panicked
+    /// and settled as that draw came out, and what panicked is left out of the slot's frames
+    /// until something it is recorded from changes (ADR-0540).
+    #[must_use]
+    pub fn take_left_out_panic(&self, slot: SlotId) -> Option<Box<dyn Any + Send>> {
+        self.inbox(slot)?.lock().left_out.take()
     }
 
     /// The failure `slot` holds since the last take: the first, or the first

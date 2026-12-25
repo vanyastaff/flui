@@ -12,6 +12,7 @@ use crate::{
     executor::PresentOutcome,
     frame::{
         damage::FramePlan,
+        outcome::RedrawOwed,
         protocol::{
             FontSource, FrameMeasure, FrameProtocol, FrameSteps, FrameTarget, RasterCounters,
         },
@@ -105,10 +106,9 @@ impl OffscreenSlot {
         self.frame.counters()
     }
 
-    /// Whether the image the slot drew last lacks a glyph its next frame draws
-    /// (ADR-0511 §2).
-    pub(crate) const fn owes_glyphs(&self) -> bool {
-        self.frame.owes_glyphs()
+    /// What the image the slot drew last lacks that its next frame may draw.
+    pub(crate) const fn owes_redraw(&self) -> Option<RedrawOwed> {
+        self.frame.owes_redraw()
     }
 
     /// Marks a full repaint owed after a late browser WebGPU error-scope
