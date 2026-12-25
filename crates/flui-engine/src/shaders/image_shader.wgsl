@@ -42,21 +42,25 @@ struct ImageShaderUniforms {
     clip: ClipShape,
 }
 
+// What the pipeline draws: the parts of `shadeFragment` its geometry has no use for are not in the
+// shader the card runs (`image_fill_constants`). A mesh's triangles are its coverage, so the
+// rounded box cuts a quad alone, and a textured mesh alone has vertex colours.
+override cut_by_box: bool = true;
+override may_have_vertex_colors: bool = true;
+
 // `FilterQuality::None`: the nearest texel, by `img_sampler`.
 const FLAG_NEAREST: u32 = 1u;
-// A mesh's triangles are the coverage; the rounded box adds none.
-const FLAG_MESH: u32 = 2u;
 // A textured mesh's vertex colours combine with the sample by the vertex
 // blend mode.
-const FLAG_VERTEX_COLORS: u32 = 4u;
+const FLAG_VERTEX_COLORS: u32 = 2u;
 // `FilterQuality::High`: the Mitchell cubic of level zero where the draw
 // magnifies along both axes.
-const FLAG_BICUBIC: u32 = 8u;
+const FLAG_BICUBIC: u32 = 4u;
 // The texels are not multiplied by their alpha, so the shader weighs them in the
 // sampler's place.
-const FLAG_STRAIGHT: u32 = 16u;
+const FLAG_STRAIGHT: u32 = 8u;
 // The image has a range, which its sample passes through.
-const FLAG_RANGED: u32 = 32u;
+const FLAG_RANGED: u32 = 16u;
 const MIP_LEVELS_SHIFT: u32 = 16u;
 const TILE_DECAL: u32 = 3u;
 
@@ -334,7 +338,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let clip_alpha = clipAlpha(in.clip_position.xy, in.world_pos, img_u.clip);
     let bits = img_u.flags.w;
     var coverage = clip_alpha;
-    if ((bits & FLAG_MESH) == 0u) {
+    if (cut_by_box) {
         coverage = coverage * ellipticalRoundedBoxCoverage(
             centered_pos,
             box_derivatives,
@@ -358,7 +362,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     if ((bits & FLAG_RANGED) != 0u) {
         color = rangedImage(color, read, in.headroom);
     }
-    if ((bits & FLAG_VERTEX_COLORS) != 0u) {
+    if (may_have_vertex_colors && (bits & FLAG_VERTEX_COLORS) != 0u) {
         color = blendVertexColor(color, in.vertex_color, img_u.corner_radii, img_u.image_meta.w);
     }
     var shaded: ShadedFragment;

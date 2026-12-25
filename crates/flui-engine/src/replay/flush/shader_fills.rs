@@ -228,7 +228,6 @@ impl GpuReplay {
                     nearest: quality == Some(FilterQuality::None),
                     straight: loaded.route == TexelRoute::Walked,
                     ranged: loaded.range.is_some(),
-                    mesh: !matches!(fill.geometry, ShaderFillGeometry::Box),
                     bicubic: quality == Some(FilterQuality::High),
                     vertex_colors: fill.geometry.vertex_blend().is_some(),
                 }

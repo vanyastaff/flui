@@ -121,8 +121,6 @@ pub(crate) struct ImageShaderFlags {
     pub(crate) mip_levels: u32,
     /// `FilterQuality::None` (`FLAG_NEAREST`).
     pub(crate) nearest: bool,
-    /// A mesh's triangles are the coverage (`FLAG_MESH`).
-    pub(crate) mesh: bool,
     /// `FilterQuality::High`: the cubic where the draw magnifies
     /// (`FLAG_BICUBIC`).
     pub(crate) bicubic: bool,
@@ -136,18 +134,16 @@ pub(crate) struct ImageShaderFlags {
 
 impl ImageShaderFlags {
     const NEAREST: u32 = 1;
-    const MESH: u32 = 2;
-    const VERTEX_COLORS: u32 = 4;
-    const BICUBIC: u32 = 8;
-    const STRAIGHT: u32 = 16;
-    const RANGED: u32 = 32;
+    const VERTEX_COLORS: u32 = 2;
+    const BICUBIC: u32 = 4;
+    const STRAIGHT: u32 = 8;
+    const RANGED: u32 = 16;
     const MIP_LEVELS_SHIFT: u32 = 16;
 
     /// The packed bits.
     pub(crate) fn bits(self) -> u32 {
         let flag = |set: bool, bit: u32| if set { bit } else { 0 };
         flag(self.nearest, Self::NEAREST)
-            | flag(self.mesh, Self::MESH)
             | flag(self.bicubic, Self::BICUBIC)
             | flag(self.straight, Self::STRAIGHT)
             | flag(self.ranged, Self::RANGED)
@@ -601,18 +597,21 @@ impl FragmentProgramPipelines {
             .entry((output, geometry, stroke_depth))
             .or_insert_with(|| {
                 let shader = gpu.shader("FLUI ImageShader Module", crate::shaders::IMAGE_SHADER);
-                gpu.render_pipeline(
-                    &self.image_pipe_layout,
-                    &fill_descriptor(
-                        "FLUI ImageShader Pipeline",
-                        &shader,
-                        output,
-                        self.surface_format,
-                        &fill_targets(self.surface_format, output),
-                        geometry,
-                        PassDepth::single_coverage(stroke_depth),
-                    ),
-                )
+                let targets = fill_targets(self.surface_format, output);
+                let mut descriptor = fill_descriptor(
+                    "FLUI ImageShader Pipeline",
+                    &shader,
+                    output,
+                    self.surface_format,
+                    &targets,
+                    geometry,
+                    PassDepth::single_coverage(stroke_depth),
+                );
+                let constants = image_fill_constants(geometry);
+                descriptor.fragment = descriptor
+                    .fragment
+                    .map(|(stage, targets)| (stage.with_constants(&constants), targets));
+                gpu.render_pipeline(&self.image_pipe_layout, &descriptor)
             })
     }
 
@@ -805,6 +804,20 @@ fn fill_descriptor<'a>(
         depth_stencil: depth.state(),
         multisample: wgpu::MultisampleState::default(),
     }
+}
+
+/// The overrides of `image_shader.wgsl` for a pipeline that fills `geometry`: a card weighs the
+/// registers of a branch it never takes, so what `geometry` cannot need is compiled out.
+const fn image_fill_constants(geometry: ShaderGeometryKind) -> [(&'static str, f64); 2] {
+    let (cut_by_box, may_have_vertex_colors) = match geometry {
+        ShaderGeometryKind::Quad => (1.0, 0.0),
+        ShaderGeometryKind::Mesh => (0.0, 0.0),
+        ShaderGeometryKind::TexturedMesh => (0.0, 1.0),
+    };
+    [
+        ("cut_by_box", cut_by_box),
+        ("may_have_vertex_colors", may_have_vertex_colors),
+    ]
 }
 
 /// The `module` of `program`, between the host's prefix and suffix. It goes with whoever holds it,
@@ -1006,7 +1019,6 @@ mod tests {
         let shader = crate::shaders::IMAGE_SHADER;
         for (name, value) in [
             ("FLAG_NEAREST", ImageShaderFlags::NEAREST),
-            ("FLAG_MESH", ImageShaderFlags::MESH),
             ("FLAG_VERTEX_COLORS", ImageShaderFlags::VERTEX_COLORS),
             ("FLAG_BICUBIC", ImageShaderFlags::BICUBIC),
             ("FLAG_STRAIGHT", ImageShaderFlags::STRAIGHT),
@@ -1022,13 +1034,12 @@ mod tests {
         let every = ImageShaderFlags {
             mip_levels: 12,
             nearest: true,
-            mesh: true,
             bicubic: true,
             straight: true,
             ranged: true,
             vertex_colors: true,
         };
-        assert_eq!(every.bits(), 63 | (12 << 16));
+        assert_eq!(every.bits(), 31 | (12 << 16));
         assert_eq!(ImageShaderFlags::default().bits(), 0);
     }
 
