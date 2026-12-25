@@ -1,6 +1,6 @@
-//! A panic at a point where the layer walk runs code it does not own fails
-//! the frame it unwinds, keeps the first of two, and leaves the next frame
-//! to draw the same scene and leave the same list out (ADR-0463, ADR-0281).
+//! A panic at a point where the layer walk runs code it does not own costs the list being
+//! recorded, or, outside of one, the frame it unwinds; the first of two is kept, and the next
+//! frame draws the same scene and leaves the same list out (ADR-0540, ADR-0463, ADR-0281).
 //!
 //! The walk's code it does not own is a `tracing` subscriber at the events
 //! it emits (the debug event of a list's fault, inside the list's open
@@ -155,21 +155,31 @@ impl Window {
     }
 }
 
-/// A panic inside a list's open scope, at the event its fault raises, fails
-/// that frame alone; the next frame starts with no scope open and draws.
-/// The slot lets the painter the panic tore go and builds the next frame's
+/// A panic inside a list's open scope, at the event its fault raises, costs
+/// that list alone: the frame is shown without it. The next frame, whose list
+/// is another version, starts with no scope open and refuses the list for the
+/// fault it has.
+/// The slot lets the painter the panic tore go and builds the next draw's
 /// anew; a painter kept across an unwind is cleared when its next frame
 /// begins (`a_frame_begun_after_an_unwound_scope_starts_with_none_open`).
 ///
 /// Red-check: keep the painter a walk unwound in, in place of a new one,
-/// without the clears of `reset_frame_state`, and the next frame's scope
+/// without the clears of `reset_frame_state`, and the next draw's scope
 /// opens inside the old one.
 #[test]
-fn a_panic_inside_a_faulting_lists_scope_fails_only_its_frame() {
+fn a_panic_inside_a_faulting_lists_scope_costs_the_list_alone() {
     let Some(mut window) = Window::open() else {
         return;
     };
-    let payload = window.draw_panicking_at(AT_FAULT);
+    let outcome = tracing::subscriber::with_default(PanicAtEvent::new(AT_FAULT), || window.draw());
+    assert_eq!(outcome.status, FrameStatus::Presented);
+    let counters = outcome.counters.expect("a GPU frame reports its counters");
+    assert_eq!(
+        counters.first_left_out.map(|left| left.kind),
+        Some(LayerFault::Panicked)
+    );
+    assert!(window.sender.take_failure(window.slot).is_none());
+    let payload = (window.sender.take_left_out_panic(window.slot)).expect("the panic is told of");
     assert_eq!(payload.downcast_ref::<&str>().copied(), Some(INJECTED));
     discard_payload(payload);
     window.assert_next_frame_draws();

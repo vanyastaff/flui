@@ -10,8 +10,11 @@ use crate::device::error_scopes::ScopeAnswers;
 use crate::device::timestamps::GpuTimestamps;
 use crate::error::Error;
 use crate::executor::SlotId;
+use crate::frame::left_out_panic::LeftOutPanic;
+use crate::frame::outcome::RedrawOwed;
 use crate::frame::protocol::RasterCounters;
 use crate::gpu_context::offscreen::OffscreenSlot;
+use crate::painter::poisoned::PoisonedEntries;
 use crate::replay::scene3d::SceneImageCache;
 use crate::resources::external_textures::KeptTextures;
 use crate::surface::slot::{SlotFormats, WindowSlot};
@@ -46,12 +49,11 @@ impl ContextSlot {
         }
     }
 
-    /// Whether the image the slot drew last lacks a glyph its next frame draws
-    /// (ADR-0511 §2).
-    pub(crate) fn owes_glyphs(&self) -> bool {
+    /// What the image the slot drew last lacks that its next frame may draw.
+    pub(crate) fn owes_redraw(&self) -> Option<RedrawOwed> {
         match self {
-            Self::Offscreen(slot) => slot.owes_glyphs(),
-            Self::Window(slot) => slot.owes_glyphs(),
+            Self::Offscreen(slot) => slot.owes_redraw(),
+            Self::Window(slot) => slot.owes_redraw(),
         }
     }
 
@@ -95,6 +97,12 @@ pub(crate) struct SlotRecord {
     /// the painter the windows share for each draw and memory pass
     /// (ADR-0473).
     pub(crate) scene_images: SceneImageCache,
+    /// The display lists and effect layers the slot's frames leave out for a panic, lent to
+    /// the painter for each of them (ADR-0540 §2).
+    pub(crate) poisoned: PoisonedEntries,
+    /// The first panic a draw of the slot left an entry out for and answered all the same,
+    /// until the executor takes it.
+    pub(crate) left_out_panic: LeftOutPanic,
     /// Bounded pending browser WebGPU error-scope answers for the current
     /// device generation (ADR-0460 §1).
     pub(crate) scope_answers: Arc<ScopeAnswers>,
@@ -111,19 +119,23 @@ impl SlotRecord {
             timestamps: None,
             unread_counters: None,
             scene_images: SceneImageCache::default(),
+            poisoned: PoisonedEntries::default(),
+            left_out_panic: LeftOutPanic::default(),
             scope_answers: ScopeAnswers::new(),
             formats: None,
         }
     }
 
     /// Let go of what the slot holds on a device being replaced: its timer,
-    /// unread counters, pending error-scope answers and scene images, and its
-    /// textures' allocations. The images and the slot's frame waker stay for
-    /// the next device, and the target is made again by the rebuild.
+    /// unread counters, pending error-scope answers, scene images, poisoned
+    /// entries and its textures' allocations. The images and the slot's frame
+    /// waker stay for the next device, and the target is made again by the
+    /// rebuild.
     pub(crate) fn leave_device(&mut self, slot: SlotId) {
         self.timestamps = None;
         self.unread_counters = None;
         self.scene_images = SceneImageCache::default();
+        self.poisoned.leave_device();
         let waker = self.scope_answers.waker();
         self.scope_answers.close();
         self.scope_answers = ScopeAnswers::with_waker(waker);

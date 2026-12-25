@@ -373,7 +373,8 @@ impl<C: Routable> Outlet<C> {
   (`PageHandle::is_current` reads its shell's state too), so its `pop` and `pop_with` act only once
   the popup is gone, as ADR-0330 §3 states for one navigator.
 - **Failure paths.** A run on the stack whose shell page has been built and mounts no `Outlet` (or
-  `Branches`, for a branched run) by the end of that frame is reported once (`tracing::error!`,
+  `Branches`, for a branched run) by the end of the frame that first lays it out is reported once
+  (`tracing::error!`,
   naming the variant), and its entries stay on the stack; a Router that holds no entry (a refused
   floor, §5) has no run and reports none. A second `Outlet` for one run shows nothing and waits
   in the run's record. An `Outlet` that unmounts while its run is on the stack (the shell rebuilt
@@ -863,9 +864,10 @@ pub enum PopOutcome { Popped, Refused }
   `a_swipe_takes_one_entry_wherever_it_starts`. Popups opened from an inner page:
   `a_popup_of_a_page_in_an_outlet_covers_the_bar_of_the_shell`,
   `each_way_back_takes_the_popup_and_leaves_the_stack` and
-  `an_edit_that_moves_an_entry_takes_the_popup_with_it`. The handle per level, the levels below
-  the first and the report of a run without an `Outlet` are confirmed by the tests of the change
-  that builds each.
+  `an_edit_that_moves_an_entry_takes_the_popup_with_it`. A run without an
+  `Outlet`: `a_shell_that_mounts_no_outlet_is_reported_once`,
+  `a_covered_shell_is_asked_for_its_outlet_once_uncovered`. The handle per level and the levels
+  below the first are confirmed by the tests of the change that builds each.
 - §3: `back_pops_the_innermost_entry_first` (rows: two levels, a branch, a popup open, a vetoing
   scope on the shell, a local Router in the top page, a local Router in the shell's chrome, two
   sibling local Routers with no focus, a hidden one; each row driven by the Back key, by

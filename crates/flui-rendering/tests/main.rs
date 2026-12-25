@@ -164,3 +164,4 @@ mod frame_reads;
 
 #[path = "configured_objects.rs"]
 mod configured_objects;
+mod unpainted_marks;

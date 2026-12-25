@@ -182,6 +182,9 @@ pub enum LayerFault {
     Backdrop,
     /// An external texture that is not registered or cannot be sampled.
     External,
+    /// A recording that panicked (ADR-0540), here or in an earlier frame, and was not tried again
+    /// since: what it is recorded from is the same, or it waits for its turn.
+    Panicked,
 }
 
 impl LayerFault {
@@ -193,6 +196,7 @@ impl LayerFault {
             Self::ImageFilter => "image_filter",
             Self::Backdrop => "backdrop",
             Self::External => "external",
+            Self::Panicked => "panicked",
         }
     }
 
@@ -204,6 +208,7 @@ impl LayerFault {
             "image_filter" => Some(Self::ImageFilter),
             "backdrop" => Some(Self::Backdrop),
             "external" => Some(Self::External),
+            "panicked" => Some(Self::Panicked),
             _ => None,
         }
     }

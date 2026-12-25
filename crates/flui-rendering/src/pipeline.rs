@@ -24,11 +24,11 @@ pub use notifier::DeferredVisualUpdate;
 #[cfg(any(test, feature = "testing"))]
 pub use owner::SemanticsAssembly;
 pub use owner::{
-    AttachRenderSubtreesError, AttachRenderSubtreesFailure, DetachRenderSubtreesError,
-    DetachedRenderSubtrees, FramePass, HitQuery, InsertedRenderObject, LayoutPremise,
-    LeaderGeometry, LeaderWatch, PAINT_PANIC_REPORT_BOUND, PaintPanic, PaintPanicSite,
-    ParentDataSlot, PipelineCell, PipelineCounters, PipelineOwner, PopupRoot, PresentedKind,
-    PresentedNode, PresentedPlacement, ReleaseDetachedRenderSubtreesError,
+    AppliedScene, AttachRenderSubtreesError, AttachRenderSubtreesFailure,
+    DetachRenderSubtreesError, DetachedRenderSubtrees, FramePass, HitQuery, InsertedRenderObject,
+    LayoutPremise, LeaderGeometry, LeaderWatch, PAINT_PANIC_REPORT_BOUND, PaintPanic,
+    PaintPanicSite, ParentDataSlot, PipelineCell, PipelineCounters, PipelineOwner, PopupRoot,
+    PresentedKind, PresentedNode, PresentedPlacement, ReleaseDetachedRenderSubtreesError,
     ReleaseDetachedRenderSubtreesFailure, RenderChildrenEdit, TakenPaintPanics, WeakPipelineCell,
 };
 pub use phase::{Layout, PaintPhase, PipelinePhase, Semantics};

@@ -1105,3 +1105,30 @@ fn glyphs_left_out_of_a_moving_scene_ask_for_a_frame_once_it_rests() {
     assert!(rig.sender.take_redraw_owed(rig.slot), "no tick is due");
     assert_eq!(rig.wakes.load(Ordering::SeqCst), woken + 1);
 }
+
+/// A tick that is drawn without a list whose recording panicked wakes its owner for the panic,
+/// which is no failure of the slot, and the ticks go on (ADR-0540 §5). Once it is taken, a tick
+/// wakes nobody.
+///
+/// Red-check: leave the panic held out of what `RasterExecutor::tick` tells the owner of and
+/// nobody is woken.
+#[test]
+fn a_panic_a_tick_was_drawn_without_wakes_the_owner() {
+    use flui_foundation::panic::{discard_payload, payload_text};
+
+    let mut rig = rig();
+    let _spring = rig.send_spring();
+    let woken = rig.wakes.load(Ordering::SeqCst);
+    rig.backend.leave_an_entry_out("a list panicked");
+    rig.clock.advance(INTERVAL);
+    assert_eq!(rig.executor.step().ticks, 1);
+    assert_eq!(rig.wakes.load(Ordering::SeqCst), woken + 1);
+    assert!(rig.sender.take_failure(rig.slot).is_none());
+    let payload = rig.sender.take_left_out_panic(rig.slot).expect("the panic");
+    assert_eq!(payload_text(&*payload), Some("a list panicked"));
+    discard_payload(payload);
+
+    rig.clock.advance(INTERVAL);
+    assert_eq!(rig.executor.step().ticks, 1);
+    assert_eq!(rig.wakes.load(Ordering::SeqCst), woken + 1);
+}

@@ -570,7 +570,7 @@ settlement of a frame of the current tree owes its version, and a debt for a lat
 lineage is never replaced by an older one. The retry repaints the tree in full instead when the
 target changed since the version was applied or a newer version was applied since the withheld
 one: the newest tree is drawn. A repaint the host asks for in between (a device rebuilt, a surface
-restored, a display changed, or a painter the executor let go, which the executor counts in
+restored, a display changed, or a painter that went with a failed frame, which the executor counts in
 the `painter_epoch` of `RasterSender::device` and the host reads before each frame, ADR-0305 §7, §8) dirties the
 tree, and that frame applies a new version as any frame that paints does; a retry that reaches a
 raster side whose recordings went (a resource epoch advanced) records again what it draws, since a

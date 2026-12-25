@@ -53,6 +53,10 @@
   for §2's "The executor makes no surface either" only, on a window its host composes of layers: the
   slot makes a surface on each layer, and asks for a replacement where the window shows neither them
   nor a swap chain of its own.
+  [ADR-0540](ADR-0540-a-display-list-whose-recording-panics-is-left-out-and-its-frame-is-drawn-again-at-once.md)
+  for §7's clauses that a panicking frame settles `Retry` and that its payload goes into the slot's
+  record as its failure only, where the panic came from recording a display list or opening an effect
+  layer: the frame is drawn again at once without it and settles as that draw does.
 - **Amends:** [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md) §3, §4 and §7
   (their shape: the executor owns the context, and a slot per presentation holds what §4 calls
   its raster owner state and §7's external textures);
@@ -482,7 +486,8 @@ presentation's raster owner.
 §7. **A panic is contained per command, and costs the shared caches, not the pipelines.** The
 executor runs each command under its own catch, in both placements.
 
-- The panicking frame settles `Retry`; its payload goes into the slot's record, the first one kept
+- The panicking frame settles `Retry`, unless its panic came from a list or a layer the frame can do
+  without (ADR-0540); its payload goes into the slot's record, the first one kept
   and later ones discarded under containment (ADR-0281). The owner reports it at the slot's address
   through `UiRuntime::report_contained_panic` (ADR-0258 §1), and the next attempt waits out
   ADR-0258 §6's backoff, so a panic on every frame costs one attempt per backoff interval.
