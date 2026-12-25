@@ -14,7 +14,7 @@ use flui_protocol::tree::WindowId;
 use flui_protocol::verdict::Verdict;
 use flui_protocol::version::{PROTOCOL_VERSION, ProtocolVersion};
 use flui_protocol::wait::{Condition, Expectation, WaitEnd};
-use flui_protocol::wire::{ActionName, Checked};
+use flui_protocol::wire::{ActionName, Checked, Role};
 use serde_json::Value;
 
 use super::format::Privacy;
@@ -29,36 +29,76 @@ use crate::error::{Error, Result};
 #[must_use]
 pub struct CodegenOptions {
     test_name: String,
-    launch: String,
+    starts: Starts,
+    kit: String,
+}
+
+/// How a test starts its app, each a Rust expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Starts {
+    /// Through the driver, by a [`Launch`](crate::Launch).
+    Launched(String),
+    /// In the test's own process with no window, by the path of a function that answers the app's view.
+    Mounted(String),
 }
 
 impl CodegenOptions {
     /// A test named `test_name` that launches its app with the Rust expression `launch`, a
     /// [`Launch`](crate::Launch) (`Launch::headless(app)`, `Launch::cargo_example("gallery")`).
     pub fn new(test_name: impl Into<String>, launch: impl Into<String>) -> Self {
+        Self::starting(test_name.into(), Starts::Launched(launch.into()))
+    }
+
+    /// A test named `test_name` that mounts the view the function at the Rust path `root` answers, in its
+    /// own process, with no window and on a virtual clock.
+    pub fn mounted(test_name: impl Into<String>, root: impl Into<String>) -> Self {
+        Self::starting(test_name.into(), Starts::Mounted(root.into()))
+    }
+
+    fn starting(test_name: String, starts: Starts) -> Self {
         Self {
-            test_name: test_name.into(),
-            launch: launch.into(),
+            test_name,
+            starts,
+            kit: "flui::testing".to_owned(),
+        }
+    }
+
+    /// The path the test names the testing kit by, `flui::testing` unless set: a package that has no `flui`
+    /// names `flui_testing`.
+    pub fn kit(mut self, path: impl Into<String>) -> Self {
+        self.kit = path.into();
+        self
+    }
+
+    /// The `Launch` the driver starts the app by.
+    fn launch(&self) -> String {
+        match &self.starts {
+            Starts::Launched(launch) => launch.clone(),
+            Starts::Mounted(root) => format!("Launch::headless({root})"),
         }
     }
 }
 
-/// The Rust test `trace` replays as (ADR-0241 §7): the commands that acted, written against the
-/// driver's API, and the checks that held, written as assertions.
+/// The Rust test `trace` replays as (ADR-0241 §7): a scenario of the testing kit, `fn name<C:
+/// Connection>(t: &mut Tester<C>)`, with the commands that acted as its verbs and the checks that held as
+/// its expectations, and what runs it. A scenario runs over any connection, so one written from a session
+/// of a live app runs in the test's own process as well ([`CodegenOptions::mounted`]).
 ///
-/// - A gesture on a locator becomes `driver.main_window()?.locate(…).tap()?`, the gesture's own
+/// - A gesture on a locator becomes `t.tap(&find::button("Save"))`, the gesture's own
 ///   arguments (text, keys) as written, when the locator's criteria have builders: required
 ///   states and two of the criteria a locator starts from have none.
 /// - An element named by its handle becomes the locator the trace holds beside it (ADR-0497 §3), looked
 ///   for in the main window, so what was done by handles is written as if by locators.
-/// - A wait becomes the [`expect`](crate::expect()) assertion that sends it. One no assertion sends
-///   (`wait.settled`, `wait.frames`, another condition) and `audit.accessibility` are sent as
-///   recorded, and the test asserts that they held.
+/// - A wait becomes the `t.expect` that asks the same, and `wait.settled` becomes `t.wait_settled()`; both
+///   hold out five seconds. An element that appeared alone is expected to be the only one. A wait that was
+///   given longer, one no expectation asks (`wait.frames`, another condition) and `audit.accessibility` are
+///   sent as recorded, and the test asserts that they held.
 /// - Any other command that does not repeat (ADR-0421 §4: an act, the start or the stop of a
-///   recording, a span or a subscription) is sent as recorded, through `Driver::call_value`, its
+///   recording, a span or a subscription) is sent as recorded, over the test's connection, its
 ///   strings as Rust literals and without the reading of the tree it was asked for with (`snapshot`);
-///   the file's header then says it needs `serde_json`. A stop names the
-///   recording or the subscription the test's own start answered.
+///   the file's header then says it needs `flui-driver` and `serde_json`. A stop names the
+///   recording or the subscription the test's own start answered. One that is not to a window (a reload)
+///   has no place in a scenario and is marked.
 /// - Any other command that repeats (it changes nothing in the app and passes or sets its hold,
 ///   as a read and a build status do) is left out: the test reads what it asserts.
 /// - A command whose recorded parameters its row no longer reads (a trace of an older protocol)
@@ -89,8 +129,8 @@ impl CodegenOptions {
 ///
 /// # Errors
 ///
-/// [`Error::InvalidArgument`] for a test name that is not a Rust identifier, or is `expect` or
-/// `Ok`, which the test calls.
+/// [`Error::InvalidArgument`] for a test name that is not a Rust identifier, or one the test's file has
+/// already ([`is_test_name`]).
 pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     checked_name(&options.test_name)?;
     let steps = trace.steps();
@@ -109,8 +149,8 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     // The starts whose answer no variable holds yet, each with its line: one gets a variable when
     // a stop names it, so the test holds no answer it does not use.
     let mut unnamed: BTreeMap<HeldAs, usize> = BTreeMap::new();
-    let mut uses = Uses::of_a_test(options);
-    let (mut drives, mut not_generated) = (false, 0);
+    let mut uses = Uses::default();
+    let mut not_generated = 0;
     let (mut through_os, mut need_lane, mut prefer_os) = (0, 0, 0);
     for step in &steps {
         if let Some(main) = listed_main_window(step) {
@@ -119,7 +159,6 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
         match run.statement(step) {
             Statement::LeftOut => {}
             Statement::Code(code) => {
-                drives = true;
                 match asked_for_os(&step.command.params) {
                     Some(true) => need_lane += 1,
                     Some(false) => prefer_os += 1,
@@ -160,8 +199,8 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     );
     if uses.serde_json {
         out.push_str(
-            "//! It sends some commands as recorded, so it needs `serde_json` as a \
-             dev-dependency.\n",
+            "//! It sends some commands as recorded, so it needs `flui-driver` and `serde_json` as \
+             dev-dependencies.\n",
         );
     }
     if not_generated > 0 {
@@ -212,11 +251,12 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
              before.\n",
         );
     }
-    write_test(&mut out, options, uses, drives, &body, DONE);
+    write_scenario(&mut out, options, window_of(trace), &uses, &body);
     Ok(out)
 }
 
-/// Whether a test can be named `name`: a Rust identifier other than `expect` and `Ok`, which the test calls.
+/// Whether a test can be named `name`: a Rust identifier that a generated file does not name something
+/// else by (`expect`, `Ok`, `call_by_name`, `each`).
 #[must_use]
 pub fn is_test_name(name: &str) -> bool {
     is_identifier(name) && !SHADOWED.contains(&name)
@@ -228,44 +268,121 @@ fn checked_name(name: &str) -> Result<()> {
         return Ok(());
     }
     Err(Error::invalid_argument(format!(
-        "a test's name is a Rust identifier other than `expect` and `Ok`, which the test calls, not \
-         `{name}`"
+        "a test's name is a Rust identifier other than `{}`, which a generated file names something else \
+         by, not `{name}`",
+        SHADOWED.join("`, `")
     )))
 }
 
-/// Write what the test `options` names imports, and the test: its app launched, then `body`. The
-/// session is mutable when the body `drives` it. The test answers `end`.
-fn write_test(
+/// A `use` of `names` of `path`, one alone without braces; nothing for none.
+fn import(out: &mut String, path: &str, names: &BTreeSet<&str>) {
+    let names: Vec<&str> = names.iter().copied().collect();
+    let _ = match names.as_slice() {
+        [] => Ok(()),
+        [only] => writeln!(out, "use {path}::{only};"),
+        names => writeln!(out, "use {path}::{{{}}};", names.join(", ")),
+    };
+}
+
+/// Write the scenario `options` names, of the steps in `body`, what it imports, and what runs it in a
+/// `window`: the test's own process, or the app the driver launches.
+fn write_scenario(
     out: &mut String,
     options: &CodegenOptions,
-    uses: Uses,
-    drives: bool,
+    window: String,
+    uses: &Uses,
     body: &[String],
-    end: &str,
 ) {
-    let names: Vec<&str> = uses.names.into_iter().collect();
-    let _ = match names.as_slice() {
-        [only] => writeln!(out, "\nuse flui_driver::{only};"),
-        names => writeln!(out, "\nuse flui_driver::{{{}}};", names.join(", ")),
+    let CodegenOptions {
+        test_name,
+        starts,
+        kit,
+    } = options;
+    let mut of_the_kit = uses.names.clone();
+    of_the_kit.extend(["Connection", "Tester", "WindowSpec"]);
+    if window.contains("DevicePixelRatio") {
+        of_the_kit.insert("DevicePixelRatio");
+    }
+    out.push('\n');
+    let mut of_the_driver = BTreeSet::new();
+    if let Starts::Launched(launch) = starts {
+        of_the_driver.insert("Driver");
+        if launch.contains("Launch::") {
+            of_the_driver.insert("Launch");
+        }
+    }
+    if uses.serde_json {
+        of_the_driver.insert("call_by_name");
+    }
+    import(out, "flui_driver", &of_the_driver);
+    import(out, &format!("{kit}::scenario"), &of_the_kit);
+
+    let t = if body.iter().all(|line| line.starts_with("//")) {
+        "_t"
+    } else {
+        "t"
     };
-    let driver = if drives { "mut driver" } else { "_driver" };
+    let _ = writeln!(
+        out,
+        "\nfn {test_name}<C: Connection>({t}: &mut Tester<C>) {{"
+    );
+    for line in body {
+        let _ = writeln!(out, "    {line}");
+    }
+    out.push_str("}\n\n");
+    let _ = match starts {
+        Starts::Mounted(root) => writeln!(
+            out,
+            "{kit}::scenarios! {{\n    root: {root},\n    window: {window},\n    [{test_name}]\n}}"
+        ),
+        Starts::Launched(launch) => writeln!(
+            out,
+            "#[test]\nfn {test_name}_in_the_app() {{\n    \
+             let app = Driver::launch({launch}).expect(\"the app starts\");\n    \
+             let mut t = Tester::attach(app, {window});\n    \
+             {test_name}(&mut t);\n    \
+             t.finish();\n}}"
+        ),
+    };
+}
+
+/// The window `trace` was recorded in, as the scenario fixes it; the kit's usual one for a trace that does
+/// not say.
+fn window_of(trace: &Trace) -> String {
+    let lengths = 1.0..=f64::from(u16::MAX);
+    let recorded = trace.header().window.as_ref();
+    let Some(window) = recorded
+        .filter(|window| lengths.contains(&window.width) && lengths.contains(&window.height))
+    else {
+        return "WindowSpec::new(800, 600)".to_owned();
+    };
+    let mut spec = format!("WindowSpec::new({:.0}, {:.0})", window.width, window.height);
+    if window.scale != 1.0 && window.scale.is_finite() {
+        let _ = write!(
+            spec,
+            ".scale(DevicePixelRatio::try_new({:?}).expect(\"a ratio\"))",
+            window.scale
+        );
+    }
+    spec
+}
+
+/// Write what the test `options` names imports, and the test: its app launched, then `body`. The test
+/// answers `end`.
+fn write_test(out: &mut String, options: &CodegenOptions, uses: Uses, body: &[String], end: &str) {
+    out.push('\n');
+    import(out, "flui_driver", &uses.names);
     let _ = write!(
         out,
-        "\n#[test]\nfn {}() -> flui_driver::Result<()> {{\n    let {driver} = Driver::launch({})?;\n",
-        options.test_name, options.launch
+        "\n#[test]\nfn {}() -> flui_driver::Result<()> {{\n    let mut driver = Driver::launch({})?;\n",
+        options.test_name,
+        options.launch()
     );
     for line in body {
         let _ = writeln!(out, "    {line}");
     }
     let _ = writeln!(out, "    {end}\n}}");
 }
-
-/// The window a generated test does its gestures in, by the session's method that answers it.
-const MAIN: &str = "main_window";
-const TOP: &str = "top_window";
-
-/// What a generated test that came to its end answers.
-const DONE: &str = "Ok(())";
 
 /// A line of a test that [`test_of_lines`] writes.
 pub(crate) enum TestLine {
@@ -319,20 +436,66 @@ pub(crate) fn test_of_lines(
         }
     }
     let mut out = format!("//! {}\n", in_comment(about));
-    write_test(&mut out, options, uses, true, &body, end);
+    write_test(&mut out, options, uses, &body, end);
     Ok(out)
 }
 
-/// The gesture of a test's line, its element waited for as long as `within` says.
+/// The gesture of a test's line in the window opened last, its element waited for as long as `within`
+/// says, or else as the session does.
 fn sent(method: &str, params: &Value, within: Option<Duration>, uses: &mut Uses) -> String {
-    gesture(method, params, TOP, within, uses).unwrap_or_else(|| {
+    by_the_driver(method, params, within, uses).unwrap_or_else(|| {
         let params = json_code(params, String::new(), &BTreeMap::new());
         format!("driver.call_value({method:?}, serde_json::json!({params}))?;")
     })
 }
 
-/// The functions the test calls by their bare names, which a test of the name would hide.
-const SHADOWED: &[&str] = &["Ok", "expect"];
+/// The gesture `method` as a call of the driver's window.
+fn by_the_driver(
+    method: &str,
+    params: &Value,
+    within: Option<Duration>,
+    uses: &mut Uses,
+) -> Option<String> {
+    let gesture = Gesture::read(method, params, uses)?;
+    let element = match gesture.target {
+        Some(target) => format!(".locate({})", locator_code(target, uses)?),
+        None => String::new(),
+    };
+    let timeout = within
+        .filter(|_| gesture.target.is_some())
+        .map_or_default(|within| {
+            let ms = u64::try_from(within.as_millis()).unwrap_or(u64::MAX);
+            format!(".timeout(std::time::Duration::from_millis({ms}))")
+        });
+    let (verb, arguments) = match (gesture.verb, gesture.to) {
+        (_, Some(to)) => ("drag_to", locator_code(to, uses)?),
+        ("long_press", None) => ("long_press", "None".to_owned()),
+        (verb, None) => (verb, gesture.arguments),
+    };
+    Some(format!(
+        "driver.top_window()?{element}{timeout}.{verb}({arguments})?;"
+    ))
+}
+
+/// The gesture `method` as a verb of the scenario's tester.
+fn by_the_tester(method: &str, params: &Value, uses: &mut Uses) -> Option<String> {
+    let gesture = Gesture::read(method, params, uses)?;
+    let mut arguments = Vec::new();
+    for element in [gesture.target, gesture.to].into_iter().flatten() {
+        arguments.push(format!("&{}", find_code(element, uses)?));
+    }
+    if !gesture.arguments.is_empty() {
+        arguments.push(gesture.arguments);
+    }
+    let verb = match (gesture.verb, gesture.target) {
+        ("press_keys", Some(_)) => "press_keys_on",
+        (verb, _) => verb,
+    };
+    Some(format!("t.{verb}({});", arguments.join(", ")))
+}
+
+/// The names a generated file has something else by, which a test of the name would hide or clash with.
+const SHADOWED: &[&str] = &["Ok", "expect", "call_by_name", "each"];
 
 /// The words of Rust's grammar that no function is named: its keywords in edition 2024, strict and
 /// reserved.
@@ -398,18 +561,18 @@ struct Code {
 /// What the test imports.
 #[derive(Default)]
 struct Uses {
-    /// The items of `flui_driver`.
+    /// The items of the API the test is written against.
     names: BTreeSet<&'static str>,
-    /// `serde_json`, by its path.
+    /// `serde_json`, by its path, for a command sent as recorded.
     serde_json: bool,
 }
 
 impl Uses {
-    /// What every test uses: the session and what `options` launch its app with.
+    /// What every test against the driver uses: the session and what `options` launch its app with.
     fn of_a_test(options: &CodegenOptions) -> Self {
         let mut uses = Self::default();
         uses.name("Driver");
-        if options.launch.contains("Launch::") {
+        if options.launch().contains("Launch::") {
             uses.name("Launch");
         }
         uses
@@ -479,7 +642,10 @@ impl Run {
         }
         // Whether `call_value` may send the recorded parameters: a row that no longer reads them
         // would refuse them at that line instead of doing what the trace did.
-        let written = self.written(row.name, &params, repeats.is_some(), check);
+        let matched = step
+            .result
+            .and_then(|result| result.ok.as_ref()?.pointer("/observation/count")?.as_u64());
+        let written = self.written(row.name, &params, repeats.is_some(), check, matched);
         match (shortfall(step, check), written) {
             (None, Ok(mut code)) => {
                 code.starts = started_by(row.name, step);
@@ -498,13 +664,15 @@ impl Run {
     }
 
     /// The statement that sends `method` with `params`, as recorded only when `sendable`, and
-    /// asserts what `check` says of its answer; or why there is none.
+    /// asserts what `check` says of its answer; or why there is none. The trace says that a wait ended with
+    /// `matched` elements.
     fn written(
         &self,
         method: &str,
         params: &Value,
         sendable: bool,
         check: Option<Check>,
+        matched: Option<u64>,
     ) -> std::result::Result<Code, &'static str> {
         if self.redacted && holds_redaction(params) {
             return Err(
@@ -525,16 +693,20 @@ impl Run {
             );
         }
         let mut code = Code::default();
-        if let Some(line) = gesture(method, params, MAIN, None, &mut code.uses) {
+        if let Some(line) = by_the_tester(method, params, &mut code.uses) {
             code.lines.push(line);
             return Ok(code);
         }
         code = Code::default();
-        if method == method::WaitUntil::NAME
-            && let Some(line) = expectation(params, &mut code.uses)
-        {
+        if let Some(line) = waited(method, params, matched, &mut code.uses) {
             code.lines.push(line);
             return Ok(code);
+        }
+        if !crate::client::is_called_by_name(method) {
+            return Err("it is not done to a window, which is all a scenario drives");
+        }
+        if method == method::InputPerformActions::NAME && asks_for_a_path(params) {
+            return Err("it asks for a path of its input, which the test's connection chooses");
         }
         if !sendable {
             return Err(
@@ -552,8 +724,7 @@ impl Run {
             .map(|position| (position, "window".to_owned()))
             .collect();
         if !names.is_empty() {
-            code.lines
-                .push("let window = driver.main_window()?.id();".to_owned());
+            code.lines.push("let window = t.window();".to_owned());
         }
         if let Some(hold) = Hold::stopped_by(method) {
             let held = hold.stopped(params);
@@ -572,7 +743,10 @@ impl Run {
             }
         }
         let params = json_code(params, String::new(), &names);
-        let call = format!("driver.call_value({method:?}, serde_json::json!({params}))?;");
+        let call = format!(
+            "call_by_name(t.connection_mut(), {method:?}, serde_json::json!({params}))\
+             .expect(\"it is answered\");"
+        );
         if let Some(Check { field, held }) = check {
             code.lines.push(format!("let answer = {call}"));
             code.lines.push(format!(
@@ -768,94 +942,109 @@ fn json_code(value: &Value, at: String, names: &BTreeMap<String, String>) -> Str
     }
 }
 
-/// The call that gives what is awaited `ms` milliseconds.
-fn timeout_code(ms: u64) -> String {
-    format!(".timeout(std::time::Duration::from_millis({ms}))")
+/// A gesture on an element, or keys for the one with the focus, as both APIs a test is written against have
+/// it.
+struct Gesture<'a> {
+    /// The method of the element: the same in the driver's API and in the kit's, but for `drag`.
+    verb: &'static str,
+    /// The locator of its element; none for keys that go to the focused one.
+    target: Option<&'a Value>,
+    /// The locator of the element it ends on.
+    to: Option<&'a Value>,
+    /// What else it takes, as Rust.
+    arguments: String,
 }
 
-/// A gesture on a locator, as the API writes it: its element is waited for as long as `within` says, or
-/// else as the session does.
-fn gesture(
-    method: &str,
-    params: &Value,
-    window: &str,
-    within: Option<Duration>,
-    uses: &mut Uses,
-) -> Option<String> {
-    let fields = params.as_object()?;
-    // One that asks for nothing is what the test's session does anyway.
-    let via = fields.get("via").cloned().map(serde_json::from_value);
-    let asks_for_a_path =
-        via.is_some_and(|via| !via.is_ok_and(|via: InputPolicy| via == InputPolicy::default()));
-    let only = |allowed: &[&str]| {
-        fields
-            .keys()
-            .filter(|key| asks_for_a_path || *key != "via")
-            .all(|key| key == "target" || allowed.contains(&key.as_str()))
-    };
-    let keys = || -> Option<String> {
-        let keys = fields.get("keys")?.as_array()?;
-        let keys: Option<Vec<String>> = keys
-            .iter()
-            .map(|key| key.as_str().map(|key| format!("{key:?}")))
-            .collect();
-        Some(format!("press_keys(&[{}])", keys?.join(", ")))
-    };
-    let Some(target) = fields.get("target") else {
-        // To whatever holds the focus of the window, which the caller knows for `window`.
-        return (method == method::ElementPressKeys::NAME && only(&["keys", "window"]))
-            .then(keys)?
-            .map(|call| format!("driver.{window}()?.{call}?;"));
-    };
-    let locator = locator_code(target.get("locator")?, uses)?;
-    let call = match method {
-        _ if method == method::ElementTap::NAME && only(&[]) => "tap()".to_owned(),
-        _ if method == method::ElementDoubleTap::NAME && only(&[]) => "double_tap()".to_owned(),
-        _ if method == method::ElementLongPress::NAME && only(&[]) => "long_press(None)".to_owned(),
-        _ if method == method::ElementSwipe::NAME && only(&["direction"]) => {
-            format!("swipe({})", direction(fields, uses)?)
-        }
-        _ if method == method::ElementFling::NAME && only(&["direction"]) => {
-            format!("fling({})", direction(fields, uses)?)
-        }
-        _ if method == method::ElementDragTo::NAME && only(&["to"]) => {
-            let to = locator_code(fields.get("to")?.get("locator")?, uses)?;
-            format!("drag_to({to})")
-        }
-        _ if method == method::ElementScrollIntoView::NAME && only(&[]) => {
-            "scroll_into_view()".to_owned()
-        }
-        _ if method == method::ElementPerformAction::NAME
-            && only(&["action", "command", "arguments"])
-            && let Some(call) = operation(fields, uses) =>
-        {
-            call
-        }
-        _ if method == method::ElementTypeText::NAME && only(&["text", "mode"]) => {
-            let text = fields.get("text")?.as_str()?;
-            let mode = fields.get("mode").cloned().map(serde_json::from_value);
-            match mode.transpose().ok()?.unwrap_or_default() {
-                TypeMode::Replace => format!("type_text({text:?})"),
-                TypeMode::Insert => {
-                    uses.name("TypeMode");
-                    format!("type_text_with({text:?}, TypeMode::Insert)")
-                }
-                _ => return None,
+impl<'a> Gesture<'a> {
+    /// The gesture a call of `method` with `params` is; none for a call that says more than a method of the
+    /// APIs takes.
+    fn read(method: &str, params: &'a Value, uses: &mut Uses) -> Option<Self> {
+        let fields = params.as_object()?;
+        // One that asks for nothing is what the test's session does anyway.
+        let asks_for_a_path = asks_for_a_path(params);
+        let only = |allowed: &[&str]| {
+            fields
+                .keys()
+                .filter(|key| asks_for_a_path || *key != "via")
+                .all(|key| key == "target" || allowed.contains(&key.as_str()))
+        };
+        let locator = |of: &str| -> Option<&'a Value> { fields.get(of)?.get("locator") };
+        let of = |verb: &'static str, arguments: String| -> Option<Self> {
+            Some(Self {
+                verb,
+                target: Some(locator("target")?),
+                to: None,
+                arguments,
+            })
+        };
+        let keys = || -> Option<String> {
+            let keys = fields.get("keys")?.as_array()?;
+            let keys: Option<Vec<String>> = keys
+                .iter()
+                .map(|key| key.as_str().map(|key| format!("{key:?}")))
+                .collect();
+            Some(format!("&[{}]", keys?.join(", ")))
+        };
+        match method {
+            // To whatever holds the focus of the window, which the caller knows.
+            method::ElementPressKeys::NAME if !fields.contains_key("target") => {
+                only(&["keys", "window"]).then(keys)?.map(|keys| Self {
+                    verb: "press_keys",
+                    target: None,
+                    to: None,
+                    arguments: keys,
+                })
             }
+            method::ElementPressKeys::NAME if only(&["keys"]) => of("press_keys", keys()?),
+            method::ElementTap::NAME if only(&[]) => of("tap", String::new()),
+            method::ElementDoubleTap::NAME if only(&[]) => of("double_tap", String::new()),
+            method::ElementLongPress::NAME if only(&[]) => of("long_press", String::new()),
+            method::ElementScrollIntoView::NAME if only(&[]) => {
+                of("scroll_into_view", String::new())
+            }
+            method::ElementSwipe::NAME if only(&["direction"]) => {
+                of("swipe", direction(fields, uses)?)
+            }
+            method::ElementFling::NAME if only(&["direction"]) => {
+                of("fling", direction(fields, uses)?)
+            }
+            method::ElementDragTo::NAME if only(&["to"]) => Some(Self {
+                to: Some(locator("to")?),
+                ..of("drag", String::new())?
+            }),
+            method::ElementPerformAction::NAME if only(&["action", "command", "arguments"]) => {
+                let (verb, arguments) = operation(fields, uses)?;
+                of(verb, arguments)
+            }
+            method::ElementTypeText::NAME if only(&["text", "mode"]) => {
+                let text = fields.get("text")?.as_str()?;
+                let mode = fields.get("mode").cloned().map(serde_json::from_value);
+                match mode.transpose().ok()?.unwrap_or_default() {
+                    TypeMode::Replace => of("type_text", format!("{text:?}")),
+                    TypeMode::Insert => {
+                        uses.name("TypeMode");
+                        of("type_text_with", format!("{text:?}, TypeMode::Insert"))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
         }
-        _ if method == method::ElementPressKeys::NAME && only(&["keys"]) => keys()?,
-        _ => return None,
-    };
-    let timeout = within.map_or_default(|within| {
-        timeout_code(u64::try_from(within.as_millis()).unwrap_or(u64::MAX))
-    });
-    Some(format!(
-        "driver.{window}()?.locate({locator}){timeout}.{call}?;"
-    ))
+    }
+}
+
+/// Whether `params` ask another path of the input than a session takes anyway.
+fn asks_for_a_path(params: &Value) -> bool {
+    params
+        .get("via")
+        .is_some_and(|via| serde_json::from_value(via.clone()).ok() != Some(InputPolicy::default()))
 }
 
 /// The command a call asks for, by its label and with the arguments it gives, or the action it gives some.
-fn operation(fields: &serde_json::Map<String, Value>, uses: &mut Uses) -> Option<String> {
+fn operation(
+    fields: &serde_json::Map<String, Value>,
+    uses: &mut Uses,
+) -> Option<(&'static str, String)> {
     let action: ActionName = serde_json::from_value(fields.get("action")?.clone()).ok()?;
     let label = match fields.get("command") {
         Some(label) => Some(label.as_str()?),
@@ -867,21 +1056,22 @@ fn operation(fields: &serde_json::Map<String, Value>, uses: &mut Uses) -> Option
     };
     let mut given = String::new();
     for (name, value) in arguments.iter() {
-        let _ = write!(given, ".with({name:?}, {})", argument(value));
+        let _ = write!(given, ".with({name:?}, {})", argument(value, uses));
     }
     match (action, label) {
         (ActionName::Command, Some(label)) if given.is_empty() => {
-            Some(format!("command({label:?})"))
+            Some(("command", format!("{label:?}")))
         }
         (ActionName::Command, Some(label)) => {
             uses.name("CommandCall");
-            Some(format!("command(CommandCall::new({label:?}){given})"))
+            Some(("command", format!("CommandCall::new({label:?}){given}")))
         }
         (_, None) if action != ActionName::Command => {
             uses.name("ActionName");
             uses.name("ArgumentValues");
-            Some(format!(
-                "semantics_action_with(ActionName::{action:?}, ArgumentValues::new(){given})"
+            Some((
+                "semantics_action_with",
+                format!("ActionName::{action:?}, ArgumentValues::new(){given}"),
             ))
         }
         _ => None,
@@ -889,7 +1079,7 @@ fn operation(fields: &serde_json::Map<String, Value>, uses: &mut Uses) -> Option
 }
 
 /// The value of an argument as an expression that becomes it.
-fn argument(value: &ArgumentValue) -> String {
+fn argument(value: &ArgumentValue, uses: &mut Uses) -> String {
     match value {
         ArgumentValue::Flag(flag) => flag.to_string(),
         ArgumentValue::Number(number) => format!("{:?}", number.get()),
@@ -904,7 +1094,10 @@ fn argument(value: &ArgumentValue) -> String {
             };
             format!("{whole}{suffix}")
         }
-        ArgumentValue::Null => "flui_driver::protocol::arguments::ArgumentValue::Null".to_owned(),
+        ArgumentValue::Null => {
+            uses.name("ArgumentValue");
+            "ArgumentValue::Null".to_owned()
+        }
     }
 }
 
@@ -915,81 +1108,184 @@ fn direction(fields: &serde_json::Map<String, Value>, uses: &mut Uses) -> Option
     Some(format!("Direction::{direction:?}"))
 }
 
-/// A wait as the `expect` assertion that sends it; none when no assertion does.
-fn expectation(params: &Value, uses: &mut Uses) -> Option<String> {
+/// How long a wait of the kit's tester holds out, in milliseconds.
+const KIT_LIMIT: u64 = 5_000;
+
+/// A wait as the statement of the scenario that asks the same, when the tester waits as long; the trace
+/// says that it ended with `matched` elements. None when no statement does.
+fn waited(method: &str, params: &Value, matched: Option<u64>, uses: &mut Uses) -> Option<String> {
     let fields = params.as_object()?;
-    let allowed = ["window", "condition", "timeout_ms"];
-    if !fields.keys().all(|key| allowed.contains(&key.as_str())) {
-        return None;
+    let given = match fields.get("timeout_ms") {
+        Some(given) => given.as_u64()?,
+        None => KIT_LIMIT,
+    };
+    let only = |allowed: &[&str]| fields.keys().all(|key| allowed.contains(&key.as_str()));
+    match method {
+        _ if given > KIT_LIMIT => None,
+        method::WaitSettled::NAME if only(&["window", "timeout_ms"]) => {
+            Some("t.wait_settled();".to_owned())
+        }
+        method::WaitUntil::NAME if only(&["window", "condition", "timeout_ms"]) => {
+            expectation(fields.get("condition")?, matched, uses)
+        }
+        _ => None,
     }
-    let condition = fields.get("condition")?;
-    let timeout = fields
-        .get("timeout_ms")
-        .and_then(Value::as_u64)
-        .map_or_default(timeout_code);
-    let (locator, assertion) = match serde_json::from_value(condition.clone()).ok()? {
-        Condition::Appears(_) => (condition.get("appears")?, "to_appear()".to_owned()),
-        Condition::Gone(_) => (condition.get("gone")?, "to_be_gone()".to_owned()),
+}
+
+/// `condition` as an expectation of the scenario; none when none asks it.
+fn expectation(condition: &Value, matched: Option<u64>, uses: &mut Uses) -> Option<String> {
+    let mut is_a_set = matched != Some(1);
+    let (locator, matcher) = match serde_json::from_value(condition.clone()).ok()? {
+        Condition::Appears(_) => (condition.get("appears")?, "exists()".to_owned()),
+        Condition::Gone(_) => {
+            is_a_set = false;
+            (condition.get("gone")?, "gone()".to_owned())
+        }
         Condition::Matches { expect, .. } => {
-            let assertion = match expect {
+            let matcher = match expect {
                 Expectation::Name(TextMatch::Exact {
                     text,
                     ignore_case: false,
-                }) => format!("to_have_name({text:?})"),
+                }) => format!("name({text:?})"),
                 Expectation::Value(TextMatch::Exact {
                     text,
                     ignore_case: false,
-                }) => format!("to_have_value({text:?})"),
-                Expectation::Count(count) => format!("to_have_count({count})"),
-                Expectation::Focused => "to_be_focused()".to_owned(),
-                Expectation::State(state) => state_assertion(&state)?.to_owned(),
+                }) => format!("value({text:?})"),
+                Expectation::Value(TextMatch::Contains {
+                    text,
+                    ignore_case: false,
+                }) => format!("value_contains({text:?})"),
+                Expectation::Description(TextMatch::Exact {
+                    text,
+                    ignore_case: false,
+                }) => format!("description({text:?})"),
+                Expectation::Count(count) => {
+                    is_a_set = true;
+                    format!("count({count})")
+                }
+                Expectation::Focused => "focused()".to_owned(),
+                Expectation::State(state) => state_matcher(&state)?.to_owned(),
                 _ => return None,
             };
-            (condition.get("matches")?.get("locator")?, assertion)
+            (condition.get("matches")?.get("locator")?, matcher)
         }
         _ => return None,
     };
-    let locator = locator_code(locator, uses)?;
-    uses.name("expect");
-    Some(format!(
-        "expect(driver.main_window()?.locate({locator})){timeout}.{assertion}?;"
-    ))
+    let find = find_code(locator, uses)?;
+    // A set keeps no pick, and a pick names one element of several anyway.
+    let is_picked = locator.get("pick").is_some();
+    let all = if is_a_set && !is_picked { ".all()" } else { "" };
+    uses.name("matcher");
+    Some(format!("t.expect(&{find}{all}, matcher::{matcher});"))
 }
 
-/// The assertion that requires exactly `state`.
-fn state_assertion(state: &StateFilter) -> Option<&'static str> {
+/// The matcher that requires exactly `state`.
+fn state_matcher(state: &StateFilter) -> Option<&'static str> {
     let only = |set: fn(&mut StateFilter)| {
         let mut required = StateFilter::default();
         set(&mut required);
         *state == required
     };
     if only(|state| state.checked = Some(Checked::True)) {
-        Some("to_be_checked()")
+        Some("checked()")
     } else if only(|state| state.disabled = Some(false)) {
-        Some("to_be_enabled()")
+        Some("enabled()")
+    } else if only(|state| state.disabled = Some(true)) {
+        Some("disabled()")
     } else {
         None
     }
 }
 
+/// A locator as the kit's finds: the function of `find` that says it, or else the locator itself. None for
+/// one [`locator_code`] writes none of.
+fn find_code(value: &Value, uses: &mut Uses) -> Option<String> {
+    let whole = value.as_object()?;
+    let mut own = whole.clone();
+    let mut related = String::new();
+    let relations: Vec<(&str, Value)> = ["within", "has"]
+        .into_iter()
+        .filter_map(|relation| Some((relation, own.remove(relation)?)))
+        .collect();
+    let mut code = plain_find(&own, uses);
+    if code.is_some() {
+        for (relation, other) in relations {
+            let _ = write!(related, ".{relation}({})", find_code(&other, uses)?);
+        }
+    } else {
+        // What is related to nothing that has a find of its own is a locator as a whole.
+        let locator = locator_code(value, uses)?;
+        uses.name("Find");
+        code = Some(format!("Find::from_locator({locator})"));
+    }
+    Some(format!("{}{related}", code?))
+}
+
+/// Whether the builder of a locator has a call for each of `fields`: reading a locator drops a criterion it
+/// does not know, and the element found without it may be another.
+fn is_written_whole(fields: &serde_json::Map<String, Value>) -> bool {
+    fields.keys().all(|key| {
+        matches!(
+            key.as_str(),
+            "window"
+                | "root"
+                | "role"
+                | "name"
+                | "value"
+                | "description"
+                | "identifier"
+                | "within"
+                | "has"
+                | "pick"
+        )
+    })
+}
+
+/// The function of `find` that makes the locator of `fields`, when one does.
+fn plain_find(fields: &serde_json::Map<String, Value>, uses: &mut Uses) -> Option<String> {
+    if !is_written_whole(fields) {
+        return None;
+    }
+    let mut locator: Locator = serde_json::from_value(Value::Object(fields.clone())).ok()?;
+    locator.window = None;
+    let exact = |name: &Option<TextMatch>| match name {
+        Some(TextMatch::Exact {
+            text,
+            ignore_case: false,
+        }) => Some(text.clone()),
+        _ => None,
+    };
+    let code = if locator == Locator::root() {
+        "root()".to_owned()
+    } else if let Some(identifier) = locator.identifier.clone()
+        && locator == Locator::identifier(identifier.clone())
+    {
+        format!("id({identifier:?})")
+    } else if let Some(name) = exact(&locator.name)
+        && locator == Locator::named(name.clone())
+    {
+        format!("text({name:?})")
+    } else if let Some(name) = exact(&locator.name)
+        && locator == Locator::role(Role::Button).name(name.clone())
+    {
+        format!("button({name:?})")
+    } else if let Some(role) = locator.role
+        && locator == Locator::role(role)
+    {
+        uses.name("Role");
+        format!("role(Role::{role:?})")
+    } else {
+        return None;
+    };
+    uses.name("find");
+    Some(format!("find::{code}"))
+}
+
 /// A locator as builder calls; none for one the builder does not write in an expression (required
 /// states, two of the criteria it starts from) and for one that names nothing. The window it was
-/// resolved in is left to `main_window`.
+/// resolved in is left to the test.
 fn locator_code(value: &Value, uses: &mut Uses) -> Option<String> {
-    let written = [
-        "window",
-        "root",
-        "role",
-        "name",
-        "value",
-        "description",
-        "identifier",
-        "within",
-        "has",
-        "pick",
-    ];
-    let fields = value.as_object()?;
-    if !fields.keys().all(|key| written.contains(&key.as_str())) {
+    if !is_written_whole(value.as_object()?) {
         return None;
     }
     let mut locator: Locator = serde_json::from_value(value.clone()).ok()?;
@@ -1037,7 +1333,7 @@ fn locator_code(value: &Value, uses: &mut Uses) -> Option<String> {
         let _ = write!(code, ".description({})", text_match(description, uses)?);
     }
     for relation in ["within", "has"] {
-        if let Some(other) = fields.get(relation) {
+        if let Some(other) = value.get(relation) {
             let _ = write!(code, ".{relation}({})", locator_code(other, uses)?);
         }
     }

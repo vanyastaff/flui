@@ -66,6 +66,7 @@ pub mod testing;
 pub mod trace;
 mod window;
 
+pub use client::call_by_name;
 pub use connection::call_repeats;
 #[cfg(any(unix, windows))]
 pub use connection::socket::{Endpoint, local_name};
@@ -73,7 +74,7 @@ pub use driver::Driver;
 pub use error::{Awaited, Error, Result};
 pub use expect::{Expect, SoftExpect, expect, expect_soft};
 pub use explore::Explore;
-pub use flui_protocol::arguments::{ArgumentValues, CommandCall};
+pub use flui_protocol::arguments::{ArgumentValue, ArgumentValues, CommandCall};
 pub use flui_protocol::input::{Direction, InputPath, InputPolicy, TypeMode};
 pub use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
 pub use flui_protocol::session::Isolation;
