@@ -1,0 +1,131 @@
+//! What a window is asked of its popups (ADR-0536 §3).
+
+use flui_foundation::geometry::{Point, Rect};
+use flui_foundation::{PopupId, TextDirection};
+
+use super::{PopupPlacement, area::is_finite};
+use crate::{InvalidGeometry, WindowExtent};
+
+/// Which [`PopupShow`] of one popup a value belongs to: counted up from
+/// [`FIRST`](Self::FIRST) by whoever shows the popup, so that an answer to an
+/// older request is told from an answer to the newest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PopupGeneration(u64);
+
+impl PopupGeneration {
+    /// The generation of the request that opens a popup.
+    pub const FIRST: Self = Self(1);
+
+    /// The generation after this one.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        // One request a nanosecond reaches the last generation in 584 years.
+        Self(
+            self.0
+                .checked_add(1)
+                .expect("BUG: a popup is shown fewer than u64::MAX times"),
+        )
+    }
+
+    /// The raw value, for diagnostics and for a host's token.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// A change to a window's popups
+/// ([`WindowCommand::Popup`](crate::WindowCommand::Popup)).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum PopupCommand {
+    /// Show a popup, or move and resize the one shown under the same id.
+    Show(Box<PopupShow>),
+    /// Take the popup away. Nothing on a window
+    /// that shows no such popup: the window system may have taken it away
+    /// first.
+    Close(PopupId),
+}
+
+/// Where a popup is to be shown and how large, in the logical pixels of its
+/// window's content.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct PopupShow {
+    /// The popup.
+    pub id: PopupId,
+    /// Which request of this popup it is. A window ignores one no newer than
+    /// the last it took for the same popup.
+    pub generation: PopupGeneration,
+    /// The page's size, without the shadow around it.
+    pub size: WindowExtent,
+    /// The page's top-left corner, where the frame placed it
+    /// ([`PopupArea::Screen`](super::PopupArea::Screen)); `None` where the
+    /// compositor places it.
+    pub at: Option<Point<f64>>,
+    /// The rectangle the popup belongs to.
+    pub anchor: Rect,
+    /// How the popup is placed beside the anchor.
+    pub placement: PopupPlacement,
+    /// The reading direction the placement's sides follow.
+    pub direction: TextDirection,
+}
+
+impl PopupShow {
+    /// The first request of popup `id`: a page of `size` beside `anchor` by
+    /// `placement`, in left-to-right text, at a place the compositor chooses.
+    #[must_use]
+    pub const fn new(
+        id: PopupId,
+        size: WindowExtent,
+        anchor: Rect,
+        placement: PopupPlacement,
+    ) -> Self {
+        Self {
+            id,
+            generation: PopupGeneration::FIRST,
+            size,
+            at: None,
+            anchor,
+            placement,
+            direction: TextDirection::Ltr,
+        }
+    }
+
+    /// As request `generation` of the popup.
+    #[must_use]
+    pub const fn generation(mut self, generation: PopupGeneration) -> Self {
+        self.generation = generation;
+        self
+    }
+
+    /// With the page's top-left corner at `at`.
+    #[must_use]
+    pub const fn at(mut self, at: Point<f64>) -> Self {
+        self.at = Some(at);
+        self
+    }
+
+    /// With the placement's sides following `direction`.
+    #[must_use]
+    pub const fn direction(mut self, direction: TextDirection) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    /// Whether its numbers describe a popup.
+    ///
+    /// # Errors
+    /// [`InvalidGeometry::Empty`] for a page with no area, and
+    /// [`InvalidGeometry::Position`] for a corner or an anchor that is not
+    /// finite.
+    pub(crate) fn validate(&self) -> Result<(), InvalidGeometry> {
+        self.size.area()?;
+        let position = |x: f64, y: f64| Err(InvalidGeometry::Position { x, y });
+        match self.at {
+            Some(at) if !(at.x.is_finite() && at.y.is_finite()) => position(at.x, at.y),
+            _ if !is_finite(self.anchor) => position(self.anchor.left(), self.anchor.top()),
+            _ => Ok(()),
+        }
+    }
+}

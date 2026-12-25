@@ -74,6 +74,8 @@ mod native_recording;
 #[path = "support/placement.rs"]
 #[cfg(any(target_os = "windows", all(target_os = "linux", feature = "wayland")))]
 mod placement;
+#[path = "popups.rs"]
+mod popups;
 #[path = "preferences.rs"]
 mod preferences;
 #[path = "proxy_open_window.rs"]

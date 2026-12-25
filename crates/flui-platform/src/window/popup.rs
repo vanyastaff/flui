@@ -20,6 +20,12 @@
 //! Every result is finite, and inside the area when the child is no larger
 //! than it.
 
+mod area;
+mod command;
+
+pub use area::{PopupArea, WorkAreas};
+pub use command::{PopupCommand, PopupGeneration, PopupShow};
+
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
 

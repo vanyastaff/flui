@@ -1,0 +1,199 @@
+//! A headless window's popups: where its snapshot says they may go, and what
+//! its screen shows of them (ADR-0536 §2, §3).
+
+use flui_foundation::geometry::{Point, Rect, Size};
+use flui_foundation::{IdMint, PopupId};
+use flui_native::Platform as _;
+use flui_native::testing::{DisplaySpec, HeadlessHostWindow, HeadlessPlatform};
+use flui_platform::popup::{
+    PlacementSide, PopupArea, PopupCommand, PopupGeneration, PopupPlacement, PopupShow,
+};
+use flui_platform::{
+    WindowCapabilities, WindowCapability, WindowCommand, WindowExtent, WindowMode, WindowOptions,
+    WindowPosition,
+};
+use flui_testing::window_commands::AdmitAndApply as _;
+
+use crate::Opened;
+
+fn mock(window: &Opened) -> &HeadlessHostWindow {
+    (&*window.window as &dyn std::any::Any)
+        .downcast_ref::<HeadlessHostWindow>()
+        .expect("the headless platform opens headless windows")
+}
+
+/// Two monitors of 1000 by 800 device pixels side by side, the windows placed
+/// on them.
+fn desktop() -> HeadlessPlatform {
+    HeadlessPlatform::new()
+        .with_displays(vec![
+            DisplaySpec::new("left", 1000, 800),
+            DisplaySpec::new("right", 1000, 800),
+        ])
+        .with_window_placement()
+}
+
+fn open(platform: &HeadlessPlatform) -> Opened {
+    Opened::on(platform, WindowOptions::default()).expect("a headless window opens")
+}
+
+fn areas(window: &Opened) -> Vec<Rect> {
+    match window.window.state().popup_area {
+        PopupArea::Screen(areas) => areas.areas().to_vec(),
+        other => panic!("the window is on a screen: {other:?}"),
+    }
+}
+
+fn do_it(window: &Opened, command: WindowCommand) {
+    window
+        .window
+        .admit_and_apply(command)
+        .expect("the window takes it");
+}
+
+/// Red-check: leave the window's position out of `popup_area`.
+#[test]
+fn a_moved_window_reports_the_screen_around_it() {
+    let platform = desktop();
+    let window = open(&platform);
+    assert_eq!(
+        areas(&window),
+        [
+            Rect::from_ltrb(0.0, 0.0, 1000.0, 800.0),
+            Rect::from_ltrb(1000.0, 0.0, 2000.0, 800.0),
+        ]
+    );
+    let right = platform.display_snapshot().expect("displays").displays()[1].id;
+    let at = WindowPosition::try_new(right, Point::new(100.0, 50.0)).expect("finite");
+    do_it(&window, WindowCommand::SetPosition(at));
+    let moved = [
+        Rect::from_ltrb(-1100.0, -50.0, -100.0, 750.0),
+        Rect::from_ltrb(-100.0, -50.0, 900.0, 750.0),
+    ];
+    assert_eq!(areas(&window), moved);
+    mock(&window).simulate_scale_factor_change(2.0);
+    assert_eq!(
+        areas(&window),
+        moved.map(|area| Rect::from_ltrb(
+            area.left() / 2.0,
+            area.top() / 2.0,
+            area.right() / 2.0,
+            area.bottom() / 2.0,
+        )),
+        "at the window's scale, not the monitors'"
+    );
+}
+
+/// A change of a monitor reaches the window in the owner's next turn with
+/// nobody reading it.
+///
+/// Red-check: drop `reread_windows` from the display controls.
+#[test]
+fn a_changed_display_changes_the_area_of_an_unmoved_window() {
+    let platform = desktop();
+    let controls = platform.display_controls();
+    let turns = platform.owner_turns();
+    let window = open(&platform);
+    let displays = platform.display_snapshot().expect("displays");
+    window.handler.take_calls();
+
+    controls
+        .replace(vec![displays.displays()[0].clone()])
+        .expect("a revision");
+    turns.drive();
+    assert_eq!(
+        window
+            .handler
+            .count(&flui_testing::window_handler::HandlerCall::StateChanged),
+        1
+    );
+    assert_eq!(areas(&window), [Rect::from_ltrb(0.0, 0.0, 1000.0, 800.0)]);
+}
+
+#[test]
+fn a_window_on_no_desktop_or_without_popups_keeps_them_inside() {
+    let unplaced = open(&HeadlessPlatform::new());
+    assert_eq!(unplaced.window.state().popup_area, PopupArea::Inside);
+
+    let mut without = WindowCapabilities::ALL.into_parts();
+    without.popups = WindowCapability::NOT_ON_THIS_PLATFORM;
+    let window = open(&desktop().with_window_capabilities(without.into_capabilities()));
+    mock(&window).simulate_resize(300.0, 200.0);
+    assert_eq!(window.window.state().popup_area, PopupArea::Inside);
+}
+
+fn popup(id: PopupId, width: f64) -> PopupShow {
+    PopupShow::new(
+        id,
+        WindowExtent::try_new(Size::new(width, 80.0)).expect("an extent"),
+        Rect::from_ltrb(10.0, 10.0, 60.0, 30.0),
+        PopupPlacement::new(PlacementSide::Below),
+    )
+    .at(Point::new(10.0, 790.0))
+}
+
+fn show(window: &Opened, popup: &PopupShow) {
+    do_it(
+        window,
+        WindowCommand::Popup(PopupCommand::Show(Box::new(popup.clone()))),
+    );
+}
+
+/// Red-check: take a request whose generation is not newer.
+#[test]
+fn a_window_shows_the_newest_request_of_each_popup() {
+    let platform = desktop();
+    let window = open(&platform);
+    let ids = IdMint::<PopupId>::new();
+    let (first, second) = (ids.next().expect("an id"), ids.next().expect("an id"));
+    let newest = PopupGeneration::FIRST.next().next();
+
+    let revision = window.window.state().revision;
+    show(&window, &popup(first, 100.0));
+    show(&window, &popup(second, 50.0));
+    show(&window, &popup(first, 120.0).generation(newest));
+    show(
+        &window,
+        &popup(first, 110.0).generation(PopupGeneration::FIRST.next()),
+    );
+    assert_eq!(
+        mock(&window).popups(),
+        [popup(first, 120.0).generation(newest), popup(second, 50.0)]
+    );
+    let close = |id| WindowCommand::Popup(PopupCommand::Close(id));
+    do_it(&window, close(first));
+    do_it(&window, close(first));
+    assert_eq!(mock(&window).popups(), [popup(second, 50.0)]);
+    assert_eq!(
+        window.window.state().revision,
+        revision,
+        "a popup is no fact of the snapshot"
+    );
+}
+
+/// Red-check: leave `popups` alone in one of the three.
+#[test]
+fn popups_leave_the_screen_with_their_window() {
+    let id = IdMint::<PopupId>::new().next().expect("an id");
+    let away: [(&str, WindowCommand); 3] = [
+        ("hidden", WindowCommand::Hide),
+        ("minimized", WindowCommand::SetMode(WindowMode::Minimized)),
+        ("closed", WindowCommand::Close),
+    ];
+    for (case, command) in away {
+        let platform = desktop();
+        let window = open(&platform);
+        show(&window, &popup(id, 100.0));
+        assert_eq!(mock(&window).popups().len(), 1, "{case}");
+        let gone = matches!(command, WindowCommand::Close);
+        do_it(&window, command);
+        assert!(mock(&window).popups().is_empty(), "{case}");
+        if !gone {
+            show(&window, &popup(id, 100.0));
+            assert!(
+                mock(&window).popups().is_empty(),
+                "{case}: shown while away"
+            );
+        }
+    }
+}
