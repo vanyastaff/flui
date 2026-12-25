@@ -2,7 +2,8 @@
 
 - **Status:** Proposed (2026-12-25)
 - **Date:** 2026-12-25
-- **Related:** [ADR-0254](ADR-0254-window-contract.md) (a change to a window is a command, a report is a
+- **Related:** [ADR-0207](ADR-0207-host-input-boundary-and-timeline.md) §5 (an embedded input surface, which a popup
+  is); [ADR-0254](ADR-0254-window-contract.md) (a change to a window is a command, a report is a
   handler method); [ADR-0330](ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md) §2 (a menu
   and a context menu are a `PopupRoute`);
   [ADR-0424](ADR-0424-a-tap-is-classified-against-the-regions-on-the-path-of-its-down-by-the-binding.md) §5 (a
@@ -10,8 +11,9 @@
   [ADR-0446](ADR-0446-a-window-is-opened-through-a-context-capability-and-closes-with-its-owner.md) (a window
   of its own, with a tree of its own);
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) and
-  [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) (a scene and its damage
-  per surface, one executor for every surface);
+  [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) (the retained scene, to whose §8 this
+  record adds two rules; one executor for every surface), and
+  [ADR-0306](ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md) (its gap entry);
   [ADR-0534](ADR-0534-a-native-menu-is-a-value-and-a-status-icon-is-a-menu-with-a-picture.md) (a menu the
   system draws)
 - **Sources:** `flutter/flutter@fd84ba6d` (3.50.4), `JetBrains/compose-multiplatform-core@f39822e6`
@@ -106,64 +108,71 @@ hands placement to the system.
    `tests/anchored_placement.rs`, `crates/flui-widgets/ARCHITECTURE.md` and the gap entry in the same
    diff.
 2. **A window reports where a popup may go, in its snapshot.** `WindowState::popup_area` is a
-   `PopupArea`: `Screen(areas)`, the work areas of the monitors in the window's logical content
-   coordinates, refreshed with every move, resize and change of a display, on Win32, AppKit, X11 and
-   headless; `Compositor { output }`, the logical size of the output the window is on, on Wayland; or
-   `Inside` where no surface is offered (the web, Android, iOS, a host whose
-   `WindowCapabilities::popups` is absent). Headless reports `Screen` from the screen a test names
-   (`WindowSpec::screen`) under a desktop platform, and `Inside` under a phone's or the web's.
+   `PopupArea`: `Screen(areas)`, the work areas of the monitors, each taken in physical pixels and
+   divided by the window's scale into the window's logical content coordinates, refreshed with every
+   move, resize, change of scale and change of a display, on Win32, AppKit, X11 and headless;
+   `Compositor { output }`, the logical size of the output the window is on, on Wayland; or `Inside`
+   where no surface is offered (the web, Android, iOS, a host whose `WindowCapabilities::popups` is
+   absent). Headless reports `Screen` when the test names the monitors and the window's place on them
+   (`WindowSpec::screen`), and `Inside` otherwise.
 3. **The frame places the popup.** A `PopupRoute` whose page is anchored lays the page out as
-   `AnchoredLayout` does today, with the area of item 2: under `Screen`, the work area holding the
-   anchor's centre; under `Compositor`, the output's size around the anchor; under `Inside`, the
-   overlay. Under `Screen` it places the page with `PopupPlacement::place`, side memory and direction
-   included, in the same layout. After layout, the runtime turns each anchored popup that is new or
-   whose anchor, size or placement changed into a `WindowCommand::Popup(PopupCommand::Show(PopupShow))`
-   for its window, before paint: the `PopupId`, a generation the route counts up, the rectangle placed,
-   the anchor, the placement, the kind, and the input that opened it. A host answers nothing that the
-   frame waits for; the frame paints the page at its place.
+   `AnchoredLayout` does today, with the area of item 2 that the frame's snapshot holds: under `Screen`,
+   the work area holding the anchor's centre; under `Compositor`, the output's size around the anchor;
+   under `Inside`, the overlay. Under `Screen` it places the page with `PopupPlacement::place`, side
+   memory and direction included, in the same layout. After layout, the runtime turns each anchored
+   popup that is new, or whose anchor, requested size or placement changed, into a
+   `WindowCommand::Popup(PopupCommand::Show(PopupShow))` for its window, before paint: the `PopupId`, a
+   generation the route counts up, the rectangle placed, the anchor, the placement, the requested size
+   and the stamp of item 8. A host answers nothing that the frame waits for; the frame paints the page
+   at its place. The page is drawn at the window's scale on every monitor, so its size in device pixels
+   is what the area said it may be.
 4. **On Wayland the compositor places it.** The host maps the placement to an `xdg_positioner`, the
-   reading direction applied first: the first side is the anchor edge with the gravity away from it,
-   the alignment is the anchor's corner along that edge with a slide, a fallback on the opposite side of
-   the same axis is a flip, and `NoFit::Shrink` is a resize. A fallback on the other axis, the margin
-   and the remembered side have no positioner field: the host drops them, and the parity row says so.
-   The size requested is the page's size under the output's limit, never a size the compositor gave
-   back, so a page shrunk by the compositor grows again on its next `Show`. The first `configure`, or
-   `repositioned` with the token of the generation it answers, reaches the window's handler as
-   `WindowHandler::popup(PopupId, PopupEvent::Placed { generation, rect, side })`, on the next turn; an
-   answer for an older generation is dropped. The page is not painted or hit before its first `Placed`,
-   and is laid out tight at the rectangle placed from then on, so the user sees, presses and hears one
-   rectangle.
-5. **The popup is a scene of its own.** The route puts a `RenderPopup` boundary directly around its page,
-   inside the route's transition, so the menu's fade and scale are drawn on the popup's surface. Its
-   paint is a `Layer::Popup(PopupLayer)` naming the `PopupId`: the presentation publishes the window's
-   scene without it and one scene per open popup, each with the damage lineage of its own surface
-   (ADR-0304 §8), and the executor draws each popup's scene into a slot of its own (ADR-0305) in the same
-   frame, at the scale of the monitor the popup is on. The ancestors of the boundary (the navigator, the
-   overlay, the window's root) clip, fade and transform nothing on the popup's surface. The host hands
-   the popup's surface to the renderer as it hands a window's, and closes the native surface only after
-   the slot released it. The surface is transparent and larger than the page by the shadow it casts;
-   its input region is the page. This pipeline cannot show a popup without a scene per surface, which
-   is why this record touches it while ADR-0304 and ADR-0305 have gap entries.
-6. **A popup's input enters at its boundary.** The host delivers a press, a move, a wheel turn and a key
-   on a popup's surface through the parent window's `WindowHandler::input`, naming the popup
-   (`PlatformInput` carries the surface it landed on), at the point in the popup's coordinates. The
-   runtime hit-tests from the `RenderPopup` of that `PopupId`, then adds the boundary's ancestors to the
-   path, so a point past the window's edge is hit, which a walk from the window's root refuses
-   (`RenderBox::hit_test` stops outside its own size). The pointer crossing from the parent into its
-   popup leaves neither; the keyboard moving to a grabbing popup on Wayland, or to a grabbed X11 popup,
-   is not the parent losing focus. So the focus tree, the gesture arena and the input method see one
-   window. Semantics: `RenderPopup` is a semantics boundary whose nodes no ancestor's bounds cull, in
-   the window's tree, with bounds past the window where the page is; the popup's `HWND` answers
-   `WM_GETOBJECT`, and its `NSPanel` its accessibility hit test, with the parent's AccessKit adapter, so
-   a screen reader exploring by point finds the menu.
-7. **The kind says how a popup takes input**, and the page alone gives its role to a screen reader:
-   - `PopupKind::Menu` takes the pointer and grabs the keyboard where a system grabs (Wayland, X11),
-     with the stamp of item 8.
-   - `PopupKind::Suggestions` takes the pointer and never the keyboard, so a field in the parent keeps
-     its keys and its input method: a Wayland text input enters and leaves by surface, and a grab would
-     take it from the field.
-   - `PopupKind::Tooltip` takes no input (`WS_EX_TRANSPARENT`, `ignoresMouseEvents`, an empty input
-     region).
+   reading direction applied first: the first side is the anchor edge with the gravity away from it
+   (the runtime lists the side the popup is on first, so the remembered side is kept), the alignment is
+   the anchor's corner along that edge with a slide, a fallback on the opposite side of the same axis is
+   a flip, and `NoFit::Shrink` is a resize. A fallback on the other axis, the margin and the slack before
+   flipping back (`FLIP_BACK_SLACK`) have no positioner field: the host drops them, and the parity row
+   says so. The size requested is the page's dry layout under the output's limit, read every frame, so
+   a page shrunk by the compositor, or whose content grows, asks again. The popup is `set_reactive`:
+   every `configure` reaches the window's handler as
+   `WindowHandler::popup(PopupId, PopupEvent::Placed { generation, rect, side })`, on the next turn, the
+   generation being the newest `Show` the compositor answered (`repositioned` names its token); an answer
+   to an older generation is dropped. The page is not painted or hit before its first `Placed`, and is
+   laid out tight at the rectangle last placed, so the user sees, presses and hears one rectangle. The
+   host sets the surface's window geometry (`xdg_surface.set_window_geometry`) to the page, so the
+   compositor places the page and not its shadow.
+5. **The popup is a scene node with a surface of its own.** The route puts a `RenderPopup` boundary
+   directly around its page, inside the route's transition, so the menu's fade and scale are drawn on the
+   popup's surface. Its paint is a `Layer::Popup(PopupLayer)` naming the `PopupId`, in the presentation's
+   one retained scene: one `SceneWriter` per frame and one patch applied all or nothing, as ADR-0304 §8
+   has it. This record adds two rules to that section: a popup boundary's paint anchor is the origin, its
+   record's `parent` chain ending at it, so no ancestor's offset reaches its content; and a version's
+   damage is split by surface, the nodes under a `PopupLayer` counting toward that popup's surface and
+   the rest toward the window's. The executor draws the window from the root with every `PopupLayer` left
+   out, and each popup from its node into a slot of its own (ADR-0305), in the same frame. The ancestors
+   of the boundary clip, fade and transform nothing on the popup's surface. The host hands the popup's
+   surface to the renderer as it hands a window's, and destroys the native surface only after the slot
+   released it, or at once on `popup_done`, which the protocol asks for, the slot then losing its surface
+   as a window's does. The surface is transparent and larger than the page by the shadow it casts; its
+   input region is the page. This pipeline cannot show a popup without these rules, which is why this
+   record touches it while ADR-0304, ADR-0305 and ADR-0306 have gap entries.
+6. **A popup is an embedded input surface (ADR-0207 §5).** The route mints it with
+   `UiRuntime::embed_surface` bound at its `RenderPopup` and releases it as its page is disposed; the
+   host delivers a press, a move, a wheel turn and a key on the popup's surface through
+   `UiRuntime::handle_input_on`, at the point in the page's coordinates (the host takes the shadow's
+   inset off). So the hit test walks from the boundary (`PipelineOwner::hit_test_from`), a point past the
+   window's edge is hit, the ancestors do not govern it, and hover, capture and latch are the popup
+   surface's own, as §5 keys them. The route holds both identities, its `PopupId` for the host and the
+   renderer and its embedded surface for input, and gives both up together. The keyboard moving to a
+   grabbing popup on Wayland, or to a grabbed X11 popup, is not the window losing focus: keys go to the
+   window's focus tree, where the page's focus is. Semantics: `RenderPopup` is a semantics boundary whose
+   nodes no ancestor's bounds cull, in the window's tree, with bounds past the window where the page is;
+   the popup's `HWND` answers `WM_GETOBJECT`, and its `NSPanel` its accessibility hit test, with the
+   parent's AccessKit adapter, so a screen reader exploring by point finds the menu.
+7. **A popup is a menu: it takes the pointer, and the keyboard where a system grabs** (Wayland, X11),
+   with the stamp of item 8. A Wayland text input follows the keyboard, so a field composing when a menu
+   opens commits its composition first, as it does when it loses focus. A tooltip and a list of
+   suggestions, which take no keyboard, come with the widgets that need them, in a later record.
 8. **The input that opened a menu is the press that began its gesture.** A pointer down, a touch down
    and a key down carry an `InputStamp` the host mints (the serial and seat on Wayland, the server time
    on X11, nothing elsewhere), and a recognizer's details carry the stamp of the down it recognized
@@ -173,18 +182,24 @@ hands placement to the system.
    the route (item 9). A menu opened by no input (a timer, a screen reader's action) does not grab.
 9. **The route owns the surface, from its push to its page's disposal.** The surface closes when the
    route's page is disposed, whichever way the route left (a pop, `remove_route`, the navigator's
-   teardown), after its reverse transition. Each of these reaches the window as
-   `PopupEvent::Dismissed(PopupDismissal)` and pops the route once, as a press on its barrier does
+   teardown), after its reverse transition. A dismissal the system made pops the route with no reverse
+   transition, since the surface is gone. Each of these reaches the route as
+   `PopupEvent::Dismissed(PopupDismissal)` and pops it once, as a press on its barrier does
    (ADR-0330 §2): the route holds the `PopupId` and takes it out as it pops, so a second report finds
    nothing:
    - a press outside every window of the application: the grab on Wayland and X11, the parent's
-     `WM_ACTIVATEAPP` on Win32, `NSApplicationDidResignActiveNotification` and a local event monitor
-     on AppKit;
-   - a press in another window of the application (ADR-0446), which the runtime sees as that window's
-     input and turns into a dismissal of every popup of the others, on every host;
+     `WM_ACTIVATEAPP` on Win32, `NSApplicationDidResignActiveNotification` and a local event monitor on
+     AppKit;
+   - a press in another window of the application (ADR-0446), which the runner, seeing every window's
+     input whatever runtime holds it, turns into a dismissal of every popup of the others, on every
+     host;
+   - a press on the system's frame of the parent (`WM_NCLBUTTONDOWN`, the AppKit title bar through the
+     local monitor), which reaches no barrier;
    - `popup_done`;
-   - the parent moved, resized, hidden, minimized or closed, held by the runtime from the snapshot on
-     every host, since an owned Win32 popup and an X11 override-redirect window do not follow it;
+   - the parent moved, resized, hidden, minimized or closed, held by the runtime on every host by
+     comparing the parent's snapshot with the one the placement read: a change of the display a
+     position is measured on, with the window standing where it stood, is no move. An owned Win32 popup
+     and an X11 override-redirect window do not follow their parent, so the rule is the same on all;
    - the monitor under the popup removed.
 
    A press inside the parent window lands on the route's barrier in the parent's overlay, as today; this
@@ -197,10 +212,10 @@ hands placement to the system.
 11. **What each host shows:** Wayland, an `xdg_popup` with `set_reactive` from xdg-shell 3; Win32, an
     owned `WS_POPUP` with `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, shown `SW_SHOWNOACTIVATE`,
     `WM_MOUSEACTIVATE` answered `MA_NOACTIVATE`; AppKit, a borderless `NSPanel` that cannot become key,
-    a child window at `NSPopUpMenuWindowLevel`; X11, an override-redirect window with its window type,
-    `WM_TRANSIENT_FOR`, and a pointer and keyboard grab for a menu at the stamp's time; headless, a
-    surface at the rectangle the frame placed, which a scenario reads. A nested menu (a submenu) is not
-    in FLUI yet; its popup's parent is a later record.
+    a child window at `NSPopUpMenuWindowLevel`; X11, an override-redirect window of type
+    `_NET_WM_WINDOW_TYPE_POPUP_MENU`, `WM_TRANSIENT_FOR`, and a pointer and keyboard grab at the stamp's
+    time; headless, a surface at the rectangle the frame placed, which a scenario reads. A nested menu (a
+    submenu) is not in FLUI yet; its popup's parent is a later record.
 
 ### Consequences
 
@@ -213,11 +228,12 @@ hands placement to the system.
 - Good, because the defects cited above have no place to live: no host decides a dismissal for the route,
   and a window's popups go before it.
 - Bad, because Wayland's compositor places with less than the policy says: no fallback on the other
-  axis, no margin, no remembered side, so a popup there can flip as its anchor moves past the threshold.
-- Bad, because a presentation publishes several scenes a frame, each with its own lineage, scale and
-  slot, which no presentation does today.
-- Bad, because a popup on a monitor of another scale is laid out in the parent's logical pixels and drawn
-  at its own scale, so a hairline may land between device pixels there.
+  axis, no margin and no slack before flipping back, so a popup there can flip as its anchor moves
+  across the threshold.
+- Bad, because a frame draws one scene onto several surfaces, with damage split by surface and a slot
+  per popup, which no frame does today.
+- Bad, because a page on a monitor of another scale is drawn at its window's scale, so it looks larger or
+  smaller than that monitor's own menus.
 - Bad, because a moved or resized parent closes its menus where Wayland and AppKit could have moved them.
 - Neutral, because a modal window that blocks its owner (`xdg-dialog-v1`, `EnableWindow`,
   `_NET_WM_STATE_MODAL`) is a window of its own (ADR-0446) and its own record.
@@ -230,17 +246,21 @@ hands placement to the system.
   field a positioner drops.
 - `flui-widgets`, through scenarios over the headless host with a named screen:
   `a_menu_at_the_window_edge_opens_past_it` (the page on a surface, past the edge, in the opening
-  frame), `a_menu_falls_back_into_the_overlay_where_no_surface_is_offered` (a phone platform),
+  frame), `a_menu_falls_back_into_the_overlay_where_no_surface_is_offered` (no screen named),
   `a_press_past_the_window_edge_hits_the_page`, `the_popup_page_reads_the_theme_and_focus_of_its_window`
   (on a surface, with a field focused in it), `two_dismissals_pop_the_route_once` (a dismissal then the
   parent hidden, one result, the page under the route kept), `a_press_in_another_window_dismisses_the_menu`,
-  `a_moved_parent_dismisses_its_menus`, `a_context_menu_grabs_with_the_stamp_of_its_press`, and
+  `a_moved_parent_dismisses_its_menus` (and a change of display alone dismisses nothing),
+  `a_context_menu_grabs_with_the_stamp_of_its_press`, `a_grown_page_asks_for_its_new_size` and
   `a_removed_route_closes_its_surface_after_its_transition`. The headless host gets a verb that
   dismisses a popup as a system would.
-- `flui-runtime`: `a_placed_answer_of_an_older_generation_is_dropped`.
-- `flui-engine`: `a_popup_layer_is_drawn_into_its_slot_and_left_out_of_the_window`, with damage per slot.
+- `flui-runtime`: `a_placed_answer_of_an_older_generation_is_dropped`,
+  `a_released_popup_surface_takes_no_input`.
+- `flui-engine` and `flui-layer`: `a_popup_layer_is_drawn_into_its_slot_and_left_out_of_the_window`,
+  `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
 - `flui-native`: `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,
-  `a_suggestions_popup_takes_no_keyboard` and `a_window_closes_its_popups_before_itself` over the
+  `a_reactive_configure_moves_the_page`, `a_composition_is_committed_before_a_menu_grabs` and
+  `a_window_closes_its_popups_before_itself` over the
   scripted compositor; `the_wayland_popup_conforms` under a headless Weston, sway, mutter and KWin (the
   nightly Wayland legs); `the_x11_menu_grabs_and_is_dismissed_outside` under Xvfb.
 - Owed on devices: Win32 and AppKit popups past the edge, across two monitors of different scales, the
