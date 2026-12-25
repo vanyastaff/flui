@@ -18,7 +18,6 @@ use flui_foundation::{
 
 use std::any::Any;
 use std::num::NonZeroU64;
-
 use std::sync::{Arc, Weak};
 
 /// Keep-alive handle for a submitted resource whose lifetime must outlast the
