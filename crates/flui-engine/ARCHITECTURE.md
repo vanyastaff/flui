@@ -1191,7 +1191,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `KTX2` one brings its levels, and every reader samples such a texture as it samples an image
   that fits (`every_reader_of_one_texture_draws_an_image_past_the_side`,
   `a_card_shows_an_image_past_the_texture_side`). An image draw of a decoded SDR image that shows
-  more than the first of them holds takes tiles (`resources/texture_cache/tiles.rs`,
+  more than the first of them holds takes tiles where the frame has memory for them (`resources/texture_cache/tiles.rs`,
   `draws_tiles`): one cache entry of parts of the image, each with a two-texel apron of its
   neighbours' texels (`TileGrid`); every image draw route cuts each quad at the fractions of its
   source a tile holds and binds each tile by its `TextureKey`, the isolated coverage path included

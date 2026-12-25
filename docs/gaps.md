@@ -1354,7 +1354,9 @@ The limits of `flui-engine`, each stated where the code holds it:
   texel and `2^level / √2` of them reads level zero and aliases: up to 1.4 texels a pixel for a
   panorama of twice the side, 11 for a strip of 100 000 texels on a side of 8192.
 - One level serves both axes: a strip of 100 000 by 40 texels keeps five or fewer of its rows.
-- A close draw whose tiles pass the frame's memory limit shows the levels that fit, blurred.
+- A close draw whose tiles pass the frame's memory limit shows the levels that fit, blurred, until
+  it is drawn again in a frame with room. Tiles of over half the limit may alternate with them: the
+  former ones count until the GPU has finished the frames that read them. No event says so.
 - A decoded image past the side is averaged on the processor in the frame that first draws it:
   a quarter of a second for 100 million texels, and again for a reader of texels as given.
 - A small image drawn both at `Low` and at `Medium` or `High` is packed twice, on a page of one level and

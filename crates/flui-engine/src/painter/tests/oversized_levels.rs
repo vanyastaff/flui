@@ -4,13 +4,17 @@
 use super::image_sampling::{Placement, SIZE, Texels, draw_placed, painter, render};
 use super::*;
 use crate::resources::texture_cache::{TextureKey, TextureLoadError};
-use flui_foundation::geometry::{Matrix4, Point};
+use flui_foundation::{
+    RenderId,
+    geometry::{Matrix4, Point},
+};
+use flui_layer::{BoundaryContent, Chunk, Scene, SceneOp, SceneOwner, SurfaceKey};
 use flui_painting::{
     Alignment, BoxFit, Canvas, ImagePlacement, VertexMesh,
     paint::{
         BlendMode, FilterQuality, FragmentProgram, GainMap, GainMapChannels, GainMapMetadata,
-        GainMapPixels, Image, ImageRange, ImageRepeat, ImageShader, ImageSlot, Ktx2Format,
-        Ktx2Image, Paint, Shader, TileMode, VertexBlendMode, VertexMode,
+        GainMapPixels, Image, ImagePixels, ImageRange, ImageRepeat, ImageShader, ImageSlot,
+        Ktx2Format, Ktx2Image, Paint, Shader, TileMode, VertexBlendMode, VertexMode,
     },
     scene3d::{Card3d, CardScene3d},
     styling::Color,
@@ -43,10 +47,15 @@ fn decoded(texels: &Texels) -> [Image; 2] {
 /// The two frames of `draw`: of an image past a texture side of [`MAX_SIDE`], and of one a texture
 /// holds whole.
 fn past_the_side_and_whole(draw: impl Fn(&mut Canvas)) -> [Vec<u8>; 2] {
+    past_the_side_and_whole_at(HEADROOM, draw)
+}
+
+/// [`past_the_side_and_whole`] on a display that goes `headroom` past SDR white.
+fn past_the_side_and_whole_at(headroom: f32, draw: impl Fn(&mut Canvas)) -> [Vec<u8>; 2] {
     let (device, queue) = test_device_and_queue();
     [Some(MAX_SIDE), None].map(|side| {
         let mut painter = painter(&device, &queue);
-        painter.sample_images_for(HEADROOM);
+        painter.sample_images_for(headroom);
         if let Some(side) = side {
             painter.texture_cache_mut().set_max_side(side);
         }
@@ -265,7 +274,11 @@ fn an_image_that_has_no_tiles_draws_the_levels_that_fit() {
         .half_floats()
         .try_with_range(ImageRange::Hdr)
         .expect("half floats take the range");
-    for (case, image) in [("KTX2", ktx2), ("a gain map", ranged), ("HDR", wide)] {
+    for (case, image) in [
+        ("KTX2", ktx2),
+        ("a gain map", ranged),
+        ("half floats in HDR", wide),
+    ] {
         for (placement, least) in placements.iter().zip([5000, 350]) {
             let frames = past_the_side_and_whole(|canvas| {
                 draw_placed(
@@ -523,36 +536,112 @@ fn an_image_of_uneven_sides_past_the_texture_side_reads_the_levels_that_fit() {
     }
 }
 
-/// An image whose tiles the frame has no memory for is drawn close from the levels that fit.
+/// An image whose tiles the frame has no memory for is drawn close from the levels that fit, and
+/// from the tiles in the first frame that has it: no recording of the levels is kept.
 ///
-/// Red-check: record the limit the tiles pass, and the frame is refused.
+/// Red-check: record the limit the tiles pass, and the frame is refused; name the tiles where the
+/// levels were loaded, and nothing is drawn; leave `stand_ins` out of `keep_recording`, and the
+/// last frame shows the levels.
 #[test]
 fn a_close_draw_falls_back_to_the_levels_where_the_tiles_have_no_memory() {
     let (device, queue) = test_device_and_queue();
     let mut painter = painter(&device, &queue);
     painter.texture_cache_mut().set_max_side(MAX_SIDE);
-    let image = Texels::new(SIDES[0], SIDES[1], detailed).image();
-    painter.begin_frame().expect("the frame begins");
-    let memory = painter.memory_mut();
-    let room = (0..40).rev().fold(0_u64, |room, bit| {
-        let more = room | 1 << bit;
-        if memory.has_room(more) { more } else { room }
+    let image = Texels::new(256, 192, |x, y| {
+        let [red, green, blue, _] = detailed(x, y);
+        [red, green, blue, 255]
+    })
+    .image();
+    let mut canvas = Canvas::new();
+    canvas.draw_image(image.clone(), Rect::from_xywh(0.0, 0.0, 256.0, 192.0), None);
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let version = writer.next_content_version().expect("a version is left");
+    let mut content = BoundaryContent::builder();
+    let chunk = Chunk::new(RenderId::new(1), 0, version, canvas.finish());
+    content.chunk(Arc::new(chunk));
+    writer.push(SceneOp::Publish {
+        node: writer.current().root(),
+        content: Arc::new(content.finish()),
     });
-    // The levels take 4 KB, the tiles over 12.
-    memory
-        .admit("the rest of the frame", room - 8192)
-        .expect("there is room");
-    painter.draw_image(
-        &image,
-        Rect::from_xywh(0.0, 0.0, f64::from(SIDES[0]), f64::from(SIDES[1])),
-        BlendMode::SrcOver,
-    );
-    painter
-        .recording_result()
-        .expect("the frame is not refused");
-    let cache = painter.texture_cache_mut();
-    assert!(!cache.textures_contains_test(&TextureKey::drawn(&image, false).with_tile(0)));
-    assert!(cache.textures_contains_test(&TextureKey::drawn(&image, false)));
+    let surface = SurfaceKey {
+        size: (SIZE, SIZE),
+        generation: flui_foundation::SurfaceGeneration::ZERO,
+    };
+    owner.apply(surface).expect("the scene applies");
+    let scene = Scene::from_version(owner.current().clone());
+
+    for (frame, is_scarce) in [true, true, true, false].into_iter().enumerate() {
+        let (target, _view) = crate::tests::support::create_target(
+            &device,
+            "a close draw",
+            SIZE,
+            SIZE,
+            READBACK_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        painter.begin_frame().expect("the frame begins");
+        // The levels take 4 KB, the tiles more than 192: a budget over the one and, four times,
+        // under the other.
+        let memory = painter.memory_mut();
+        memory.set_explicit_budget(None);
+        if is_scarce {
+            let room = (0..40).rev().fold(0_u64, |room, bit| {
+                let more = room | 1 << bit;
+                if memory.has_room(more) { more } else { room }
+            });
+            let held = memory.hard_limit() - room;
+            assert!(held < 32 << 10, "{held} bytes held before");
+            memory.set_explicit_budget(Some(held + (8 << 10)));
+        }
+        crate::testing::record_scene_version(&mut painter, scene.version())
+            .expect("the frame is not refused");
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+        painter
+            .render_to_texture_with_load(
+                &target,
+                wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                &mut encoder,
+            )
+            .expect("the frame renders");
+        painter.submit_encoder(encoder).expect("the frame submits");
+        painter.commit_frame();
+        painter.finish_frame();
+        let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, SIZE, SIZE);
+        // The checker of one texel, as it is and as the mean of its two codes.
+        let blue = pixel_at(&pixels, SIZE, 20, 20)[2];
+        let shown = if is_scarce { 120..=140 } else { 240..=240 };
+        assert!(shown.contains(&blue), "frame {frame} shows {blue}");
+    }
+}
+
+/// An image past the side that goes past SDR white is mapped to a display that does not, as one
+/// that fits is.
+///
+/// Red-check: leave the range out of a reduced image's entry, and its highlights are cut.
+#[test]
+fn an_hdr_image_past_the_side_keeps_its_range() {
+    let halves = |x: u32, y: u32| {
+        [x as f32 / 32.0 + 0.5, y as f32 / 24.0, 0.4, 1.0]
+            .map(|channel| flui_foundation::half_float::encode(channel).to_le_bytes())
+    };
+    let bytes: Vec<u8> = (0..SIDES[1])
+        .flat_map(|y| (0..SIDES[0]).flat_map(move |x| halves(x, y).into_iter().flatten()))
+        .collect();
+    let plain = Image::try_from_pixels(SIDES[0], SIDES[1], bytes, ImagePixels::Rgba16Float)
+        .expect("finite half floats");
+    let ranged = plain
+        .clone()
+        .try_with_range(ImageRange::Hdr)
+        .expect("half floats take the range");
+    let shown = |image: &Image| {
+        past_the_side_and_whole_at(1.0, |canvas| {
+            canvas.draw_image(image.clone(), Rect::from_xywh(0.0, 0.0, 96.0, 72.0), None);
+        })
+    };
+    let frames = shown(&ranged);
+    assert_same("HDR", &frames, 6, 6500);
+    assert!(frames[0] != shown(&plain)[0], "the highlights are mapped");
 }
 
 /// The upload of an image with a gain map, both past the side, asks for the memory it takes, no

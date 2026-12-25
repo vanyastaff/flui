@@ -143,8 +143,8 @@ impl TextureKey {
     /// The key of the cache entry that holds this key's texture on a device with `features` and
     /// textures of `max_side`: the first tile for any; for blocks the device samples, which no
     /// upload multiplies, the texels as given; and for a decoded image past the side one entry
-    /// for its readers at any quality, whose levels are those of its chain that fit. An image with
-    /// texels to multiply has another for the readers of texels as given (ADR-0501 §1).
+    /// for its readers at any quality, whose levels are those of its chain that fit. A decoded
+    /// image of a byte a channel has another for the readers of texels as given (ADR-0501 §1).
     fn entry(&self, features: wgpu::Features, max_side: u32) -> Cow<'_, Self> {
         let keeps_blocks = self.premultiplied
             && matches!(self.image.content(), ImageContent::Ktx2(ktx2)
@@ -576,6 +576,9 @@ pub(crate) struct TextureCache {
     /// the frame is finished ([`Self::take_unsampled`]): a subscriber is user
     /// code, and one that panics mid-recording would unwind a half-built pass.
     unsampled: Vec<UnsampledImage>,
+    /// The draws that read an image's levels for want of memory for its tiles, over the cache's life
+    /// ([`Self::stand_ins`]).
+    stand_ins: u64,
     cache_hits: usize,
     cache_misses: usize,
     device: Arc<Device>,
@@ -636,6 +639,7 @@ impl TextureCache {
             refused: SmallLru::new(),
             ktx2_work: Ktx2Work::default(),
             unsampled: Vec::new(),
+            stand_ins: 0,
             cache_hits: 0,
             cache_misses: 0,
             features: device.features(),
@@ -656,6 +660,17 @@ impl TextureCache {
             #[cfg(test)]
             fault_next_decoded_upload: None,
         }
+    }
+
+    /// Notes that a draw reads the levels of an image whose tiles it asked for.
+    pub(crate) fn note_stand_in(&mut self) {
+        self.stand_ins += 1;
+    }
+
+    /// How many draws read levels in place of tiles so far. A recording that made one is not kept:
+    /// the next one may find the memory.
+    pub(crate) const fn stand_ins(&self) -> u64 {
+        self.stand_ins
     }
 
     /// Notes that `reader` did not draw an image, refused with `error`, for the

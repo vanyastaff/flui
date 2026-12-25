@@ -429,6 +429,7 @@ fn load_image(
         match cache.load_tiled_image_admitted(image, ledger) {
             // The levels that fit show such an image blurred, and the frame draws.
             Err(TextureLoadError::HardLimit { .. }) => {
+                cache.note_stand_in();
                 (whole.clone(), cache.load_admitted(whole, ledger))
             }
             loaded => (tiles, loaded),

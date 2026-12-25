@@ -61,6 +61,8 @@ struct ScopeEntry {
     /// The capacity bytes the open segment's arenas had charged at the
     /// entry: a rewind charges what they keep then in its place.
     capacity: usize,
+    /// The draws that had read an image's levels in place of its tiles by then.
+    stand_ins: u64,
 }
 
 /// What a chunk kept for the recording cache records under.
@@ -296,6 +298,7 @@ impl FramePainter {
                 walk_scopes: self.walk_scope_depth(),
                 charges: self.current_segment.budget.charges(),
                 capacity: self.current_segment.charged_footprint().0,
+                stand_ins: self.resources.texture_cache().stand_ins(),
             },
             end,
             capture,
@@ -400,7 +403,7 @@ impl FramePainter {
 
     /// Keeps the recording `entry` began when it completed and stayed one
     /// fragment of the segment: no clip of its own, no draw item or layer, no
-    /// refusal, every glyph it asked for placed, and the painter's resources
+    /// refusal, every glyph and tile it asked for placed, and the painter's resources
     /// the same as a whole since it began. The recording holds the generation
     /// of each glyph and image it placed. `origin` is where the chunk was
     /// drawn, which files the recording under its slot and node.
@@ -421,6 +424,7 @@ impl FramePainter {
             || self.draw_order.len() != entry.items
             || self.compositor.depth() != entry.layers.depth
             || self.current_segment.recording_result().is_err()
+            || self.resources.texture_cache().stand_ins() != entry.stand_ins
         {
             return;
         }
