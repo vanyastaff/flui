@@ -194,6 +194,7 @@ fn a_window_shows_each_frame_it_presents_after_it_is_told_of_it() {
     let Some(mut shown) = Shown::open(size) else {
         return;
     };
+    shown.window.listen();
     let mut before = Picture::all((96, 64), BLANK);
     for step in 0..5 {
         let scene = scene(size, step);

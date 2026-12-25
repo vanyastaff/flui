@@ -695,17 +695,16 @@ jobs:
       TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde,flui/golden,flui-showcase/golden
       # What the GPU steps run, as nextest filtersets, and the workspace step leaves to them
       # (nightly-platforms.yml names the suites of GPU_SUITES by package):
-      # the engine's readbacks and unit tests with its path-recording allocations, the frames it
-      # presents to a window of an X server of their own, and the
+      # the engine's readbacks and unit tests with its path-recording allocations, and the
       # facade's readbacks, which need the render pipeline and the headless renderer together
       # and are `#[ignore]`d in runs without an adapter; the readbacks of shapes thinner than a
-      # pixel against their area, on Vulkan alone; the goldens.
+      # pixel against their area and the frames the engine presents to a window of an X server of
+      # their own, on Vulkan alone; the goldens.
       GPU_SUITES: >-
         binary_id(flui-engine) | binary_id(flui-engine::painter_warm_path_allocation)
-        | (binary_id(flui-engine::engine_it) & test(/^window_present::/))
         | (binary_id(flui::facade_it)
         & test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/))
-      GPU_COVERAGE: binary_id(flui-engine::engine_it) & test(/^thin_shape_coverage::/)
+      GPU_VULKAN_ONLY: binary_id(flui-engine::engine_it) & test(/^(thin_shape_coverage|window_present)::/)
       GOLDENS: binary_id(flui-engine::golden) | binary_id(flui::golden) | binary_id(flui-showcase::showcase_it)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -871,7 +870,7 @@ jobs:
         run: |
           set -euo pipefail
           left_out='group(nested-cargo) | group(trybuild) | binary(perf)'
-          left_out="$left_out | $GPU_SUITES | $GPU_COVERAGE | $GOLDENS"
+          left_out="$left_out | $GPU_SUITES | $GPU_VULKAN_ONLY | $GOLDENS"
           if [ "$LANE" != full ]; then
             left_out="$left_out | (binary_id(flui-driver::driver_it) & test(/^(x11_desktop|orca|input_methods)::/))"
           fi
@@ -963,7 +962,7 @@ jobs:
         run: >-
           cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
           --lib --bins --tests --features "$TEST_FEATURES" --run-ignored all
-          -E "$GPU_SUITES | $GPU_COVERAGE" --partition "count:${PART#workspace-}/2"
+          -E "$GPU_SUITES | $GPU_VULKAN_ONLY" --partition "count:${PART#workspace-}/2"
 
       # The goldens on the canonical adapter of ADR-0400 §6: lavapipe
       # on Vulkan with one rasteriser thread and a 256-bit vector width, held

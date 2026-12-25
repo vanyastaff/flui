@@ -158,7 +158,8 @@ pub(super) struct Window {
     reader: RustConnection,
     xid: NonZeroU32,
     visual: Option<NonZeroU32>,
-    announced: CrossThreadMutex<Vec<Announced>>,
+    /// The presents announced since they were last taken, once [`Window::listen`] was called.
+    announced: CrossThreadMutex<Option<Vec<Announced>>>,
 }
 
 impl Window {
@@ -300,9 +301,16 @@ impl Window {
             .expect("the server resizes the window");
     }
 
+    /// Keep each present announced from now on, with what the window showed until then. Each is
+    /// watched for a while, so a test that reads none does not ask.
+    pub(super) fn listen(&self) {
+        *self.announced.lock() = Some(Vec::new());
+    }
+
     /// The presents announced since the last question.
     pub(super) fn take_announced(&self) -> Vec<Announced> {
-        std::mem::take(&mut *self.announced.lock())
+        let mut announced = self.announced.lock();
+        std::mem::take(announced.as_mut().expect("the window was asked to listen"))
     }
 }
 
@@ -338,12 +346,17 @@ impl HasDisplayHandle for Window {
 }
 
 impl SurfaceTarget for Window {
-    /// Watches the window a while, so that a present made before this call has been shown, and
-    /// keeps what it shows.
+    /// On a window that listens, watches it a while, so that a present made before this call has
+    /// been shown, and keeps what it shows.
     fn pre_present_notify(&self, frame: Option<FrameStamp>, _: SwapChainStatistics) {
+        if self.announced.lock().is_none() {
+            return;
+        }
         std::thread::sleep(WATCHED);
         let shown = self.picture();
-        self.announced.lock().push(Announced { frame, shown });
+        if let Some(announced) = self.announced.lock().as_mut() {
+            announced.push(Announced { frame, shown });
+        }
     }
 
     fn keep_past_close(&self) {}
