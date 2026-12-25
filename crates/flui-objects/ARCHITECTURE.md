@@ -768,6 +768,8 @@ zero, which the engine draws with no group and a tick's damage does not widen fo
 of the motion, so the enclosing boundary is painted once as a motion starts and once as it rests, where the
 step of that reach differs, and never between
 (`harness_animated_blur_states_its_sample_and_its_track`).
+`RenderAnimatedBackdropBlur` shares its `BlurMotion` and records a backdrop scope in its paint, so it is stated and settled by a
+paint of the boundary, and at zero reads no backdrop (`harness_animated_backdrop_blur_states_its_sample_and_its_track`).
 
 The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value
 `Cell` records, without atomic buffers or reader/writer spin loops. A ticket

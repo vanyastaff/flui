@@ -18,6 +18,7 @@ mod clip_rrect;
 mod clip_superellipse;
 mod color_filter;
 mod effect;
+mod filter;
 mod follower;
 mod image_filter;
 mod leader;
@@ -38,6 +39,7 @@ pub use clip_rrect::ClipRRectLayer;
 pub use clip_superellipse::ClipSuperellipseLayer;
 pub use color_filter::ColorFilterLayer;
 pub use effect::{Effect, EffectReach};
+pub use filter::LayerFilter;
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::paint::Clip;
 pub use follower::{FollowerLayer, LeaderClip};
@@ -50,7 +52,7 @@ pub use picture::PictureLayer;
 pub use shader_mask::ShaderMaskLayer;
 pub use transform::{Motion, TransformLayer};
 
-use crate::track::{MotionTrack, TrackTime, TransformTrack};
+use crate::track::{BlurTrack, MotionTrack, TrackTime, TransformTrack};
 
 /// One compositor primitive.
 ///
@@ -159,7 +161,8 @@ impl Layer {
         match self {
             Layer::Transform(layer) => layer.track().map(TransformTrack::settles_at),
             Layer::Opacity(layer) => layer.track().map(MotionTrack::settles_at),
-            Layer::ImageFilter(layer) => layer.track().map(|blur| blur.sigma().settles_at()),
+            Layer::ImageFilter(layer) => layer.track().map(BlurTrack::settles_at),
+            Layer::BackdropFilter(layer) => layer.track().map(BlurTrack::settles_at),
             Layer::Picture(_)
             | Layer::Offset(_)
             | Layer::ClipRect(_)
@@ -168,7 +171,6 @@ impl Layer {
             | Layer::ClipSuperellipse(_)
             | Layer::ColorFilter(_)
             | Layer::ShaderMask(_)
-            | Layer::BackdropFilter(_)
             | Layer::Leader(_)
             | Layer::Follower(_)
             | Layer::AnnotatedRegion(_)

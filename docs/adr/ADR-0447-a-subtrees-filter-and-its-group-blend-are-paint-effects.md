@@ -1252,7 +1252,7 @@ Three rules follow:
   reported once for its layer (§5). No frame is refused for it.
 - **A transform filter that cannot follow its node** (the move leaves a coefficient that is not
   finite) keeps the filter as stated, with a warning, as the backdrop filter's lowering does
-  (`image_filter_moved`, which serves both).
+  (`filter_moved`, which serves both).
 - **No user code runs.** `paint_effects` stays pure, so a filter effect adds no point where a
   callback, a `Drop` or a waker runs under the walk. A panic in an object's `paint_effects` is
   contained in its node as a paint panic is (ADR-0478): its box is filled, and the panic of a

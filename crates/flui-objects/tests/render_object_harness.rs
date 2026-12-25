@@ -29,6 +29,7 @@
 //! | `RenderOpacity` | `harness_opacity_*`, `harness_sliver_opacity_*`, `harness_static_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | box and sliver, queries, compositing, pass-through |
 //! | `RenderVisibility` | `harness_visibility_*` | yes | — | yes | yes | queries |
 //! | `RenderAnimatedOpacity` | `harness_animated_opacity_*` | yes | yes | yes | yes | tick dirty-marking |
+//! | `RenderAnimatedBackdropBlur` | `harness_animated_backdrop_blur_*` | yes | yes | yes | yes | tick dirty-marking, track, group |
 //! | `RenderAnimatedBlur` | `harness_animated_blur_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedTransform` | `harness_animated_transform_*` | yes | yes | yes | yes | tick dirty-marking, cached sample |
 //! | `RenderAnimatedAlign` | `harness_animated_align_*` | yes | yes | — | yes | tick relayout, queries, refused sample |
@@ -334,6 +335,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderOpacity",
     "RenderVisibility",
     "RenderAnimatedOpacity",
+    "RenderAnimatedBackdropBlur",
     "RenderAnimatedBlur",
     "RenderAnimatedTransform",
     "RenderAnimatedAlign",
@@ -4948,6 +4950,113 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
         Impact::NONE,
         "a rest the sample does not hold stays drawn"
     );
+}
+
+/// Glass follows its animation, or a track in its place until it rests, through paints of its
+/// boundary; at zero no backdrop is read but in a group, and the group is the one stated last.
+fn harness_animated_backdrop_blur_states_its_sample_and_its_track() {
+    use flui_layer::{BackdropGroupKey, CubicBezier, CubicBezierTrack, Layer, TrackTime};
+    use flui_painting::paint::{FilterLength, ImageFilter, TileMode};
+    use flui_rendering::RenderUpdateImpact as Impact;
+    use flui_rendering::testing::inspect::backdrop_filters_at;
+
+    type Glass = RenderAnimatedBackdropBlur;
+    fn change(run: &mut FrameRun, of: impl Fn(&mut Glass) -> Impact) -> Impact {
+        let id = run.id("glass");
+        let impact = Cell::new(Impact::NONE);
+        update_render_object::<Glass>(run.owner_mut(), id, |node| {
+            impact.set(of(node));
+            impact.get()
+        });
+        run.pump();
+        impact.get()
+    }
+    let blur = |sigma| {
+        let sigma = FilterLength::new(sigma);
+        ImageFilter::blur_with_tile_mode(sigma, sigma, TileMode::Mirror)
+    };
+    let start = TrackTime::from_nanos(2_000_000_000);
+    let whole = Duration::from_millis(100);
+    let controller = AnimationController::builder(whole)
+        .bounds(flui_animation::ValueRange::try_new(-100.0, 100.0).expect("a range"))
+        .build();
+    controller.set_value(3.0).expect("no build is running");
+    let mut run = RenderTester::mount(
+        box_node(RenderFlex::row()).child(
+            box_node(Mounted::new(RenderRepaintBoundary)).child(
+                box_node(Glass::new(animation_from(&controller)))
+                    .label("glass")
+                    .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
+            ),
+        ),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let filters =
+        |run: &FrameRun, at| backdrop_filters_at(run.layer_tree().expect("a painted frame"), at);
+    assert_eq!(run.box_geometry(run.id("glass")), Size::new(40.0, 30.0));
+    assert_eq!(filters(&run, start), [blur(3.0)]);
+    for (sigma, shown) in [(-1.0, vec![]), (5.0, vec![blur(5.0)]), (0.0, vec![])] {
+        controller.set_value(sigma).expect("no build is running");
+        run.pump();
+        assert_eq!(filters(&run, start), shown, "a sample of {sigma}");
+    }
+    let child = run.id("child");
+    assert!(run.hit(39.0, 29.0).contains(&child));
+    assert!(!run.hit(41.0, 29.0).contains(&child));
+
+    let clears = CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, 8.0, 0.0);
+    let clears = Some(clears.expect("a track").into());
+    assert_eq!(
+        change(&mut run, |node| node.set_track(clears)),
+        Impact::PAINT
+    );
+    let half = start.saturating_add(whole / 2);
+    assert_eq!(
+        filters(&run, half),
+        [blur(4.0)],
+        "the layer carries the track"
+    );
+
+    let key = BackdropGroupKey::new();
+    let grouped = |node: &mut Glass| node.set_group(Some(key.clone()));
+    assert_eq!(change(&mut run, grouped), Impact::PAINT);
+    let tree = run.layer_tree().expect("a painted frame");
+    assert!(tree.iter().any(|(_, node)| match node.layer() {
+        Layer::BackdropFilter(glass) => glass.group() == Some(&key),
+        _ => false,
+    }));
+    assert_eq!(change(&mut run, grouped), Impact::NONE, "the same group");
+
+    assert_eq!(
+        change(&mut run, |node| node.track_settled(start)),
+        Impact::NONE
+    );
+    assert_eq!(
+        run.owner_mut().settle_tracks(start.saturating_add(whole)),
+        1
+    );
+    run.pump();
+    assert_eq!(
+        filters(&run, start),
+        [blur(0.0)],
+        "clear at rest, and the group still reads its backdrop here"
+    );
+    assert_eq!(change(&mut run, |node| node.set_group(None)), Impact::PAINT);
+    assert!(filters(&run, start).is_empty(), "alone, it reads none");
+    assert_eq!(
+        change(&mut run, |node| node.set_track(clears)),
+        Impact::NONE,
+        "the settled track stated again"
+    );
+
+    // A motion that never blurs is no track to wait for the rest of.
+    let clear = CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, -5.0, 0.0);
+    let clear = Some(clear.expect("a track").into());
+    assert_eq!(change(&mut run, |node| node.set_track(clear)), Impact::NONE);
+    controller.set_value(5.0).expect("no build is running");
+    run.pump();
+    assert_eq!(filters(&run, start), [blur(5.0)]);
 }
 
 fn harness_animated_opacity_semantics_follow_accepted_visibility() {
@@ -18547,6 +18656,10 @@ fn family_semantics() {
             (
                 "animated_blur_states_its_sample_and_its_track",
                 harness_animated_blur_states_its_sample_and_its_track,
+            ),
+            (
+                "animated_backdrop_blur_states_its_sample_and_its_track",
+                harness_animated_backdrop_blur_states_its_sample_and_its_track,
             ),
             (
                 "animated_opacity_states_its_fade",

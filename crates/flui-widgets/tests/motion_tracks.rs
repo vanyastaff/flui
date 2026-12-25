@@ -19,8 +19,9 @@ use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{Tester, find};
 use flui_widgets::{
-    AnimatedBlur, AnimatedOpacity, AnimatedRotation, AnimatedScale, AnimatedSlide, Center,
-    ColoredBox, GestureDetector, MotionBuilder, RotationPath, Semantics, SizedBox, TickerMode,
+    AnimatedBackdropBlur, AnimatedBlur, AnimatedOpacity, AnimatedRotation, AnimatedScale,
+    AnimatedSlide, Center, ColoredBox, GestureDetector, MotionBuilder, RotationPath, Semantics,
+    SizedBox, Stack, TickerMode,
 };
 
 /// The button's side, in logical pixels.
@@ -482,4 +483,39 @@ pub(crate) fn a_blur_that_clears_is_drawn_with_no_frame_of_the_tree() {
     t.pump_for(HALF * 2);
     assert_eq!(sigmas(&t.frame().image_filters()), [0.0]);
     assert_eq!(tracks(&mut t), 0, "the settle report took the track off");
+}
+
+/// Glass that clears, and frosts again, is drawn all the way with no frame from the tree; once the
+/// raster side reports it clear, no backdrop is read.
+///
+/// Red-check: leave `track_settled` out of `RenderAnimatedBackdropBlur`, or the backdrop out of
+/// `Layer::track_settles_at`.
+pub(crate) fn glass_that_clears_is_drawn_with_no_frame_of_the_tree() {
+    const HALF: Duration = Duration::from_millis(150);
+    let view = |sigma: f64| {
+        let glass = AnimatedBackdropBlur::new(sigma)
+            .duration(HALF * 2)
+            .curve(curves::LINEAR)
+            .child(SizedBox::new(SIDE, SIDE));
+        Stack::new((
+            ColoredBox::new(Color::RED).child(SizedBox::new(SIDE, SIDE)),
+            glass,
+        ))
+    };
+    let mut t = Tester::mount(view(8.0));
+    t.settle();
+    for (goal, rest) in [(0.0, vec![]), (8.0, vec![8.0])] {
+        t.replace_root(view(goal));
+        t.pump_for(HALF);
+        let frame = t.frame();
+        let shown = sigmas(&frame.backdrop_filters());
+        // The window shows a tick up to two refreshes old, a tenth of the run.
+        assert!(
+            matches!(shown[..], [sigma] if (sigma - 4.0).abs() < 1.0),
+            "half way to {goal} at {shown:?}"
+        );
+        assert_eq!(frame.report().pipeline.frames_produced, 0);
+        t.pump_for(HALF * 2);
+        assert_eq!(sigmas(&t.frame().backdrop_filters()), rest);
+    }
 }

@@ -107,7 +107,7 @@ pub use flui_foundation::LayerId;
 pub use layer::{
     AnnotatedRegionLayer, AnnotationValue, BackdropFilterLayer, BackdropGroupKey, ClipPathLayer,
     ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect, EffectReach,
-    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LeaderClip, LeaderLayer,
+    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerFilter, LeaderClip, LeaderLayer,
     MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer, PictureLayer, SemanticLabel,
     ShaderMaskLayer, TransformLayer,
 };

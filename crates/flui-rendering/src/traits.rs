@@ -17,7 +17,7 @@ pub use paint_effects::{
     PaintClip, PaintEffects, PaintOpacity, PaintTransform, read_path_clip, resolve_path_clip,
 };
 pub use paint_filter::PaintFilter;
-pub(crate) use paint_filter::image_filter_moved;
+pub(crate) use paint_filter::filter_moved;
 pub use render_box::*;
 pub use render_object::*;
 pub use render_sliver::*;
