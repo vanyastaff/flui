@@ -185,6 +185,9 @@ struct NavigatorShared {
     /// The enclosing modal route this navigator sits inside, if nested;
     /// re-resolved on every `build` and cleared in `dispose`.
     enclosing_page: RefCell<Option<super::PageHandle>>,
+    /// The stack its pages belong to, when that spans navigators: a
+    /// Router's, which owns this navigator, so held weakly.
+    page_stack: RefCell<Option<Weak<dyn super::page_stack::PageStack>>>,
     /// Its place in the presentation's Back descent (ADR-0443 §3).
     back: super::back_root::BackStacks,
     /// The tokens of the elements mounted over this handle. A handle outlives
@@ -923,6 +926,7 @@ impl NavigatorHandle {
             nested_hero_registration: RefCell::new(None),
             enclosing: RefCell::new(None),
             enclosing_page: RefCell::new(None),
+            page_stack: RefCell::new(None),
             back: super::back_root::BackStacks::new(),
             mounted: RefCell::new(Vec::new()),
             user_gestures_in_progress: Rc::new(Cell::new(0)),
@@ -1701,6 +1705,20 @@ impl NavigatorHandle {
             && !self.removes_last_page(&history, route)
     }
 
+    /// Make this navigator's pages those of `stack`, or its own alone.
+    pub(crate) fn set_page_stack(&self, stack: Option<Weak<dyn super::page_stack::PageStack>>) {
+        self.shared.page_stack.replace(stack);
+    }
+
+    /// The stack this navigator's pages belong to.
+    pub(super) fn page_stack(&self) -> Option<Rc<dyn super::page_stack::PageStack>> {
+        self.shared
+            .page_stack
+            .borrow()
+            .as_ref()
+            .and_then(Weak::upgrade)
+    }
+
     /// Whether this navigator's UI runtime is building now. A mutation a
     /// [`PageHandle`](super::PageHandle) makes then is refused (ADR-0330 §3).
     pub(crate) fn is_building(&self) -> bool {
@@ -1855,7 +1873,8 @@ impl NavigatorHandle {
     }
 
     /// Whether `route` may start an edge-swipe-back gesture right now.
-    /// Requires: not the first (present) route, does not handle its own pop, the
+    /// Requires: not the first (present) route, not a page that stands for
+    /// several entries of its Router, does not handle its own pop, the
     /// pop disposition allows it (no `PopScope` veto), and the primary animation
     /// has finished. There is no fullscreen-dialog route flag (see
     /// `PageRoute::back_gesture`'s doc), so that condition is not checked.
@@ -1865,6 +1884,10 @@ impl NavigatorHandle {
     /// overlapping gesture start.
     pub(crate) fn pop_gesture_enabled(&self, route: RouteId) -> bool {
         if self.user_gesture_in_progress() {
+            return false;
+        }
+        if super::page_stack::stack_of(self, route).is_some_and(|stack| !stack.is_one_entry(route))
+        {
             return false;
         }
         // The veto is *this* route's own, not the top of the stack's —

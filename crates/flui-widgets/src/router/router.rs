@@ -19,6 +19,7 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, BuildContextExt};
 
 use crate::navigator::lifecycle::{RetiredValues, Terminal};
+use crate::navigator::page_stack::PageStack;
 
 use super::handle::{RouterError, RouterHandle};
 use super::placement::{RoutedPage, StartedRuns};
@@ -451,6 +452,7 @@ impl<R: Routable> RouterState<R> {
             announcer: StackAnnouncer::default(),
             on_unknown: RefCell::new(router.on_unknown.clone()),
             unknown_depth: Cell::new(0),
+            first_shell_pops: Cell::new(false),
         });
         let observer = shared.observer();
         let url_owner: Rc<dyn UrlOwner> = Rc::new(RouterUrlOwner {
@@ -591,7 +593,10 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         self.shared.mounted.set(true);
         self.navigator.add_observer(Rc::clone(&self.observer));
+        self.navigator
+            .set_page_stack(Some(self.shared.page_stack()));
         self.seed_initial_pages();
+        self.shared.refresh_first_shell();
         // The stack it opens on is not a change.
         let announcer = &self.shared.announcer;
         *announcer.driver.borrow_mut() = ctx.async_driver();
@@ -672,6 +677,7 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
         self.shared.mounted.set(false);
         drop(self.url.take());
         self.navigator.remove_observer(&self.observer);
+        self.navigator.set_page_stack(None);
         // The hook may hold a handle to this router, which would keep its
         // shared state alive past the unmount; it is retired here, out of
         // its cell, rather than with the shared state.
@@ -765,6 +771,9 @@ pub(super) struct RouterShared<R: Routable> {
     /// Active nesting depth of `on_unknown` hook invocations, bounded so a
     /// hook that redirects to an unknown path cannot recurse indefinitely.
     unknown_depth: Cell<u8>,
+    /// Whether the bottom shell's run holds an entry to go back to, as the
+    /// outer pages last built were told.
+    first_shell_pops: Cell<bool>,
 }
 
 /// One running edit of a router, counted while it lives: see
@@ -1031,6 +1040,12 @@ impl<R: Routable> RouterShared<R> {
         })
     }
 
+    /// This stack, as the navigators that show its pages hold it: weakly,
+    /// since their pages are the Router's.
+    pub(super) fn page_stack(&self) -> Weak<dyn PageStack> {
+        self.this.clone()
+    }
+
     /// Queue a delivery to the listeners if the stack is no longer the one
     /// they were told of and none is queued. Runs no listener: they run in
     /// the delivery, on a later turn of the runtime's tasks.
@@ -1083,6 +1098,29 @@ impl<R: Routable> RouterShared<R> {
         drop(finished);
     }
 
+    /// Build the outer pages again when the bottom shell gains or loses a
+    /// page to go back to: its navigator hears nothing of an entry its run
+    /// gained, and its back button shows by it.
+    fn refresh_first_shell(&self) {
+        let Ok(stack) = self.stack.try_borrow() else {
+            return;
+        };
+        let pops = stack
+            .first()
+            .and_then(|first| first.runs.first())
+            .is_some_and(|run| {
+                stack
+                    .get(1)
+                    .is_some_and(|second| second.runs.first() == Some(run))
+            });
+        drop(stack);
+        if self.first_shell_pops.replace(pops) != pops
+            && let Ok(outer) = self.navigator()
+        {
+            outer.rebuild_pages();
+        }
+    }
+
     /// A guard that [announces](Self::announce) the stack when it drops,
     /// whether the edit it covers returns or unwinds: an edit that commits
     /// and then runs user code that panics (an observer, a retired route's
@@ -1097,6 +1135,7 @@ pub(super) struct AnnounceOnExit<'a, R: Routable>(&'a RouterShared<R>);
 
 impl<R: Routable> Drop for AnnounceOnExit<'_, R> {
     fn drop(&mut self) {
+        self.0.refresh_first_shell();
         self.0.announce();
     }
 }

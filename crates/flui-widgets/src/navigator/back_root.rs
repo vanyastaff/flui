@@ -227,10 +227,20 @@ fn descend(navigator: &NavigatorHandle, act: bool) -> bool {
         }
     }
     if act {
-        navigator.maybe_pop()
+        pop_unplaced(navigator) || navigator.maybe_pop()
     } else {
         navigator.handles_back()
     }
+}
+
+/// Take the top entry of the Router whose page is on top of `navigator`,
+/// when no page shows it yet: popping that page would take the entries below
+/// it in its run too.
+fn pop_unplaced(navigator: &NavigatorHandle) -> bool {
+    navigator
+        .current()
+        .and_then(|top| super::page_stack::stack_of(navigator, top))
+        .is_some_and(|stack| stack.pop_unplaced())
 }
 
 /// The shown stacks built in `page`, in the order the descent asks them:

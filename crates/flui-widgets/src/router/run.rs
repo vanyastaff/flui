@@ -448,6 +448,7 @@ impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
             return;
         };
         navigator.add_observer(observer);
+        navigator.set_page_stack(Some(shared.page_stack()));
         if navigator.is_mounted() {
             shared.sync_run(self.run);
         }

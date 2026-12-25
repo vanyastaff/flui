@@ -614,6 +614,7 @@ impl<R: Routable> RouterShared<R> {
             return;
         };
         navigator.remove_observer(placement.observer());
+        navigator.set_page_stack(None);
         let ids = navigator.present_route_ids();
         let mut pages = self.pages.borrow_mut();
         for id in ids {
@@ -699,17 +700,22 @@ impl<R: Routable> RouterShared<R> {
     /// is above its top page or it holds a page below the top entry's: a pop
     /// there takes the popup or the top entry, and leaves the shell.
     pub(super) fn inner_pop_target(&self) -> Option<NavigatorHandle> {
+        let navigator = self.top_placement()?;
+        let popup_on_top = navigator
+            .current()
+            .is_some_and(|id| !self.pages.borrow().contains_key(&id));
+        (popup_on_top || self.shown_on(&navigator).len() > 1).then_some(navigator)
+    }
+
+    /// The mounted navigator of the `Outlet` that shows the top entry.
+    pub(super) fn top_placement(&self) -> Option<NavigatorHandle> {
         let run = *self.top_entry()?.runs.first()?;
         let placement = self
             .runs
             .borrow()
             .get(&run)
             .and_then(|record| record.outlet.clone())?;
-        let navigator = placement.navigator().filter(NavigatorHandle::is_mounted)?;
-        let popup_on_top = navigator
-            .current()
-            .is_some_and(|id| !self.pages.borrow().contains_key(&id));
-        (popup_on_top || self.shown_on(&navigator).len() > 1).then_some(navigator)
+        placement.navigator().filter(NavigatorHandle::is_mounted)
     }
 
     /// Take the top entry off the stack when its run's `Outlet` has not
