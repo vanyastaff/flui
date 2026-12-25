@@ -86,6 +86,8 @@ impl fmt::Display for Detour {
 struct Seen {
     router: RefCell<Option<RouterHandle<AppRoute>>>,
     outer: RefCell<Option<NavigatorHandle>>,
+    /// The navigator of the `Outlet` that built a page last.
+    inner: RefCell<Option<NavigatorHandle>>,
     /// Each shell built, in build order: the route it was built from, and the
     /// handle its own controls would capture.
     shells: RefCell<Vec<(AppRoute, RouterHandle<PaneRoute>)>>,
@@ -172,6 +174,7 @@ impl StatelessView for Shell {
             let handle = Router::<PaneRoute>::of(ctx).expect("a page of a run is in its scope");
             let page = PageHandle::of(ctx).expect("a page of a run is a page");
             seen.panes.borrow_mut().push((pane.clone(), handle, page));
+            *seen.inner.borrow_mut() = NavigatorHandle::maybe_of(ctx);
             SizedBox::new(10.0, 10.0).boxed()
         })
     }
@@ -536,6 +539,89 @@ fn a_run_brought_back_under_a_new_shell_is_followed_by_that_shell() {
     );
 }
 
+#[test]
+fn a_shell_follows_the_bottom_an_edit_made_across_another_leaves() {
+    use PaneRoute::{Index, Log, Privacy};
+    let detour = || settings(PaneRoute::Detour { by: Detour });
+    let open = || open(vec![AppRoute::Home, settings(Privacy), settings(Log)]);
+    let shell = |seen: &Seen| seen.shells.borrow().last().map(|(route, _)| route.clone());
+
+    // The run's own edit replaces its bottom entry while an outer edit builds
+    // its page, and the outer edit, whose entries were read before, wins.
+    let (mut t, seen) = open();
+    let run = seen.settings();
+    let across = run.clone();
+    DETOUR.set(Some(Box::new(move || assert_eq!(across.go("/"), Ok(())))));
+    assert_eq!(seen.router().replace(detour()), Ok(()));
+    settle(&mut t);
+    assert_eq!(seen.stack(), [AppRoute::Home, settings(Privacy), detour()]);
+    assert_eq!(shell(&seen), Some(settings(Privacy)));
+
+    // The run is dropped and brought back, and its bottom entry replaced
+    // before the new shell has built.
+    let (mut t, seen) = open();
+    let run = seen.settings();
+    let router = seen.router();
+    DETOUR.set(Some(Box::new(move || assert_eq!(router.go("/"), Ok(())))));
+    assert_eq!(seen.router().replace(detour()), Ok(()));
+    assert_eq!(run.go("/"), Ok(()));
+    settle(&mut t);
+    assert_eq!(seen.stack(), [AppRoute::Home, settings(Index)]);
+    assert_eq!(shell(&seen), Some(settings(Index)));
+}
+
+/// A popup's own code that panics.
+fn fails() {
+    panic!("the popup's own code fails");
+}
+
+#[test]
+fn a_pop_whose_catch_up_covers_the_run_moves_nothing_more() {
+    let detour = || settings(PaneRoute::Detour { by: Detour });
+    let stack = || {
+        vec![
+            AppRoute::Home,
+            settings(PaneRoute::Index),
+            settings(PaneRoute::Privacy),
+        ]
+    };
+    for nested in [true, false] {
+        let (mut t, seen) = open(stack());
+        let (run, router) = (seen.settings(), seen.router());
+        let inner = seen.inner.borrow().clone().expect("a pane was built");
+        drop(
+            inner.push(PopupRoute::<()>::new(|_ctx, _animation, _secondary| {
+                PopScope::new(SizedBox::new(10.0, 10.0))
+                    .on_pop_invoked(|_ctx, _did_pop| fails())
+                    .boxed()
+            })),
+        );
+        settle(&mut t);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0287: the test observes the panic a popup's callback raises in an edit"
+        )]
+        let gone =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.replace(detour())));
+        assert!(gone.is_err(), "the replacement's sync is cut short");
+        // The pop ends that sync, which builds the page whose route opens
+        // another above the run.
+        let covers = router.clone();
+        DETOUR.set(Some(Box::new(move || {
+            assert_eq!(covers.push(AppRoute::Login), Ok(()));
+        })));
+        let popped = if nested { run.pop() } else { router.pop() };
+        settle(&mut t);
+        let mut left = vec![AppRoute::Home, settings(PaneRoute::Index), detour()];
+        if nested {
+            assert_eq!(popped, Err(RouterError::NotCurrent));
+            left.push(AppRoute::Login);
+        } else {
+            assert_eq!(popped, Ok(true), "the page on top goes");
+        }
+        assert_eq!(seen.stack(), left);
+    }
+}
 #[test]
 fn a_nested_edit_from_build_is_refused() {
     let outcome = Rc::new(RefCell::new(None));

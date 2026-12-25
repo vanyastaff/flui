@@ -9,11 +9,10 @@ use flui_foundation::{ListenerCallback, ListenerObserver, Subscription};
 use flui_view::navigation::RoutePath;
 
 use super::__derive::Nest;
-use super::edit::Within;
 use super::handle::RouterError;
 use super::routable::Routable;
 use super::router::{RouterRetiredValues, RouterShared, clone_routes, paths};
-use super::run::{NestLevel, PushedPage};
+use super::run::{NestLevel, PushedPage, RunKey};
 use crate::navigator::NavigatorHandle;
 
 /// The stack a handle of `R` reads and edits, whatever the route type of the
@@ -152,18 +151,11 @@ impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
         RouterRetiredValues(routes)
     }
 
-    fn within(&self) -> Within<'_, R> {
-        Within {
-            run: self.run,
-            shell: &self.shell,
-        }
-    }
-
     /// The Router's state, while the run is on its mounted stack.
     fn live_owner(&self) -> Option<Rc<RouterShared<R>>> {
         self.shared.upgrade().filter(|shared| {
             !matches!(
-                shared.require_current(Some(self.within())),
+                shared.require_current(Some(self.run)),
                 Err(RouterError::Disposed)
             )
         })
@@ -173,11 +165,11 @@ impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
     /// one edit of the Router: the route code that wraps a child included.
     fn edit<O>(
         &self,
-        edit: impl FnOnce(&RouterShared<R>, Option<Within<'_, R>>) -> Result<O, RouterError>,
+        edit: impl FnOnce(&RouterShared<R>, Option<RunKey>) -> Result<O, RouterError>,
     ) -> Result<O, RouterError> {
         let shared = self.shared.upgrade().ok_or(RouterError::Disposed)?;
         let _editing = shared.editable()?;
-        let within = Some(self.within());
+        let within = Some(self.run);
         shared.require_current(within)?;
         edit(&shared, within)
     }
@@ -251,7 +243,7 @@ impl<R: Nest<M>, M: 'static> StackCore<R::Child> for NestLevel<R, M> {
 
     fn can_pop(&self) -> bool {
         self.shared.upgrade().is_some_and(|shared| {
-            shared.require_current(Some(self.within())).is_ok() && shared.stack.borrow().len() > 1
+            shared.require_current(Some(self.run)).is_ok() && shared.stack.borrow().len() > 1
         })
     }
 

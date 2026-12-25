@@ -173,7 +173,7 @@ impl<R: Routable> RouterShared<R> {
         let site = route
             .__nest_site()
             .expect("BUG: an entry in a run is a `#[nest]` variant");
-        let shell = Rc::new(ShellRoute::new(Rc::clone(route)));
+        let shell = Rc::new(ShellRoute::new(self.this.clone(), run, Rc::clone(route)));
         let scope = Rc::new(RunScopeData {
             run,
             variant: site.variant_name(),
@@ -185,7 +185,7 @@ impl<R: Routable> RouterShared<R> {
         let builder = Terminal::new(Rc::clone(&self.page));
         let content: PageContent = Rc::new(move |ctx: &dyn BuildContext| {
             let page = builder.borrow().clone();
-            page(&shell.route(), ctx)
+            page(&shell.show(), ctx)
         });
         RoutedPage::new(
             move |_ctx| {
@@ -675,6 +675,18 @@ impl<R: Routable> RouterShared<R> {
         Ok(())
     }
 
+    /// End the sync of the top run a panic cut short, if one was. The pages
+    /// it builds run route code that may navigate: the run on top then is
+    /// caught up too.
+    pub(super) fn catch_up_top(&self) {
+        while let Some(run) = self.top_entry().and_then(|top| top.runs.first().copied()) {
+            self.catch_up(run);
+            if self.tops(run) {
+                return;
+            }
+        }
+    }
+
     /// Whether `run` holds the top entry.
     pub(super) fn tops(&self, run: RunKey) -> bool {
         self.stack
@@ -688,7 +700,6 @@ impl<R: Routable> RouterShared<R> {
     /// there takes the popup or the top entry, and leaves the shell.
     pub(super) fn inner_pop_target(&self) -> Option<NavigatorHandle> {
         let run = *self.top_entry()?.runs.first()?;
-        self.catch_up(run);
         let placement = self
             .runs
             .borrow()

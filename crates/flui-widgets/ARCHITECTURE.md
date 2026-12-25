@@ -3813,10 +3813,11 @@ page of the run resolve the run's handle.
 
 A run's core keeps no stack. It reads the entries its `RunKey` holds, and an
 edit wraps the child in the run's variant with the run's prefix parameters
-and runs the outer Router's edit `Within` the run (`src/router/edit.rs`): one
+and runs the outer Router's edit `within` the run (`src/router/edit.rs`): one
 `Editing` span, one announcement, one commit. Within a run a value
 stays in it whatever is replaced, so a replaced bottom entry keeps the shell
-page, which `ShellRoute` hands the new bottom to; the outer Router's `replace`
+page, and `ShellRoute` reads the bottom from the stack at each build, so an
+outer edit that moves it reaches the shell too; the outer Router's `replace`
 of a bottom entry starts a run, as before. A run that does not hold the top
 entry answers `NotCurrent`, checked again after each point that ran user
 code, and one that has left answers `Disposed`, its reads the route its shell
@@ -3837,6 +3838,12 @@ entry above the run, which would open a page of a flow the user has left.
 `popping_a_runs_last_entry_takes_its_shell`,
 `a_run_opened_again_is_not_the_one_a_handle_names`,
 `a_nested_edit_dismisses_the_popup_above_its_shell`,
+`a_nested_edit_whose_popup_covers_the_run_moves_nothing_more`,
+`a_nested_go_that_leaves_the_bottom_entry_keeps_its_shell_which_follows_it`,
+`a_run_brought_back_under_a_new_shell_is_followed_by_that_shell`,
+`a_shell_follows_the_bottom_an_edit_made_across_another_leaves`,
+`a_pop_whose_catch_up_covers_the_run_moves_nothing_more`,
+`a_nested_edit_from_build_is_refused`,
 `an_edit_whose_route_covers_the_run_moves_nothing_more` and
 `a_nested_handles_listener_hears_of_its_run_alone`.
 

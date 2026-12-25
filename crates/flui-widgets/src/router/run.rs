@@ -88,8 +88,6 @@ pub(super) struct RunRecord<R: Routable> {
     pub(super) depth: usize,
     /// The `Outlet` that shows the run's entries, once one registered.
     pub(super) outlet: Option<Rc<dyn RunPlacement<R>>>,
-    /// The route the shell of that `Outlet` is built from.
-    pub(super) shell: Option<Rc<ShellRoute<R>>>,
     /// Results of pushes into the run made before its `Outlet` registered,
     /// each completed with no value when its entry leaves.
     pub(super) unplaced: Vec<(EntryKey, LeaveResult)>,
@@ -111,7 +109,6 @@ impl<R: Routable> RunRecord<R> {
         Self {
             depth: 1,
             outlet: None,
-            shell: None,
             unplaced: Vec::new(),
             waiting: Vec::new(),
             behind: false,
@@ -128,26 +125,44 @@ pub(super) struct RunWaiter {
     rebuild: RebuildHandle,
 }
 
-/// The route one shell page is built from: the bottom entry of its run,
-/// shared by the page and its run's level. Only an edit through the run's
-/// own handle replaces the bottom entry under a shell that stays, so that
-/// edit alone sets it. The page keeps the last one while it runs its exit,
-/// when no entry of the run is left.
-pub(super) struct ShellRoute<R>(Terminal<RefCell<Rc<R>>>);
+/// The route one shell page is built from: the bottom entry of its run, read
+/// from the stack each time, so no edit has a copy to keep in step. While
+/// the page runs its exit and no entry of the run is left, it is the one the
+/// page was last built from.
+pub(super) struct ShellRoute<R: Routable> {
+    shared: Weak<RouterShared<R>>,
+    run: RunKey,
+    /// The route the page was placed with, then the one last built from.
+    shown: Terminal<RefCell<Rc<R>>>,
+}
 
-impl<R> ShellRoute<R> {
-    pub(super) fn new(route: Rc<R>) -> Self {
-        Self(Terminal::new(RefCell::new(route)))
+impl<R: Routable> ShellRoute<R> {
+    pub(super) fn new(shared: Weak<RouterShared<R>>, run: RunKey, route: Rc<R>) -> Self {
+        Self {
+            shared,
+            run,
+            shown: Terminal::new(RefCell::new(route)),
+        }
     }
 
     pub(super) fn route(&self) -> Rc<R> {
-        Rc::clone(&self.0.borrow())
+        let live = self.shared.upgrade().and_then(|shared| {
+            let stack = shared.stack.borrow();
+            stack
+                .iter()
+                .find(|entry| entry.runs.first() == Some(&self.run))
+                .map(|entry| Rc::clone(&entry.route))
+        });
+        live.unwrap_or_else(|| Rc::clone(&self.shown.borrow()))
     }
 
-    /// Show `route` from the next build on, and hand back the one it
-    /// replaces, to be dropped once nothing is borrowed.
-    pub(super) fn set(&self, route: Rc<R>) -> Rc<R> {
-        self.0.replace(route)
+    /// The route the page builds from now, kept for its exit. The one it
+    /// replaces is dropped with nothing borrowed.
+    pub(super) fn show(&self) -> Rc<R> {
+        let route = self.route();
+        let replaced = self.shown.replace(Rc::clone(&route));
+        drop(replaced);
+        route
     }
 }
 
@@ -418,22 +433,17 @@ impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
         let bound = {
             let mut runs = shared.runs.borrow_mut();
             runs.get_mut(&self.run).map(|record| {
-                let shell = record.shell.replace(Rc::clone(&self.shell));
                 record.outlet = Some(Rc::new(OutletBinding::<R, M> {
                     rebuild,
                     parts: erased,
                     observer: Rc::clone(&observer),
                     _variant: PhantomData,
                 }));
-                shell
             })
         };
-        // The shell it replaces may hold a route's last `Rc`: dropped with
-        // nothing borrowed.
-        let Some(shell) = bound else {
+        if bound.is_none() {
             return;
-        };
-        drop(shell);
+        }
         let Some(navigator) = navigator else {
             return;
         };

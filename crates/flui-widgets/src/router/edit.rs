@@ -1,6 +1,6 @@
 //! The edits of a Router's one stack (ADR-0443 §2): what a
 //! [`RouterHandle`](super::RouterHandle) of any level and the presentation's
-//! navigation intents end in. An edit made [`Within`] a run moves that run's
+//! navigation intents end in. An edit made `within` a run moves that run's
 //! entries and no other.
 
 use std::rc::Rc;
@@ -13,23 +13,8 @@ use super::handle::RouterError;
 use super::placement::StartedRuns;
 use super::routable::Routable;
 use super::router::{Editing, RouterEntry, RouterRetiredValues, RouterShared};
-use super::run::{PushedPage, RunKey, RunPath, ShellRoute, Shown};
+use super::run::{PushedPage, RunKey, RunPath, Shown};
 use crate::navigator::NavigatorHandle;
-
-/// The run a nested handle's edit is made in, with the route its shell is
-/// built from.
-pub(super) struct Within<'a, R> {
-    pub(super) run: RunKey,
-    pub(super) shell: &'a Rc<ShellRoute<R>>,
-}
-
-impl<R> Clone for Within<'_, R> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<R> Copy for Within<'_, R> {}
 
 impl<R: Routable> RouterShared<R> {
     /// Whether an edit may run now: the router is mounted and its UI runtime
@@ -54,9 +39,9 @@ impl<R: Routable> RouterShared<R> {
     /// Whether an edit made `within` a run may move an entry: the router is
     /// mounted and the run holds the top entry. Read again after each point
     /// that ran user code, which may have navigated.
-    pub(super) fn require_current(&self, within: Option<Within<'_, R>>) -> Result<(), RouterError> {
+    pub(super) fn require_current(&self, within: Option<RunKey>) -> Result<(), RouterError> {
         self.require_mounted()?;
-        let Some(Within { run, .. }) = within else {
+        let Some(run) = within else {
             return Ok(());
         };
         if self.tops(run) {
@@ -93,7 +78,7 @@ impl<R: Routable> RouterShared<R> {
     pub(super) fn push(
         &self,
         route: R,
-        within: Option<Within<'_, R>>,
+        within: Option<RunKey>,
         pushed: &mut dyn PushedPage,
     ) -> Result<(), RouterError> {
         let _editing = self.editable()?;
@@ -117,7 +102,7 @@ impl<R: Routable> RouterShared<R> {
             } else {
                 None
             };
-            entry.runs = if let Some(Within { run, .. }) = within {
+            entry.runs = if let Some(run) = within {
                 smallvec![run]
             } else {
                 self.runs_for(&entry.route, below.as_ref(), &mut started)
@@ -168,11 +153,7 @@ impl<R: Routable> RouterShared<R> {
     /// Replace the top entry with one for `route`. The value continues the
     /// run of the entry below it, or stays in the run the edit is made
     /// `within`.
-    pub(super) fn replace(
-        &self,
-        route: R,
-        within: Option<Within<'_, R>>,
-    ) -> Result<(), RouterError> {
+    pub(super) fn replace(&self, route: R, within: Option<RunKey>) -> Result<(), RouterError> {
         let _editing = self.editable()?;
         let navigator = self.navigator()?;
         let _told = self.announce_on_exit();
@@ -181,7 +162,7 @@ impl<R: Routable> RouterShared<R> {
         self.require_current(within)?;
         let entries = self.entries();
         let mut started = StartedRuns::new();
-        let runs = if let Some(Within { run, .. }) = within {
+        let runs = if let Some(run) = within {
             smallvec![run]
         } else {
             let below = entries
@@ -208,19 +189,18 @@ impl<R: Routable> RouterShared<R> {
     /// page, else the outer navigator's top page, unless it is the last.
     pub(super) fn pop_top(
         &self,
-        within: Option<Within<'_, R>>,
+        within: Option<RunKey>,
         pop: &mut dyn FnMut(&NavigatorHandle) -> bool,
     ) -> Result<bool, RouterError> {
         let _editing = self.editable()?;
         let navigator = self.navigator()?;
+        // It may end a sync a panic cut short, which builds pages.
+        self.catch_up_top();
         self.require_current(within)?;
         if self.popup_on_top(&navigator) {
             return Ok(pop(&navigator));
         }
-        let inner = self.inner_pop_target();
-        // It may have ended a sync a panic cut short, which builds pages.
-        self.require_current(within)?;
-        if let Some(inner) = inner {
+        if let Some(inner) = self.inner_pop_target() {
             return Ok(pop(&inner));
         }
         if self.stack.borrow().len() <= 1 {
@@ -248,7 +228,7 @@ impl<R: Routable> RouterShared<R> {
         &self,
         mut target: RouterRetiredValues<R>,
         path: &RoutePath,
-        within: Option<Within<'_, R>>,
+        within: Option<RunKey>,
     ) -> Result<(), RouterError> {
         let _editing = self.editable()?;
         let _told = self.announce_on_exit();
@@ -266,7 +246,7 @@ impl<R: Routable> RouterShared<R> {
         let kept = || {
             let entries = self.entries();
             // The entries below the run stay as they are.
-            let base = within.map_or(0, |Within { run, .. }| {
+            let base = within.map_or(0, |run| {
                 entries
                     .0
                     .iter()
@@ -311,7 +291,7 @@ impl<R: Routable> RouterShared<R> {
         let mut started = StartedRuns::new();
         while let Some(route) = added.0.pop() {
             let runs = match within {
-                Some(Within { run, .. }) => smallvec![run],
+                Some(run) => smallvec![run],
                 None => self.runs_for(&route, next.0.last(), &mut started),
             };
             next.0.push(RouterEntry {
@@ -330,47 +310,34 @@ impl<R: Routable> RouterShared<R> {
         &self,
         mut next: RouterRetiredValues<RouterEntry<R>>,
         started: StartedRuns<R>,
-        within: Option<Within<'_, R>>,
+        within: Option<RunKey>,
     ) -> Result<(), RouterError> {
         let mut prepared = self.prepare(&next.0);
         // The routes' code ran: a run it covered or dropped takes no edit.
         self.require_current(within)?;
+        let reshelled = self.moves_a_bottom(&next.0);
         let retired = self.commit(std::mem::take(&mut next.0), started);
-        let replaced = within.and_then(|within| self.follow_bottom(within));
+        if reshelled && let Ok(outer) = self.navigator() {
+            outer.rebuild_pages();
+        }
         let synced = self.sync(&mut prepared);
         drop(prepared);
-        // Before `retired`, which then drops the last hold on each route that
-        // left, one contained after another.
-        drop(replaced);
         drop(retired);
         synced
     }
 
-    /// Build the shell of the run edited `within` from its bottom entry, on
-    /// a page that keeps its state, when the edit replaced that entry. The
-    /// shell is the one whose `Outlet` shows the run, which another handle's
-    /// may not be: a route's code can drop a run an edit then brings back
-    /// under a new shell.
-    fn follow_bottom(&self, within: Within<'_, R>) -> Option<Rc<R>> {
-        let bottom = self
-            .stack
-            .borrow()
-            .iter()
-            .find(|entry| entry.runs.first() == Some(&within.run))
-            .map(|entry| Rc::clone(&entry.route))?;
-        let shell = self
-            .runs
-            .borrow()
-            .get(&within.run)
-            .and_then(|record| record.shell.clone())
-            .unwrap_or_else(|| Rc::clone(within.shell));
-        if Rc::ptr_eq(&bottom, &shell.route()) {
-            return None;
-        }
-        let replaced = shell.set(bottom);
-        if let Ok(outer) = self.navigator() {
-            outer.rebuild_pages();
-        }
-        Some(replaced)
+    /// Whether a run the stack and `next` both hold has another bottom entry
+    /// in `next`: its shell stays and is built again from that one.
+    fn moves_a_bottom(&self, next: &[RouterEntry<R>]) -> bool {
+        let stack = self.stack.borrow();
+        let bottom = |entries: &[RouterEntry<R>], run| {
+            entries
+                .iter()
+                .find(|entry| entry.runs.first() == Some(&run))
+                .map(|entry| entry.key)
+        };
+        next.iter()
+            .filter_map(|entry| entry.runs.first().copied())
+            .any(|run| bottom(&stack, run).is_some_and(|key| bottom(next, run) != Some(key)))
     }
 }
