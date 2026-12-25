@@ -26,7 +26,7 @@ use flui_view::handler::{Handler, ref_callback};
 use flui_view::prelude::*;
 use flui_view::{
     BoxedView, Child, ConfiguredView, EventContext, EventOutcome, Provided, ProvidedValue,
-    RenderObjectContext, RenderView, ViewExt, WriterSource, impl_render_view,
+    RenderObjectContext, ViewExt, WriterSource, impl_render_view,
 };
 
 /// A callback a region runs for one event of a contact.
@@ -361,22 +361,16 @@ struct TapRegionBox {
     child: Child,
 }
 
-impl RenderView for TapRegionBox {
+impl ConfiguredView for TapRegionBox {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderTapRegion;
+    type Render = RenderTapRegion;
 
-    fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> RenderTapRegion {
-        RenderTapRegion::new(self.region, self.anchor.clone())
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut RenderTapRegion,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_region(self.region);
-        render_object.set_anchor(self.anchor.clone());
-        flui_rendering::RenderUpdateImpact::NONE
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderTapRegion>,
+    ) -> RenderTapRegion {
+        RenderTapRegion::new(self.region, self.anchor.clone())
     }
 
     flui_view::single_child_view_children!();

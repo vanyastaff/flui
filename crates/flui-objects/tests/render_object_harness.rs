@@ -62,7 +62,7 @@
 //! | `RenderPhysicalModel` | `harness_physical_model_*` | yes | yes | yes | yes | — |
 //! | `RenderPhysicalShape` | `harness_physical_shape_*` | yes | yes | yes | yes | — |
 //! | `RenderRepaintBoundary` | `harness_repaint_boundary_*` | yes | — | yes | yes | — |
-//! | `RenderSubtreeAnchor` | `harness_subtree_anchor_*` | yes | yes | yes | yes | attach/detach identity |
+//! | `RenderSubtreeAnchor` | `harness_subtree_anchor_*`, `harness_sliver_subtree_anchor_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | identity, box and sliver pass-through |
 //! | `RenderSemanticsAnnotations` | `harness_semantics_annotations_*` | yes | — | — | yes | semantics |
 //! | `RenderSliverSemanticsAnnotations` | `harness_sliver_semantics_annotations_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | — | semantics, pass-through |
 //! | `RenderSliverConstrainedCrossAxis` | `harness_sliver_constrained_cross_axis_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | — | updates, pass-through |
@@ -103,7 +103,6 @@
 //! | `RenderSliverFillRemaining` | `harness_sliver_fill_remaining_*` | yes | — | — | yes | — |
 //! | `RenderSliverFillRemainingAndOverscroll` | `harness_sliver_fill_remaining_and_overscroll_*` | yes | — | — | yes | — |
 //! | `RenderSliverFillRemainingWithScrollable` | `harness_sliver_fill_remaining_with_scrollable_*` | yes | — | — | yes | — |
-//! | `RenderSliverSubtreeAnchor` | `harness_sliver_subtree_anchor_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | — | attach identity, pass-through |
 //! | `RenderSliverList` | `harness_sliver_list_*`, `harness_sticky_row_*` | yes | yes | yes | yes | shown record, sticky rows |
 //! | `RenderSliverVariedExtentList` | `harness_varied_extent_list_*`, `harness_lazy_slivers_*`, `harness_a_lazy_sliver_*`, `harness_sticky_row_*` | yes | yes | yes | yes | authored extents, shown record, sticky rows |
 //! | `RenderTreeSliver` | `harness_tree_sliver_*`, `harness_lazy_slivers_*`, `harness_a_lazy_sliver_*` | yes | yes | yes | yes | authored extents, reveals, roster edits, shown record |
@@ -410,7 +409,6 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverFillRemaining",
     "RenderSliverFillRemainingAndOverscroll",
     "RenderSliverFillRemainingWithScrollable",
-    "RenderSliverSubtreeAnchor",
     "RenderSliverList",
     "RenderSliverVariedExtentList",
     "RenderTreeSliver",
@@ -11649,7 +11647,7 @@ fn harness_sliver_ignore_pointer_blocks_hits_when_active() {
 fn harness_sliver_subtree_anchor_publishes_its_id_and_the_child_geometry() {
     let anchor = SubtreeAnchor::new();
     let run = RenderTester::mount(viewport(
-        sliver_node(RenderSliverSubtreeAnchor::new(anchor.clone()))
+        sliver_node(Mounted::new(RenderSubtreeAnchor::new(anchor.clone())))
             .label("anchor")
             .child(
                 sliver_node(RenderSliverToBoxAdapter::new())
@@ -17046,7 +17044,7 @@ fn harness_subtree_anchor_attach_publishes_the_real_render_id() {
     assert!(!anchor.is_anchored());
 
     let run = RenderTester::mount(
-        box_node(RenderSubtreeAnchor::new(anchor.clone()))
+        box_node(Mounted::new(RenderSubtreeAnchor::new(anchor.clone())))
             .label("anchor")
             .child(box_node(RenderColoredBox::red(40.0, 24.0)).label("child")),
     )
@@ -17803,8 +17801,12 @@ fn harness_subtree_anchor_detach_preserves_replacement_publication() {
     use flui_rendering::protocol::BoxProtocol;
     let anchor = SubtreeAnchor::new();
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let first = owner.insert::<BoxProtocol>(Box::new(RenderSubtreeAnchor::new(anchor.clone())));
-    let second = owner.insert::<BoxProtocol>(Box::new(RenderSubtreeAnchor::new(anchor.clone())));
+    let first = owner.insert::<BoxProtocol>(Box::new(Mounted::new(RenderSubtreeAnchor::new(
+        anchor.clone(),
+    ))));
+    let second = owner.insert::<BoxProtocol>(Box::new(Mounted::new(RenderSubtreeAnchor::new(
+        anchor.clone(),
+    ))));
     assert_eq!(anchor.get(), Some(second));
     owner.remove_render_object(first);
     assert_eq!(anchor.get(), Some(second));

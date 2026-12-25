@@ -33,6 +33,7 @@
 //! assert!(RenderObject::<BoxProtocol>::skip_paint(&curtain));
 //! ```
 
+mod anchor;
 mod children;
 mod config;
 mod hit;
@@ -40,6 +41,7 @@ mod hooks;
 mod mounted;
 mod through;
 
+pub use anchor::SubtreeAnchor;
 pub use children::{Children, Through};
 pub use config::RenderConfig;
 pub use hit::{Hit, Targets};

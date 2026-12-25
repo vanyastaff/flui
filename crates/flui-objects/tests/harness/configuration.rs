@@ -398,7 +398,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderRepaintBoundary)).child(leaf())
     }),
     ("RenderSubtreeAnchor", || {
-        box_node(RenderSubtreeAnchor::new(SubtreeAnchor::new())).child(leaf())
+        box_node(Mounted::new(RenderSubtreeAnchor::new(SubtreeAnchor::new()))).child(leaf())
     }),
     ("RenderSemanticsAnnotations", || {
         box_node(
@@ -559,7 +559,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderTapRegion", || {
         let registry = flui_interaction::pointer::TapRegionRegistry::new();
         let region = flui_interaction::testing::ScriptedTapRegion::register(&registry);
-        box_node(RenderTapRegion::new(region.id(), SubtreeAnchor::new())).child(leaf())
+        box_node(Mounted::new(RenderTapRegion::new(
+            region.id(),
+            SubtreeAnchor::new(),
+        )))
+        .child(leaf())
     }),
     ("RenderTapRegionScope", || {
         box_node(Mounted::new(RenderTapRegionScope)).child(leaf())
@@ -631,11 +635,6 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderSliverFillRemainingWithScrollable", || {
         in_viewport(sliver_node(RenderSliverFillRemainingWithScrollable::new()).child(leaf()))
-    }),
-    ("RenderSliverSubtreeAnchor", || {
-        in_viewport(
-            sliver_node(RenderSliverSubtreeAnchor::new(SubtreeAnchor::new())).child(adapter()),
-        )
     }),
     ("RenderSliverLayoutBuilder", || {
         in_viewport(

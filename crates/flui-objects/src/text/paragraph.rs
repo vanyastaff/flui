@@ -112,7 +112,10 @@ impl RenderParagraph {
     /// so its owner can measure its glyphs; `None` publishes nowhere. The
     /// previous anchor stops naming this paragraph.
     pub fn set_anchor(&mut self, anchor: Option<SubtreeAnchor>) {
-        SubtreeAnchor::rebind(&mut self.anchor, anchor, self.mounted);
+        if let Some(id) = self.mounted {
+            SubtreeAnchor::hand_over(self.anchor.as_ref(), anchor.as_ref(), id);
+        }
+        self.anchor = anchor;
     }
 
     /// The text of its spans in order, which every byte offset into this
@@ -962,7 +965,7 @@ impl RenderBox for RenderParagraph {
         if let Some(id) = self.mounted.take()
             && let Some(anchor) = &self.anchor
         {
-            anchor.clear(id);
+            anchor.withdraw(id);
         }
     }
 

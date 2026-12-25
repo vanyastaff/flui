@@ -947,14 +947,12 @@ asserts the label does.
 
 ### Subtree anchor rebinding preserves mounted identity
 
-`RenderSubtreeAnchor::set_anchor` transfers its mounted `RenderId` to a new
-`SubtreeAnchor`, clearing the old slot only if it still contains this node's ID.
-Detach uses the same ownership check, so a sibling swapping slots or taking over
-a slot cannot have its publication erased by the previous publisher. Before attach or after detach, rebinding
-publishes nothing. Reusing the same slot is a no-op. This identity-only operation
-does not invalidate geometry or replace the child. `AnchoredBox` calls it during
-render-object updates, so reconciliation preserves child state when its anchor changes.
-This extends FLUI's identity proxy contract. The `harness_subtree_anchor_attach_*` and `harness_subtree_anchor_detach_*` rows of
+An update of a mounted `RenderSubtreeAnchor` moves its `RenderId` to a new `SubtreeAnchor` and
+clears the old slot only if it still names this node. Detach uses the same ownership check, so a
+sibling swapping slots or taking over a slot cannot have its name erased by the previous one. An
+update that keeps the slot changes nothing, and a node outside the tree is named nowhere. The move
+does not invalidate geometry or replace the child, so reconciliation preserves child state when the
+anchor of an `AnchoredBox` changes. The `harness_subtree_anchor_*` rows of
 `family_layer_links` cover publication lifetime, and the widgets `anchored_box` regression rebuilds the
 real element tree and checks preserved render IDs and child state.
 

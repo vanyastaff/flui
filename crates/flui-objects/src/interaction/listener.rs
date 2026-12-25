@@ -52,7 +52,7 @@ impl RenderListener {
     /// The same; `claims` says whether a press on it is the application's inside an area that
     /// moves the window (ADR-0286).
     #[must_use]
-    pub fn with_claims_presses(mut self, claims: bool) -> Self {
+    pub const fn with_claims_presses(mut self, claims: bool) -> Self {
         self.claims_presses = claims;
         self
     }

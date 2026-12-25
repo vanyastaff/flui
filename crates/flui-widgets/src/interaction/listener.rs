@@ -22,8 +22,8 @@ use flui_platform::input::pointer::{PanZoomEvent, PanZoomPhase};
 use flui_rendering::layout::Targets;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{
-    Child, ConfiguredView, EventContext, EventOutcome, IntoView, RenderObjectContext, WriterSource,
-    impl_render_view,
+    Child, ConfiguredView, EventContext, EventOutcome, IntoView, RenderObjectContext,
+    RenderObjectContextError, WriterSource, impl_render_view,
 };
 
 use flui_view::handler::{Handler, RefCallback, ref_callback};
@@ -776,26 +776,27 @@ impl Listener {
 /// owner of a [`RenderListener`]. An active cached route keeps its strong handler cell through
 /// Up or Cancel.
 pub(crate) fn release_targets(ctx: &RenderObjectContext<'_>, targets: &Targets) {
-    if let Some(target) = &targets.pointer
-        && let Err(error) = ctx.unregister_pointer(target.clone())
-    {
-        tracing::debug!(?error, "Listener target unregistration failed");
+    // The lane may hold the last clone of a handler, whose captures then drop here: one that
+    // panics leaves no other target registered.
+    let mut failure = FirstPanic::new();
+    let released = |target, result: Result<(), RenderObjectContextError>| {
+        if let Err(error) = result {
+            tracing::debug!(?error, target, "Listener target unregistration failed");
+        }
+    };
+    if let Some(target) = targets.pointer.clone() {
+        failure.contain(|| released("pointer", ctx.unregister_pointer(target)));
     }
-    if let Some(target) = &targets.pan_zoom
-        && let Err(error) = ctx.unregister_pan_zoom(target.clone())
-    {
-        tracing::debug!(?error, "Listener pan-zoom-claim unregistration failed");
+    if let Some(target) = targets.pan_zoom.clone() {
+        failure.contain(|| released("pan-zoom", ctx.unregister_pan_zoom(target)));
     }
-    if let Some(target) = &targets.smart_zoom
-        && let Err(error) = ctx.unregister_smart_zoom(target.clone())
-    {
-        tracing::debug!(?error, "Listener smart-zoom-claim unregistration failed");
+    if let Some(target) = targets.smart_zoom.clone() {
+        failure.contain(|| released("smart zoom", ctx.unregister_smart_zoom(target)));
     }
-    if let Some(target) = &targets.scroll
-        && let Err(error) = ctx.unregister_scroll(target.clone())
-    {
-        tracing::debug!(?error, "Listener scroll-claim unregistration failed");
+    if let Some(target) = targets.scroll.clone() {
+        failure.contain(|| released("scroll", ctx.unregister_scroll(target)));
     }
+    failure.resume();
 }
 
 impl ConfiguredView for Listener {

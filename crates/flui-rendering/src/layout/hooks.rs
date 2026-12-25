@@ -7,7 +7,7 @@ use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_interaction::events::PointerKind;
 use flui_semantics::SemanticsConfiguration;
 
-use super::{Hit, Targets};
+use super::{Hit, SubtreeAnchor, Targets};
 use crate::context::PaintContext;
 use crate::input_regions::InputRegionSink;
 use crate::traits::{PaintClip, PaintEffects};
@@ -52,6 +52,17 @@ pub enum Line {
     None,
 }
 
+/// What a position outside a node's own size meets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Outside {
+    /// Nothing.
+    Misses,
+    /// The child, which may paint there.
+    ChildAsked,
+    /// The child, which the node shows elsewhere than it lies.
+    ChildShownElsewhere,
+}
+
 /// The paint of a node, its child included, by [`Hooks::paint`].
 type Paint<T> = fn(&Shown<'_, T>, &mut PaintContext<'_, Single>);
 
@@ -91,7 +102,7 @@ pub struct Hooks<T> {
     pub(super) hit: Option<fn(&T) -> Hit>,
     pub(super) hit_shape: Option<fn(&Shown<'_, T>, Offset) -> bool>,
     pub(super) hit_self: Option<fn(&Shown<'_, T>, Offset) -> bool>,
-    pub(super) asks_child_outside_size: bool,
+    pub(super) outside: Outside,
     pub(super) hit_area: Option<HitArea<T>>,
     pub(super) targets: Option<fn(&T) -> Targets>,
     pub(super) adds_regions: Option<fn(&Shown<'_, T>, &mut InputRegionSink)>,
@@ -100,6 +111,7 @@ pub struct Hooks<T> {
     pub(super) visits: Option<fn(&Shown<'_, T>, usize) -> bool>,
     pub(super) semantics: Option<fn(&T, &mut SemanticsConfiguration)>,
     pub(super) excludes_semantics: Option<fn(&T) -> bool>,
+    pub(super) identity: Option<fn(&T) -> Option<&SubtreeAnchor>>,
 }
 
 impl<T> Hooks<T> {
@@ -115,7 +127,7 @@ impl<T> Hooks<T> {
         hit: None,
         hit_shape: None,
         hit_self: None,
-        asks_child_outside_size: false,
+        outside: Outside::Misses,
         hit_area: None,
         targets: None,
         adds_regions: None,
@@ -124,6 +136,7 @@ impl<T> Hooks<T> {
         visits: None,
         semantics: None,
         excludes_semantics: None,
+        identity: None,
     };
 
     /// The opacity and the filter the node's picture is shown under, its own paint included.
@@ -285,10 +298,23 @@ impl<T> Hooks<T> {
     /// to its size when a hit test looks for the child under a position (ADR-0440).
     ///
     /// A sliver is entered at a position in its hit test extent alone, so a type with the flag
-    /// does not compile in a sliver tree.
+    /// does not compile in a sliver tree. A node that shows its child where it lies and only sets no
+    /// bound has [`bounds_no_hits`](Self::bounds_no_hits).
     #[must_use]
     pub const fn asks_child_outside_size(mut self) -> Self {
-        self.asks_child_outside_size = true;
+        self.outside = Outside::ChildShownElsewhere;
+        self
+    }
+
+    /// Sets no bound of its own on the hits of its child: a position outside the node's size
+    /// reaches a child that paints there, as it would without the node. The node itself is hit
+    /// inside its size alone. A type with the flag is not held to its size when a hit test looks
+    /// for the child under a position (ADR-0440).
+    ///
+    /// It holds in a sliver tree as it is: the node has its child's hit test extent there.
+    #[must_use]
+    pub const fn bounds_no_hits(mut self) -> Self {
+        self.outside = Outside::ChildAsked;
         self
     }
 
@@ -366,6 +392,32 @@ impl<T> Hooks<T> {
         self.excludes_semantics = Some(hook);
         self
     }
+
+    /// Where the node names itself while it is mounted. An update that brings another anchor
+    /// moves the name there, so a field that holds one marks nothing. Without the hook, or while
+    /// it answers `None`, nobody outside the tree learns which node it is.
+    ///
+    /// ```
+    /// # use flui_foundation::inspect::Inspect;
+    /// # use flui_rendering::layout::{Hooks, Render, RenderConfig, SubtreeAnchor, Through};
+    /// # #[derive(RenderConfig, Inspect)]
+    /// struct RenderLandmark {
+    ///     #[affects(none)]
+    ///     #[inspect(skip)]
+    ///     anchor: SubtreeAnchor,
+    /// }
+    ///
+    /// impl Render for RenderLandmark {
+    ///     type Children = Through;
+    ///     const HOOKS: Hooks<Self> =
+    ///         Hooks::<Self>::NONE.identity(|landmark| Some(&landmark.anchor));
+    /// }
+    /// ```
+    #[must_use]
+    pub const fn identity(mut self, hook: fn(&T) -> Option<&SubtreeAnchor>) -> Self {
+        self.identity = Some(hook);
+        self
+    }
 }
 
 impl<T> fmt::Debug for Hooks<T> {
@@ -381,7 +433,7 @@ impl<T> fmt::Debug for Hooks<T> {
             .field("hit", &self.hit.is_some())
             .field("hit_shape", &self.hit_shape.is_some())
             .field("hit_self", &self.hit_self.is_some())
-            .field("asks_child_outside_size", &self.asks_child_outside_size)
+            .field("outside", &self.outside)
             .field("hit_area", &self.hit_area.is_some())
             .field("targets", &self.targets.is_some())
             .field("adds_regions", &self.adds_regions.is_some())
@@ -390,6 +442,7 @@ impl<T> fmt::Debug for Hooks<T> {
             .field("visits", &self.visits.is_some())
             .field("semantics", &self.semantics.is_some())
             .field("excludes_semantics", &self.excludes_semantics.is_some())
+            .field("identity", &self.identity.is_some())
             .finish()
     }
 }

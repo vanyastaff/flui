@@ -56,5 +56,5 @@ pub use semantics::*;
 pub use shader_mask::*;
 pub use shimmer_mask::RenderShimmerMask;
 pub use skeleton::RenderSkeleton;
-pub use subtree_anchor::*;
+pub use subtree_anchor::RenderSubtreeAnchor;
 pub use visibility::*;
