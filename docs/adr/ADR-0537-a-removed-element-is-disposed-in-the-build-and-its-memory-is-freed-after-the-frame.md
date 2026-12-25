@@ -76,10 +76,11 @@ time a program by, the capture of a view apart (§2).
 ### §1 What happens in the build that drops the element
 
 Everything an application can observe, children before parents, in today's order: the element's inherited and
-signal reads are released; it unmounts (`ViewState::dispose`, `did_unmount_render_object`, and its render
-object is detached and leaves the render tree); its unmount hooks run; `ElementUnmounted` is emitted; its slot
-is freed with the generation advanced, so no ID resolves to it. Then its `State` is dropped, with the values
-it published for its descendants and the data an inherited view copied out.
+signal reads are released; it unmounts (`ViewState::dispose`, `did_unmount_render_object`); its unmount hooks
+run; `ElementUnmounted` is emitted; its slot is freed with the generation advanced, so no ID resolves to it.
+Then its `State` is dropped, with the values it published for its descendants and the data an inherited view
+copied out. The render objects of a subtree are detached and leave the render tree together, when the element
+of the topmost one unmounts.
 
 Today that last step drops the whole node. It becomes a step of its own, `ElementBase::drop_state`, because
 Rust authors release through `Drop` as well as through `dispose`. It stays after the hooks: a state holds the
@@ -96,6 +97,9 @@ pub struct Retired<T> { /* values in the order they left */ }
 
 impl<T> Retired<T> {
     pub fn push(&mut self, value: T);
+    /// Puts `group`, in its order, before the values pushed since `mark` (§5).
+    pub fn insert_at(&mut self, mark: RetiredMark, group: Vec<T>);
+    pub fn mark(&self) -> RetiredMark;
     /// Moves up to `count` of the newest into `batch`, for the caller to destroy.
     pub fn take_into(&mut self, count: NonZeroUsize, batch: &mut Vec<T>);
     pub fn len(&self) -> usize;
@@ -132,11 +136,13 @@ impl UiRuntime {
 - **Trigger.** A runner calls it at the end of each operation that can remove an element: a pump whatever its
   outcome (painted, idle, failed or deferred), a turn without a frame, a detach. After a painted frame, that
   is after the scene is handed to the sink.
-- **More to free.** On `Waiting` the runner posts itself a freeing turn through its event loop. This is a new
-  wake beside the redraw and the owner's turn: it requests no redraw, sets no `needs_redraw`, and does not
-  reach `FrameWait` or `withhold_frames`. The turn calls `free_retired` and delivers nothing else, so jobs, tasks
-  and timers of a visible window still wait for its frames (ADR-0507 §1). Input and frames that are due come
-  before it.
+- **More to free.** On `Waiting` the runner asks its loop for a freeing turn. This is a new position of
+  `flui-native`'s loop beside `on_wake`, on every backend and headless: it runs when no input and no frame
+  waits. On Win32 that is once the message queue is empty, since posted messages are taken before input; on
+  the web it is a task of the page, since a microtask that posts another runs before any input. The turn calls
+  `free_retired` and delivers nothing else: it requests no redraw, sets no `needs_redraw` and does not reach
+  `FrameWait` or `withhold_frames`, so jobs, tasks and timers of a visible window still wait for its frames
+  (ADR-0507 §1).
 - **Budget.** Runners pass one constant, `FreeBudget::Time` of 2 ms, read from the monotonic clock of the
   process every 64 values and not from the runtime's clock, which a test may hold still.
 - **Bound.** An operation that ends with more than 65 536 values waiting in a tree frees down to that number
@@ -146,27 +152,31 @@ impl UiRuntime {
 
 A batch is moved out of its owner and destroyed with no borrow of either tree held.
 
-`flui_testing`'s `HeadlessHost::pump` calls `free_retired` with a budget of values until it answers `All`, before it
-returns. A test sees no value waiting, and a scenario's heap counts stay those of the whole removal. A test of
-the turns themselves sets the budget and takes them one at a time.
+`flui_testing`'s `HeadlessHost` calls `free_retired` with a budget of values until it answers `All`, at the end
+of the turn that `pump` and `pump_past_failures` share, and before it raises a failure. A test sees no value
+waiting, and a scenario's heap counts stay those of the whole removal. A test of the freeing turns sets the
+budget and takes them one at a time.
 
 The close of a presentation, the drop of its owners and a memory-pressure notice free everything that waits.
 
 ### §4 A panic
 
-- A panic of `dispose` or of a hook is recorded, and a panic of the `State`'s destructor goes on out of the
-  removal once the subtree has left, both as today.
+- A panic of `dispose`, of a hook or of a render object's `detach` is recorded in the build, and a panic of the
+  `State`'s destructor goes on out of the removal once the subtree has left, all as today.
 - A late destructor runs under `FirstPanic::retire`, one value at a time. The rest of the batch is destroyed,
-  and the first panic is recorded against the presentation with the type of the view or render object that
-  raised it. It fails no frame and stops no reconcile. For a view or a render object this is a change: today
-  their panic goes on out of the removal as the state's does.
+  and the first panic is reported at once through `UiRuntime::report_contained_panic`, with the type of the
+  view or render object that raised it. It does not join the build's recovered panics, which the next frame
+  discards. It fails no frame and stops no reconcile. For a view this is a change: today its panic goes on out
+  of the removal. A render object's is recorded against its element today.
 - At a close the first panic goes on once every value is destroyed.
 
 ### §5 Global keys
 
 An element under a `GlobalKey` still waits in the inactive queue for the rest of its frame, since it can be
-retaken. What the sweep of ADR-0050 §3 unmounts is disposed there and joins the queue of §2. A value in
-that queue has no ID and no key, so nothing can retake it.
+retaken. What the sweep of ADR-0050 §3 unmounts is disposed there and joins the queue of §2 as one group,
+placed as if it had left before anything the same frame's build retired. The parent whose view declared the
+key then stays the newer of the two and is still freed first. A value in that queue has no ID and no key, so
+nothing can retake it.
 
 ### Consequences
 
@@ -179,7 +189,7 @@ that queue has no ID and no key, so nothing can retake it.
 - Bad, because the drop of a value a view captured is no longer in the frame of its removal. The change
   that builds this lists every `Drop` in the workspace reachable from a view or a render object, and moves
   to §1 each that releases something another part of the program can see.
-- Bad, because each runner (desktop, web, Android, iOS) gains a wake to post and serve.
+- Bad, because `flui-native` gains a position in the loop of every backend, and each runner serves it.
 - Bad, because the memory of removed rows is held for some turns more.
 - Bad, because one value whose own destructor is long (a painter holding a large buffer) still runs whole.
 - Neutral, because ADR-0040, ADR-0050 and ADR-0507 stand as written.
@@ -192,8 +202,10 @@ The change that builds this writes these tests through the public API:
   paint, and its view's `Drop` after it; a hook whose token the state holds still runs;
 - on a visible window, with a budget of one value, a removal of several takes several freeing turns, and none
   asks for a frame or marks frames withheld;
+- input that arrives with values waiting is delivered before the next portion;
 - a removal in a frame that paints nothing, and one by a detach, are freed too;
-- one inline subtree of 3 000 views is freed with no value destroying more than its own;
+- one inline subtree of 3 000 views, with a `GlobalKey` in its middle, is freed with no value destroying more
+  than its own;
 - a destructor that panics in a batch leaves the others destroyed, is reported once, and the next frame
   is shown;
 - a window closed with values waiting destroys them before its owners are gone;
