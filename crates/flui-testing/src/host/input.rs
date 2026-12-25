@@ -253,6 +253,18 @@ impl HeadlessHost {
         Ok(surface)
     }
 
+    /// The surface popup `popup` of the primary window takes input on, for
+    /// [`dispatch_on`](Self::dispatch_on), while its page stands in the committed tree
+    /// ([`UiRuntime::popup_surface`](flui_runtime::ui_runtime::UiRuntime::popup_surface)).
+    #[must_use]
+    pub fn popup_surface(
+        &self,
+        popup: flui_foundation::PopupId,
+    ) -> Option<flui_interaction::ids::InputSurface> {
+        let runtime = self.ui_runtime();
+        runtime.popup_surface(runtime.presentation_id(), popup)
+    }
+
     /// The root of the primary window's render tree, once a view is attached:
     /// a surface [embedded](Self::embed_surface) at it shows the whole window,
     /// in the window's coordinates.
