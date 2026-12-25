@@ -38,8 +38,8 @@ use flui_view::View;
 
 use crate::app::application::{DesktopRun, StartupWindow};
 use crate::app::runner::{
-    RasterFactory, StandInRenderers, StartedLoop, held_panic_text, loop_turn_deadline,
-    loop_wake_deadline, start_loop,
+    RasterFactory, StandInRenderers, StartedLoop, loop_turn_deadline, loop_wake_deadline,
+    start_loop,
 };
 use crate::app::{AppHandle, Application, LaunchError};
 
@@ -265,11 +265,6 @@ impl HeadlessRunHandle {
     #[must_use]
     pub fn is_running(&self) -> bool {
         self.turns.is_running()
-    }
-
-    /// The panic that ends the run, held until [`join`](Self::join) reports it.
-    pub(crate) fn held_panic(&self) -> Option<String> {
-        held_panic_text().map(|what| format!("the run panicked: {what}"))
     }
 
     /// The instant the application asks its loop to wake at, as a desktop

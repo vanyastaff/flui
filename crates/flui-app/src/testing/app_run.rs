@@ -30,7 +30,7 @@ use flui_view::dev_agent::{AgentWindow, DevAgentHook, WindowLease};
 
 use super::{HeadlessRun, HeadlessRunHandle, RunExit, StandInRenderer};
 use crate::app::Application;
-use crate::app::runner::loop_presentation;
+use crate::app::runner::{held_panic_text, loop_presentation};
 
 /// How much of the run's clock a call that the window serves at once may still take to be
 /// answered, past what its parameters say the window may hold it for.
@@ -238,7 +238,7 @@ impl AppRun {
         let app = &self.open()?.app;
         Self::to_next_window(app).map_err(|error| {
             let mut why = app.failed(Some(self.window));
-            why.extend(app.run.held_panic());
+            why.extend(held_panic());
             because(error, &why)
         })
     }
@@ -318,7 +318,7 @@ impl Open {
             return Ok(());
         }
         let mut failed = self.app.failed(Some(self.lease.window()));
-        failed.extend(self.app.run.held_panic());
+        failed.extend(held_panic());
         if failed.is_empty() {
             return Ok(());
         }
@@ -584,6 +584,11 @@ impl VirtualClock for AppRun {
 /// What a connection answers of a window or an application that is no more.
 fn gone(why: &str) -> CallError {
     CallError::Failed(ErrorObject::new(ErrorCode::Gone, why))
+}
+
+/// The panic that ends the thread's run, held until the run is joined.
+fn held_panic() -> Option<String> {
+    held_panic_text().map(|what| format!("the run panicked: {what}"))
 }
 
 /// `error` with `why` beside it, where anything says why.
