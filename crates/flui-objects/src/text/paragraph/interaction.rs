@@ -12,7 +12,8 @@ use super::links::{ShownLinksListener, SpanRuns, TextLinkFocus, TextLinkRoute};
 pub(super) struct Interaction {
     /// The text cut where its link or cursor changes.
     pub(super) runs: SpanRuns,
-    /// How the owner reaches each link, in [`InlineSpan::links`] order;
+    /// How the owner reaches each link, in
+    /// [`InlineSpan::links`](flui_painting::typography::InlineSpan::links) order;
     /// empty while nothing handles them.
     pub(super) link_routes: Vec<TextLinkRoute>,
     /// The link holding the primary keyboard focus.

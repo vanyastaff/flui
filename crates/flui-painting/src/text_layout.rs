@@ -13,7 +13,7 @@
 use flui_foundation::geometry::{Rect, Size};
 
 use crate::display_list::{GlyphFill, UNFILLED};
-use crate::typography::{TextFill, TextStyle};
+use crate::typography::{SpanPaint, TextFill, TextStyle};
 
 mod collection;
 mod context;
@@ -34,22 +34,6 @@ pub use context::TextContext;
 pub use error::TextLayoutError;
 pub use host::HostFonts;
 pub use system_fallback::{FaceRef, ScriptCode, SystemFallback};
-
-/// What a style paints, as opposed to the geometry it shapes
-/// (ADR-0309), read by [`SpanPaint::of`]: the twin of [`TextStyle::layout_affecting_eq`]. Both name
-/// every field, so a field added to `TextStyle` does not compile until it
-/// is classified there and, if it paints, painted here.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct SpanPaint<'a> {
-    /// What the glyphs are painted with.
-    pub(crate) fill: Option<&'a TextFill>,
-    /// The colour filled behind the span's line boxes.
-    pub(crate) background: Option<crate::styling::Color>,
-    /// The shadows the span's glyphs cast; `None` inherits.
-    pub(crate) shadows: Option<&'a [crate::styling::Shadow]>,
-    /// The lines drawn along the span's text (ADR-0310); `None` inherits.
-    pub(crate) decoration: Option<crate::typography::TextDecoration>,
-}
 
 /// What a style fills its text with.
 pub(crate) fn span_fill(style: &TextStyle) -> Option<&TextFill> {

@@ -13,8 +13,8 @@ use super::Widths;
 use super::cut::{Extent, cut, starts_paragraph};
 use crate::display_list::ShapedParagraph;
 use crate::parley_text::{Moved, ParagraphLayout};
-use crate::text_layout::SpanPaint;
 use crate::text_painter::decor::SpanDecor;
+use crate::typography::SpanPaint;
 
 /// A block's layout and what is painted of it, built the first time it is.
 #[derive(Debug)]

@@ -4,7 +4,7 @@
   written with its `with_*` methods, most of which also take an `Option` whose `None` inherits, and read
   with a method of each property's name (`style.font_size()`, `style.fill()`). The properties few styles set
   (background, word spacing, fallback fonts, font features and variations, shadows, decoration) are
-  behind one shared pointer, so a style without them allocates nothing. Its serialized form is the same.
+  behind one shared pointer, so a style without them holds no block for them. Its serialized form is the same.
 - **`flui-objects`**: a `RenderParagraph` keeps what answers its links and shows its selection behind a
   pointer, and makes it when the text first has either.
 

@@ -100,7 +100,7 @@ impl Rare {
         *self = self.sharing(fields);
     }
 
-    /// `fields`, in this block where it holds the same.
+    /// `fields`, in this block where it holds equal ones (zeros of either sign are).
     fn sharing(&self, fields: RareFields) -> Self {
         if fields == *self.get() {
             return self.clone();
@@ -132,8 +132,8 @@ impl Rare {
         }
     }
 
-    /// These fields where they are set, `parent`'s where they are not. Allocates only where each
-    /// of the two sets a field the other has not.
+    /// These fields where they are set, `parent`'s where they are not. Allocates only where the
+    /// result is neither of the two.
     pub(super) fn or(&self, parent: &Self) -> Self {
         let (Some(own), Some(inherited)) = (&self.0, &parent.0) else {
             return Self(self.0.clone().or_else(|| parent.0.clone()));

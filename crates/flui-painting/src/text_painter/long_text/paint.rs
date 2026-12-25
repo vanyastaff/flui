@@ -11,10 +11,11 @@ use super::{Block, Laid, LongTextPainter};
 use crate::canvas::Canvas;
 use crate::display_list::{PlacedFills, ShapedParagraph};
 use crate::parley_text::{DecoratedStretch, GlyphFills};
-use crate::text_layout::{SpanPaint, drawn_fill};
+use crate::text_layout::drawn_fill;
 use crate::text_painter::decor::{SpanDecor, paint_shadow, shadow_reach};
 use crate::text_painter::decoration::{self, Drawn, Fills, Pass};
 use crate::text_painter::footprint::Footprint;
+use crate::typography::SpanPaint;
 use crate::typography::TextDecoration;
 
 /// How many blocks in view need no room on the heap: a screen of text shows about

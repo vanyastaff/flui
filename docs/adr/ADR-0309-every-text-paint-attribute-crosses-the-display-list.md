@@ -12,7 +12,7 @@
   [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
   for §2's clause on the background and the shadow of an ellipsis; and
   [ADR-0509](ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md)
-  for §1's clause that a style paints its glyphs with `color`: it has a fill
+  for what §1 paints the glyphs with: a fill, where it was a `color` alone
 - **Related:** [ADR-0066](ADR-0066-display-list-command-representation.md) (the closed `DrawOp`
   vocabulary), [ADR-0087](ADR-0087-raster-contract-and-cpu-backend.md) (the raster contract a new op
   joins), [ADR-0149](ADR-0149-interpolation-contracts.md) (`TextStyle` interpolation),
@@ -20,7 +20,7 @@
   command representation the new op follows)
 - **Revised:** 2026-12-23: §4 is the rule of a box decoration's shadow too, whose blur radius was
   an elevation until `DrawOp::BoxShadow` took a `BlurSigma`; the clamps it gives the engine are for
-  text. 2026-12-24: §1 names the shadow list as the style holds it, an `Arc`.
+  text. 2026-12-24: §1 names what a style paints, not how it holds it.
 
 ## Context and problem statement
 
@@ -116,8 +116,8 @@ not a normal float, and never turns it into a recording error.
   colour as the text colour keep their meaning.
 - Good, because a blurred shadow uses the engine's existing blur layer, so the raster contract
   gains one op and no new filter.
-- Bad, because `foreground`, `background` and `TextShadow` go: callers move to `color`,
-  `background_color` and `Shadow`.
+- Bad, because `foreground`, `background` and `TextShadow` go: callers move to the fill,
+  the background colour and `Shadow`.
 - Bad, because a blurred shadow costs a layer per shadow per paragraph; text shadows are rare and
   short, and a cost model is the scene's (ADR-0304), not this op's.
 - Neutral, because decorations stay out of the vocabulary: no style field accepts one, so nothing

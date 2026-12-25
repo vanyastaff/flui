@@ -15,7 +15,7 @@ use crate::display_list::{BlurSigma, GlyphFill, ShapedParagraph};
 use crate::paint::Paint;
 use crate::parley_text::{DecoratedStretch, GlyphFills, ParagraphLayout};
 use crate::styling::{Color, Shadow};
-use crate::text_layout::SpanPaint;
+use crate::typography::SpanPaint;
 use crate::typography::{TextDecoration, TextStyle};
 
 type CachedBackgrounds = Box<[(Rect<f64>, Color)]>;

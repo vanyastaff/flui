@@ -8,7 +8,6 @@ use std::sync::Arc;
 use flui_foundation::TextSizingIntent;
 
 use crate::styling::{Color, Gradient, Shadow};
-use crate::text_layout::SpanPaint;
 use crate::typography::{
     FontFamilyName, FontFeature, FontVariation, SharedSlice, TextDecoration, TextFill,
 };
@@ -222,9 +221,9 @@ impl StrutStyle {
 /// [`layout_affecting_eq`](Self::layout_affecting_eq) to compare only what moves a glyph.
 ///
 /// A copy allocates nothing: a style is copied wherever it is inherited or resolved, and a
-/// page holds tens of thousands of them. A merge allocates once where each of its
-/// two styles sets a property few do which the other does not: a background, word spacing, fallback
-/// families, font features or variations, shadows, a decoration.
+/// page holds tens of thousands of them. A merge allocates once where the properties
+/// few styles set (a background, word spacing, fallback families, font features or variations,
+/// shadows, a decoration) come out as neither of its two styles has them.
 ///
 /// ```
 /// use flui_painting::styling::Color;
@@ -744,6 +743,22 @@ impl fmt::Debug for TextStyle {
             .field("decoration", decoration)
             .finish()
     }
+}
+
+/// What a style paints, as opposed to the geometry it shapes
+/// (ADR-0309), read by [`SpanPaint::of`]: the twin of [`TextStyle::layout_affecting_eq`]. Both name
+/// every field, so a field added to `TextStyle` does not compile until it
+/// is classified there and, if it paints, painted here.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SpanPaint<'a> {
+    /// What the glyphs are painted with.
+    pub(crate) fill: Option<&'a TextFill>,
+    /// The colour filled behind the span's line boxes.
+    pub(crate) background: Option<Color>,
+    /// The shadows the span's glyphs cast; `None` inherits.
+    pub(crate) shadows: Option<&'a [Shadow]>,
+    /// The lines drawn along the span's text (ADR-0310); `None` inherits.
+    pub(crate) decoration: Option<TextDecoration>,
 }
 
 impl<'a> SpanPaint<'a> {

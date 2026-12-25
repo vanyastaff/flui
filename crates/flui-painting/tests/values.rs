@@ -2068,7 +2068,7 @@ pub(crate) fn a_style_property_is_set_replaced_inherited_and_cleared() {
         properties.iter().map(read).collect()
     };
     let bare = TextStyle::new();
-    // A parent that sets every property, one of them in no two values.
+    // A parent that sets every property, no two of them to one value, so a swap shows.
     let full = properties
         .iter()
         .fold(bare.clone(), |style, property| (property.set)(style));
@@ -2131,11 +2131,18 @@ pub(crate) fn a_common_style_allocates_nothing() {
         .with_decoration(TextDecoration::NONE);
     let link = TextStyle::new().with_decoration(TextDecoration::NONE);
     let mark = TextStyle::new().with_word_spacing(2.0);
+    let underlined = TextStyle::new().with_decoration(TextDecoration::UNDERLINE);
     for (parent, child, merges, why) in [
-        (&role, &link, 0, "the parent has all the child sets"),
-        (&link, &role, 0, "the child has all the parent sets"),
+        (&role, &link, 0, "the parent sets the same and more"),
+        (&link, &role, 0, "the child sets the same and more"),
         (&role, &role, 0, "they are one"),
         (&role, &mark, 1, "each sets what the other does not"),
+        (
+            &role,
+            &underlined,
+            1,
+            "the child overrides what the parent sets",
+        ),
     ] {
         let (allocations, merged) =
             crate::foreign_image::allocations_during(|| parent.merge(child));
@@ -2150,6 +2157,29 @@ pub(crate) fn a_common_style_allocates_nothing() {
     });
     assert_eq!(allocations, 0);
     assert_eq!(same, role);
+
+    // The block is one for all of them, and goes with the last.
+    let (allocations, marked) = crate::foreign_image::allocations_during(|| {
+        TextStyle::new()
+            .with_word_spacing(2.0)
+            .with_background_color(Color::RED)
+            .with_decoration(TextDecoration::UNDERLINE)
+    });
+    assert_eq!(allocations, 1, "one block");
+    drop(marked);
+    let (allocations, cleared) =
+        crate::foreign_image::allocations_during(|| mark.clone().with_word_spacing(None));
+    assert_eq!(allocations, 0, "a copy that clears its last makes no block");
+    assert_eq!(cleared, TextStyle::new());
+    let cleared = TextStyle::new()
+        .with_word_spacing(2.0)
+        .with_word_spacing(None);
+    let (allocations, _) =
+        crate::foreign_image::allocations_during(|| cleared.with_word_spacing(2.0));
+    assert_eq!(
+        allocations, 1,
+        "a style that cleared its last kept no block"
+    );
 }
 
 /// A style serializes as the record of its properties, whichever block keeps them.
