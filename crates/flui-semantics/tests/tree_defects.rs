@@ -203,3 +203,25 @@ fn a_defect_that_lasts_is_queued_once_and_again_when_it_returns() {
         }
     }
 }
+
+/// A window whose tree went shows no defect, so a tree after it with the same one is reported.
+#[test]
+fn a_defect_that_returns_after_the_tree_went_is_queued_again() {
+    for case in cases() {
+        let mut f = sound();
+        (case.break_it)(&mut f);
+        f.flush();
+        let first = f.owner.take_diagnostics();
+        assert_eq!(first, std::slice::from_ref(&case.finding));
+
+        f.owner.clear();
+        f.flush();
+        assert_eq!(f.owner.take_diagnostics(), []);
+
+        let mut next = sound();
+        (case.break_it)(&mut next);
+        std::mem::swap(f.owner.tree_mut(), next.owner.tree_mut());
+        f.flush();
+        assert_eq!(f.owner.take_diagnostics(), [case.finding], "{}", case.what);
+    }
+}

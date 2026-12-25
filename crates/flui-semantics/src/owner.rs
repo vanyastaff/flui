@@ -1919,6 +1919,11 @@ impl SemanticsOwner {
     /// when nothing was delivered. The pipeline's phase counters sum it.
     pub fn flush(&mut self) -> usize {
         if !self.needs_flush() {
+            // An emptied tree has nothing to publish and nothing wrong with it:
+            // the same defect in the next one is another.
+            if self.tree.root().is_none() {
+                self.tree_finding = None;
+            }
             return 0;
         }
         // While two live nodes share an identity, a diff could carry the

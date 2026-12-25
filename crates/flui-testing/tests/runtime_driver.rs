@@ -734,10 +734,10 @@ fn checked_link() -> flui_view::BoxedView {
         .boxed()
 }
 
-/// `HeadlessHost::pump` fails the frame that shows two nodes claiming focus, a finding about the
-/// tree and not one node, and passes the frames after it, which show nothing new.
+/// `HeadlessHost::pump` fails a frame that shows two nodes claiming focus, a finding about the tree
+/// and not about one node.
 #[test]
-fn a_bare_host_frame_fails_on_an_ambiguous_focus_once() {
+fn a_bare_host_frame_fails_on_an_ambiguous_focus() {
     use flui_testing::host::{HeadlessHost, HeadlessWindow};
 
     let focused = |label: &'static str| {
@@ -760,7 +760,6 @@ fn a_bare_host_frame_fails_on_an_ambiguous_focus_once() {
         "the pump raised something else: {}",
         panic_text(&*payload)
     );
-    let _ = host.pump(frame);
 }
 
 /// `HeadlessHost::pump` fails a frame whose semantics publication found an

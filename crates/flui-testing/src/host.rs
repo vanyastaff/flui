@@ -682,7 +682,8 @@ impl HeadlessHost {
     /// (an attribute its node's role does not support, several nodes that
     /// claim focus, a tree with a defect of its assembly, or in debug
     /// builds siblings sharing an identifier), in every open window at once;
-    /// a frame that failed otherwise drops its findings with it. See the
+    /// a finding about the whole tree fails the first frame that shows it; a
+    /// frame that failed otherwise drops its findings with it. See the
     /// [module docs](self#failures).
     pub fn pump(&mut self, dt: Duration) -> FrameOutcome {
         let pending = std::mem::take(&mut *self.failures.borrow_mut());

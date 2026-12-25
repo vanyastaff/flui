@@ -844,7 +844,7 @@ anything queued since. The runtime contains a reporting panic, so the frame's ou
 stays the one returned; the runtime also schedules another frame to retry the report.
 A finding still queued and the same finding from a
 newer change are two reports. `flui-testing`'s `HeadlessHost::pump` fails every frame in which an open window's publication
-left anything out (`a_bare_host_frame_fails_on_an_attribute_its_role_does_not_support`), from a record the pipeline keeps apart from the
+left anything out or first showed a defect of the tree (`a_bare_host_frame_fails_on_an_attribute_its_role_does_not_support`), from a record the pipeline keeps apart from the
 report queue (`PipelineOwner::take_unchecked_semantics_diagnostics`, with the `testing` feature),
 so a reporting subscriber cannot hide a finding and a widget's author error surfaces in its own
 tests.

@@ -7,8 +7,9 @@
 ### Changed
 
 - `flui-testing`: a frame whose semantics tree has a defect, or several nodes that claim focus,
-  fails like one that leaves an attribute unpublished. A defect that lasts fails the frame that
-  first shows it, not each one after.
+  fails like one that leaves an attribute unpublished. A defect that lasts fails the first
+  frame that shows it, not each one after; as before, a frame that failed otherwise drops what its
+  publication found.
 
 ### Fixed
 
