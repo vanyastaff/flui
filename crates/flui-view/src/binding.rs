@@ -395,7 +395,11 @@ impl WidgetsBinding {
         let mut inner = self.inner.write();
         let mut caught = FirstPanic::new();
         if caught
-            .contain(|| inner.element_tree.replay_mounts(&*observer))
+            .contain(|| {
+                inner
+                    .element_tree
+                    .replay_mounts(&inner.build_owner.child_manager_registry, &*observer);
+            })
             .is_some()
         {
             inner.build_owner.set_tree_observer(observer);
@@ -627,18 +631,23 @@ impl WidgetsBinding {
         }
     }
 
-    /// Schedule the root element and all its descendants for rebuild.
+    /// Schedule the root element and all its descendants for rebuild, the items its lazy lists hold
+    /// included.
     ///
     /// This is useful for animation demos where the entire tree needs to
     /// rebuild each frame to reflect updated animation values.
     pub fn schedule_root_rebuild(&self) {
         let mut inner = self.inner.write();
         if let Some(root_id) = inner.root_element {
-            // Collect all element IDs first to avoid borrow issues
-            let elements_to_mark = Self::collect_all_elements(&inner.element_tree, root_id, 0);
+            // Collected first: marking takes the tree mutably.
+            let mut to_mark: Vec<(ElementId, usize)> = Vec::with_capacity(inner.element_tree.len());
+            inner.element_tree.visit_mounted(
+                root_id,
+                &inner.build_owner.child_manager_registry,
+                |id, node| to_mark.push((id, node.depth())),
+            );
 
-            // Now mark all as dirty
-            for (id, depth) in elements_to_mark {
+            for (id, depth) in to_mark {
                 inner.element_tree.mark_needs_build(id);
                 inner.build_owner.schedule_build_for(
                     id,
@@ -653,71 +662,6 @@ impl WidgetsBinding {
                 self.handle_build_scheduled();
             }
         }
-    }
-
-    /// Iteratively collect every `(ElementId, depth)` pair reachable from
-    /// `id`, in pre-order DFS order (parent before its children, children
-    /// in `ElementNode::child_ids` slot order).
-    ///
-    /// The earlier recursive shape did
-    /// `result.extend(recursive_call(child))` once per child, so each
-    /// `extend` re-copied its child's entire subtree into the parent's
-    /// vec. For a balanced tree of N elements that totals `O(N log N)`
-    /// allocation+copy; for a degenerate chain (the FLUI worst case where
-    /// many `StatelessView`s nest linearly) it is `O(N²)`. The recursion
-    /// also burned stack proportional to tree depth.
-    ///
-    /// This implementation pre-sizes a single `Vec<(ElementId, usize)>`
-    /// to `tree.len()` (every node in the slab is at most one entry) and
-    /// drives the walk with an explicit `Vec` work-stack. Total work is
-    /// `O(N)` with one heap allocation amortised across the whole walk;
-    /// stack depth is the constant size of two `Vec`s.
-    ///
-    /// **Ordering contract.** The previous recursive shape pushed the
-    /// current node first, then for each child appended that child's
-    /// entire pre-order subtree before moving to the next child — i.e.
-    /// classic pre-order DFS in `child_ids` slot order. To preserve that
-    /// ordering on a LIFO work-stack we visit each node when popped and
-    /// then push its children **in reverse `child_ids` order**, so
-    /// the leftmost child is on top of the stack and popped next. The
-    /// per-element pop / visit / push-children sequence is identical to
-    /// the recursive function call sequence.
-    fn collect_all_elements(
-        tree: &ElementTree,
-        root_id: ElementId,
-        root_depth: usize,
-    ) -> Vec<(ElementId, usize)> {
-        // Tree-len upper-bounds the number of reachable nodes. We may
-        // visit strictly fewer (the walk is rooted at `root_id`, not the
-        // full slab), but over-reserving by a few entries is cheaper than
-        // reallocating during the walk.
-        let mut result: Vec<(ElementId, usize)> = Vec::with_capacity(tree.len());
-        let mut stack: Vec<(ElementId, usize)> = Vec::with_capacity(16);
-        let mut child_buf: Vec<ElementId> = Vec::with_capacity(8);
-
-        stack.push((root_id, root_depth));
-
-        while let Some((id, depth)) = stack.pop() {
-            result.push((id, depth));
-
-            let Some(node) = tree.get(id) else {
-                continue;
-            };
-
-            // Children come from the slab
-            // node's `child_ids` list — the single element graph. They
-            // are already in forward slot order; we collect into a scratch
-            // buffer so we can push them back onto the LIFO stack in
-            // reverse, preserving the recursive shape's pre-order visit
-            // order.
-            child_buf.clear();
-            child_buf.extend_from_slice(node.child_ids());
-            for child_id in child_buf.iter().rev() {
-                stack.push((*child_id, depth + 1));
-            }
-        }
-
-        result
     }
 
     /// Called when a build has been scheduled.
@@ -1458,25 +1402,6 @@ mod tests {
             ],
         );
     }
-
-    // ========================================================================
-    // collect_all_elements — iterative O(N) walk
-    // ========================================================================
-    //
-    // These tests pin the contract of
-    // `WidgetsBinding::collect_all_elements`:
-    //
-    // 1. It returns every `(ElementId, depth)` pair reachable from the
-    //    starting `root_id`, with depths offset by the supplied
-    //    `root_depth` (i.e. the root's recorded depth equals
-    //    `root_depth`, each child recorded depth equals `root_depth + 1`,
-    //    and so on).
-    // 2. The traversal is pre-order DFS in each element's `child_ids`
-    //    slot order — parent first, then each child's entire subtree
-    //    before moving on to the next sibling.
-    // 3. Order is deterministic across runs.
-    // 4. Deep linear chains do not exhaust the stack (the walk is
-    //    iterative).
 
     // ========================================================================
     // did_change_app_lifecycle_state dispatch

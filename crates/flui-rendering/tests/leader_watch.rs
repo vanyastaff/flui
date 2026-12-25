@@ -155,6 +155,23 @@ fn a_watch_hears_only_changes() {
     assert_eq!((heard.get(), height(&watch)), (2, Some(30.0)));
 }
 
+/// A frame run on the owner itself, as a harness does, is heard as one of its cell is.
+#[test]
+fn a_frame_run_without_the_cell_is_heard() {
+    let scene = Scene::new(20.0);
+    let watch = scene.watch(scene.link);
+    let (heard, _listening) = counted(&watch);
+    scene.cell.with_mut(|owner| {
+        scene
+            .host
+            .borrow_mut()
+            .run_frame(owner)
+            .expect("the frame runs");
+    });
+    scene.complete();
+    assert_eq!((heard.get(), height(&watch)), (1, Some(20.0)));
+}
+
 /// A link no leader publishes under reads `None` and delivers nothing.
 ///
 /// Red-check: report a watch's last value as a change on every paint.
@@ -1602,20 +1619,87 @@ fn watches_are_heard_in_the_order_they_were_made() {
     drop(watches);
 }
 
-/// A panic while a frame's leaders are read takes no change from the watches it did not reach:
-/// here a subscriber's, told that the first watch's lane is closed. The next scene reads them.
+thread_local! {
+    /// What [`RunsOnEvent`] runs, once: a subscriber is `Send`, and a pipeline is not.
+    static ON_EVENT: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+}
+
+/// A subscriber that runs [`ON_EVENT`] at the first event.
+struct RunsOnEvent;
+
+impl tracing::Subscriber for RunsOnEvent {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.is_event() && *metadata.level() <= tracing::Level::WARN
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {
+        if let Some(run) = ON_EVENT.take() {
+            run();
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// The code a change of a leader runs finds the pipeline free and at the version just applied: a
+/// watch it makes starts from the leader's new place. Here it is a subscriber's, told that the
+/// first watch's lane is closed.
+///
+/// Fails against a check that queues its deliveries under the pipeline's borrow, before it holds the
+/// version: the watch starts from the place before, and nothing corrects it while the window rests.
 #[test]
-fn a_panic_while_the_leaders_are_read_loses_no_change() {
+fn a_watch_made_as_a_change_is_told_starts_from_the_new_scene() {
+    let mut row = RowOfLeaders::of(1, true);
+    row.leaders_read();
+    let _closed = row.cell.watch_leader(row.links[0], closed_lane());
+    row.turn(row.turns[0], 7.0);
+
+    let made = Rc::new(RefCell::new(None));
+    ON_EVENT.set(Some(Box::new({
+        let (cell, made) = (row.cell.clone(), Rc::clone(&made));
+        let (link, lane) = (row.links[0], row.frame.post_frame_handle());
+        move || {
+            assert!(
+                !cell.with(PipelineOwner::scene_staged),
+                "the pipeline is free"
+            );
+            *made.borrow_mut() = Some(cell.watch_leader(link, lane));
+        }
+    })));
+    // A second dispatcher keeps the callsites' interest from being cached against another
+    // thread's empty default.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    tracing::subscriber::with_default(RunsOnEvent, || {
+        tracing::callsite::rebuild_interest_cache();
+        row.leaders_read();
+    });
+    tracing::callsite::rebuild_interest_cache();
+    let made = made.take().expect("the subscriber was told");
+    let origin = made.geometry().and_then(|geometry| geometry.origin);
+    assert_eq!(origin.map(|origin| origin.x), Some(7.0));
+}
+
+/// The post-frame lane of a scheduler that is gone.
+fn closed_lane() -> flui_scheduler::PostFrameHandle {
+    let scheduler = UpdateScheduler::new();
+    let frame = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
+    frame.post_frame_handle()
+}
+
+/// A panic while the watches of a frame are told of a change takes it from none of them: here a
+/// subscriber's, told that the first watch's lane is closed. Each other has its delivery in that
+/// frame, and no later one reads the leaders again.
+#[test]
+fn a_panic_while_watches_are_told_of_a_change_loses_none() {
     use crate::subscriber_panics::PanicsOnEventWith;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     let mut row = RowOfLeaders::of(3, true);
-    let closed = {
-        let scheduler = UpdateScheduler::new();
-        let frame = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
-        frame.post_frame_handle()
-    };
-    let _first = row.cell.watch_leader(row.links[0], closed);
+    let _first = row.cell.watch_leader(row.links[0], closed_lane());
     let heard = Rc::new(Cell::new(0));
     let watches: Vec<_> = row.links[1..]
         .iter()
@@ -1643,14 +1727,12 @@ fn a_panic_while_the_leaders_are_read_loses_no_change() {
     assert!(unwound.is_err(), "the subscriber's panic continues");
 
     row.turn(row.spinner, 1.0);
-    assert_eq!(row.leaders_read(), 3, "each is read again");
+    assert_eq!(row.leaders_read(), 0, "the version is held");
     assert_eq!(heard.take(), 2);
     for (at, (watch, _)) in watches.iter().enumerate() {
         let origin = watch.geometry().and_then(|geometry| geometry.origin);
         assert_eq!(origin.map(|origin| origin.x), Some(2.0 * at as f64 + 5.0));
     }
-    row.turn(row.spinner, 2.0);
-    assert_eq!(row.leaders_read(), 0, "and none once more");
 }
 
 /// A leader on a popup's page past the window's edge is heard whole, at its place: a watch that

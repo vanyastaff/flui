@@ -147,7 +147,7 @@ impl PipelineOwner {
 
         // Fully transparent subtree: skip recording entirely. Children
         // keep whatever dirty flags they carry; the residue scan in
-        // run_paint clears them with a warning.
+        // `run_paint` lets go of them.
         // Uses `skip_paint()` rather than `effects.opacity`'s alpha being
         // `Some(0)` so that `paint_effects()`'s opacity field only controls
         // layer-emission; the skip-paint decision is a separate, explicit
