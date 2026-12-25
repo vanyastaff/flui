@@ -25,12 +25,14 @@ enum Clipped {
 }
 
 /// Where the map to the surface stands: over the ink in its own content, over the slot of the
-/// boundary that holds it, or a part of it in each.
+/// boundary that holds it, a part of it in each, or a part over that slot and a part above the
+/// boundary that slots it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Turned {
     InTheContent,
     AboveTheBoundary,
     InBoth,
+    AboveTwice,
 }
 
 /// One arrangement of ink under a clip under a map to the surface.
@@ -38,9 +40,9 @@ enum Turned {
 struct Case {
     clip: Rect<f64>,
     ink: Rect<f64>,
-    /// The part of the map in the content of the ink.
+    /// The part of the map nearest to the ink: in its content, or over the slot of its boundary.
     inner: Matrix4,
-    /// The part above the boundary that holds it.
+    /// The part above the boundary that draws the other.
     outer: Matrix4,
     /// How wide the ink is blurred, 0 for a sharp one.
     sigma: f64,
@@ -51,22 +53,6 @@ struct Case {
 impl Case {
     fn map(&self) -> Matrix4 {
         Matrix4::translation(300.0, 250.0, 0.0) * self.outer * self.inner
-    }
-
-    /// Whether the first effect of the content turns a layer that clips sharp ink, with a map above
-    /// that makes a unit less than a pixel somewhere: the cull asks about such an effect alone by a
-    /// bound that keeps less than the whole clip, the same known gap.
-    fn turns_a_clip_it_holds(&self) -> bool {
-        let (along, across) = (self.inner.m[0].abs(), self.inner.m[1].abs());
-        let [a, b, c, d] = [0, 1, 4, 5].map(|at| self.outer.m[at]);
-        let (sum, area) = (a * a + b * b + c * c + d * d, (a * d - b * c).abs());
-        // The square of the least stretch of the map above, its smaller singular value.
-        let least = (sum - (sum * sum - 4.0 * area * area).max(0.0).sqrt()) / 2.0;
-        self.clipped == Clipped::ByALayer
-            && self.turned == Turned::InBoth
-            && self.sigma == 0.0
-            && along.min(across) > 1e-9 * along.max(across)
-            && least < 1.0 - 1e-9
     }
 }
 
@@ -96,7 +82,8 @@ fn any_case(rng: &mut Rng) -> Case {
         Turned::InTheContent,
         Turned::AboveTheBoundary,
         Turned::InBoth,
-    ][rng.below(3)];
+        Turned::AboveTwice,
+    ][rng.below(4)];
     let any = stretch(rng) * turn(rng) * stretch(rng);
     let sigma = if rng.below(3) == 0 {
         between(rng, 0.5, 4.0)
@@ -107,18 +94,13 @@ fn any_case(rng: &mut Rng) -> Case {
     let (inner, outer) = match turned {
         Turned::InTheContent => (any, Matrix4::IDENTITY),
         Turned::AboveTheBoundary => (Matrix4::IDENTITY, any),
-        Turned::InBoth if rng.below(2) == 0 => (stretch(rng), any),
-        // A layer that clips under the turn is kept whole in the bound the node stores, whatever
-        // stands above, and so is any clip that cuts a blur.
-        Turned::InBoth if sigma > 0.0 || clipped == Clipped::ByALayer => {
-            (any, stretch(rng) * turn(rng) * stretch(rng))
-        }
-        // Of a list's own clip the bound keeps what it shows of the ink, grown by a pixel as large
-        // as a unit there: under a scale below 1 the pixel is larger, the known gap of docs/gaps.md
-        // "A clip in a node's own content under an ancestor's scale below 1".
-        Turned::InBoth => {
-            let factor = between(rng, 1.0, 3.0);
-            (any, Matrix4::scaling(factor, factor, 1.0) * turn(rng))
+        Turned::InBoth | Turned::AboveTwice => {
+            let above = stretch(rng) * turn(rng) * stretch(rng);
+            match rng.below(3) {
+                0 => (stretch(rng), any),
+                1 => (any, stretch(rng)),
+                _ => (any, above),
+            }
         }
     };
     Case {
@@ -258,7 +240,7 @@ fn ink(case: &Case, version: ContentVersion) -> Arc<Chunk> {
 /// has it, and the ink.
 fn content(case: &Case, ink: Arc<Chunk>) -> BoundaryContent {
     let mut effects = Vec::new();
-    if case.turned != Turned::AboveTheBoundary {
+    if matches!(case.turned, Turned::InTheContent | Turned::InBoth) {
         effects.push(Effect::from(TransformLayer::at_rest(case.inner)));
     }
     if case.clipped == Clipped::ByALayer {
@@ -329,13 +311,23 @@ pub(crate) fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
         let mut writer = owner.writer();
         let root = writer.current().root();
         let node = writer.mint_node();
+        // The boundary whose slot holds the part of the map nearest to the ink.
+        let between = (case.turned == Turned::AboveTwice).then(|| writer.mint_node());
         let mut around = BoundaryContent::builder();
         let above = Matrix4::translation(300.0, 250.0, 0.0) * case.outer;
         let above = Effect::from(TransformLayer::at_rest(above));
         around.push_effect(above, RenderId::new(1), 0);
-        around.slot(node);
+        around.slot(between.unwrap_or(node));
         around.pop_effect();
         writer.push(publish(root, around.finish()));
+        if let Some(between) = between {
+            let mut around = BoundaryContent::builder();
+            let inner = Effect::from(TransformLayer::at_rest(case.inner));
+            around.push_effect(inner, RenderId::new(4), 0);
+            around.slot(node);
+            around.pop_effect();
+            writer.push(publish(between, around.finish()));
+        }
         let version = writer.next_content_version().expect("a version");
         writer.push(publish(node, content(&case, ink(&case, version))));
         owner.apply(SURFACE).expect("ink under a clip under a map");
@@ -358,8 +350,13 @@ pub(crate) fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
                 assert!(covered(&diffed, at), "{name}, a diff found {diffed:?}");
             }
             let version = owner.current();
-            assert!(subtree_meets(version, pixel, node), "{name}, the boundary");
-            for entry in usize::from(case.turns_a_clip_it_holds())..entries {
+            for boundary in between.into_iter().chain([node]) {
+                assert!(
+                    subtree_meets(version, pixel, boundary),
+                    "{name}, the boundary {boundary:?}"
+                );
+            }
+            for entry in 0..entries {
                 let missed = version.subtree_cull(pixel).missed(address(node, entry));
                 assert_eq!(missed, 0, "{name}, entry {entry} of the content");
             }

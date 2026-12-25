@@ -280,10 +280,11 @@ mod tests {
     /// A pass pays for the paths it finds, not for the most one ever found.
     #[test]
     fn the_table_of_paths_lets_go_of_the_room_a_whole_tree_took() {
-        let (tree, nodes) = chain(2_000);
+        let (tree, nodes) = chain(KEPT_PATHS_ROOM + 2);
         let mut marks = MarkedPaths::default();
         marks.find(&tree, nodes.iter().copied());
         assert_eq!(marks.towards.len(), nodes.len() - 1);
+        assert!(marks.towards.capacity() > KEPT_PATHS_ROOM);
         marks.find(&tree, [nodes[1]]);
         assert_eq!(marks.towards.len(), 1);
         assert!(marks.towards.capacity() <= KEPT_PATHS_ROOM);

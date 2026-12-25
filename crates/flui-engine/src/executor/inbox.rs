@@ -21,7 +21,7 @@ use flui_platform::{DisplayColor, SubpixelOrder};
 use super::command::{FrameOutcome, FrameStatus, GpuFrameTime, LateFrameFault, SlotVisibility};
 use super::snapshot::SnapshotAnswers;
 use super::surface::SlotSurface;
-use crate::{FrameLatency, error::Error};
+use crate::{FrameLatency, error::Error, frame::left_out_panic::LeftOutPanic};
 
 /// How many settlements an inline slot holds undrained: the executor starts
 /// no frame of a slot whose ring is full (ADR-0305 §4, §5).
@@ -172,6 +172,10 @@ pub(crate) struct InboxState {
     pub(crate) announced: u64,
     pub(crate) phase: SlotPhase,
     pub(crate) failure: Option<SlotFailure>,
+    /// The first panic a draw of the slot's frames left a display list or an effect layer out
+    /// for and answered all the same (ADR-0540 §5), not taken by the owner yet. No failure of
+    /// the slot: its frame settled as the draw came out.
+    pub(crate) left_out: LeftOutPanic,
     /// Whether a panic of the slot was held since its last settlement and
     /// the owner has not taken it.
     pub(crate) panicked: bool,
@@ -231,6 +235,7 @@ impl SlotInbox {
                 announced: 0,
                 phase: SlotPhase::Attaching,
                 failure: None,
+                left_out: LeftOutPanic::default(),
                 panicked: false,
                 track_settled: None,
                 tracks_cut: false,

@@ -407,7 +407,9 @@ clip, an unclipped child, and the resumed parent run through a real frame and GP
 
 The paint walk returns how far each subtree's ink reaches (`Reach`, `src/pipeline/owner/paint/reach.rs`)
 and carries down the rect that shows through the fragment clips open around a child (`Cull`), each
-clip's own grown by a device pixel (and at least a logical one of the content). At a parent with
+clip's own grown by one unit of the content (`EDGE`,
+[ADR-0539](../../docs/adr/ADR-0539-a-clip-hides-what-lies-more-than-a-unit-past-it-whatever-map-stands-above.md)).
+At a parent with
 several children, a child of which no part shows there is not in the boundary's content
 ([ADR-0490](../../docs/adr/ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)): a clean
 one whose kept reach is hidden is not walked; one that owes a paint and is laid out where the clips
@@ -448,9 +450,12 @@ update that stays on it patches the layer, and one that leaves it is a paint. A 
 anything else no measure answers for below one that has a length. A filter that colours transparent
 pixels shows wherever its clips do, with no ink under it.
 
-The device pixel is measured where the child is (`Edge`): by the pixel ratio at the content's
-root, wider under a transform scope that shrinks, and without a measure under a node's own
-transform effect, where a clip then hides nothing. An update of a node's effects
+The unit a clip is grown by follows from no map. It hides the same children under every pixel ratio and every transform
+above it, one across a repaint boundary, one the content records and one that is an effect, so no child comes in or
+goes for a change of any of them
+(`a_map_above_a_clip_changes_none_of_the_children_it_hides`).
+
+An update of a node's effects
 that keeps their kinds and the step of a filter's reach patches the content and records nothing. One
 the content cannot be patched for (an effect comes or goes, a step is left, the node was left out) is
 served by a paint, and that
@@ -465,9 +470,14 @@ every one with the scene, and a pass that fails or unwinds drops them with its s
 its retry has to walk to the flags and requests the pass took. A layout root that is poisoned
 commits the paint mark a finished layout commits, so a child over it owes paint work.
 
+A parent of more than 16 children steps over the hidden ones 16 at a time: a block holds the union of
+the kept reaches of its children (`child_blocks.rs`, ADR-0490 §5), so a repaint of a long column
+costs what it shows and one test for each block it hides. A block is of one layout of the parent; a mark or
+a forgotten reach below the parent has each block ask its children once more.
+
 A render object that wants its hidden children skipped clips in its fragment
 (`PaintContext::with_clip_rect`), as the viewports do.
-**Asserted by:** the `paint_reach` cases of `paint_matrix`, and
+**Asserted by:** the `paint_reach` and `hidden_blocks` cases of `paint_matrix`, and
 `a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation` in `flui-widgets`.
 
 ### Set positions belong to members and totals belong to collection containers
@@ -627,8 +637,8 @@ was the reachable case and overrides it from `skip_count` — see
 `harness_theater_offstage_from_the_first_pass_publishes_no_semantics`, which is red without it.
 
 **A skip must drop the cached output too.** `run_paint`'s residue scan clears the dirty flag of
-any node the descent did not reach — it has always done that, with a warning, for multi-root and
-detached subtrees — and this gate makes a third case reach it: a child that received a paint-only
+any node the descent did not reach. For multi-root and detached subtrees it does so with a warning;
+this gate makes a third case reach it, logged at `debug`: a child that received a paint-only
 update while unplaced. Clearing the flag while keeping the boundary's record is what makes
 that lossy, because a child placed again under unchanged constraints short-circuits its own layout
 and requeues nothing, so the stale content is kept as it is and the update is gone for good. The
@@ -1748,9 +1758,12 @@ every watch. The pass reuses its buffers across applied scenes and once warm all
 whether it reads the watches or not (`transform_allocations::a_warm_leader_watch_check_allocates_nothing`),
 except where a watched leader comes to stand at another entry or under another node. It
 queues no delivery and requests no frame while the values hold
-(`leader_watch::a_watch_hears_only_changes`). It holds the version applied last, so a panic on the
-way (a `tracing` subscriber's, the frame-scheduled hook's) takes no change from the watches not read
-yet: the next applied scene reads every one (`a_panic_while_the_leaders_are_read_loses_no_change`).
+(`leader_watch::a_watch_hears_only_changes`). The pass itself runs no code the owner does not own: it
+stores what each watch reads now and hands back an `AppliedScene`, whose `announce` queues the
+deliveries once the owner is back in its cell. The frame-scheduled hook and a `tracing` subscriber
+run there, so a watch one of them makes starts from the scene just applied
+(`a_watch_made_as_a_change_is_told_starts_from_the_new_scene`), and a panic of one leaves each other
+watch its delivery (`a_panic_while_watches_are_told_of_a_change_loses_none`).
 A value each render
 object reports from `perform_layout` needs an opt-in per object and a flush hook beside it, and
 cannot see a move that needs no layout of the object (a scroll, a transform above it).
@@ -1765,6 +1778,19 @@ queued flag clears before the listeners run, so changes painted before the lane 
 with the newest value (`changes_before_the_lane_runs_deliver_once`), and a change during a
 delivery, or after a listener panicked, queues the next
 (`a_panicking_listener_keeps_the_next_delivery`).
+
+### A popup boundary ends what its ancestors say of the page
+
+A box whose hooks state `Boundary::Popup` shows its subtree on the surface of a popup of the window
+(ADR-0536 §5, §6). It is always a repaint boundary, painted from its own origin, and each walk that
+carries something down the tree starts over at it, except the map between a follower and its leader, which keeps
+a scale or a turn above it. Paint opens a `PopupLayer` and resets the cull. The
+hit test and the input regions of the window skip it, and `PipelineOwner::hit_test_from` starts from it.
+`presented_nodes` and `presented_placement` keep the corner of the page alone (`popup_placement`), with
+the page for a clip. Semantics publishes the page at that corner under no clip, and a node that holds a
+popup, at any depth, neither clips its children nor is hidden by a clip, either of which would take the
+page from a screen reader (`a_node_past_the_edge_that_holds_a_popup_is_not_hidden`). A sliver cannot be
+one: the crate does not compile (`tests/compile_fail/a_sliver_shows_no_popup.rs`).
 
 ### Expanded hit areas are resolved after the visual walk
 
@@ -2127,7 +2153,7 @@ control, checking published extents and the cached items' committed geometry.
 The composer's counts are folded into the owner only on `run_paint`'s commit path, so a paint pass that fails partway adds nothing. Every field is a plain integer (a `Cell` on the `!Send` layout arena): no atomics, no locks. `perf_counters_are_live_on_a_full_reassemble` (`crates/flui-widgets/tests/perf.rs`) pins that every counter `FrameReport` lists but `nodes_measured` and the damage, depth, mount, creation, hit-test and shaping ones moves on a full frame, `layers_reused` included, since the repaint records the same commands (not that each of a counter's
 increment sites does), and `perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band` bounds `nodes_laid_out` by the band; the exact per-counter rules above are unasserted.
 
-`PipelineOwner::probes()` ([`src/testing/probes.rs`](src/testing/probes.rs)) adds three totals only a test reads, compiled only with the `testing` feature, so a build without it carries neither the fields nor their bumps: `render_objects_created`, bumped in `attach_inserted_node`, which every insertion path calls once per node it inserts, and `hit_test_nodes_visited`, bumped where the box and the sliver hit-test walks enter a node, so a delivery's walk, a resting pointer's hover check after a frame and a hit-slop retry each count the nodes they enter (`a_hit_test_counts_the_nodes_it_enters`); and `hit_test_child_rects_read`, bumped where `ChildRects` reads a child's rect for a parent's search (ADR-0440), which a node count cannot see because a search enters only the child under the position however many rects it reads (`harness_flex_hit_search_matches_the_linear_scan`). `PipelineCounters` does not carry them.
+`PipelineOwner::probes()` ([`src/testing/probes.rs`](src/testing/probes.rs)) adds the totals only a test reads, compiled only with the `testing` feature, so a build without it carries neither the fields nor their bumps: `render_objects_created`, bumped in `attach_inserted_node`, which every insertion path calls once per node it inserts, and `hit_test_nodes_visited`, bumped where the box and the sliver hit-test walks enter a node, so a delivery's walk, a resting pointer's hover check after a frame and a hit-slop retry each count the nodes they enter (`a_hit_test_counts_the_nodes_it_enters`); and `hit_test_child_rects_read`, bumped where `ChildRects` reads a child's rect for a parent's search (ADR-0440), which a node count cannot see because a search enters only the child under the position however many rects it reads (`harness_flex_hit_search_matches_the_linear_scan`). `children_looked_at`, bumped where a paint comes to one child by itself, tells a repaint that steps over hidden children by blocks from one that asks each (`a_repaint_of_a_long_column_looks_at_the_rows_of_the_blocks_in_view`). `PipelineCounters` does not carry them.
 
 ## Thread safety
 

@@ -19,8 +19,11 @@ use flui_platform::{
 
 use crate::observation::{Observation, Phase, Subscription, WeakObservation};
 
+mod popup;
 mod screen_hold;
 
+use popup::Popups;
+pub use popup::{ShowPopupError, WindowPopup};
 pub use screen_hold::ScreenHold;
 use screen_hold::ScreenHolds;
 
@@ -64,6 +67,7 @@ struct Shared {
     /// the UI runtime's request for a frame.
     on_present_change: RefCell<Option<Rc<dyn Fn()>>>,
     screen: ScreenHolds,
+    popups: Popups,
 }
 
 impl Shared {
@@ -535,6 +539,7 @@ impl WindowSource {
                 frame_latency: Cell::new(None),
                 on_present_change: RefCell::new(None),
                 screen: ScreenHolds::default(),
+                popups: Popups::default(),
             }),
             states: Observation::transient(),
             published: Cell::new(None),
@@ -654,12 +659,15 @@ impl WindowSource {
     }
 
     /// Close the window's handles: later calls answer closed and every
-    /// subscription is released. Idempotent.
+    /// subscription and what hears of a popup is released. Idempotent.
     pub fn close(&self) {
         self.shared.closed.set(true);
         self.states.begin_close();
         self.states.request_finish();
-        self.drain();
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        first.contain(|| self.drain());
+        self.shared.popups.release(&mut first);
+        first.resume();
     }
 }
 
@@ -668,6 +676,7 @@ impl Drop for WindowSource {
         // A drop raises no release failure: `first` discards it when it drops.
         let mut first = flui_foundation::panic::FirstPanic::new();
         self.states.release(&mut first);
+        self.shared.popups.release(&mut first);
     }
 }
 

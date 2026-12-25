@@ -324,10 +324,26 @@ impl RasterHost {
         retry
     }
 
-    /// The first panic of `address`'s frames since the last one was taken.
-    pub(super) fn take_frame_panic(&mut self, address: PresentationAddress) -> Option<CaughtPanic> {
-        let slot = self.placed.as_mut()?.slots.get_mut(&address)?;
-        std::mem::replace(&mut slot.panic, FirstPanic::new()).into_caught()
+    /// The panics of `address`'s frames since the last ones were taken: the first that failed a
+    /// frame or a command of the window's, and the first that a frame shown all the same left a
+    /// display list or an effect layer out for (ADR-0540 §5). The second comes from the executor
+    /// as a bare payload, so it names no line (ADR-0537, `docs/gaps.md`).
+    pub(super) fn take_frame_panics(
+        &mut self,
+        address: PresentationAddress,
+    ) -> [Option<CaughtPanic>; 2] {
+        let Some(placed) = self.placed.as_mut() else {
+            return [None, None];
+        };
+        let Some(slot) = placed.slots.get_mut(&address) else {
+            return [None, None];
+        };
+        let failed = std::mem::replace(&mut slot.panic, FirstPanic::new()).into_caught();
+        let mut left_out = FirstPanic::new();
+        if let Some(payload) = placed.sender.take_left_out_panic(slot.slot) {
+            left_out.record(payload);
+        }
+        [failed, left_out.into_caught()]
     }
 
     /// Where the context's device stands.

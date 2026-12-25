@@ -251,6 +251,12 @@ impl PipelineOwner {
     pub(super) fn bootstrap_repaint_boundary_flag(&self, id: RenderId) {
         if let Some(node) = self.render_tree.get(id) {
             let is_boundary = node.is_repaint_boundary();
+            debug_assert!(
+                is_boundary || !node.shows_popup(),
+                "BUG: {} is a popup boundary and no repaint boundary, so the walks take it for \
+                 neither (RenderObject::is_popup_boundary)",
+                node.kind(),
+            );
             node.set_repaint_boundary_flag(is_boundary);
         }
     }

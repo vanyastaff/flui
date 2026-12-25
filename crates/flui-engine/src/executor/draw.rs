@@ -13,12 +13,12 @@
 
 use flui_foundation::{
     GpuFault,
-    panic::{CaughtPanic, FirstPanic},
+    panic::{CaughtPanic, FirstPanic, discard_payload},
 };
 
 use super::{
-    ExecutorSlot, FrameStatus, PresentOutcome, RESET, RasterBackend, RasterCounters, SlotFailure,
-    SlotId, SurfaceLoss,
+    ExecutorSlot, FrameStatus, PresentOutcome, RESET, RasterBackend, RasterCounters, RedrawOwed,
+    SlotFailure, SlotId, SurfaceLoss,
     shared::SharedState,
     verdict::{Escalation, FAULT_REBUILDS, FaultRebuilds, fault_of, status_of},
 };
@@ -44,9 +44,9 @@ pub(super) enum Drawn {
         outcome: PresentOutcome,
         /// The draw's raster counters, when the call read them.
         counters: Option<RasterCounters>,
-        /// Whether a presented draw left out glyphs the slot's next one has room for
-        /// ([`RasterBackend::owes_glyphs`]).
-        owes_glyphs: bool,
+        /// What a presented draw left out that the slot's next one may draw
+        /// ([`RasterBackend::owes_redraw`]).
+        owes_redraw: Option<RedrawOwed>,
     },
     /// The slot is shown and nobody saw a frame of it: its surface had no image to draw into (an
     /// occluded window), or the window refused the layer the frame was presented on (ADR-0500 §4).
@@ -103,7 +103,11 @@ impl Drawn {
 /// the context's [`FAULT_REBUILDS`] fails its frame and holds
 /// [`Error::GpuFaultPersists`] as the slot's failure, once.
 ///
-/// The backend calls made after `call` (the glyphs a shown draw left out, the fault an unwound
+/// The panic of a display list or an effect layer the draw left out and answered all the same is
+/// held for the owner beside whatever the draw came to, and is no painter reset for it: what
+/// every window shows stands, and its next frame draws its damage alone (ADR-0540 §5).
+///
+/// The backend calls made after `call` (what a shown draw left out, the fault an unwound
 /// frame left, the loss of the device) run contained too; the first of their panics is answered
 /// beside the draw for the caller to hold as the slot's, after the draw's own.
 pub(super) fn draw<B: RasterBackend>(
@@ -118,12 +122,15 @@ pub(super) fn draw<B: RasterBackend>(
     let mut after = FirstPanic::new();
     let drawn = match caught.contain(|| call(backend, id)) {
         Some(Ok((outcome @ (PresentOutcome::Presented | PresentOutcome::NoDamage), counters))) => {
-            let owes_glyphs = outcome == PresentOutcome::Presented
-                && after.contain(|| backend.owes_glyphs(id)).unwrap_or(false);
+            let owes_redraw = if outcome == PresentOutcome::Presented {
+                after.contain(|| backend.owes_redraw(id)).flatten()
+            } else {
+                None
+            };
             Drawn::Shown {
                 outcome,
                 counters,
-                owes_glyphs,
+                owes_redraw,
             }
         }
         Some(Ok((PresentOutcome::NotShown, _))) => Drawn::NotShown,
@@ -182,6 +189,12 @@ pub(super) fn draw<B: RasterBackend>(
     };
     if verdict == Some(FrameStatus::DeviceLost) {
         after.contain(|| backend.lose_device());
+    }
+    if let Some(payload) = after.contain(|| backend.take_left_out_panic(id)).flatten() {
+        let extra = slot.inbox.lock().left_out.hold(payload);
+        if let Some(extra) = extra {
+            discard_payload(extra);
+        }
     }
     if !matches!(drawn, Drawn::Shown { .. }) {
         slot.owe_full(RESET);

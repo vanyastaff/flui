@@ -306,7 +306,7 @@ test-group = 'desktop-foreground'
 # moved meanwhile makes a report not their own, and the drag tests press the server's one pointer
 # and own `XdndSelection`, whose conversions another process's source would answer. Nextest runs a
 # process per test, so no in-process lock keeps them apart. A test outside these modules opens its
-# windows hidden, or on a server of its own (`testing::xvfb`).
+# windows hidden, or on a server of its own (`flui_platform::testing::xvfb`).
 [[profile.default.overrides]]
 filter = 'package(flui-native) & test(/^(window|owner|drag)::linux::x11::/)'
 test-group = 'x11-server'

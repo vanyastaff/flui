@@ -484,6 +484,27 @@ impl UiRuntime {
         first.resume();
     }
 
+    /// The window of `presentation` reported `event` of its popup `id`: tell
+    /// what shows the popup ([`WindowHandle::open_popup`]), inside this UI
+    /// runtime's owner scope, and what it changes is built on the next frame.
+    /// A presentation that closed or has no window hears nothing.
+    ///
+    /// [`WindowHandle::open_popup`]: flui_view::WindowHandle::open_popup
+    pub fn handle_popup(
+        &self,
+        presentation: PresentationId,
+        id: flui_foundation::PopupId,
+        event: flui_platform::popup::PopupEvent,
+    ) {
+        let Some(state) = self.presentations.get(presentation) else {
+            return;
+        };
+        let window = state.window_control.borrow().clone();
+        if let Some(window) = window {
+            self.enter(|_| window.popup(id, event));
+        }
+    }
+
     /// Deliver a system notice to every presentation's subscribers
     /// (`LifecycleHandle::subscribe_notices`), in the order notices arrive.
     ///

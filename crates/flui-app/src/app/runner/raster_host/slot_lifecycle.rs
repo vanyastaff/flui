@@ -604,6 +604,7 @@ impl RasterHost {
     /// (a target's `Drop` is not ours) is held in `caught` once the slot is
     /// gone.
     pub(super) fn detach_held(&mut self, address: PresentationAddress, caught: &mut FirstPanic) {
+        let unreported = self.take_frame_panics(address);
         let Some(placed) = self.placed.as_mut() else {
             return;
         };
@@ -617,18 +618,16 @@ impl RasterHost {
             flui_engine::executor::SnapshotRefusal::SlotGone,
             &mut self.snapshot_deliveries,
         );
-        if let Some(payload) = std::mem::replace(&mut slot.panic, FirstPanic::new()).into_payload()
-        {
+        for payload in unreported.into_iter().flatten() {
             // A window that closed before it reported its frame's panic (a
             // wake that unwound first, a window hidden since): the closing
             // window has no handler left to tell, and its close must not
             // throw a panic that is not the close's.
             tracing::error!(
-                panic =
-                    flui_foundation::panic::payload_text(&*payload).unwrap_or("<non-text payload>"),
+                panic = payload.text().unwrap_or("<non-text payload>"),
                 "raster host: a closing window's GPU panic was never reported"
             );
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
         // A slot the busy path's wait already took down answers stale; any
         // other stale answer is a fault the log keeps.

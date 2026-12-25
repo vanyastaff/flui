@@ -35,6 +35,7 @@ mod dpr_pipeline;
 #[path = "effect_descriptor_poison.rs"]
 mod effect_descriptor_poison;
 mod filter_reach;
+mod hidden_blocks;
 #[path = "hit_test_pipeline.rs"]
 mod hit_test_pipeline;
 #[path = "intrinsics_cache.rs"]
@@ -163,3 +164,4 @@ mod frame_reads;
 
 #[path = "configured_objects.rs"]
 mod configured_objects;
+mod unpainted_marks;

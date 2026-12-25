@@ -3,13 +3,13 @@
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::{Listenable, ListenerObserver};
-use flui_foundation::{ListenerCallback, MutatedDuringBuild, Subscription};
+use flui_foundation::{Listenable, ListenerCallback, ListenerObserver, Subscription};
+use flui_view::navigation::{RouteParseError, RoutePath};
 
 use super::routable::Routable;
-use super::router::{Editing, RouterEntry, RouterRetiredValues, RouterShared, clone_routes, paths};
-use crate::navigator::{NavigatorHandle, RouteId, RouteResult};
-use flui_view::navigation::{RouteParseError, RoutePath};
+use super::run::PushedResult;
+use super::stack_core::StackCore;
+use crate::navigator::{NavigatorHandle, RouteResult};
 
 /// An owned, cloneable capability to drive the nearest
 /// [`Router<R>`](super::Router), acquired with
@@ -19,6 +19,23 @@ use flui_view::navigation::{RouteParseError, RoutePath};
 /// and inert once the router unmounts: every edit then answers
 /// [`RouterError::Disposed`]. Each edit takes effect on the router's navigator
 /// at once; the pages it adds build on the next frame.
+///
+/// # Under an `Outlet`
+///
+/// In a shell and in the pages of its [`Outlet<C>`](super::Outlet),
+/// `Router::<C>::of(ctx)` answers a handle of the shell's **run**, the
+/// consecutive entries of one `#[nest]` variant with one printed prefix
+/// (ADR-0443 §2). It reads the run's child values and moves the run's entries
+/// and no other: a push stays in the run whatever the outer route type is.
+/// While another entry is above the run, every edit answers
+/// [`RouterError::NotCurrent`] and moves nothing; once the run has left the
+/// stack, [`RouterError::Disposed`], and the reads answer the value its shell
+/// was last built from.
+///
+/// A popup one of these pages opens is built on the outer navigator, above the
+/// shell, where `Router::<C>::of` finds no run: move the page's handle into it.
+///
+/// # Listening
 ///
 /// It is [`Listenable`]: its listeners are told when the [`stack`](Self::stack)
 /// changes, by an edit through any handle or a pop the navigator makes itself
@@ -30,75 +47,44 @@ use flui_view::navigation::{RouteParseError, RoutePath};
 /// when user code it runs after the commit panics. The router drops its
 /// listeners when it unmounts, so one may hold a handle to its router.
 pub struct RouterHandle<R: Routable> {
-    shared: Rc<RouterShared<R>>,
+    core: Rc<dyn StackCore<R>>,
 }
 
 impl<R: Routable> Clone for RouterHandle<R> {
     fn clone(&self) -> Self {
         Self {
-            shared: Rc::clone(&self.shared),
+            core: Rc::clone(&self.core),
         }
     }
 }
 
 impl<R: Routable> fmt::Debug for RouterHandle<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let routes = self.shared.routes();
         f.debug_struct("RouterHandle")
-            .field("stack", &paths(routes.0.iter().map(|route| &**route)))
-            .field("mounted", &self.shared.mounted.get())
+            .field("stack", &self.core.paths())
+            .field("mounted", &self.core.is_live())
             .finish()
     }
 }
 
 impl<R: Routable> RouterHandle<R> {
-    pub(super) fn new(shared: Rc<RouterShared<R>>) -> Self {
-        Self { shared }
-    }
-
-    fn mounted(&self) -> Result<(), RouterError> {
-        if self.shared.mounted.get() {
-            Ok(())
-        } else {
-            Err(RouterError::Disposed)
-        }
-    }
-
-    /// Whether an edit may run now: the router is mounted and its UI runtime
-    /// is not building (ADR-0330 §3). A refusal from `build` is reported on
-    /// the `flui.signals` target. The edit counts as running while the
-    /// returned guard lives.
-    pub(super) fn editable(&self) -> Result<Editing<'_>, RouterError> {
-        self.mounted()?;
-        let building = self.shared.build_phase.is_building();
-        MutatedDuringBuild::check(building, "Router").map_err(|_| RouterError::DuringBuild)?;
-        Ok(Editing::begin(&self.shared.editing))
-    }
-
-    /// The id of the top page.
-    fn top_page(&self) -> RouteId {
-        self.shared
-            .stack
-            .borrow()
-            .last()
-            .map(|entry| entry.id)
-            .expect("BUG: a mounted Router's stack always holds a page")
-    }
-
-    /// Pop the popups above the top page of `navigator`: they belong to it
-    /// (ADR-0330 §2).
-    fn dismiss_popups(&self, navigator: &NavigatorHandle) {
-        let top = self.top_page();
-        navigator.pop_until(|id| id == top);
+    pub(super) fn new(core: Rc<dyn StackCore<R>>) -> Self {
+        Self { core }
     }
 
     /// Push `route` as a new page, with its entrance transition. A value equal
     /// to the current top is pushed again.
     ///
+    /// A value that continues the top run (the same `#[nest]` variant with the
+    /// same printed prefix) becomes a page of the run's `Outlet`, and the shell
+    /// stays. The popups above the shell are popped first: the page would
+    /// otherwise open beneath them.
+    ///
     /// # Errors
     ///
-    /// [`RouterError::Disposed`] once the router has unmounted, and
-    /// [`RouterError::DuringBuild`] while its UI runtime builds.
+    /// [`RouterError::Disposed`] once the router has unmounted or the run has
+    /// left, [`RouterError::NotCurrent`] while another entry is above the run,
+    /// and [`RouterError::DuringBuild`] while its UI runtime builds.
     pub fn push(&self, route: R) -> Result<(), RouterError> {
         self.push_for_result::<()>(route).map(drop)
     }
@@ -115,70 +101,57 @@ impl<R: Routable> RouterHandle<R> {
     /// thread: `T` needs no `Send`, and neither the result nor the value
     /// crosses a thread.
     ///
+    /// A value that continues the top run is placed by the run's `Outlet`. Pushed
+    /// before that `Outlet` has registered (in the frame that pushed the
+    /// run's shell), the entry joins the stack with no page, and its result
+    /// resolves to `Ok(None)` when it leaves: a [`pop_with`](Self::pop_with)
+    /// that takes it delivers no value. A page whose `Outlet` another replaces
+    /// resolves to `Ok(None)` at that replacement, though its entry stays.
+    ///
     /// # Errors
     ///
-    /// [`RouterError::Disposed`] once the router has unmounted, and
-    /// [`RouterError::DuringBuild`] while its UI runtime builds.
+    /// [`RouterError::Disposed`] once the router has unmounted or the run has
+    /// left, [`RouterError::NotCurrent`] while another entry is above the run,
+    /// and [`RouterError::DuringBuild`] while its UI runtime builds.
     pub fn push_for_result<T: 'static>(&self, route: R) -> Result<RouteResult<T>, RouterError> {
-        let _editing = self.editable()?;
-        let navigator = self.shared.navigator()?;
-        let _told = self.shared.announce_on_exit();
-        let page = self.shared.page_route::<T>(&route);
-        let ((), result) = navigator.push_page(page, |id| {
-            self.shared
-                .stack
-                .borrow_mut()
-                .push(RouterEntry::new(id, route));
-        });
-        Ok(result)
+        let mut pushed = PushedResult::new();
+        self.core.push(route, &mut pushed)?;
+        Ok(pushed.into_result())
     }
 
     /// Replace the top page with `route`, running the entrance transition. Popups
     /// above the top page are popped first.
     ///
+    /// The value continues the run of the entry below the one it replaces,
+    /// as a [`push`](Self::push) continues the top run. A replaced entry
+    /// that was its run's bottom takes its shell with it: the value starts a
+    /// run of its own, whose shell is built from it. A handle of a run stays in
+    /// it instead: the shell keeps its page and its state, and is built again
+    /// from the new bottom entry.
+    ///
     /// # Errors
     ///
-    /// [`RouterError::Disposed`] once the router has unmounted, and
-    /// [`RouterError::DuringBuild`] while its UI runtime builds.
+    /// [`RouterError::Disposed`] once the router has unmounted or the run has
+    /// left, [`RouterError::NotCurrent`] while another entry is above the run,
+    /// and [`RouterError::DuringBuild`] while its UI runtime builds.
     pub fn replace(&self, route: R) -> Result<(), RouterError> {
-        let _editing = self.editable()?;
-        let navigator = self.shared.navigator()?;
-        let _told = self.shared.announce_on_exit();
-        self.dismiss_popups(&navigator);
-        self.mounted()?;
-        let target = self.top_page();
-        let page = self.shared.page_route::<()>(&route);
-        let retired = navigator.push_replacement_page(target, page, |id| {
-            let mut stack = self.shared.stack.borrow_mut();
-            let retired = stack
-                .iter()
-                .position(|entry| entry.id == target)
-                .map(|index| stack.remove(index));
-            stack.push(RouterEntry::new(id, route));
-            RouterRetiredValues(retired.into_iter().collect())
-        });
-        drop(retired);
-        Ok(())
+        self.core.replace(route)
     }
 
     /// Pop the top navigator route: a popup above the top page if there is
-    /// one, else the top page.
+    /// one, on the Router's navigator or on the `Outlet`'s that shows the
+    /// top entry, else the top page.
     ///
     /// Answers `Ok(false)` and changes nothing when the only thing left is one
     /// page: a Router always has a location, so it never empties the stack.
     ///
     /// # Errors
     ///
-    /// [`RouterError::Disposed`] once the router has unmounted, and
-    /// [`RouterError::DuringBuild`] while its UI runtime builds.
+    /// [`RouterError::Disposed`] once the router has unmounted or the run has
+    /// left, [`RouterError::NotCurrent`] while another entry is above the run,
+    /// and [`RouterError::DuringBuild`] while its UI runtime builds.
     pub fn pop(&self) -> Result<bool, RouterError> {
-        let _editing = self.editable()?;
-        let navigator = self.shared.navigator()?;
-        let popup_on_top = navigator.current() != Some(self.top_page());
-        if !popup_on_top && self.shared.stack.borrow().len() <= 1 {
-            return Ok(false);
-        }
-        Ok(navigator.pop())
+        self.core.pop(&mut NavigatorHandle::pop)
     }
 
     /// Pop the top navigator route, as [`pop`](Self::pop) does, delivering
@@ -193,16 +166,13 @@ impl<R: Routable> RouterHandle<R> {
     ///
     /// # Errors
     ///
-    /// [`RouterError::Disposed`] once the router has unmounted, and
-    /// [`RouterError::DuringBuild`] while its UI runtime builds.
+    /// [`RouterError::Disposed`] once the router has unmounted or the run has
+    /// left, [`RouterError::NotCurrent`] while another entry is above the run,
+    /// and [`RouterError::DuringBuild`] while its UI runtime builds.
     pub fn pop_with<T: 'static>(&self, value: T) -> Result<bool, RouterError> {
-        let _editing = self.editable()?;
-        let navigator = self.shared.navigator()?;
-        let popup_on_top = navigator.current() != Some(self.top_page());
-        if !popup_on_top && self.shared.stack.borrow().len() <= 1 {
-            return Ok(false);
-        }
-        Ok(navigator.pop_with(value))
+        let mut value = Some(value);
+        self.core
+            .pop(&mut |navigator| value.take().is_some_and(|value| navigator.pop_with(value)))
     }
 
     /// Navigate to `location`: derive its stack with
@@ -215,119 +185,33 @@ impl<R: Routable> RouterHandle<R> {
     /// without a transition, and only the new top runs its entrance. A page below the point where the stacks diverge is
     /// rebuilt from scratch, so its state is not kept.
     ///
+    /// A handle of a run reads `location` as a child location (`/privacy`, not
+    /// `/settings/privacy`) and reconciles the run's entries alone, under the
+    /// same shell.
+    ///
     /// # Errors
     ///
     /// [`RouterError::Parse`] when `location` does not parse or matches no
-    /// route — the stack is then unchanged — [`RouterError::Disposed`] once
-    /// the router has unmounted, and [`RouterError::DuringBuild`] while its UI
+    /// route (the stack is then unchanged), [`RouterError::Disposed`] once the
+    /// router has unmounted or the run has left, [`RouterError::NotCurrent`]
+    /// while another entry is above the run, and
+    /// [`RouterError::DuringBuild`] while its UI
     /// runtime builds.
     pub fn go(&self, location: &str) -> Result<(), RouterError> {
-        let editing = self.editable()?;
-        let path = RoutePath::parse(location)?;
-        self.go_within(editing, &path)
-    }
-
-    /// [`go`](Self::go) to a location already parsed: how an inbound URL
-    /// reaches the router.
-    pub(super) fn go_path(&self, path: &RoutePath) -> Result<(), RouterError> {
-        let editing = self.editable()?;
-        self.go_within(editing, path)
-    }
-
-    fn go_within(&self, _editing: Editing<'_>, path: &RoutePath) -> Result<(), RouterError> {
-        let _told = self.shared.announce_on_exit();
-        let navigator = self.shared.navigator()?;
-        // Parsed values can own arbitrary destructors, including values in the
-        // retained prefix. Protect them before popup dismissal delivers effects.
-        let mut target = RouterRetiredValues(R::back_stack(path)?);
-        if target.0.is_empty() {
-            return Err(RouterError::Parse(RouteParseError::NoMatch {
-                path: path.clone(),
-            }));
-        }
-        // The routes' `==` runs on a snapshot, outside the stack's borrow, and
-        // may navigate: only the matching pages still in place are kept.
-        let common_prefix = || {
-            let pages = self.shared.pages();
-            let equal = pages
-                .0
-                .iter()
-                .zip(&target.0)
-                .take_while(|((_, route), target)| **route == **target)
-                .count();
-            let stack = self.shared.stack.borrow();
-            let shared_len = stack
-                .iter()
-                .zip(&pages.0[..equal])
-                .take_while(|(entry, (id, _))| entry.id == *id)
-                .count();
-            (shared_len, stack.len())
-        };
-        let mut prefix = common_prefix();
-        if prefix.0 != target.0.len() {
-            self.dismiss_popups(&navigator);
-            self.mounted()?;
-            // Popup observers may have navigated again. No cached index or
-            // kept-page identity survives that user-effect boundary.
-            prefix = common_prefix();
-        }
-        let (shared_len, current_len) = prefix;
-        if shared_len == target.0.len() {
-            if shared_len < current_len {
-                let keep = self.shared.stack.borrow()[shared_len - 1].id;
-                navigator.pop_until(|id| id == keep);
-            }
-            return Ok(());
-        }
-
-        let keep = shared_len
-            .checked_sub(1)
-            .map(|index| self.shared.stack.borrow()[index].id);
-        // Move the admitted values into the stack; do not leave their original
-        // copies in an unguarded temporary across observer delivery.
-        let mut added = RouterRetiredValues(target.0.split_off(shared_len));
-        let top = added
-            .0
-            .last()
-            .expect("BUG: the new stack is longer than the shared part");
-        let below_pages = added.0[..added.0.len() - 1]
-            .iter()
-            .map(|route| self.shared.page_route::<()>(route))
-            .collect();
-        let top_page = self.shared.page_route::<()>(top);
-
-        let retired = navigator.replace_tail(keep, below_pages, top_page, |ids| {
-            let mut stack = self.shared.stack.borrow_mut();
-            let retired = stack.split_off(shared_len);
-            stack.extend(
-                ids.into_iter()
-                    .zip(std::mem::take(&mut added.0))
-                    .map(|(id, route)| RouterEntry::new(id, route)),
-            );
-            RouterRetiredValues(retired)
-        });
-        drop(retired);
-        Ok(())
+        self.core.go(location)
     }
 
     /// The current location: the top route's path.
     #[must_use]
     pub fn location(&self) -> RoutePath {
-        self.shared
-            .location()
-            .expect("BUG: a Router's stack always holds a page once it is built")
+        self.core.location()
     }
 
     /// The top route. Its `Clone` runs after the router's stack is released,
     /// so it may drive this router.
     #[must_use]
     pub fn current(&self) -> R {
-        let routes = self.shared.routes();
-        let top = routes
-            .0
-            .last()
-            .expect("BUG: a Router's stack always holds a page once it is built");
-        R::clone(top)
+        self.core.current()
     }
 
     /// The route stack, bottom to top, as every committed edit left it: what
@@ -339,15 +223,16 @@ impl<R: Routable> RouterHandle<R> {
     /// may drive this router; the result is the stack as it was when read.
     #[must_use]
     pub fn stack(&self) -> Vec<R> {
-        let routes = self.shared.routes();
-        clone_routes(routes.0.iter().map(|route| &**route))
+        self.core.stack()
     }
 
     /// Whether a [`pop`](Self::pop) would remove a page: more than one page is
-    /// on the stack.
+    /// on the stack, the Router's whole stack for a handle of a run too, whose
+    /// last entry leaves with its shell. A run that is not current has nothing
+    /// to pop.
     #[must_use]
     pub fn can_pop(&self) -> bool {
-        self.shared.stack.borrow().len() > 1
+        self.core.can_pop()
     }
 }
 
@@ -355,27 +240,12 @@ impl<R: Routable> Listenable for RouterHandle<R> {
     /// Once the router has unmounted the listener is dropped, not kept: it
     /// would never be told, and one holding this handle would keep the
     /// router's state alive.
-    fn listen(&self, listener: ListenerCallback) -> flui_foundation::Subscription {
-        let notifier = &self.shared.announcer.notifier;
-        let subscription = notifier.listen(listener);
-        if !self.shared.mounted.get() {
-            // Unmounted: the listener would never be told — drop it and hand
-            // the caller the inert form.
-            drop(subscription);
-            return Subscription::inert();
-        }
-        subscription
+    fn listen(&self, listener: ListenerCallback) -> Subscription {
+        self.core.listen(listener)
     }
-    fn listen_with_recovery(&self, relay: ListenerObserver) -> flui_foundation::Subscription {
-        let notifier = &self.shared.announcer.notifier;
-        let subscription = notifier.listen_with_recovery(relay);
-        if !self.shared.mounted.get() {
-            // Unmounted: the relay would never be told — drop it and hand
-            // the caller the inert form.
-            drop(subscription);
-            return Subscription::inert();
-        }
-        subscription
+
+    fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
+        self.core.listen_with_recovery(relay)
     }
 }
 
@@ -389,8 +259,9 @@ pub enum RouterError {
         /// `type_name` of `R`.
         route_type: &'static str,
     },
-    /// The Router this handle names has unmounted.
-    #[error("the Router this handle names has been disposed")]
+    /// The Router this handle names has unmounted, or the run it names has left
+    /// the stack.
+    #[error("the Router or the run this handle names has been disposed")]
     Disposed,
     /// The location did not produce a route.
     #[error(transparent)]
@@ -404,4 +275,8 @@ pub enum RouterError {
     /// callback.
     #[error("a Router was edited during build")]
     DuringBuild,
+    /// The handle is one of a run, and another entry is above the run: the
+    /// edit would move entries the user does not see. Nothing moved.
+    #[error("the run this handle names is not on top of the Router's stack")]
+    NotCurrent,
 }

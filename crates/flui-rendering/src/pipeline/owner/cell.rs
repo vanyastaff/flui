@@ -290,7 +290,7 @@ impl PipelineCell {
         update: impl FnOnce(&mut R) -> crate::RenderUpdateImpact,
     ) -> Option<crate::RenderUpdateImpact> {
         let mut update = Some(update);
-        self.update_checked_out(id, std::any::TypeId::of::<R>(), &mut |object| {
+        self.update_render_object_any(id, std::any::TypeId::of::<R>(), &mut |object| {
             let render_object = object
                 .downcast_mut::<R>()
                 .expect("BUG: the checkout compared the render object's type with R's");
@@ -301,13 +301,13 @@ impl PipelineCell {
         })
     }
 
-    /// The part of [`update_render_object`](Self::update_render_object) that
-    /// does not depend on the render object's type: the checkout, the lending
-    /// and the restore. It is compiled once, so each render object type an
-    /// element updates adds only the downcast and its own update; inlined, it
-    /// would be copied into every view type's element (ADR-0405).
+    /// [`update_render_object`](Self::update_render_object) by the type's id: `update`
+    /// takes the object as [`Any`](std::any::Any), of the type `type_id` names.
+    ///
+    /// It is compiled once: a caller that serves many render object types pays for no
+    /// copy of the checkout, the lending and the restore for each (ADR-0405).
     #[inline(never)]
-    fn update_checked_out(
+    pub fn update_render_object_any(
         &self,
         id: flui_foundation::RenderId,
         type_id: std::any::TypeId,
@@ -543,10 +543,10 @@ impl PipelineCell {
     /// As [`Self::with_mut`]: when a `with`/`with_mut` borrow from this cell
     /// is live.
     pub fn scene_applied(&self, version: &flui_layer::SceneVersion) {
-        // The version replaced drops once the owner is back in its slot: its
-        // annotations are user values.
-        let replaced = self.with_mut(|owner| owner.scene_applied(version));
-        drop(replaced);
+        // Announced once the owner is back in its slot: that runs code the pipeline does not own.
+        if let Some(applied) = self.with_mut(|owner| owner.scene_applied(version)) {
+            applied.announce();
+        }
     }
 
     /// The node the owner publishes its frame at
@@ -577,8 +577,8 @@ impl PipelineCell {
         self.with_mut(PipelineOwner::run_layout_alone)
     }
 
-    /// Reports the semantics diagnostics the last frames queued, as
-    /// `tracing` warnings.
+    /// Reports the semantics diagnostics the last frames queued to `tracing`
+    /// ([`flui_semantics::report_diagnostic`]).
     ///
     /// A frame driver calls this once the frame has returned and it holds no
     /// lock of its own: a subscriber is user code and may reach this cell or

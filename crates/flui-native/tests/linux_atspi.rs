@@ -439,11 +439,11 @@ mod cases {
     }
 
     /// Start Xvfb on a display number no other server holds
-    /// (`flui_native::testing::xvfb`, whose `-noreset` keeps the server up
+    /// (`flui_platform::testing::xvfb`, whose `-noreset` keeps the server up
     /// once the launcher holds no X connection), leading a process group of
     /// its own as the session's other programs do.
     fn x_server() -> (Child, String) {
-        flui_native::testing::xvfb::start(|command| {
+        flui_platform::testing::xvfb::start(|command| {
             command
                 .args(["-screen", "0", "1024x768x24"])
                 .process_group(0);

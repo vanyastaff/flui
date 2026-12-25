@@ -59,6 +59,7 @@ use super::history::{DeferredEffect, FlushOutcome, RouteHistory};
 use super::modal_route::ModalHandle;
 use super::observer::{NavigatorObserver, Notification, deliver};
 use super::overlay_route::NavigatorRoute;
+use super::page_stack::PagesOf;
 use super::page_transitions::{AdoptedTransitions, PageTransitions};
 use super::result::RouteResult;
 use super::route::{AnyResult, RouteId, RoutePopDisposition, UndeliveredResult};
@@ -185,6 +186,9 @@ struct NavigatorShared {
     /// The enclosing modal route this navigator sits inside, if nested;
     /// re-resolved on every `build` and cleared in `dispose`.
     enclosing_page: RefCell<Option<super::PageHandle>>,
+    /// Whose its pages are. A Router owns this navigator, so [`PagesOf`] holds
+    /// its stack weakly.
+    pages_of: RefCell<PagesOf>,
     /// Its place in the presentation's Back descent (ADR-0443 §3).
     back: super::back_root::BackStacks,
     /// The tokens of the elements mounted over this handle. A handle outlives
@@ -923,6 +927,7 @@ impl NavigatorHandle {
             nested_hero_registration: RefCell::new(None),
             enclosing: RefCell::new(None),
             enclosing_page: RefCell::new(None),
+            pages_of: RefCell::default(),
             back: super::back_root::BackStacks::new(),
             mounted: RefCell::new(Vec::new()),
             user_gestures_in_progress: Rc::new(Cell::new(0)),
@@ -1666,6 +1671,12 @@ impl NavigatorHandle {
         self.shared.history.borrow().current()
     }
 
+    /// The present routes, bottom to top: a route leaving with its exit
+    /// transition is not among them.
+    pub(crate) fn present_route_ids(&self) -> Vec<RouteId> {
+        self.shared.history.borrow().present_ids().collect()
+    }
+
     /// The route stack, bottom → top.
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
@@ -1693,6 +1704,31 @@ impl NavigatorHandle {
                 .next()
                 .is_some()
             && !self.removes_last_page(&history, route)
+    }
+
+    /// Say whose this navigator's pages are.
+    pub(crate) fn set_pages_of(&self, pages_of: PagesOf) {
+        self.shared.pages_of.replace(pages_of);
+    }
+
+    /// The navigator that holds the popups this navigator's routes open: the
+    /// outermost one of their stack, or this one where they are of none.
+    /// `None` once the stack has let them go.
+    pub(super) fn popup_host(&self) -> Option<NavigatorHandle> {
+        let stack = match &*self.shared.pages_of.borrow() {
+            PagesOf::Navigator => return Some(self.clone()),
+            PagesOf::Stack(stack) => stack.upgrade()?,
+            PagesOf::Released => return None,
+        };
+        stack.popup_host().filter(NavigatorHandle::is_mounted)
+    }
+
+    /// The stack this navigator's pages belong to.
+    pub(super) fn page_stack(&self) -> Option<Rc<dyn super::page_stack::PageStack>> {
+        match &*self.shared.pages_of.borrow() {
+            PagesOf::Stack(stack) => stack.upgrade(),
+            PagesOf::Navigator | PagesOf::Released => None,
+        }
     }
 
     /// Whether this navigator's UI runtime is building now. A mutation a
@@ -1848,8 +1884,31 @@ impl NavigatorHandle {
         self.shared.registries.modals.borrow().get(&id).cloned()
     }
 
+    /// Whether a swipe that takes the page `route` off takes one entry of the
+    /// Router it belongs to, one whose inner page lets it leave; `true` for a
+    /// route of no Router. Asked when the swipe starts and when it ends: the
+    /// run of a shell may have gained an entry in between.
+    pub(crate) fn swipe_takes_one_entry(&self, route: RouteId) -> bool {
+        super::page_stack::stack_of(self, route).is_none_or(|stack| stack.swipes(route))
+    }
+
+    /// Whether a pop of `route` takes an entry of its local history.
+    pub(super) fn pops_internally(&self, route: RouteId) -> bool {
+        let history = self.shared.history.borrow_mut();
+        history.will_handle_pop_internally(route) == Some(true)
+    }
+
+    /// Whether `route` lets a pop take it: no scope of its page refuses, and
+    /// it has no entry of its own for the pop to take instead.
+    pub(crate) fn lets_leave(&self, route: RouteId) -> bool {
+        let history = self.shared.history.borrow_mut();
+        history.will_handle_pop_internally(route) == Some(false)
+            && history.vetoes_pop(route) == Some(false)
+    }
+
     /// Whether `route` may start an edge-swipe-back gesture right now.
-    /// Requires: not the first (present) route, does not handle its own pop, the
+    /// Requires: not the first (present) route, not a page that stands for
+    /// several entries of its Router, does not handle its own pop, the
     /// pop disposition allows it (no `PopScope` veto), and the primary animation
     /// has finished. There is no fullscreen-dialog route flag (see
     /// `PageRoute::back_gesture`'s doc), so that condition is not checked.
@@ -1859,6 +1918,9 @@ impl NavigatorHandle {
     /// overlapping gesture start.
     pub(crate) fn pop_gesture_enabled(&self, route: RouteId) -> bool {
         if self.user_gesture_in_progress() {
+            return false;
+        }
+        if !self.swipe_takes_one_entry(route) {
             return false;
         }
         // The veto is *this* route's own, not the top of the stack's —

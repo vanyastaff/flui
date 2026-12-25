@@ -179,6 +179,8 @@ pub(in crate::app) enum RuntimeEvent {
     /// The platform shell invoked system Back (Android's
     /// `OnBackInvokedCallback` or the browser's `popstate` listener).
     SystemBack,
+    /// What the window system made of a popup of the window.
+    Popup(flui_foundation::PopupId, flui_platform::popup::PopupEvent),
     /// The platform gave the window a surface again: the last one's picture went
     /// with it, so the window paints in full.
     #[cfg(not(target_arch = "wasm32"))]
@@ -321,6 +323,9 @@ impl RuntimeEvent {
             }
             Self::SystemBack => {
                 return target.system_back(host.effects());
+            }
+            Self::Popup(id, event) => {
+                return target.popup(id, event, host.effects());
             }
             Self::Resized(metrics) => WindowObservation::Metrics(metrics),
             Self::InsetsChanged(insets) => WindowObservation::Insets(insets),

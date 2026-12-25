@@ -176,7 +176,8 @@ impl RasterSlot {
         self.host.paces_by_refresh(self.address)
     }
 
-    /// Report the first panic of the window's frames since the last report
+    /// Report the panics of the window's frames since the last report
+    /// ([`RasterHost::take_frame_panics`](super::RasterHost::take_frame_panics))
     /// to `ui_runtime`, which hands it to the application's frame-failure
     /// handler, then resume a panic of the work that met the host busy (a
     /// closed window's detach), which no window's handler owns. Run at the
@@ -185,11 +186,11 @@ impl RasterSlot {
     pub(crate) fn report_frame_panic(&self, ui_runtime: &crate::app::ui_runtime::UiRuntime) {
         let address = self.address;
         let mut caught = FirstPanic::new();
-        if let Some(payload) = self
+        let panics = self
             .host
-            .try_with(|host| host.take_frame_panic(address))
-            .flatten()
-        {
+            .try_with(|host| host.take_frame_panics(address))
+            .unwrap_or_default();
+        for payload in panics.into_iter().flatten() {
             let _reported = caught.contain(|| {
                 ui_runtime.report_contained_panic(address, payload.payload(), payload.location());
             });
@@ -366,7 +367,10 @@ impl RasterSlot {
     /// settled: the window's pacing then waits for their settlement, which
     /// wakes it, instead of arming its fallback.
     #[cfg_attr(
-        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        all(
+            any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+            not(all(test, feature = "testing"))
+        ),
         expect(dead_code, reason = "only the desktop loop turns a raster thread")
     )]
     pub(crate) fn has_pending(&self) -> bool {

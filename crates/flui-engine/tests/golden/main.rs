@@ -1398,14 +1398,14 @@ variant_names!(DrawOp, DRAW_OPS, draw_op_tag:
 variant_names!(Layer, LAYERS, layer_tag:
     Picture, ClipRect, ClipRRect, ClipPath, ClipSuperellipse, Offset, Transform, Opacity,
     ColorFilter, ImageFilter, ShaderMask, BackdropFilter, Leader, Follower, AnnotatedRegion,
-    MeshSurface,
+    MeshSurface, Popup,
 );
 
 /// The variants no golden scene draws: a `Texture` needs a window slot's
 /// registered external texture, and a `MeshSurface` diverts its subtree
-/// into a 3D mesh material.
+/// into a 3D mesh material and a `Popup` its own onto another surface.
 const UNCOVERED_DRAW_OPS: &[&str] = &["Texture"];
-const UNCOVERED_LAYERS: &[&str] = &["MeshSurface"];
+const UNCOVERED_LAYERS: &[&str] = &["MeshSurface", "Popup"];
 
 /// The golden scenes together draw every variant of `DrawOp` and `Layer`
 /// that `variant_names!` lists, except the ones named as uncovered.

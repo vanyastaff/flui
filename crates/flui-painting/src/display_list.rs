@@ -372,9 +372,10 @@ impl DisplayList {
     ///
     /// A cut extent is what a draw and its clips share, or a strip of the clip where they
     /// share nothing, so it meets every pixel that touches both while the pixels stand
-    /// upright in the list's space. One that a transform outside the list turns touches the
-    /// two beside it: a reader under such a transform takes the extent grown by
-    /// [`Matrix4::pixel_reach`] of it.
+    /// upright in the list's space. One that a transform outside the list turns can stand beside
+    /// it by a part of itself, half a pixel where the transform scales both axes alike and more
+    /// where it stretches one: a reader under such a transform adds that to the extent once it
+    /// is mapped.
     #[must_use]
     pub fn damage_extent(&self) -> Option<DamageExtent> {
         self.damage

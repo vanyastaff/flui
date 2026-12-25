@@ -16,6 +16,7 @@ use crate::{
 use super::{PipelineOwner, subtree_arena::ensure_stack};
 
 mod caught;
+mod child_blocks;
 mod child_order;
 mod composer;
 mod effect_layers;
@@ -30,6 +31,7 @@ mod retire;
 mod scratch;
 mod settled_tracks;
 
+use child_blocks::{BlockLook, ChildBlocks};
 pub(super) use child_order::ChildPaintOrder;
 use child_order::PaintedChildren;
 use composer::{FragmentComposer, PaintOutcome};
@@ -38,7 +40,7 @@ use kept_chunks::PaintedSlots;
 use layer_updates::LayerPatch;
 use measure::Look;
 use node::{Entered, Recorded, RecordedFor};
-use reach::{Cull, Edge, FragmentReach, Reach, Walked};
+use reach::{Cull, FragmentReach, Reach, Walked};
 pub(super) use records::{BoundaryRecord, FrameRecord, Orphan, StagedScene};
 use records::{Placed, Refreshed};
 pub(super) use scratch::PaintScratch;
@@ -274,11 +276,7 @@ impl PipelineOwner {
                 // The reaches kept over it hold the old one: a row
                 // that holds it is walked again to learn where it
                 // reaches now (ADR-0490 §7).
-                let mut at = Some(id);
-                while let Some(node) = at {
-                    work.reach.forget(node);
-                    at = self.render_tree.parent(node);
-                }
+                work.reach.forget_over(&self.render_tree, id);
                 self.settle_reach(&mut staged, id, root_id, &mut repaint_next);
             }
             self.staged_scene = Some(staged);
@@ -324,9 +322,9 @@ impl PipelineOwner {
         }
 
         // Dirty-list residue scan: any queued node the paint did not REACH
-        // (multi-root, detached subtree, or a child its parent stopped laying
-        // out). Warn + clear so the bug is visible AND the dirty list doesn't
-        // accumulate across frames.
+        // (multi-root, detached subtree, or a child the picture leaves out).
+        // Clear, so that the dirty list doesn't accumulate across frames, and
+        // warn of what nothing explains, so that the bug is visible.
         //
         // Keyed on what the walk recorded, not on the node still being flagged
         // needs-paint. That flag is cleared by the walk itself while a pass
@@ -335,8 +333,9 @@ impl PipelineOwner {
         for dirty_node in self.scheduler.nodes_needing_paint() {
             let reached = walked && scratch.composer.visited.contains(&dirty_node.id);
             if !reached && let Some(render_node) = self.render_tree.get(dirty_node.id) {
-                // The walk leaves a poisoned node's subtree out on purpose
-                // (ADR-0478 §4): an entry inside the hole is no bug.
+                // What keeps a subtree out of the picture is no bug: a hole on
+                // purpose (ADR-0478 §4), a page another covers, a group at an
+                // opacity of zero, a sliver scrolled out of view.
                 if self.under_paint_poison(dirty_node.id) {
                     tracing::debug!(
                         id = dirty_node.id.as_u64(),
@@ -344,12 +343,19 @@ impl PipelineOwner {
                         "run_paint: a dirty node under a render object whose paint panicked \
                          is left out; flag cleared, boundary record dropped"
                     );
+                } else if self.left_out_of_the_picture(dirty_node.id) {
+                    tracing::debug!(
+                        id = dirty_node.id.as_u64(),
+                        depth = dirty_node.depth,
+                        "run_paint: a dirty node is kept out of the picture on purpose; \
+                         flag cleared, boundary record dropped"
+                    );
                 } else {
                     tracing::warn!(
                         id = dirty_node.id.as_u64(),
                         depth = dirty_node.depth,
                         "run_paint: dirty node not reached by root descent (multi-root, \
-                         detached subtree, or a child its parent stopped laying out); \
+                         detached subtree); \
                          paint dropped, flag cleared, boundary record dropped"
                     );
                 }
@@ -408,6 +414,31 @@ impl PipelineOwner {
             }
         }
         wake
+    }
+
+    /// Whether the paint keeps `id` out of the picture on purpose: `id` is in the tree of the root,
+    /// and at it or on the way to it there is a node whose subtree is not drawn
+    /// ([`paint_walk_draws`](Self::paint_walk_draws)), or one its parent's last paint did not draw
+    /// or its latest layout did not place.
+    fn left_out_of_the_picture(&self, id: RenderId) -> bool {
+        let tree = &self.render_tree;
+        let mut left_out = false;
+        let mut at = id;
+        while let Some(node) = tree.get(at) {
+            left_out |= !self.paint_walk_draws(at, node);
+            let Some(parent_id) = tree.parent(at) else {
+                break;
+            };
+            let Some(parent) = tree.get(parent_id) else {
+                break;
+            };
+            left_out |= !node.was_placed_by(parent_id, parent.layout_generation())
+                || tree
+                    .child_index(parent_id, at)
+                    .is_some_and(|slot| !self.last_paint_drew_slot(parent_id, slot));
+            at = parent_id;
+        }
+        left_out && self.root_id() == Some(at)
     }
 
     /// Whether `id` or one of its ancestors is in the paint-poison table, so
@@ -512,11 +543,10 @@ impl PipelineOwner {
     /// one a clip would hide by the reach it kept is painted again before it is left out.
     fn unsettle_over_queued(&self, composer: &mut FragmentComposer<'_, '_, '_>) {
         for queued in self.scheduler.nodes_needing_paint() {
-            let mut at = Some(queued.id);
-            while let Some(node) = at {
-                composer.work.reach.forget(node);
-                at = self.render_tree.parent(node);
-            }
+            composer
+                .work
+                .reach
+                .forget_over(&self.render_tree, queued.id);
             let mut parent = self
                 .boundary_records
                 .get(&queued.id)
@@ -571,12 +601,7 @@ impl PipelineOwner {
                 inputs,
             );
         } else {
-            self.paint_subtree(
-                composer,
-                root_id,
-                PaintSite::root(None, Edge::at(self.device_pixel_ratio())),
-                inputs,
-            );
+            self.paint_subtree(composer, root_id, PaintSite::root(None), inputs);
         }
         composer.pop_layer();
         composer.finish_frame(self, root_id, root_is_boundary);
@@ -756,7 +781,6 @@ impl PipelineOwner {
             anchor,
             placed_as_before,
             cull,
-            edge,
         } = site;
         let Some(render_node) = self.render_tree.get(node_id) else {
             return Walked::of(Reach::Nothing, cull);
@@ -806,14 +830,21 @@ impl PipelineOwner {
             let layer_id = composer.push_layer(node_id, layer);
             // Record where this node's own effect layers landed, so a later
             // frame can rebuild just these and replay everything else.
-            composer.record_effect_layer(node_id, layer_id, origin, own.reach);
+            composer.record_effect_layer(node_id, layer_id, origin, own);
         }
         composer.work.own_effects = own_effects;
 
         let mut painted_children = PaintedChildren::default();
         // Which slots this paint painted, to tell a child painted again.
         let mut painted_slots = PaintedSlots::default();
-        let mut reach = FragmentReach::new(cull, edge, own);
+        let mut reach = FragmentReach::new(cull, own);
+        // Blocks of children the clips hide together; a parent of few has none.
+        let mut blocks =
+            composer
+                .work
+                .reach
+                .blocks
+                .take(node_id, children, render_node.layout_generation());
         // A parent of one child is itself the subtree a clip hides.
         let leaves_out = children > 1;
         for at in start..end {
@@ -860,7 +891,7 @@ impl PipelineOwner {
                     continue;
                 }
                 FragmentOp::PushTransform(transform) => {
-                    reach.open_transform(transform.matrix());
+                    reach.open_transform();
                     painted_children.open_transform();
                     composer.push_layer(
                         node_id,
@@ -877,7 +908,38 @@ impl PipelineOwner {
                 FragmentOp::Children(slots) => (slots, None),
                 FragmentOp::ChildAt { index, offset } => (index..index + 1, Some(offset)),
             };
-            for index in slots {
+            let mut next = slots.start;
+            while next < slots.end {
+                let index = next;
+                if let Some(blocks) = &mut blocks
+                    && offset_override.is_none()
+                    && let Some(block) = blocks.starting_at(index, &slots)
+                    && let Some(walked) = self.step_over(
+                        composer,
+                        render_node,
+                        blocks,
+                        block.clone(),
+                        origin,
+                        reach.cull(),
+                    )
+                {
+                    painted_slots.paint_run(
+                        &mut composer.work.painted_slots,
+                        children,
+                        &painted_children,
+                        block.clone(),
+                    );
+                    painted_children.paint_run(block.clone());
+                    reach.add_child(walked);
+                    next = block.end;
+                    continue;
+                }
+                next += 1;
+                #[cfg(any(test, feature = "testing"))]
+                self.probes.child_looked_at();
+                if let Some(blocks) = &mut blocks {
+                    blocks.come_to(index, origin);
+                }
                 // A second paint of a child in the content is not where
                 // its first one was, and neither is its subtree's.
                 let repeated = painted_slots.paint(
@@ -895,7 +957,7 @@ impl PipelineOwner {
                 // committed by the layout walk; paint_child_at
                 // overrides it explicitly.
                 let child_offset = offset_override.unwrap_or_else(|| child_node.offset());
-                let (cull, edge) = reach.clips();
+                let cull = reach.cull();
                 if child_node.is_repaint_boundary() {
                     // Left out when a clip open here hides its content whole (ADR-0490 §6).
                     reach.add_child(self.place_boundary(
@@ -914,7 +976,6 @@ impl PipelineOwner {
                     anchor,
                     placed_as_before: children_placed_as_before && !repeated,
                     cull,
-                    edge,
                 };
                 // Inline children paint in the parent's layer space,
                 // origin baked in, into pictures of their own.
@@ -927,8 +988,17 @@ impl PipelineOwner {
                     composer.work.reach.forget(child_id);
                     self.paint_subtree(composer, child_id, site, inputs)
                 };
+                if let Some(blocks) = &mut blocks
+                    && offset_override.is_none()
+                    && composer.work.reach.holds(child_id, false)
+                {
+                    blocks.learn(index, painted);
+                }
                 reach.add_child(painted);
             }
+        }
+        if let Some(blocks) = blocks {
+            composer.work.reach.blocks.put_back(node_id, blocks);
         }
         painted_slots.release(&mut composer.work.painted_slots);
         composer.end_fragment(start);
@@ -940,6 +1010,39 @@ impl PipelineOwner {
         }
 
         reach.finish(read_anchor)
+    }
+
+    /// Steps over the children of `parent` in the slots `block`, painted at `origin`, when the
+    /// clips open around them hide them all by the reaches kept of them, and answers what a look at
+    /// each would have learned of them together. The mark is the one each would have been taken
+    /// at: nothing is recorded between them.
+    fn step_over(
+        &self,
+        composer: &mut FragmentComposer<'_, '_, '_>,
+        parent: &crate::storage::RenderNode,
+        blocks: &mut ChildBlocks,
+        block: std::ops::Range<usize>,
+        origin: Offset,
+        cull: Cull,
+    ) -> Option<Walked> {
+        let BlockLook::Hidden { walked, ask } = blocks.look(block.start, origin, cull) else {
+            return None;
+        };
+        if ask {
+            let start = block.start;
+            let holds = |&child: &RenderId| {
+                self.render_tree
+                    .get(child)
+                    .is_some_and(|node| composer.work.reach.holds(child, node.owes_paint_work()))
+            };
+            if !parent.children().get(block)?.iter().all(holds) {
+                return None;
+            }
+            blocks.stands(start);
+        }
+        // Seals the parent's open run.
+        composer.mark();
+        Some(walked)
     }
 
     /// Paints the child `child_id` into the content the composer is building, or leaves it
@@ -958,9 +1061,7 @@ impl PipelineOwner {
         mut site: PaintSite,
         inputs: &PaintInputs<'_>,
     ) -> Walked {
-        let PaintSite {
-            origin, cull, edge, ..
-        } = site;
+        let PaintSite { origin, cull, .. } = site;
         let mark = composer.mark();
         match self.look(composer, child_id, child_node, site, inputs) {
             Look::Hidden(walked) => return walked,
@@ -978,7 +1079,7 @@ impl PipelineOwner {
             // and is painted each time to learn it again.
             painted.reach = Reach::Pinned;
         }
-        composer.work.reach.keep(child_id, origin, edge, painted)
+        composer.work.reach.keep(child_id, origin, painted)
     }
 
     /// Keeps the children `node_id` painted, in the order they lie over each other and at the
@@ -1274,12 +1375,7 @@ impl PipelineOwner {
             .filter(|record| !record.stale && !composer.retaken(id))
             .map(|record| &record.content);
         composer.begin_boundary(Some(id), previous);
-        let walked = self.paint_subtree(
-            composer,
-            id,
-            PaintSite::root(region_anchor, Edge::at(self.device_pixel_ratio())),
-            inputs,
-        );
+        let walked = self.paint_subtree(composer, id, PaintSite::root(region_anchor), inputs);
         let build = composer.end_boundary();
         let node = match committed {
             Some(record) => record.node,
@@ -1347,20 +1443,17 @@ struct PaintSite {
     placed_as_before: bool,
     /// What the clips open around the node leave visible (ADR-0490).
     cull: Cull,
-    /// How far past a clip's edge ink still shares a device pixel with it here.
-    edge: Edge,
 }
 
 impl PaintSite {
     /// The site of a content's root: at its origin, where it was, under no clip or transform of the
-    /// content, where a device pixel is `edge` wide.
-    fn root(anchor: Option<AnchorFrame>, edge: Edge) -> Self {
+    /// content.
+    fn root(anchor: Option<AnchorFrame>) -> Self {
         Self {
             origin: Offset::ZERO,
             anchor,
             placed_as_before: true,
             cull: Cull::Open,
-            edge,
         }
     }
 }

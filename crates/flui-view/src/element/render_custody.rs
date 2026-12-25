@@ -8,7 +8,7 @@
 //! hooks: a [`RenderView`] itself, or the state of a
 //! [`StatefulRenderView`](crate::StatefulRenderView).
 
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 
 use flui_foundation::RenderId;
 use flui_foundation::panic::FirstPanic;
@@ -28,6 +28,7 @@ use crate::{
     RenderObjectContext, RenderView,
     owner::LifecycleHook,
     tree::{ElementTree, RenderPlace, contain_cleanup},
+    view::RenderUpdate,
 };
 
 /// Creates the element's render object with `create`, configured in full, and
@@ -269,29 +270,57 @@ pub(crate) fn push<V, A, R>(
     render_id: RenderId,
     core: &ElementCore<V, A>,
     owner: &mut crate::ElementOwner<'_>,
-    update: impl FnOnce(&RenderObjectContext<'_>, &mut R) -> RenderUpdateImpact,
+    mut update: impl FnMut(&RenderObjectContext<'_>, &mut R) -> RenderUpdateImpact,
 ) where
     V: Clone + 'static,
     A: ElementArity,
     R: 'static,
 {
+    push_any(
+        render_id,
+        core.state(),
+        owner,
+        TypeId::of::<V>(),
+        TypeId::of::<R>(),
+        &mut |ctx, render_object| {
+            let render_object = render_object
+                .downcast_mut()
+                .expect("BUG: the checkout compared the render object's type with R's");
+            update(ctx, render_object)
+        },
+    );
+}
+
+/// The part of [`push`] that names neither the view nor the render object,
+/// compiled once (ADR-0405).
+#[inline(never)]
+fn push_any(
+    render_id: RenderId,
+    core: &CoreState,
+    owner: &mut crate::ElementOwner<'_>,
+    view_type: TypeId,
+    object_type: TypeId,
+    update: &mut RenderUpdate<'_, dyn Any>,
+) {
     let pipeline_owner = core
-        .pipeline_owner()
+        .pipeline_owner
+        .as_ref()
         .expect("BUG: an element that owns a render object has a PipelineOwner");
-    let ctx = context(core.state(), owner);
+    let ctx = context(core, owner);
     let lane = owner.interaction_dispatch.as_ref();
     let registered = lane.and_then(InteractionDispatchHandle::target_mark);
     let mut caught = FirstPanic::new();
-    // `PipelineCell::update_render_object` checks the render object out of its
-    // tree slot before invoking `update`, so application code inside `update`
-    // (delegates, replaced values' `Drop`s) runs with no pipeline borrow held.
-    let updated = pipeline_owner.update_render_object::<R>(render_id, |render_object| {
-        // A panic here replaces the element with an ErrorView, through the
-        // caller; the failed update reports no impact, so none is applied.
-        caught
-            .contain(|| update(&ctx, render_object))
-            .unwrap_or(RenderUpdateImpact::NONE)
-    });
+    // The render object is checked out of its tree slot before `update` is
+    // invoked, so application code inside it (delegates, replaced values'
+    // `Drop`s) runs with no pipeline borrow held.
+    let updated =
+        pipeline_owner.update_render_object_any(render_id, object_type, &mut |render_object| {
+            // A panic here replaces the element with an ErrorView, through the
+            // caller; the failed update reports no impact, so none is applied.
+            caught
+                .contain(|| update(&ctx, render_object))
+                .unwrap_or(RenderUpdateImpact::NONE)
+        });
     assert!(
         updated.is_some(),
         "BUG: a render element's RenderId must resolve to a live node holding its render \
@@ -300,9 +329,9 @@ pub(crate) fn push<V, A, R>(
     if caught.is_held() {
         withdraw_targets(lane, registered);
         stage_hook_panic(
-            core.state(),
+            core,
             owner,
-            TypeId::of::<V>(),
+            view_type,
             LifecycleHook::Update,
             "updating the render object of RenderElement",
             &caught,

@@ -1088,11 +1088,12 @@ fn a_withheld_frame_retried_over_a_reset_painter_paints_a_new_version() {
                     SubmitVerdict::Refused,
                     "the sibling's render panics"
                 );
-                let panic = slot
+                let [panic, left_out] = slot
                     .host
-                    .try_with(|host| host.take_frame_panic(sibling))
-                    .flatten()
-                    .expect("the sibling holds its frame's panic");
+                    .try_with(|host| host.take_frame_panics(sibling))
+                    .expect("the host is idle");
+                assert!(left_out.is_none(), "the backend left nothing out");
+                let panic = panic.expect("the sibling holds its frame's panic");
                 drop(panic);
             }
         }
@@ -1110,6 +1111,62 @@ fn a_withheld_frame_retried_over_a_reset_painter_paints_a_new_version() {
             renders(&slots)
         );
     }
+}
+
+/// A frame drawn without a list whose recording panicked settles by what became of that draw: one
+/// the window withheld is retried and presents, where a frame that failed for a panic waits for the
+/// window's next change. The panic is reported once, as contained, whichever it was
+/// (ADR-0540 §5).
+///
+/// Red-check: hold the panic as the slot's failure in the executor and the withheld frame is
+/// refused, with nothing retried.
+#[test]
+fn a_retry_beside_a_contained_panic_is_retried() {
+    use std::cell::RefCell;
+
+    use flui_runtime::frame_failure::{FailureDisposition, FrameFailureHandler, FrameFailureKind};
+
+    for withheld in [false, true] {
+        let (mut ui_runtime, mut slot, slots) = window_shown();
+        let reports = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::clone(&reports);
+        ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+            let is_a_panic = matches!(report.kind, FrameFailureKind::CallbackPanic { .. });
+            seen.borrow_mut().push((is_a_panic, report.disposition));
+        })));
+        slots.leave_an_entry_out("a list panicked");
+        if withheld {
+            slots.script_render(ScriptedAnswer::Answer(
+                flui_engine::executor::PresentOutcome::NotShown,
+            ));
+        }
+        let presented = window_frame(&mut slot, &mut ui_runtime);
+        assert_eq!(presented, !withheld);
+        for _ in 0..2 {
+            slot.report_frame_panic(&ui_runtime);
+        }
+        let told = [(true, FailureDisposition::Contained)];
+        assert_eq!(*reports.borrow(), told, "withheld: {withheld}");
+        if withheld {
+            let retried = slot.pump(&mut ui_runtime, web_time::Instant::now(), None);
+            assert!(retried, "the retry presents");
+        }
+    }
+}
+
+/// A window that closes before it reported the panic its shown frame left a list out for says so
+/// in the log, as for the panic of a failed frame: nothing else is left to tell it.
+///
+/// Red-check: take only the failed frame's panic in `RasterHost::detach_held`.
+#[test]
+fn a_closing_window_logs_the_panic_a_shown_frame_was_drawn_without() {
+    let (mut host, slots) = host();
+    slots.leave_an_entry_out("a list panicked");
+    let submitted = TestScene::new(AT).submit(&mut host);
+    assert_eq!(submitted, SubmitVerdict::Presented);
+    flui_testing::log_capture::disarm_interest_cache();
+    let ((), log) = flui_testing::log_capture::capture(|| host.detach(address()));
+    assert_eq!(log.count_containing("a list panicked"), 1, "{log}");
 }
 
 /// A window drawn through a slot of an inline host over scripted slots, its

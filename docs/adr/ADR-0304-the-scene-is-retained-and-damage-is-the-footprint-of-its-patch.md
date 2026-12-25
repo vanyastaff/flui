@@ -64,7 +64,9 @@
   what they hold and over blocks of siblings of every kind; it stepped over blocks of chunks alone.
   2026-12-24: §7 reads the watched leaders the patch may have moved, and no longer each of them; §4
   has a stored bound hold under any upright scale above its node, where it took one below 1 as 1,
-  and a blur reach as far along the axis a map stretches less as along the other.
+  and a blur reach as far along the axis a map stretches less as along the other. 2026-12-25: §4 keeps how
+  far a turned pixel stands beside what a clip left in device pixels; it grew the box by a pixel's reach,
+  which a node took at a scale of 1 for a turn inside it.
 
 ## Context and problem statement
 
@@ -372,28 +374,20 @@ the surface to a node cuts the node's footprint by the whole
 pixels it touches once mapped to the surface, since
 an anti-aliased clip's edge can show content in a pixel it covers in part (for a hard clip,
 which snaps, that is an over-report). A clip inside a node's own content cuts what it holds in the
-space of the clip, and keeps there what a pixel of the surface can show of the two: a pixel's reach
-along each axis of that space is read from the map to the surface that the footprint knows. Where
-the map keeps the sides of a rect upright, a pixel that touches the clip and the content touches
-what they share, and the cut is exact. Where it turns, a pixel can touch both beside a corner of
-that, so what is kept grows by that reach, within the clip. Where they share nothing, what is kept is the
-strip of the clip within that reach of the content, and nothing where the clip stands further. A blur is in
-the content by then, as far as the renderer takes it on the surface, and a cut spends it; a perspective
-bounds no reach and keeps the whole clip. A display list is cut the same way by the clips it
-records, in its own space and with no map to read: its extent holds the box a draw and its clips
-share, or a strip of the clip where they share nothing. An upright pixel that touches the two
-touches that box or that strip whatever its size, since the three meet on each axis. One that is
-turned there touches the two beside it, within the pixel's reach. So a map that turns what it takes
-first grows each box by that reach, a box a node stores as one read from a list. A footprint of an
-entry of the content knows the whole chain, but for what an effect a patch only composites again
-holds, which is folded once for both versions. A node's stored bound, which the cull and the footprint
-of a placed or slotted node read, knows the content's own maps, and what it keeps of a clip holds
-under any upright scale above the node (ADR-0517); a turn above it grows it where it is read. A clip
-that cuts a blur, and a clip layer that cuts what it holds under a turn inside the content, it keeps
-whole. A box that a display list or a child node cut under such a turn, or an effect read alone, it
-cannot measure for the chain above: that grows by what a pixel no wider than a unit of the node's
-space reaches, where one under a scale below 1 is wider
-([gap](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)). A
+space of the clip, and keeps there what a pixel of the surface can show of the two: what they share,
+or where they share nothing the strip of the clip nearest to the content. A pixel whose sides the map
+keeps upright and that touches the clip and the content touches that box or that strip whatever its
+size, since the three meet on each axis. One that a map turns stands beside it by a part of itself,
+half a pixel under a turn that scales both axes alike. That distance is kept in device pixels beside the
+box, as the kernel is, and grows the footprint once the box is mapped, whatever scale stands above it
+(ADR-0517). A display list is cut the same way by the clips it records, in its own space, so its box and
+the one a child node stores are read alike. A footprint of an entry of the content knows the whole chain,
+but for what an effect a patch only composites again holds, which is folded once for both versions. Under
+a chain that is known content too far from the clip for one pixel to touch both is cut away, by a pixel's
+reach along each axis of the clip's space; a blur is in the content by then, as far as the renderer takes
+it on the surface, and a cut spends it; and a perspective bounds no reach and keeps the whole clip. A
+node's stored bound, which the cull and the footprint of a placed or slotted node read, keeps the strip
+however far the content is, and keeps whole a clip that cuts a blur or that a motion track turns. A
 follower's map counts as it resolves. A chain takes
 each transform as the renderer does, by what it makes of the plane: two turns out of the plane, one
 inside the other, flatten one after another and do not add up as their product would (ADR-0437). A
@@ -576,7 +570,7 @@ settlement of a frame of the current tree owes its version, and a debt for a lat
 lineage is never replaced by an older one. The retry repaints the tree in full instead when the
 target changed since the version was applied or a newer version was applied since the withheld
 one: the newest tree is drawn. A repaint the host asks for in between (a device rebuilt, a surface
-restored, a display changed, or a painter the executor let go, which the executor counts in
+restored, a display changed, or a painter that went with a failed frame, which the executor counts in
 the `painter_epoch` of `RasterSender::device` and the host reads before each frame, ADR-0305 §7, §8) dirties the
 tree, and that frame applies a new version as any frame that paints does; a retry that reaches a
 raster side whose recordings went (a resource epoch advanced) records again what it draws, since a

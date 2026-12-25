@@ -4071,14 +4071,14 @@ fn a_rebuilt_device_forgets_the_glyphs_the_old_one_left_out() {
 /// A backend whose read of the glyphs left out panics keeps the frame it presented: the frame
 /// settles, the slot holds the panic for its owner, and no frame is asked for.
 ///
-/// Red-check: read `owes_glyphs` outside the containment of `draw::draw`, and the panic leaves
+/// Red-check: read `owes_redraw` outside the containment of `draw::draw`, and the panic leaves
 /// the frame unsettled.
 #[test]
 fn a_panicking_read_of_the_glyphs_left_out_leaves_the_presented_frame_settled() {
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     let slot = at.slot;
-    rig.backend.panic_in_next_owes_glyphs();
+    rig.backend.panic_in_next_owes_redraw();
     let snapshot = snapshot(at, 1, DamageRegion::Unchanged, scene());
     let _receipt = (rig.sender)
         .send(RasterCommand::Frame { slot, snapshot })
@@ -4092,4 +4092,80 @@ fn a_panicking_read_of_the_glyphs_left_out_leaves_the_presented_frame_settled() 
         Some(SlotFailure::Panicked(_))
     ));
     assert!(!rig.sender.take_redraw_owed(slot));
+}
+
+/// A draw that left waiting entries out asks for a frame each time, the same scene's too, since
+/// each draw of it tries one at least (ADR-0540 §2).
+///
+/// Red-check: ask for entries once a scene, as for glyphs, and the second draw asks for none.
+#[test]
+fn a_scene_with_entries_that_wait_asks_after_every_draw() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let shown = scene();
+    rig.backend.leave_entries_waiting(2);
+    let asked = [1, 2, 3].map(|epoch| {
+        let scene = Scene::from_version(shown.version().clone());
+        let snapshot = snapshot(at, epoch, DamageRegion::Unchanged, scene);
+        let slot = at.slot;
+        let _receipt = (rig.sender)
+            .send(RasterCommand::Frame { slot, snapshot })
+            .expect("the frame is accepted");
+        let _ = rig.executor.step();
+        assert_eq!(drain(&rig.sender, slot).len(), 1);
+        rig.sender.take_redraw_owed(slot)
+    });
+    assert_eq!(asked, [true, true, false]);
+}
+
+/// The panic that a frame was drawn without is held beside whatever became of the frame, as no
+/// failure of its slot, and no owner is told of a painter that went. The first one waits for its
+/// owner and a later one is dropped.
+///
+/// Red-check: hold it as the slot's failure and `take_failure` answers it; count the painter in
+/// `draw::draw` and the epoch moves.
+#[test]
+fn a_contained_panic_is_held_beside_the_frames_status() {
+    use flui_foundation::panic::{discard_payload, payload_text};
+
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let slot = at.slot;
+    let painters = rig.sender.device().painter_epoch;
+    let mut epoch = 0;
+    let mut draw = |rig: &mut Rig, answer: PresentOutcome, message: &'static str| {
+        rig.backend.leave_an_entry_out(message);
+        rig.backend.script_render(ScriptedAnswer::Answer(answer));
+        epoch += 1;
+        let snapshot = snapshot(at, epoch, DamageRegion::Unchanged, scene());
+        let _receipt = (rig.sender)
+            .send(RasterCommand::Frame { slot, snapshot })
+            .expect("the frame is accepted");
+        let _ = rig.executor.step();
+        let settled = drain(&rig.sender, slot);
+        assert_eq!(settled.len(), 1);
+        assert!(!settled[0].panicked, "the frame is no failure");
+        settled[0].status
+    };
+    let told = |rig: &Rig| {
+        assert!(rig.sender.take_failure(slot).is_none());
+        let payload = rig.sender.take_left_out_panic(slot)?;
+        let text = payload_text(&*payload).map(str::to_owned);
+        discard_payload(payload);
+        text
+    };
+
+    for (answer, status) in [
+        (PresentOutcome::Presented, FrameStatus::Presented),
+        (PresentOutcome::NotShown, FrameStatus::NotShown),
+    ] {
+        assert_eq!(draw(&mut rig, answer, "a list panicked"), status);
+        assert_eq!(told(&rig).as_deref(), Some("a list panicked"), "{status:?}");
+        assert_eq!(told(&rig), None, "{status:?}: taken once");
+    }
+    let _first = draw(&mut rig, PresentOutcome::Presented, "the first");
+    let _second = draw(&mut rig, PresentOutcome::Presented, "the second");
+    assert_eq!(told(&rig).as_deref(), Some("the first"));
+    assert_eq!(told(&rig), None);
+    assert_eq!(rig.sender.device().painter_epoch, painters);
 }

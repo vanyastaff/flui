@@ -47,6 +47,7 @@ impl GpuContext {
         if updates.frames.is_empty() && updates.surfaces.is_empty() && record.textures.is_none() {
             return Ok(());
         }
+        record.poisoned.textures_changed();
         record
             .textures
             .get_or_insert_default()

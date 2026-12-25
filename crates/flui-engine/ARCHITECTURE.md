@@ -133,7 +133,8 @@ pipelines an earlier run kept are read.
 
 A picture can lack glyphs: the atlas had no room for them until its frame ended ([ADR-0511] §2). The slot
 then asks its owner for one more frame of the scene (`RasterSender::take_redraw_owed`), once until a draw
-of the slot owes none. A scene in motion asks when it rests, since its next tick draws them.
+of the slot owes none. It asks after each draw while an entry that panicked waits to be tried again
+([ADR-0540] §2). A scene in motion asks when it rests, since its next tick is such a draw.
 
 A frame that supersedes a pending one takes its damage, and `SendOutcome::Replaced` names the one that
 will not be drawn. Every other accepted frame settles once, on every exit, under its own stamp
@@ -467,7 +468,9 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
   [ADR-0495]). A mode the driver refuses is dropped for the slot's life, and each presented frame names the
   mode it got.
 - **An acquisition reconfigures once.** What stays wrong after that is the frame's answer. A suboptimal texture
-  is presented, and its surface configured right after.
+  is presented, and its surface configured right after. On Vulkan a surface whose last frame ended without a
+  present is configured before it is asked, since wgpu gives that frame's image back to no Vulkan swap chain
+  (`OwedConfigures`).
 - **Shaders blend in extended sRGB encoding.** A surface is negotiated from HDR to wide gamut to sRGB, and any
   encoding but the working one is converted by the blit ([ADR-0256]).
 - **Backends are tried in the order of the platform's family**, each on an instance of its own: Vulkan then GLES,
@@ -488,8 +491,8 @@ frame's `FrameStatus`, which the owner acts on, and what became of the slot's su
 | `Failed` | what a retry cannot change: content, a limit, a configuration | the frame is over; the error names why |
 
 - **A list's own fault costs that list.** An error of a display list or an effect rewinds the recording to where
-  it began, and the frame is drawn without it and counts it ([ADR-0463]). A limit, a closing error and a panic
-  are the frame's.
+  it began, and the frame is drawn without it and counts it ([ADR-0463]). A limit and a closing error are the
+  frame's.
 - **A GPU fault fails the frame whose work raised it** ([ADR-0460] §1). An error window is open on the frame's
   thread while the frame is prepared and while it draws; in a browser, where the answer comes later, error scopes
   bring it back to the slot under the frame's epoch. A frame with a fault commits nothing and lets the painter go. Metal's
@@ -499,8 +502,13 @@ frame's `FrameStatus`, which the owner acts on, and what became of the slot's su
   holds `Error::GpuFaultPersists`.
 - **A lost device is rebuilt on a backoff and given up** ([ADR-0267]). Every frame meanwhile settles as
   `DeviceLost`. A rebuild uploads each slot's external textures again and starts its caches empty.
-- **A panic is contained to its frame.** It drops the painter and with it every recording, settles the frame as
-  `Retry` and leaves the slot owing a full repaint; `PainterEpoch` tells the owner ([ADR-0305] §7).
+- **A list that panics is left out as one that is refused** ([ADR-0540]). The painter the panic tore goes, and the
+  frame is drawn again at once by a new one, without the list or the effect layer it unwound in. The slot's
+  `PoisonedEntries` hold that entry out of later frames until something it is recorded from changes. Its owner
+  takes the panic from `RasterSender::take_left_out_panic`; no other window repaints. A capture leaves nothing out.
+- **Any other panic is contained to its frame.** It drops the painter and with it every recording, settles the frame
+  as `Retry` and leaves the slot owing a full repaint; `PainterEpoch` tells the owner ([ADR-0305] §7). A panic of
+  lyon costs neither: the fill it was cutting is drawn from its tiles.
 - **An unpaid debt survives.** Whatever ends a frame before it is shown, what it owed is owed by the next.
 
 ## Cache maintenance
@@ -546,7 +554,8 @@ what is still held stays counted.
 |---|---|
 | Unit tests beside a module | a model without a device: damage, plans, ledger, admission, geometry |
 | The executor over `testing::ScriptedSlots` | orders of commands, settlements, rebuilds and panics, without a GPU |
-| Slots on wgpu's no-op backend, with scripted acquisitions | a window's frame up to its present; no test presents to a real surface ([gap](../../docs/gaps.md#no-engine-test-presents-to-a-surface)) |
+| Slots on wgpu's no-op backend, with scripted acquisitions | a window's frame up to its present, and what each answer of its surface does to it |
+| `tests/window_present.rs`, on an X server of its own | what a window shows after a frame, over the driver's own swap chain: its pixels, its size, that it hears of a present before it, and the frame's time on the GPU (Linux) |
 | `src/tests`, with `testing` | pixels read back from a local adapter, against the exact area, a reference drawing or the general route |
 | The `golden` target | a frame of each render domain, on the one adapter `goldens.toml` names |
 | `painter_warm_path_allocation`, `warm_frame_allocations` | that recording, graph and tick of a warm frame allocate nothing outside wgpu |
@@ -569,7 +578,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | Executor, slots, threads | [ADR-0091], [ADR-0287], [ADR-0305], [ADR-0323], [ADR-0432] |
 | Scene, damage, retained image, snapshots | [ADR-0068], [ADR-0304], [ADR-0306], [ADR-0464], [ADR-0469], [ADR-0472] |
 | Motion tracks | [ADR-0439], [ADR-0530] |
-| Errors, faults, device loss | [ADR-0101], [ADR-0267], [ADR-0460], [ADR-0463] |
+| Errors, faults, device loss | [ADR-0101], [ADR-0267], [ADR-0460], [ADR-0463], [ADR-0540] |
 | Memory and admission | [ADR-0100], [ADR-0461], [ADR-0511] |
 | Measurement | [ADR-0388], [ADR-0459], [ADR-0516] |
 | Pipelines and their warm-up | [ADR-0456], [ADR-0513], [ADR-0519] |
@@ -675,3 +684,4 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0527]: ../../docs/adr/ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md
 [ADR-0528]: ../../docs/adr/ADR-0528-text-takes-the-stripes-of-its-display-where-its-place-is-opaque.md
 [ADR-0530]: ../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md
+[ADR-0540]: ../../docs/adr/ADR-0540-a-display-list-whose-recording-panics-is-left-out-and-its-frame-is-drawn-again-at-once.md

@@ -21,6 +21,7 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::ListenerCallback;
 use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Point, Rect, Size};
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ChangeNotifier, Listenable, ListenerObserver};
 use flui_layer::{LayerLink, SceneVersion, WatchedLeaders};
 use flui_scheduler::PostFrameHandle;
@@ -55,6 +56,8 @@ pub struct LeaderGeometry {
     /// pinned sliver header over a row included, does not narrow it, so it
     /// can be wider than the approximate paint clip
     /// `PipelineOwner::presented_placement` reports for the leader's node.
+    /// Under a popup it is the popup's page cut by the clips below that alone, which may lie past
+    /// the window.
     /// `Rect::ZERO` when the clips leave nothing, clips that only touch the
     /// window or each other included, and when [`Self::transform`] is
     /// `None`.
@@ -214,22 +217,19 @@ impl LeaderWatches {
     /// it: the scene a frame's paint was just applied as, at
     /// `device_pixel_ratio` in a window of `window` logical pixels (the
     /// root's laid-out size), and every leader where one of those two changed.
-    /// Queues a delivery for each live watch whose logical geometry changed by
-    /// more than rounding ([`same_reading`]): a watch whose reading is the
-    /// same keeps the value it holds. Watches are read and queued in the order
-    /// they were made.
+    /// Each live watch whose logical geometry changed by more than rounding
+    /// ([`same_reading`]) holds the new one and is owed a delivery; a watch
+    /// whose reading is the same keeps the value it holds. Watches are read
+    /// and owed in the order they were made.
     ///
-    /// Listeners run in the post-frame lane, but the scheduler's hook for a
-    /// scheduled frame and a `tracing` subscriber run here. The version is held
-    /// last, so when one of them panics the next check finds that the watched
-    /// leaders were told of another version than the one held, and reads them all.
-    #[must_use = "the replaced version drops its annotations, user code"]
+    /// Runs no code the owner does not own, so the caller may hold the
+    /// pipeline: that is left to [`AppliedScene::announce`].
     pub(crate) fn check(
-        &self,
+        self: &Rc<Self>,
         version: &SceneVersion,
         device_pixel_ratio: DevicePixelRatio,
         window: Size<f64>,
-    ) -> Option<SceneVersion> {
+    ) -> AppliedScene {
         let mut reading = {
             let held = self.committed.borrow();
             let mut live = self.live.borrow_mut();
@@ -254,7 +254,7 @@ impl LeaderWatches {
             std::mem::take(reading)
         };
         reading.sort_unstable_by_key(|entry| entry.place);
-        for entry in reading.drain(..) {
+        reading.retain(|entry| {
             #[cfg(feature = "testing")]
             self.probes.leader_read();
             entry.take(leader_geometry(
@@ -262,32 +262,94 @@ impl LeaderWatches {
                 entry.link,
                 device_pixel_ratio,
                 window,
-            ));
-        }
-        self.live.borrow_mut().reading = reading;
-        // The version replaced goes back to the caller, which drops it once
-        // no pipeline borrow is held: an annotation's `Drop` is user code.
-        let previous =
+            ))
+        });
+        let replaced =
             self.committed
                 .borrow_mut()
                 .replace((version.clone(), device_pixel_ratio, window));
-        previous.map(|(previous, _, _)| previous)
+        AppliedScene {
+            changed: reading,
+            replaced: replaced.map(|(version, ..)| version),
+            watches: Rc::clone(self),
+        }
+    }
+}
+
+/// What a version taken in by [`PipelineOwner::scene_applied`] leaves to do
+/// that runs code the pipeline does not own: the watches of the leaders it
+/// moved are to be told, and the version it replaced is to be dropped.
+///
+/// [`PipelineOwner::scene_applied`]: super::PipelineOwner::scene_applied
+#[must_use = "a leader watch hears of the version once this is announced"]
+pub struct AppliedScene {
+    changed: Vec<Rc<WatchEntry>>,
+    replaced: Option<SceneVersion>,
+    watches: Rc<LeaderWatches>,
+}
+
+impl fmt::Debug for AppliedScene {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppliedScene")
+            .field("changed", &self.changed.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl AppliedScene {
+    /// Queues a delivery to each watch whose leader moved, in the post-frame
+    /// lane it was made with, and drops the version replaced.
+    ///
+    /// Call it with no borrow of the pipeline held. The scheduler's hook for a
+    /// scheduled frame, a `tracing` subscriber and the `Drop` of an annotation
+    /// run here, and may ask the pipeline for a watch: the version is the one
+    /// its watches start from by now.
+    ///
+    /// # Panics
+    ///
+    /// With the first panic of that code, once every watch has its delivery.
+    pub fn announce(self) {
+        let Self {
+            mut changed,
+            replaced,
+            watches,
+        } = self;
+        let mut first = FirstPanic::new();
+        for entry in changed.drain(..) {
+            first.contain(|| entry.queue());
+            // It may be the last clone of a watch let go of meanwhile, and drop
+            // the listeners' captures.
+            first.retire(entry);
+        }
+        // Back for its room, unless a frame applied meanwhile left its own.
+        if let Ok(mut live) = watches.live.try_borrow_mut()
+            && live.reading.capacity() < changed.capacity()
+        {
+            live.reading = changed;
+        }
+        first.retire(replaced);
+        first.resume();
     }
 }
 
 impl WatchEntry {
     /// Holds `geometry`, the reading of a scene just applied, where it is
-    /// another than the one held, and queues its delivery.
-    fn take(self: &Rc<Self>, geometry: Option<LeaderGeometry>) {
+    /// another than the one held, and answers whether it was.
+    fn take(&self, geometry: Option<LeaderGeometry>) -> bool {
         let previous = self.geometry.get();
         if same_reading(previous, geometry) {
-            return;
+            return false;
         }
         if previous.is_some() && geometry.is_none() {
             self.absence_epoch
                 .set(self.absence_epoch.get().wrapping_add(1));
         }
         self.geometry.set(geometry);
+        true
+    }
+
+    /// Queues a delivery to the listeners, unless one waits already.
+    fn queue(self: &Rc<Self>) {
         if self.queued.replace(true) {
             return;
         }
@@ -361,14 +423,19 @@ fn leader_geometry(
             return None;
         }
         let window = Rect::from_origin_size(Point::ZERO, window);
-        let clip = match placement.clip {
-            None => Some(window),
-            Some(clip) => window.intersect(&Rect::from_ltrb(
+        let clip = placement.clip.map(|clip| {
+            Rect::from_ltrb(
                 logical(clip.left()),
                 logical(clip.top()),
                 logical(clip.right()),
                 logical(clip.bottom()),
-            )),
+            )
+        });
+        let clip = match clip {
+            // A popup's surface ends at its page, not at the window's edge.
+            Some(clip) if placement.on_popup => Some(clip),
+            Some(clip) => window.intersect(&clip),
+            None => Some(window),
         }
         .filter(|clip| clip.width() > 0.0 && clip.height() > 0.0)
         .unwrap_or(Rect::ZERO);
