@@ -333,16 +333,24 @@ pub(crate) fn a_panic_the_application_survives_fails_its_step() {
     t.finish();
 }
 
-/// A failure no step was running for fails the end.
+/// A failure no step was running for fails the end, whether the end tears the application down or
+/// meets it as it quits by itself.
 pub(crate) fn a_panic_after_the_last_step_fails_the_end() {
-    let (run, shared) = start();
-    let mut t = Tester::attach_any(run);
-    let _ = t.settle();
-    shared.breaks.set(true);
-    let report = t.try_finish().expect_err("the state panics as it goes");
-    let reasons = failed(&report.unpassed, "run");
-    assert_eq!(reasons.len(), 1, "{report:?}");
-    assert!(reasons[0].contains("the state broke"), "{reasons:?}");
+    for quits in [false, true] {
+        let (run, shared) = start();
+        let mut t = Tester::attach_any(run);
+        let _ = t.settle();
+        shared.breaks.set(true);
+        let app = shared.app.take().expect("the application is up");
+        if quits {
+            app.request_quit().expect("the loop takes the quit");
+        }
+        drop(app);
+        let report = t.try_finish().expect_err("the state panics as it goes");
+        let reasons = failed(&report.unpassed, "run");
+        assert_eq!(reasons.len(), 1, "quits: {quits}, {report:?}");
+        assert!(reasons[0].contains("the state broke"), "{reasons:?}");
+    }
 }
 
 /// An application that cannot start says why.
@@ -409,19 +417,22 @@ pub(crate) fn a_failure_names_the_window_it_happened_in() {
     main.finish();
 }
 
-/// A timer rings in a window nobody sees, which has no frames: the loop gives the application its
-/// turn when the timer is due.
-pub(crate) fn a_timer_rings_in_a_covered_window() {
-    let (run, shared) = start();
-    let mut t = Tester::attach_any(run);
-    t.tap(&find::button("Later"));
-    let native = t.connection_mut().native_window().expect("it is open");
-    native.simulate_occlusion(true);
-    t.pump_for(LATER * 2);
-    assert_eq!(*shared.status.borrow(), "Rang");
-    native.simulate_occlusion(false);
-    t.expect(&find::text("Status: Rang"), matcher::exists());
-    t.finish();
+/// A timer rings in a window at rest, which is asked for a frame when it is due, and in one nobody
+/// sees, which has no frames: there the loop gives the application its turn. No wait of the
+/// test's keeps either window going.
+pub(crate) fn a_timer_rings_in_a_resting_window_and_in_a_covered_one() {
+    for covered in [false, true] {
+        let (run, shared) = start();
+        let mut t = Tester::attach_any(run);
+        t.tap(&find::button("Later"));
+        let native = t.connection_mut().native_window().expect("it is open");
+        native.simulate_occlusion(covered);
+        t.pump_for(LATER * 2);
+        assert_eq!(*shared.status.borrow(), "Rang", "covered: {covered}");
+        native.simulate_occlusion(false);
+        t.expect(&find::text("Status: Rang"), matcher::exists());
+        t.finish();
+    }
 }
 
 /// What the operating system opens the application with reaches it as it does a running one, and

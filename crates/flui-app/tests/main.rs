@@ -609,8 +609,8 @@ fn app_run() {
                 app_run::a_failure_names_the_window_it_happened_in as fn(),
             ),
             (
-                "app_run::a_timer_rings_in_a_covered_window",
-                app_run::a_timer_rings_in_a_covered_window as fn(),
+                "app_run::a_timer_rings_in_a_resting_window_and_in_a_covered_one",
+                app_run::a_timer_rings_in_a_resting_window_and_in_a_covered_one as fn(),
             ),
             (
                 "app_run::a_panic_that_ends_the_run_is_what_the_next_step_says",
