@@ -15,7 +15,6 @@ use flui_platform::{
 };
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_compositor::WlCompositor;
-use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_shm::WlShm;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_client::{Connection, EventQueue, Proxy, QueueHandle};
@@ -275,7 +274,6 @@ impl WaylandLoop {
         let devices = DataDevices::new();
         let clipboard = H::clipboard(last_input.clone(), devices.clone());
         let mut state = WaylandState {
-            outputs: Vec::new(),
             live: live.clone(),
             input: Rc::clone(&input),
             clipboard: Rc::clone(&clipboard),
@@ -585,27 +583,17 @@ impl WaylandLoop {
 
     /// The loop's binding of `output`, while the compositor announces it.
     #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn output_proxy(&self, output: OutputName) -> Option<WlOutput> {
-        self.dispatching(|_, state| {
-            state
-                .outputs
-                .iter()
-                .find(|(name, _)| *name == output)
-                .map(|(_, proxy)| proxy.clone())
-        })
+    pub(crate) fn output_proxy(
+        &self,
+        output: OutputName,
+    ) -> Option<wayland_client::protocol::wl_output::WlOutput> {
+        self.protocol.live.proxy(output)
     }
 
-    /// The loop's binding of the live output matching `display`, if any.
-    pub(crate) fn output_for_display(&self, display: DisplayId) -> Option<WlOutput> {
-        let live = self.protocol.live.names();
-        let output = self.displays.output_of(display, &live)?;
-        self.dispatching(|_, state| {
-            state
-                .outputs
-                .iter()
-                .find(|(name, _)| *name == output)
-                .map(|(_, proxy)| proxy.clone())
-        })
+    /// The live output matching `display`, if any.
+    pub(crate) fn output_for_display(&self, display: DisplayId) -> Option<OutputName> {
+        self.displays
+            .output_of(display, &self.protocol.live.names())
     }
 
     /// Dispatch what the compositor already sent: the windows record it.

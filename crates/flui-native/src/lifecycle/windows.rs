@@ -805,7 +805,7 @@ pub(crate) mod messages {
         pub(crate) fn is_news(&self, event: HostEvent, slept: Duration) -> bool {
             self.last
                 .replace(Some((event, slept)))
-                .is_none_or(|(last, then)| last != event || slept > then + Self::SAME)
+                .is_none_or(|(last, then)| last != event || slept.saturating_sub(then) > Self::SAME)
         }
     }
 

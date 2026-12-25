@@ -145,8 +145,11 @@ pub struct CompositorReport {
     /// with its surface (`xdg_activation_v1.activate`).
     pub activations: u32,
     /// Whether the compositor answered a frame callback of the window's: it
-    /// showed the window at least once.
+    /// showed the window since it was last asked to.
     pub shown: bool,
+    /// Whether the window's surface is a toplevel, without which no compositor
+    /// shows it: what the window asked for, not what it was told.
+    pub toplevel: bool,
 }
 
 /// A rectangle as `(x, y, width, height)` in logical pixels.
@@ -285,6 +288,7 @@ pub fn compositor_report(window: &dyn HostWindow) -> Option<CompositorReport> {
         activation_tokens: said.activation_tokens,
         activations: said.activations,
         shown: said.shown,
+        toplevel: said.toplevel,
     })
 }
 

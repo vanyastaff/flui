@@ -6,6 +6,8 @@ use std::sync::Arc;
 use web_time::Instant;
 
 use super::shared_host::resume_unless_unwinding;
+#[cfg(not(target_arch = "wasm32"))]
+use super::thread_link::Leaving;
 use super::{BeforeFrame, Placed, RasterHost, RestorePace, device_retry};
 
 use flui_engine::{
@@ -361,22 +363,17 @@ impl RasterHost {
     }
 
     /// The platform gave `address`'s window a surface (`available`) or is
-    /// taking it away. A release is applied before this returns, since the
+    /// taking it away. An inline executor's release is applied before this
+    /// returns, and a raster thread's is waited for by the
+    /// [`SharedRasterHost`](super::SharedRasterHost) once its borrow ends, since the
     /// native window behind the surface may go as soon as the platform's
     /// callback does; a surface given back is made and sent at once, and a
     /// device the executor gave up on is asked to rebuild, the window's
     /// return being the moment to try again. Answers whether the window has a
     /// surface on its way, so its next frame repaints in full.
     #[cfg_attr(
-        not(any(
-            target_os = "android",
-            target_os = "ios",
-            all(test, feature = "testing")
-        )),
-        expect(
-            dead_code,
-            reason = "only Android and iOS take a window's surface away; no desktop platform does"
-        )
+        all(target_arch = "wasm32", not(all(test, feature = "testing"))),
+        expect(dead_code, reason = "no page takes a canvas's surface away")
     )]
     pub(crate) fn set_surface(&mut self, address: PresentationAddress, available: bool) -> bool {
         let mut caught = FirstPanic::new();
@@ -402,6 +399,11 @@ impl RasterHost {
         slot.restore = RestorePace::default();
         let id = slot.slot;
         let restoring = if available {
+            // A release this turn deferred is over: waited for now, it would take the
+            // new surface.
+            #[cfg(not(target_arch = "wasm32"))]
+            self.leaving
+                .retain(|wait| wait.slot != id || wait.leaving != Leaving::Surface);
             // A given-up device is replaced before the surface is made: a
             // restore configured on the given-up device would be refused, and
             // the surface is made with the factory of the device's instance.
@@ -418,17 +420,29 @@ impl RasterHost {
             // and a slot it no longer holds has no surface to release.
             let sent =
                 Self::send_with_room(placed, address, RasterCommand::Release { slot: id }, caught);
+            // A raster thread may be inside a present to this surface: the
+            // shared host waits for it with its borrow released, as for a
+            // closing window's slot (ADR-0305 §9). Owed before the log's
+            // subscriber runs, which may panic.
+            #[cfg(not(target_arch = "wasm32"))]
+            self.leaving
+                .extend(self.link.borrow().wait_for(address, Leaving::Surface));
             if let Err(error) = sent {
-                tracing::warn!(%error, "raster host: a window's surface release was refused");
+                let _logged = caught.contain(|| {
+                    tracing::warn!(%error, "raster host: a window's surface release was refused");
+                });
             }
             false
         };
         let _turned = caught.contain(|| Self::turn_for(placed, address));
+        // A raster thread attaches it a moment later, before the frames sent after it.
         restoring
-            && placed
-                .sender
-                .slot_status(id)
-                .is_some_and(|record| record.surface.state == SurfaceState::Attached)
+            && placed.sender.slot_status(id).is_some_and(|record| {
+                matches!(
+                    record.surface.state,
+                    SurfaceState::Attached | SurfaceState::Restoring
+                )
+            })
     }
 
     /// Draw `scene`, lent for this call alone, into `address`'s window at

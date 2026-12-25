@@ -71,9 +71,7 @@ const TOPLEVEL_ICON_VERSION: u32 = 1;
 /// callbacks) on it, recording into the window's own state.
 pub(crate) struct WaylandState {
     /// Every output the compositor announced, bound so that a surface's
-    /// `enter` names it by its global.
-    pub(super) outputs: Vec<(OutputName, WlOutput)>,
-    /// The same outputs, as the windows read them.
+    /// `enter` names it by its global, as the windows read them too.
     pub(super) live: LiveOutputs,
     /// The seats' input, offered every global the loop does not bind.
     pub(crate) input: Rc<dyn WaylandInput>,
@@ -237,10 +235,10 @@ impl WaylandState {
         queue: &QueueHandle<Self>,
     ) {
         let name = OutputName::new(name);
-        if self.outputs.iter().any(|(bound, _)| *bound == name) {
+        if self.live.contains(name) {
             return;
         }
-        if self.outputs.len() >= MAX_OUTPUTS {
+        if self.live.len() >= MAX_OUTPUTS {
             tracing::debug!(?name, "a Wayland output past {MAX_OUTPUTS} was not bound");
             return;
         }
@@ -250,20 +248,16 @@ impl WaylandState {
             queue,
             name,
         );
-        self.live.add(name);
-        self.outputs.push((name, output));
+        self.live.add(name, output);
     }
 
     fn remove_output(&mut self, name: u32) {
-        let name = OutputName::new(name);
-        self.live.remove(name);
-        if let Some(index) = self.outputs.iter().position(|(bound, _)| *bound == name) {
-            let (_, output) = self.outputs.remove(index);
-            // `release` exists from version 3; below it the proxy is just
-            // dropped.
-            if output.version() >= 3 {
-                output.release();
-            }
+        // `release` exists from version 3; below it the proxy is just
+        // dropped.
+        if let Some(output) = self.live.remove(OutputName::new(name))
+            && output.version() >= 3
+        {
+            output.release();
         }
     }
 }

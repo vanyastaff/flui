@@ -41,6 +41,8 @@ pub(crate) struct CompositorSaid {
     /// Whether the compositor answered a frame callback of the window's:
     /// it showed the window at least once.
     pub(crate) shown: bool,
+    /// Whether the window has its role.
+    pub(crate) toplevel: bool,
 }
 
 /// The frame a window draws itself, as it last sent it, for a test.
@@ -77,6 +79,7 @@ impl WaylandWindow {
             activation_tokens,
             activations,
             shown: self.record.frame_shown.load(Ordering::Acquire),
+            toplevel: self.has_role(),
         }
     }
 
@@ -151,16 +154,16 @@ impl WaylandWindow {
 
     /// Draw one blank frame at the window's metrics and commit it, the
     /// way a renderer presents: `false` where the compositor has no
-    /// `wl_shm`, the window has no drawable area or is closed.
+    /// `wl_shm`, the window has no drawable area, is hidden or is closed.
     pub(crate) fn present_blank(&self) -> bool {
         use std::os::fd::AsFd;
 
         use wayland_client::protocol::wl_shm;
 
-        let (Some(shm), Some(metrics), false) = (
+        let (Some(shm), Some(metrics), true) = (
             self.shm.as_ref(),
             PlatformWindow::state(self).metrics,
-            self.closed.get(),
+            self.has_role(),
         ) else {
             return false;
         };

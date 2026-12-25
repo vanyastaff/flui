@@ -328,6 +328,7 @@ where
         device: flui_engine::device::DeviceHealth::Healthy,
         renderer_dead: false,
     };
+    let surface_host = raster.host.clone();
 
     // 5. Register input callback -> entered ui_runtime input dispatch
     install_input_wiring(owner_dispatch, window.as_ref());
@@ -353,6 +354,11 @@ where
     super::window_routes::WindowRoutes::of(&*window).route_frame_requested(move |request| {
         dispatch_platform_frame(owner_dispatch, binding, request)
     });
+
+    // A window that hides may lose its surface with it (Wayland): the slot
+    // lets go of its swap chain before this returns, and makes another as the
+    // window is shown (`RasterHost::set_surface`), as on the phones.
+    installation.follow_surface(surface_host);
 
     // 8. Lifecycle callbacks
     //

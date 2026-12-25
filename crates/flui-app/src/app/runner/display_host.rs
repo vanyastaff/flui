@@ -110,7 +110,7 @@ impl DisplayHost {
 
     /// Send the window of `address` the demand it holds again, after its native
     /// surface was replaced and the request that rode on the old one is gone.
-    #[cfg(any(test, target_os = "android", target_os = "ios"))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn reapply_frame_rate(&self, address: flui_foundation::PresentationAddress) {
         let (window, demand) = {
             let state = self.state.borrow();

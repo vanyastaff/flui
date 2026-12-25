@@ -372,8 +372,8 @@ the dispatch layer moves there too.
   `RuntimeDispatcher` carries fonts, host lifecycle and background work by
   `UiRuntimeId`; closing its original window does not revoke runtime authority.
   Both use one FIFO and physical callback budget. `FontsChanged` invalidates all
-  presentations; `PrimarySurfaceRestored`
-  requests a full repaint of the primary, which owns the current UI runtime sink.
+  presentations; `SurfaceRestored`
+  requests a full repaint of the window whose surface came back.
   Native surface callbacks end the raster host's turn before dispatch.
   `TestCallback` exists only under `cfg(test)` for private failure injection.
   The installed driver executes its backend frame protocol; extracting the owner

@@ -76,6 +76,8 @@ pub(super) struct Told {
     pub(super) close_requested: bool,
     /// The outputs the surface is on, in the order entered.
     pub(super) outputs: Vec<OutputName>,
+    /// What the compositor did with the role the window has now.
+    pub(super) stage: Stage,
     /// The buffer scale the compositor prefers for the surface: the last
     /// one that was a ratio a screen can have (the hosts' one rule, at the
     /// event; a refused one leaves it).
@@ -98,6 +100,50 @@ pub(super) struct Told {
     pub(super) raw_frame_mode: Option<u32>,
     /// What the compositor lets the toplevel do.
     pub(super) wm: Option<WmCapabilities>,
+}
+
+/// What the compositor did with the window's role.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Stage {
+    /// Nothing yet. An `enter` that arrives now is from before the window hid: the
+    /// surface outlives its role, and what was sent of it is still read.
+    #[default]
+    Unanswered,
+    /// It answered with a configure.
+    Configured,
+    /// The surface entered an output after that, which only a mapped one does.
+    /// `Told::outputs` does not say so: a compositor (sway) may send no `leave` for a
+    /// surface that is hidden, and no second `enter` for one shown again.
+    Entered,
+}
+
+impl Told {
+    /// The surface entered `output`.
+    pub(super) fn entered(&mut self, output: Option<OutputName>) {
+        if self.stage == Stage::Configured {
+            self.stage = Stage::Entered;
+        }
+        if let Some(output) = output {
+            // Told again after the window hid, with no `leave` between: it is the
+            // last one entered all the same.
+            self.outputs.retain(|entered| *entered != output);
+            self.outputs.push(output);
+        }
+    }
+
+    /// The compositor sent the role a configure.
+    pub(super) fn configured(&mut self) {
+        if self.stage == Stage::Unanswered {
+            self.stage = Stage::Configured;
+        }
+    }
+
+    /// The window asks for a frame mode: what the compositor said before
+    /// answers the request before this one.
+    pub(super) const fn asks_frame(&mut self) {
+        self.frame_answered = false;
+        self.frame_asked = true;
+    }
 }
 
 /// A configure, complete with its serial.
@@ -140,10 +186,28 @@ impl ToplevelRecord {
         self.commits.lock().frame_starts(saves, now)
     }
 
-    /// The compositor answered the frame `callback` of a commit: it has shown the window.
+    /// The compositor answered the frame `callback` of a commit: it has shown the window, unless
+    /// that commit is from before the window hid.
     pub(super) fn callback_done(&self, callback: Callback) {
-        self.commits.lock().taken(callback, Instant::now());
-        self.frame_shown.store(true, Ordering::Release);
+        if self.commits.lock().taken(callback, Instant::now()) {
+            self.frame_shown.store(true, Ordering::Release);
+        }
+    }
+
+    /// The window lost its role: no configure of the old one is acknowledged, and nothing it
+    /// committed is waited for. What the compositor said of the surface itself (its outputs, its
+    /// scale) and of what it lets a window do stands.
+    pub(super) fn unmapped(&self) {
+        {
+            let mut told = self.protocol.lock();
+            told.toplevel = None;
+            told.configure = None;
+            told.states = ToplevelStates::default();
+            told.stage = Stage::Unanswered;
+        }
+        *self.configure_commit.lock() = ConfigureCommit::default();
+        self.commits.lock().unmapped();
+        self.frame_shown.store(false, Ordering::Release);
     }
 
     /// What the owner carries out now: the configure and the close
@@ -155,5 +219,28 @@ impl ToplevelRecord {
         told.close_requested = false;
         told.frame_answered = false;
         taken
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Stage, ToplevelRecord};
+
+    /// The compositor tells of the surface's outputs, and the surface outlives its
+    /// role: an `enter` sent before the window hid does not say that the role it has
+    /// now is mapped.
+    #[test]
+    fn an_enter_from_before_the_window_hid_does_not_map_the_next_role() {
+        let record = ToplevelRecord::new();
+        let stage = || record.protocol.lock().stage;
+        record.protocol.lock().configured();
+        record.unmapped();
+        record.protocol.lock().entered(None);
+        record.protocol.lock().configured();
+        assert_eq!(stage(), Stage::Configured);
+        record.protocol.lock().entered(None);
+        assert_eq!(stage(), Stage::Entered);
+        record.protocol.lock().configured();
+        assert_eq!(stage(), Stage::Entered, "a later size changes nothing");
     }
 }
