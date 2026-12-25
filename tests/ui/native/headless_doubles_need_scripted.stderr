@@ -1,7 +1,7 @@
 error[E0432]: unresolved import `flui_native::testing`
- --> tests/ui/native/headless_doubles_need_scripted.rs:4:18
+ --> tests/ui/native/headless_doubles_need_scripted.rs:5:18
   |
-4 | use flui_native::testing::{
+5 | use flui_native::testing::{
   |                  ^^^^^^^ could not find `testing` in `flui_native`
   |
 note: found an item that was configured out

@@ -21,11 +21,12 @@ use flui_view::{BoxedView, BuildContextExt};
 use crate::navigator::lifecycle::{RetiredValues, Terminal};
 
 use super::handle::{RouterError, RouterHandle};
-use super::placement::{StartedRuns, routed_page};
+use super::placement::{RoutedPage, StartedRuns};
 use super::routable::Routable;
-use super::run::{EntryKey, Keys, RunKey, RunPath, RunRecord, RunScope, RunScopeData, Shown};
+use super::run::{EntryKey, Keys, LeaveResult, PushedResult, RunKey, RunPath, RunRecord, Shown};
+use super::stack_core::StackCore;
 use crate::navigator::{
-    Navigator, NavigatorHandle, NavigatorObserver, PageHandle, PageRoute, RouteAnimation, RouteId,
+    Navigator, NavigatorHandle, NavigatorObserver, PageHandle, RouteAnimation, RouteId,
     RouteTransitionsBuilder, WeakNavigatorHandle,
 };
 use rustc_hash::FxHashMap;
@@ -39,7 +40,7 @@ type UnknownHook = Rc<dyn Fn(&RoutePath)>;
 /// Navigation state as a value: a stack of `R`, whose top, printed through
 /// [`Routable::to_path`], is the current location.
 ///
-/// A `Router` builds a [`Navigator`] and places one [`PageRoute`] on it per
+/// A `Router` builds a [`Navigator`] and places one [`PageRoute`](crate::PageRoute) on it per
 /// value in no run of its stack, and one per run of a `#[nest]` variant, whose
 /// [`Outlet`](super::Outlet) shows the run's values (ADR-0443 §2), so page
 /// transitions, heroes, `PopScope` and local
@@ -226,7 +227,7 @@ impl<R: Routable> Router<R> {
     /// The cost grows with the stack: the first frame builds all `N` pages,
     /// and every covered page then stays mounted with its state, since a
     /// router's pages keep their state while covered
-    /// ([`PageRoute::maintain_state`]). An application that saves deep
+    /// ([`PageRoute::maintain_state`](crate::PageRoute::maintain_state)). An application that saves deep
     /// stacks may trim what it restores.
     ///
     /// # Errors
@@ -252,7 +253,7 @@ impl<R: Routable> Router<R> {
     }
 
     /// Wrap each page in its entrance and exit transition — the
-    /// [`PageRoute::transitions`] of every page on this router's stack. A
+    /// [`PageRoute::transitions`](crate::PageRoute::transitions) of every page on this router's stack. A
     /// parent rebuild with new transitions reaches the pages placed with
     /// transitions. Without them, a page adopts the ambient
     /// [`PageTransitions`](crate::PageTransitions) page builder, and keeps it.
@@ -271,7 +272,7 @@ impl<R: Routable> Router<R> {
         self
     }
 
-    /// The [`PageRoute::transition_duration`] of every page this router places.
+    /// The [`PageRoute::transition_duration`](crate::PageRoute::transition_duration) of every page this router places.
     /// A page keeps the duration it was placed with: a parent rebuild with a
     /// new one reaches only the pages placed after it.
     #[must_use]
@@ -293,6 +294,8 @@ impl<R: Routable> Router<R> {
 
     /// A handle to the nearest ancestor `Router<R>`, Flutter's
     /// `GoRouter.of(context)` (ADR-0330 §3).
+    /// Under the shell of a `#[nest]` variant, `R` being its child type, it is
+    /// the handle of the shell's run instead (ADR-0443 §2).
     ///
     /// Call it in `build` and move the handle into the callbacks that
     /// navigate: a callback runs after the build, with no position in the
@@ -317,25 +320,32 @@ impl<R: Routable> Router<R> {
     ///
     /// [`RouterError::NoRouter`] when no `Router<R>` is above `ctx`.
     pub fn of(ctx: &dyn BuildContext) -> Result<RouterHandle<R>, RouterError> {
-        ctx.depend_on::<RouterScope<R>, _>(|scope| RouterHandle::new(Rc::clone(&scope.shared)))
+        ctx.depend_on::<RouterScope<R>, _>(|scope| RouterHandle::new(Rc::clone(&scope.core)))
             .ok_or(RouterError::NoRouter {
                 route_type: type_name::<R>(),
             })
     }
 }
 
-/// Provides a router's shared state to [`Router::of`] lookups below it.
-struct RouterScope<R: Routable> {
-    shared: Rc<RouterShared<R>>,
+/// Provides the stack a [`Router::of`] lookup below it drives: a router's
+/// own, or, around a shell, its run's (ADR-0443 §2).
+pub(super) struct RouterScope<R: Routable> {
+    core: Rc<dyn StackCore<R>>,
     child: Terminal<BoxedView>,
+}
+
+impl<R: Routable> RouterScope<R> {
+    pub(super) fn new(core: Rc<dyn StackCore<R>>, child: BoxedView) -> Self {
+        Self {
+            core,
+            child: Terminal::new(child),
+        }
+    }
 }
 
 impl<R: Routable> Clone for RouterScope<R> {
     fn clone(&self) -> Self {
-        Self {
-            shared: Rc::clone(&self.shared),
-            child: Terminal::new(self.child.clone()),
-        }
+        Self::new(Rc::clone(&self.core), self.child.clone())
     }
 }
 
@@ -347,21 +357,21 @@ impl<R: Routable> Drop for RouterScope<R> {
 }
 
 impl<R: Routable> InheritedView for RouterScope<R> {
-    type Data = Rc<RouterShared<R>>;
+    type Data = Rc<dyn StackCore<R>>;
 
     fn data(&self) -> &Self::Data {
-        &self.shared
+        &self.core
     }
 
     fn child(&self) -> &BoxedView {
         &self.child
     }
 
-    /// A router's element keeps one shared state for its life, so this
-    /// compares the same state to itself; identity, not structure, is what a
-    /// dependent's handle names.
+    /// A router's element, and a shell page, keep one stack for their life,
+    /// so this compares the same one to itself; identity, not structure, is
+    /// what a dependent's handle names.
     fn update_should_notify(&self, old: &Self) -> bool {
-        !Rc::ptr_eq(&self.shared, &old.shared)
+        !Rc::ptr_eq(&self.core, &old.core)
     }
 }
 
@@ -546,6 +556,7 @@ impl<R: Routable> RouterState<R> {
             let below = self.shared.top_entry();
             let mut started = StartedRuns::new();
             let runs = self.shared.runs_for(&route, below.as_ref(), &mut started);
+            let route = Rc::new(route);
             let key = self.shared.keys.entry();
             let continues = below
                 .as_ref()
@@ -554,17 +565,19 @@ impl<R: Routable> RouterState<R> {
                 let shown = runs
                     .first()
                     .map_or(Shown::Entry(key), |&run| Shown::Shell(run));
-                (shown, self.shared.outer_page::<()>(shown, &route))
+                (
+                    shown,
+                    self.shared.outer_page(shown, &route).into_route::<()>(),
+                )
             });
             if let Some((shown, page)) = page {
                 let id = self.navigator.seed_page(page);
                 self.shared.pages.borrow_mut().insert(id, shown);
             }
-            self.shared.stack.borrow_mut().push(RouterEntry {
-                key,
-                route: Rc::new(route),
-                runs,
-            });
+            self.shared
+                .stack
+                .borrow_mut()
+                .push(RouterEntry { key, route, runs });
             self.shared.runs.borrow_mut().extend(started);
         }
     }
@@ -619,13 +632,14 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
     }
 
     fn build(&self, _view: &Router<R>, _ctx: &dyn BuildContext) -> impl IntoView {
-        RouterScope {
-            shared: Rc::clone(&self.shared),
-            child: Terminal::new(crate::navigator::back_root::activation_bounds(
+        let core: Rc<dyn StackCore<R>> = Rc::<RouterShared<R>>::clone(&self.shared);
+        RouterScope::new(
+            core,
+            crate::navigator::back_root::activation_bounds(
                 &self.navigator,
                 Navigator::new(NavigatorHandle::clone(&self.navigator)).boxed(),
-            )),
-        }
+            ),
+        )
     }
 
     /// Take the new page builder and transitions, and rebuild every page so a
@@ -658,6 +672,18 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
         self.shared.mounted.set(false);
         drop(self.url.take());
         self.navigator.remove_observer(&self.observer);
+        // The entries stay for a handle to read, but the results of those no
+        // `Outlet` placed end with the tree, as the navigators end theirs.
+        let unplaced: Vec<LeaveResult> = self
+            .shared
+            .runs
+            .borrow_mut()
+            .values_mut()
+            .flat_map(|record| std::mem::take(&mut record.unplaced))
+            .map(|(_, result)| result)
+            .collect();
+        // Held over the drop below, whose panic then loses none of them.
+        let _unplaced = RouterRetiredValues(unplaced);
         // The hook may hold a handle to this router, which would keep its
         // shared state alive past the unmount; it is retired here, out of
         // its cell, rather than with the shared state.
@@ -797,10 +823,12 @@ impl<R: Routable> RouterUrlOwner<R> {
         match error {
             RouterError::DuringBuild => NavigationRefused::Busy,
             // A handle edit parses nothing but `go`'s location, which
-            // `navigate` reports as unknown before it gets here.
+            // `navigate` reports as unknown before it gets here; only a run's
+            // handle is refused as `NotCurrent`.
             RouterError::Parse(_)
             | RouterError::Disposed
             | RouterError::NoRouter { .. }
+            | RouterError::NotCurrent
             | RouterError::EmptyStack => NavigationRefused::NoUrlOwner,
         }
     }
@@ -824,23 +852,24 @@ impl<R: Routable> UrlOwner for RouterUrlOwner<R> {
         if shared.editing.get() > 0 {
             return Err(NavigationRefused::Busy);
         }
-        let handle = RouterHandle::new(Rc::clone(&shared));
         let NavigationIntent { op, .. } = intent;
         let applied = {
             // One edit covers the parse and the change, so a parser that
             // navigates again is `Busy`; it ends before `on_unknown` runs, so
             // the hook may redirect.
-            let _editing = handle.editable().map_err(Self::refused)?;
+            let _editing = shared.editable().map_err(Self::refused)?;
             match op {
                 NavigationOp::Push(path) => match R::from_path(&path) {
-                    Ok(route) => handle.push(route).map_err(Refusal::Edit),
+                    Ok(route) => shared
+                        .push(route, None, &mut PushedResult::<()>::new())
+                        .map_err(Refusal::Edit),
                     Err(_) => Err(Refusal::Unknown(path)),
                 },
                 NavigationOp::Replace(path) => match R::from_path(&path) {
-                    Ok(route) => handle.replace(route).map_err(Refusal::Edit),
+                    Ok(route) => shared.replace(route, None).map_err(Refusal::Edit),
                     Err(_) => Err(Refusal::Unknown(path)),
                 },
-                NavigationOp::Go(path) => handle.go_path(&path).map_err(|error| match error {
+                NavigationOp::Go(path) => shared.go_path(&path).map_err(|error| match error {
                     RouterError::Parse(_) => Refusal::Unknown(path),
                     other => Refusal::Edit(other),
                 }),
@@ -868,7 +897,9 @@ impl<R: Routable> UrlOwner for RouterUrlOwner<R> {
     }
 
     fn location(&self) -> Option<RoutePath> {
-        self.shared.upgrade().and_then(|shared| shared.location())
+        self.shared
+            .upgrade()
+            .and_then(|shared| shared.top_location())
     }
 }
 
@@ -915,42 +946,23 @@ impl<R: Routable> RouterShared<R> {
         self.navigator.upgrade().ok_or(RouterError::Disposed)
     }
 
-    /// The page route for `route` on the outer navigator, built by the
-    /// router's page function: a [`PageRoute`] named with its path, whose
-    /// page scopes a semantics route (and names it, when `route` has a
-    /// label). With `scope`, the page is the shell of a run, built under the
-    /// [`RunScope`] its `Outlet` reads.
-    pub(super) fn page_route_in<T: 'static>(
-        &self,
-        route: &R,
-        scope: Option<Rc<RunScopeData>>,
-    ) -> PageRoute<T> {
+    /// The page for `route` on the outer navigator, built by the router's
+    /// page function: a page named with its path that scopes a semantics
+    /// route, and names it when `route` has a label.
+    pub(super) fn page(&self, route: &R) -> RoutedPage {
         let builder = Terminal::new(Rc::clone(&self.page));
         let value = Terminal::new(route.clone());
-        let content = move |ctx: &dyn BuildContext| {
-            let page = builder.borrow().clone();
-            let page = page(&value, ctx);
-            match &scope {
-                Some(data) => RunScope {
-                    data: Rc::clone(data),
-                    child: page,
-                }
-                .boxed(),
-                None => page,
-            }
-        };
-        routed_page(
-            content,
+        let label = route.semantics_label();
+        RoutedPage::new(
+            move |ctx| {
+                let page = builder.borrow().clone();
+                page(&value, ctx)
+            },
             route.to_path().as_str(),
-            route.semantics_label(),
+            move || label.clone(),
             &self.transitions,
             self.transition_duration.get(),
         )
-    }
-
-    /// [`page_route_in`](Self::page_route_in) outside any run.
-    pub(super) fn page_route<T: 'static>(&self, route: &R) -> PageRoute<T> {
-        self.page_route_in(route, None)
     }
 
     /// The routes on the stack, bottom to top, taken under a borrow that is
@@ -978,7 +990,7 @@ impl<R: Routable> RouterShared<R> {
     }
 
     /// The top route's path; `None` only before the first page is seeded.
-    pub(super) fn location(&self) -> Option<RoutePath> {
+    pub(super) fn top_location(&self) -> Option<RoutePath> {
         let routes = self.routes();
         routes.0.last().map(|route| route.to_path())
     }
@@ -986,7 +998,7 @@ impl<R: Routable> RouterShared<R> {
     /// Forget what the page `id` showed, if it is one of this router's: its
     /// navigator popped or removed it. A page of an entry forgets that
     /// entry; a shell forgets every entry of its run.
-    fn forget(self: &Rc<Self>, id: RouteId) {
+    fn forget(&self, id: RouteId) {
         let _told = self.announce_on_exit();
         let Some(shown) = self.pages.borrow_mut().remove(&id) else {
             return;
@@ -1027,7 +1039,7 @@ impl<R: Routable> RouterShared<R> {
     /// It raises only a panic of the frame hook its spawn wakes, and never
     /// while a panic unwinds, so it may run then: a state it cannot read now
     /// is mid-edit, and that edit announces when it ends.
-    pub(super) fn announce(self: &Rc<Self>) {
+    pub(super) fn announce(&self) {
         let announcer = &self.announcer;
         if announcer.queued.get() {
             return;
@@ -1050,7 +1062,7 @@ impl<R: Routable> RouterShared<R> {
         let Ok(mut delivery) = announcer.delivery.try_borrow_mut() else {
             return;
         };
-        let shared = Rc::downgrade(self);
+        let shared = Weak::clone(&self.this);
         // Spawning wakes the frame hook, which may panic; the task is then
         // cancelled, and nothing stays queued, so the next announcement tries
         // again. While a panic already unwinds, the hook's is discarded, not raised.
@@ -1076,13 +1088,13 @@ impl<R: Routable> RouterShared<R> {
     /// whether the edit it covers returns or unwinds: an edit that commits
     /// and then runs user code that panics (an observer, a retired route's
     /// `Drop`) is still told.
-    pub(super) fn announce_on_exit(self: &Rc<Self>) -> AnnounceOnExit<'_, R> {
+    pub(super) fn announce_on_exit(&self) -> AnnounceOnExit<'_, R> {
         AnnounceOnExit(self)
     }
 }
 
 /// See [`RouterShared::announce_on_exit`].
-pub(super) struct AnnounceOnExit<'a, R: Routable>(&'a Rc<RouterShared<R>>);
+pub(super) struct AnnounceOnExit<'a, R: Routable>(&'a RouterShared<R>);
 
 impl<R: Routable> Drop for AnnounceOnExit<'_, R> {
     fn drop(&mut self) {

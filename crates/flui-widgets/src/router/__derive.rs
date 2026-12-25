@@ -16,7 +16,7 @@ pub use flui_view::navigation::{RouteParseError, RoutePath, RoutePathRef};
 use super::nested::Nested;
 use super::routable::Routable;
 use super::router::RouterShared;
-use super::run::RunKey;
+use super::run::{MakeLevel, RunKey, ShellRoute, ShellScope};
 
 /// The first `N` segments of a location, read in place as its text spells
 /// them, and whether more follow.
@@ -263,7 +263,10 @@ pub struct NestSite<R: Routable> {
     literal: bool,
     /// Builds the level an `Outlet` of the child type reaches a run of this
     /// variant through (ADR-0443 §2).
-    level: fn(Weak<RouterShared<R>>, RunKey) -> Rc<dyn Any>,
+    level: MakeLevel<R>,
+    /// Builds a shell under the scopes its `Outlet` and a `Router::<C>::of`
+    /// below it read, `C` being the child type.
+    scope: ShellScope,
 }
 
 impl<R: Routable> NestSite<R> {
@@ -281,6 +284,7 @@ impl<R: Routable> NestSite<R> {
             prefix: <R as Nest<M>>::prefix,
             literal: <R as Nest<M>>::PREFIX_IS_LITERAL,
             level: super::run::nest_level::<R, M>,
+            scope: super::run::scope_shell::<<R as Nest<M>>::Child>,
         }
     }
 
@@ -322,10 +326,20 @@ impl<R: Routable> NestSite<R> {
         self.literal || self.prefix(a) == self.prefix(b)
     }
 
-    /// The level an `Outlet` of this variant's child type reaches the run
-    /// `run` of the Router whose state is `shared` through.
-    pub(super) fn level(&self, shared: Weak<RouterShared<R>>, run: RunKey) -> Rc<dyn Any> {
-        (self.level)(shared, run)
+    /// The level the run `run` of the Router whose state is `shared` is read,
+    /// edited and placed through, its shell being built from `shell`.
+    pub(super) fn level(
+        &self,
+        shared: Weak<RouterShared<R>>,
+        run: RunKey,
+        shell: Rc<ShellRoute<R>>,
+    ) -> Rc<dyn Any> {
+        (self.level)(shared, run, shell)
+    }
+
+    /// What builds a shell of this variant under its scopes.
+    pub(super) fn scope(&self) -> ShellScope {
+        self.scope
     }
 }
 
