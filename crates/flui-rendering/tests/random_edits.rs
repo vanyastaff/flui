@@ -26,19 +26,22 @@ use flui_objects::{
     RenderRepaintBoundary, RenderTransform,
 };
 use flui_painting::DrawOp;
-use flui_painting::paint::{BlendMode, BlurAxis, ColorFilter, FilterLength, ImageFilter, TileMode};
+use flui_painting::paint::{
+    BlendMode, BlurAxis, Clip, ColorFilter, FilterLength, ImageFilter, TileMode,
+};
 use flui_painting::styling::Color;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
-use flui_rendering::context::{BoxHitTestContext, BoxLayoutContext, PaintContext};
+use flui_rendering::context::PaintContext;
 use flui_rendering::layout::Mounted;
-use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{
     DrawList, SceneHost, TreeNode, box_node, tree, update_render_object,
 };
-use flui_rendering::traits::RenderBox;
 
+use flui_rendering::traits::PaintOpacity;
+
+use crate::hidden_blocks::Column;
 use crate::measured_children::drawn;
 use crate::nested_boundary_capture::{Lcg, fingerprint};
 use crate::paint_reach::{Strip, Window};
@@ -87,8 +90,8 @@ enum Kind {
     Tinted { fills: bool },
     /// A group of one child in a mode that multiplies, or in one that `erases` what its clips show.
     Grouped { alpha: f64, erases: bool },
-    /// A box that lays its children out `pitch` px apart and paints them there.
-    Column { pitch: f64 },
+    /// A box that lays its children out `pitch` px apart.
+    Column { pitch: f64, paints: Paints },
     /// A box that paints its children `top` px down. The cell is the live render object's.
     Lowered { top: Rc<Cell<f64>> },
 }
@@ -110,44 +113,53 @@ struct Model {
     careless: bool,
 }
 
-/// A column of rows `pitch` px apart, wherever their own boxes end: [`Kind::Column`].
-#[derive(Debug)]
-struct Column {
-    pitch: f64,
+/// How a [`Kind::Column`] paints its rows.
+#[derive(Clone, Copy, Debug)]
+enum Paints {
+    Once,
+    /// Every row, then every row over them.
+    Twice,
+    /// The first 20 rows at half opacity, the others under a clip of their own.
+    InScopes,
+    /// Rows 8 to 30 alone.
+    Some,
+    /// The last row first.
+    Reversed,
 }
 
-impl flui_foundation::inspect::Inspect for Column {
-    fn kind(&self) -> &'static str {
-        "Column"
-    }
+const PAINTS: [Paints; 5] = [
+    Paints::Once,
+    Paints::Twice,
+    Paints::InScopes,
+    Paints::Some,
+    Paints::Reversed,
+];
 
-    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
-}
-
-impl RenderBox for Column {
-    type Arity = Variable;
-    type ParentData = BoxParentData;
-
-    fn perform_layout(
-        &mut self,
-        ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
-    ) -> flui_rendering::RenderResult<Size> {
-        let mut top = 0.0;
-        for i in 0..ctx.child_count() {
-            let _ = ctx.layout_child(i, BoxConstraints::loose(Size::new(100.0, 50.0)))?;
-            ctx.position_child(i, Offset::new(0.0, top));
-            top += self.pitch;
+fn column(pitch: f64, paints: Paints) -> Column {
+    Column::new(pitch, move |ctx| {
+        let count = ctx.child_count();
+        let paint = |ctx: &mut PaintContext<'_, Variable>, rows: std::ops::Range<usize>| {
+            for row in rows {
+                if row < count {
+                    ctx.paint_child(row);
+                }
+            }
+        };
+        match paints {
+            Paints::Once => ctx.paint_children(),
+            Paints::Twice => {
+                ctx.paint_children();
+                ctx.paint_children();
+            }
+            Paints::InScopes => {
+                ctx.with_opacity(PaintOpacity::new(0.5), |ctx| paint(ctx, 0..20));
+                let half = Rect::from_ltrb(0.0, 0.0, 50.0, 1e4);
+                ctx.with_clip_rect(half, Clip::HardEdge, |ctx| paint(ctx, 20..count));
+            }
+            Paints::Some => paint(ctx, 8..30),
+            Paints::Reversed => ctx.paint_children_reverse(),
         }
-        Ok(ctx.constrain(Size::new(100.0, top)))
-    }
-
-    fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
-        ctx.paint_children();
-    }
-
-    fn hit_test(&self, _: &mut BoxHitTestContext<'_, Variable, BoxParentData>) -> bool {
-        false
-    }
+    })
 }
 
 fn scaling(scale: f64) -> Matrix4 {
@@ -206,7 +218,10 @@ impl Model {
         };
         let root = model.push(Kind::Window { scroll: 0.0 });
         if LONG.contains(&seed) {
-            let column = model.push(Kind::Column { pitch: 20.0 });
+            let column = model.push(Kind::Column {
+                pitch: 20.0,
+                paints: Paints::Once,
+            });
             for _ in 0..ROWS {
                 let row = model.subtree(1);
                 model.attach(column, row, usize::MAX);
@@ -339,7 +354,7 @@ impl Model {
                 scroll: *scroll,
                 ..Window::new()
             }),
-            Kind::Column { pitch } => box_node(Column { pitch: *pitch }),
+            Kind::Column { pitch, paints } => box_node(column(*pitch, *paints)),
             Kind::Lowered { top } => {
                 let top = Rc::clone(top);
                 drawn(move |ctx| {
@@ -551,12 +566,13 @@ impl Retained {
             .model
             .pick(|item| matches!(item.kind, Kind::Column { .. }))?;
         let pitch = self.model.one_of(PITCHES);
-        self.model.items[item].kind = Kind::Column { pitch };
-        update_render_object::<Column>(&mut self.owner, self.model.live(item), |column| {
-            column.pitch = pitch;
+        let paints = PAINTS[self.model.rng.next(PAINTS.len())];
+        self.model.items[item].kind = Kind::Column { pitch, paints };
+        update_render_object::<Column>(&mut self.owner, self.model.live(item), |live| {
+            *live = column(pitch, paints);
             RenderUpdateImpact::LAYOUT
         });
-        Some(format!("space {item} by {pitch}"))
+        Some(format!("space {item} by {pitch}, painted {paints:?}"))
     }
 
     fn lower(&mut self) -> Option<String> {

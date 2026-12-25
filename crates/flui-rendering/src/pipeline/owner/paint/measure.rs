@@ -106,6 +106,8 @@ impl PipelineOwner {
         let Some(render_node) = self.render_tree.get(node_id) else {
             return Walked::of(Reach::Nothing, cull);
         };
+        // The reaches kept of its children may be learned again here.
+        composer.work.reach.blocks.forget(node_id);
         // A node whose last paint panicked is called again by a paint alone, which runs all of
         // what it draws, and only for a mark of its own (ADR-0478 §3): the mark is left for the
         // paint that follows to find.
@@ -138,8 +140,6 @@ impl PipelineOwner {
             anchor,
         } = recorded;
         let children = render_node.children().len();
-        // Its children's reaches are learned again below.
-        composer.work.reach.blocks.forget(node_id);
         let mut painted_children = PaintedChildren::default();
         let mut reach = FragmentReach::new(cull, own);
         // Whether the walk came to something that only a paint bounds: the rest of the

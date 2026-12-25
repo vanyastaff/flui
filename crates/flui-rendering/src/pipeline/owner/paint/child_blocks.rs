@@ -44,6 +44,8 @@ struct Block {
     reach: Reach,
     /// Whether a measure answers for each of them.
     measurable: bool,
+    /// The [`ChildBlocks::epoch`] in which each of the reaches was known to stand.
+    epoch: u64,
 }
 
 /// The blocks of one parent.
@@ -52,9 +54,9 @@ pub(super) struct ChildBlocks {
     /// How many children the parent had, and the layout that placed them.
     children: usize,
     layout: u64,
-    /// Whether the parent holds for every child in a block a reach nothing was marked or forgotten
-    /// under since.
-    settled: bool,
+    /// How often a mark or a forgotten reach passed through the parent. A block of an earlier epoch
+    /// asks its children: a paint of the parent need not come to every block, so each keeps its own.
+    epoch: u64,
     /// `None` for a block one of whose children has no kept reach, or was not walked in its turn.
     blocks: Vec<Option<Block>>,
     /// The block being walked and the slot that comes next in it.
@@ -110,7 +112,14 @@ impl ChildBlocks {
                 shown: None,
                 measurable: block.measurable,
             },
-            ask: !self.settled,
+            ask: block.epoch != self.epoch,
+        }
+    }
+
+    /// Notes that each child of the block that starts at `slot` was asked, and holds its reach.
+    pub(super) fn stands(&mut self, slot: usize) {
+        if let Some(Some(block)) = self.blocks.get_mut(slot / BLOCK) {
+            block.epoch = self.epoch;
         }
     }
 
@@ -126,6 +135,7 @@ impl ChildBlocks {
                 origin,
                 reach: Reach::Nothing,
                 measurable: true,
+                epoch: self.epoch,
             };
             self.walking = Some((empty, slot));
         } else {
@@ -160,8 +170,7 @@ pub(super) struct BlockCache {
 
 impl BlockCache {
     /// Takes the blocks of `parent` for a paint of it, whose layout `layout` placed `children`:
-    /// `None` when they are too few for any. `marked` says that the parent owed a paint, for
-    /// itself or for something below it.
+    /// `None` when they are too few for any.
     ///
     /// Left out until [`Self::put_back`], so a paint that does not finish leaves none.
     pub(super) fn take(
@@ -169,7 +178,6 @@ impl BlockCache {
         parent: RenderId,
         children: usize,
         layout: u64,
-        marked: bool,
     ) -> Option<ChildBlocks> {
         if children <= BLOCK {
             return None;
@@ -181,23 +189,21 @@ impl BlockCache {
             held.children = children;
             held.layout = layout;
         }
-        held.settled &= !marked;
         held.walking = None;
         Some(held)
     }
 
     /// Keeps the blocks a finished paint of `parent` leaves.
-    pub(super) fn put_back(&mut self, parent: RenderId, mut blocks: ChildBlocks) {
-        blocks.settled = true;
+    pub(super) fn put_back(&mut self, parent: RenderId, blocks: ChildBlocks) {
         self.parents.insert(parent, blocks);
     }
 
-    /// Notes that the reach of something below `parent` was forgotten.
+    /// Notes that `parent` or something below it was marked, or a reach kept there forgotten.
     pub(super) fn unsettle(&mut self, parent: RenderId) {
         if !self.parents.is_empty()
             && let Some(blocks) = self.parents.get_mut(&parent)
         {
-            blocks.settled = false;
+            blocks.epoch += 1;
         }
     }
 
@@ -254,7 +260,7 @@ mod tests {
     fn painted(children: usize) -> BlockCache {
         let mut cache = BlockCache::default();
         let mut blocks = cache
-            .take(parent(), children, 1, true)
+            .take(parent(), children, 1)
             .expect("the children fill a block");
         walk(&mut blocks, Offset::ZERO);
         cache.put_back(parent(), blocks);
@@ -279,14 +285,14 @@ mod tests {
     #[test]
     fn a_parent_of_one_block_or_fewer_holds_none() {
         let mut cache = BlockCache::default();
-        assert!(cache.take(parent(), BLOCK, 1, false).is_none());
-        assert!(cache.take(parent(), BLOCK + 1, 1, false).is_some());
+        assert!(cache.take(parent(), BLOCK, 1).is_none());
+        assert!(cache.take(parent(), BLOCK + 1, 1).is_some());
     }
 
     /// A block answers with the union of its children, and only while the clips hide it.
     #[test]
     fn the_blocks_a_clip_hides_answer_for_their_children_together() {
-        let blocks = painted(40).take(parent(), 40, 1, false).expect("blocks");
+        let blocks = painted(40).take(parent(), 40, 1).expect("blocks");
         assert_eq!(hidden(&blocks, Offset::ZERO), [(16, false), (32, false)]);
         let BlockLook::Hidden { walked, .. } = blocks.look(32, Offset::ZERO, WINDOW) else {
             panic!("the last block lies below the window");
@@ -311,7 +317,7 @@ mod tests {
     /// sums that place them round apart; one that did not move is judged as they are.
     #[test]
     fn a_block_that_moved_against_the_clip_is_not_stepped_over() {
-        let blocks = painted(40).take(parent(), 40, 1, false).expect("blocks");
+        let blocks = painted(40).take(parent(), 40, 1).expect("blocks");
         let against = Offset::new(0.0, -270.0);
         assert_eq!(blocks.look(16, against, WINDOW), BlockLook::Each);
         let past = Offset::new(0.0, -269.0);
@@ -322,20 +328,27 @@ mod tests {
         assert_ne!(blocks.look(16, Offset::ZERO, touching), BlockLook::Each);
     }
 
-    /// What passes through the parent has its blocks ask their children, until a paint of it ends.
+    /// What passes through the parent has each block ask its children, once and however many paints
+    /// come between that do not come to it.
     #[test]
-    fn a_mark_through_the_parent_has_its_blocks_ask() {
-        for mark in [true, false] {
-            let mut cache = painted(40);
-            if !mark {
-                cache.unsettle(parent());
-            }
-            let blocks = cache.take(parent(), 40, 1, mark).expect("blocks");
-            assert_eq!(hidden(&blocks, Offset::ZERO), [(16, true), (32, true)]);
-            cache.put_back(parent(), blocks);
-            let blocks = cache.take(parent(), 40, 1, false).expect("blocks");
-            assert_eq!(hidden(&blocks, Offset::ZERO), [(16, false), (32, false)]);
+    fn a_mark_through_the_parent_has_each_block_ask_once() {
+        let mut cache = painted(56);
+        cache.unsettle(parent());
+        let mut blocks = cache.take(parent(), 56, 1).expect("blocks");
+        let asked = [(16, true), (32, true), (48, true)];
+        assert_eq!(hidden(&blocks, Offset::ZERO), asked);
+        blocks.stands(16);
+        for slot in 32..48 {
+            blocks.come_to(slot, Offset::ZERO);
+            blocks.learn(slot, row(top(slot)));
         }
+        cache.put_back(parent(), blocks);
+        let blocks = cache.take(parent(), 56, 1).expect("blocks");
+        assert_eq!(
+            hidden(&blocks, Offset::ZERO),
+            [(16, false), (32, false), (48, true)],
+            "the last one was neither asked nor learned again"
+        );
     }
 
     /// Another layout, another number of children, a measure and a paint that did not end leave
@@ -346,9 +359,7 @@ mod tests {
         let after = |change: fn(&mut BlockCache), children, layout| {
             let mut cache = painted(40);
             change(&mut cache);
-            let blocks = cache
-                .take(parent(), children, layout, false)
-                .expect("blocks");
+            let blocks = cache.take(parent(), children, layout).expect("blocks");
             hidden(&blocks, Offset::ZERO)
         };
         assert_eq!(after(|_| {}, 40, 1).len(), 2);
@@ -356,7 +367,7 @@ mod tests {
         assert_eq!(after(|_| {}, 41, 1), nothing);
         assert_eq!(after(|cache| cache.forget(parent()), 40, 1), nothing);
         assert_eq!(after(BlockCache::clear, 40, 1), nothing);
-        let unfinished = |cache: &mut BlockCache| drop(cache.take(parent(), 40, 1, false));
+        let unfinished = |cache: &mut BlockCache| drop(cache.take(parent(), 40, 1));
         assert_eq!(after(unfinished, 40, 1), nothing);
     }
 
@@ -364,7 +375,7 @@ mod tests {
     /// walk did not come to one after another.
     #[test]
     fn a_block_holds_only_a_whole_run_of_kept_children() {
-        let mut blocks = painted(40).take(parent(), 40, 1, false).expect("blocks");
+        let mut blocks = painted(40).take(parent(), 40, 1).expect("blocks");
         // Came to, with nothing learned.
         blocks.come_to(20, Offset::ZERO);
         assert_eq!(hidden(&blocks, Offset::ZERO), [(32, false)]);
@@ -393,7 +404,7 @@ mod tests {
     /// Slots that begin or end inside a block leave it to be walked.
     #[test]
     fn a_block_is_stepped_over_from_its_first_slot_to_its_last() {
-        let blocks = painted(40).take(parent(), 40, 1, false).expect("blocks");
+        let blocks = painted(40).take(parent(), 40, 1).expect("blocks");
         assert_eq!(blocks.starting_at(16, &(0..40)), Some(16..32));
         assert_eq!(blocks.starting_at(32, &(0..40)), Some(32..40));
         assert_eq!(blocks.starting_at(17, &(0..40)), None);

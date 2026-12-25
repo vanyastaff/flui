@@ -806,12 +806,12 @@ impl PipelineOwner {
         let mut painted_slots = PaintedSlots::default();
         let mut reach = FragmentReach::new(cull, own);
         // Blocks of children the clips hide together; a parent of few has none.
-        let mut blocks = composer.work.reach.blocks.take(
-            node_id,
-            children,
-            render_node.layout_generation(),
-            owed.paint,
-        );
+        let mut blocks =
+            composer
+                .work
+                .reach
+                .blocks
+                .take(node_id, children, render_node.layout_generation());
         // A parent of one child is itself the subtree a clip hides.
         let leaves_out = children > 1;
         for at in start..end {
@@ -878,7 +878,7 @@ impl PipelineOwner {
             let mut next = slots.start;
             while next < slots.end {
                 let index = next;
-                if let Some(blocks) = &blocks
+                if let Some(blocks) = &mut blocks
                     && offset_override.is_none()
                     && let Some(block) = blocks.starting_at(index, &slots)
                     && let Some(walked) = self.step_over(
@@ -902,6 +902,8 @@ impl PipelineOwner {
                     continue;
                 }
                 next += 1;
+                #[cfg(any(test, feature = "testing"))]
+                self.probes.child_looked_at();
                 if let Some(blocks) = &mut blocks {
                     blocks.come_to(index, origin);
                 }
@@ -985,7 +987,7 @@ impl PipelineOwner {
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
         parent: &crate::storage::RenderNode,
-        blocks: &ChildBlocks,
+        blocks: &mut ChildBlocks,
         block: std::ops::Range<usize>,
         origin: Offset,
         cull: Cull,
@@ -993,17 +995,21 @@ impl PipelineOwner {
         let BlockLook::Hidden { walked, ask } = blocks.look(block.start, origin, cull) else {
             return None;
         };
-        let stands = !ask
-            || parent.children().get(block)?.iter().all(|&child| {
+        if ask {
+            let start = block.start;
+            let holds = |&child: &RenderId| {
                 self.render_tree
                     .get(child)
                     .is_some_and(|node| composer.work.reach.holds(child, node.owes_paint_work()))
-            });
-        stands.then(|| {
-            // Seals the parent's open run.
-            composer.mark();
-            walked
-        })
+            };
+            if !parent.children().get(block)?.iter().all(holds) {
+                return None;
+            }
+            blocks.stands(start);
+        }
+        // Seals the parent's open run.
+        composer.mark();
+        Some(walked)
     }
 
     /// Paints the child `child_id` into the content the composer is building, or leaves it
