@@ -40,24 +40,28 @@ use flui_driver::protocol::input::{
     ActionSequence, DeviceClass, ImeAction, InputKind, InputSource, KeyAction, PointerAction,
     PointerButton, PointerDevice, ScrollPrecision, ScrollUnit, TrackpadAction, WheelAction,
 };
-use flui_driver::protocol::report::Check;
+use flui_driver::protocol::report::{Check, CheckFailure};
 use flui_driver::protocol::report::{Outcome, Report};
 use flui_driver::protocol::semantics::SemanticsRole;
 use flui_driver::protocol::session::Platform;
 use flui_driver::protocol::tree::{Node, Place, Tree};
 use flui_driver::protocol::verdict::Verdict;
+use flui_driver::protocol::wait::Expectation;
 use flui_driver::protocol::wire::Role;
 use flui_driver::testing::ScriptedSimulatorScreen;
-use flui_driver::{Driver, Error, InputPath, Launch, Locator, Result, expect};
+use flui_driver::{Driver, Error, InputPath, Launch, Locator, Result};
 #[cfg(any(target_os = "linux", windows))]
 use flui_driver::{InputPolicy, Scenario, WindowSpec, os_input::OsDevice};
 use flui_foundation::geometry::EdgeInsets;
 use flui_platform::{TargetPlatform, WindowInsets};
+use flui_testing::scenario::matcher::{checked, focused, name, value};
+use flui_testing::scenario::{TestError, TestReport, Tester, find};
 use flui_view::environment::PlatformConvention;
 
 use crate::android_lane;
 use crate::apps::{Controls, Insets, KEY_ROWS, Keys, Notes, Roles, role_identifier, role_label};
 use crate::trees::find;
+use crate::waits::{holds, meets};
 
 /// The window every scenario app opens.
 pub const WINDOW: (u32, u32) = (800, 600);
@@ -137,6 +141,78 @@ fn press(device: PointerDevice, at: LogicalPoint) -> ActionSequence {
     }])
 }
 
+/// Why a check did not hold: what the driver said of its lane, its journal or its trees, or what a step of a
+/// tester did.
+#[derive(Debug)]
+pub enum Failed {
+    Driver(Error),
+    Step(Box<TestError>),
+    End(TestReport),
+}
+
+impl From<Error> for Failed {
+    fn from(error: Error) -> Self {
+        Self::Driver(error)
+    }
+}
+
+impl From<TestError> for Failed {
+    fn from(error: TestError) -> Self {
+        Self::Step(Box::new(error))
+    }
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Driver(error) => error.fmt(f),
+            Self::Step(error) => error.fmt(f),
+            Self::End(report) => report.fmt(f),
+        }
+    }
+}
+
+impl CheckFailure for Failed {
+    fn is_cannot_verify(&self) -> bool {
+        match self {
+            Self::Driver(error) => error.is_cannot_verify(),
+            Self::Step(error) => error.is_cannot_verify(),
+            Self::End(report) => lacked(report).is_some(),
+        }
+    }
+
+    fn missing_capability(&self) -> Option<String> {
+        match self {
+            Self::Driver(error) => error.missing_capability(),
+            Self::Step(error) => error.missing_capability(),
+            Self::End(report) => lacked(report),
+        }
+    }
+}
+
+/// The capability a tester's end lacked, when that is all that is wrong with it.
+fn lacked(report: &TestReport) -> Option<String> {
+    let mut lacked = None;
+    for unpassed in &report.unpassed {
+        let Outcome::CannotVerify { capability, .. } = &unpassed.check().outcome else {
+            return None;
+        };
+        lacked = Some(capability.clone().unwrap_or_else(|| "unnamed".to_owned()));
+    }
+    lacked.filter(|_| report.soft.is_empty() && report.skipped.is_none())
+}
+
+/// Does `steps` in the app's window, whatever its size and scale are on this target, by the path the session
+/// sends its input by, and leaves nothing held.
+pub fn steps(
+    driver: &mut Driver,
+    steps: impl FnOnce(&mut Tester<&mut Driver>) -> std::result::Result<(), TestError>,
+) -> std::result::Result<(), Failed> {
+    let mut t = Tester::try_attach_any(driver)?;
+    steps(&mut t)?;
+    t.try_finish().map_err(Failed::End)
+}
+
 /// The journal's entries past `since`.
 fn journal_since(driver: &mut Driver, since: u64) -> Result<Vec<(DeviceClass, InputKind)>> {
     let journal = driver.main_window()?.journal()?;
@@ -172,26 +248,28 @@ fn saw(entries: &[(DeviceClass, InputKind)], wanted: &[(DeviceClass, InputKind)]
 pub fn gallery(driver: &mut Driver, report: &mut Report) -> Result<()> {
     driver.main_window()?;
     let _ = report.check("a tap on like counts one like", || {
-        let mut window = driver.main_window()?;
-        window.locate(Locator::identifier("like")).tap()?;
-        expect(window.locate(Locator::identifier("likes"))).to_have_name("Likes: 1")
+        steps(driver, |t| {
+            t.try_tap(&find::id("like"))?;
+            t.try_expect(&find::id("likes"), name("Likes: 1"))
+        })
     });
     let _ = report.check("a tap on subscribe turns it on", || {
-        let mut window = driver.main_window()?;
-        window.locate(Locator::identifier("subscribe")).tap()?;
-        expect(window.locate(Locator::identifier("subscribe"))).to_be_checked()
+        steps(driver, |t| {
+            t.try_tap(&find::id("subscribe"))?;
+            t.try_expect(&find::id("subscribe"), checked())
+        })
     });
     let _ = report.check("text typed into comment is its value", || {
-        let mut window = driver.main_window()?;
-        window
-            .locate(Locator::identifier("comment"))
-            .type_text("hello")?;
-        expect(window.locate(Locator::identifier("comment"))).to_have_value("hello")
+        steps(driver, |t| {
+            t.try_type_text(&find::id("comment"), "hello")?;
+            t.try_expect(&find::id("comment"), value("hello"))
+        })
     });
     let _ = report.check("a tap on the pad counts one press", || {
-        let mut window = driver.main_window()?;
-        window.locate(Locator::identifier("pad")).tap()?;
-        expect(window.locate(Locator::identifier("pad"))).to_have_name("Pad: 1")
+        steps(driver, |t| {
+            t.try_tap(&find::id("pad"))?;
+            t.try_expect(&find::id("pad"), name("Pad: 1"))
+        })
     });
     Ok(())
 }
@@ -228,12 +306,14 @@ pub fn accessibility(driver: &mut Driver, report: &mut Report) -> Result<()> {
             .require(InputPath::Semantic)
             .tap()?;
         if outcome.via != InputPath::Semantic {
-            return Err(Error::Expectation {
+            return Err(Failed::from(Error::Expectation {
                 expected: "the semantic path".to_owned(),
                 actual: outcome.via.name().to_owned(),
-            });
+            }));
         }
-        expect(window.locate(Locator::identifier("likes"))).to_have_name("Likes: 1")
+        steps(driver, |t| {
+            t.try_expect(&find::id("likes"), name("Likes: 1"))
+        })
     });
     if driver.lane_name().is_none() {
         return Ok(());
@@ -256,9 +336,10 @@ pub fn accessibility(driver: &mut Driver, report: &mut Report) -> Result<()> {
         })
     });
     let _ = report.check("like is invoked through the OS accessibility API", || {
-        let mut window = driver.main_window()?;
-        window.os_invoke("like")?;
-        expect(window.locate(Locator::identifier("likes"))).to_have_name("Likes: 2")
+        driver.main_window()?.os_invoke("like")?;
+        steps(driver, |t| {
+            t.try_expect(&find::id("likes"), name("Likes: 2"))
+        })
     });
     Ok(())
 }
@@ -633,8 +714,8 @@ fn input_with(
             || {
                 let since = last_seq(driver)?;
                 driver.main_window()?.perform(press(device, pad))?;
-                expect(driver.main_window()?.locate(Locator::identifier("pad")))
-                    .to_have_name(&format!("Pad: {}", presses + 1))?;
+                let pressed = name(format!("Pad: {}", presses + 1));
+                steps(driver, |t| t.try_expect(&find::id("pad"), pressed))?;
                 saw(
                     &journal_since(driver, since)?,
                     &[
@@ -642,6 +723,7 @@ fn input_with(
                         (class, InputKind::PointerUp),
                     ],
                 )
+                .map_err(Failed::from)
             },
         );
         presses += u32::from(checked.is_ok());
@@ -650,8 +732,8 @@ fn input_with(
         driver
             .main_window()?
             .perform(press(PointerDevice::Mouse, beside))?;
-        expect(driver.main_window()?.locate(Locator::identifier("pad")))
-            .to_have_name(&format!("Pad: {presses}"))
+        let pressed = name(format!("Pad: {presses}"));
+        steps(driver, |t| t.try_expect(&find::id("pad"), pressed))
     });
     let _ = report.check("a turn of the wheel over the pad reaches the app", || {
         let since = last_seq(driver)?;
@@ -679,14 +761,10 @@ fn input_with(
     });
     let _ = report.check("Tab reaches like and Enter activates it", || {
         let since = last_seq(driver)?;
-        let window = driver.main_window()?.id();
-        // Keys to whatever holds focus, with no element pressed first.
-        driver.call_value(
-            "element.press_keys",
-            serde_json::json!({ "window": window, "keys": ["Tab", "Enter"] }),
-        )?;
-        expect(driver.main_window()?.locate(Locator::identifier("likes")))
-            .to_have_name("Likes: 1")?;
+        steps(driver, |t| {
+            t.try_press_keys(&["Tab", "Enter"])?;
+            t.try_expect(&find::id("likes"), name("Likes: 1"))
+        })?;
         saw(
             &journal_since(driver, since)?,
             &[
@@ -694,6 +772,7 @@ fn input_with(
                 (DeviceClass::Keyboard, InputKind::KeyUp),
             ],
         )
+        .map_err(Failed::from)
     });
     Ok(())
 }
@@ -723,20 +802,18 @@ fn notes_with(driver: &mut Driver, report: &mut Report, select_all: &str) -> Res
     let _ = report.check(
         "typed text, accents and ideographs included, is the note",
         || {
-            let mut window = driver.main_window()?;
-            window
-                .locate(Locator::identifier("note"))
-                .type_text("Grüße 日本")?;
-            expect(window.locate(Locator::identifier("note"))).to_have_value("Grüße 日本")?;
-            expect(window.locate(Locator::identifier("length"))).to_have_name("Length: 8")
+            steps(driver, |t| {
+                t.try_type_text(&find::id("note"), "Grüße 日本")?;
+                t.try_expect(&find::id("note"), value("Grüße 日本"))?;
+                t.try_expect(&find::id("length"), name("Length: 8"))
+            })
         },
     );
     let _ = report.check(format!("{select_all} and Backspace clear the note"), || {
-        let mut window = driver.main_window()?;
-        window
-            .locate(Locator::identifier("note"))
-            .press_keys(&[select_all, "Backspace"])?;
-        expect(window.locate(Locator::identifier("length"))).to_have_name("Length: 0")
+        steps(driver, |t| {
+            t.try_press_keys_on(&find::id("note"), &[select_all, "Backspace"])?;
+            t.try_expect(&find::id("length"), name("Length: 0"))
+        })
     });
     let _ = report.check("a composition commits its conversion", || {
         let mut window = driver.main_window()?;
@@ -761,15 +838,21 @@ fn notes_with(driver: &mut Driver, report: &mut Report, select_all: &str) -> Res
             }]),
             flui_driver::InputPolicy::require(InputPath::Synthetic),
         )?;
-        expect(window.locate(Locator::identifier("note"))).to_have_value("日本")?;
-        expect(window.locate(Locator::identifier("length"))).to_have_name("Length: 2")
+        steps(driver, |t| {
+            t.try_expect(&find::id("note"), value("日本"))?;
+            t.try_expect(&find::id("length"), name("Length: 2"))
+        })
     });
     Ok(())
 }
 
 /// The keyboard alone, over [`Keys`]: the Tab order, the rows of a list, and a key held down.
 pub fn keyboard(driver: &mut Driver, report: &mut Report) -> Result<()> {
-    expect(driver.main_window()?.locate(Locator::identifier("before"))).to_have_count(1)?;
+    // Nothing is typed at a page that is not there.
+    holds(
+        driver,
+        meets(Locator::identifier("before"), Expectation::Count(1)),
+    )?;
     let last = format!("row-{}", KEY_ROWS - 1);
     let _ = report.check(
         "Tab visits each control once, the list as one, and wraps",
@@ -827,34 +910,30 @@ pub fn keyboard(driver: &mut Driver, report: &mut Report) -> Result<()> {
             .filter(|(_, kind)| *kind == InputKind::KeyDown)
             .count();
         if presses < 2 {
-            return Err(Error::Expectation {
+            return Err(Failed::from(Error::Expectation {
                 expected: "the held key's repeats in the journal".to_owned(),
                 actual: format!("{entries:?}"),
-            });
+            }));
         }
-        expect(driver.main_window()?.locate(Locator::identifier("chosen")))
-            .to_have_name("Row 1 chosen, 1 in all")
+        let chosen = name("Row 1 chosen, 1 in all");
+        steps(driver, |t| t.try_expect(&find::id("chosen"), chosen))
     });
     Ok(())
 }
 
 /// Presses each key for whatever holds the focus, then finds the focus on the element named
 /// beside it.
-fn press_and_focus(driver: &mut Driver, steps: &[(&str, &str)]) -> Result<()> {
-    for (key, identifier) in steps {
-        let window = driver.main_window()?.id();
-        driver.call_value(
-            "element.press_keys",
-            serde_json::json!({ "window": window, "keys": [key] }),
-        )?;
-        expect(
-            driver
-                .main_window()?
-                .locate(Locator::identifier(*identifier)),
-        )
-        .to_be_focused()?;
-    }
-    Ok(())
+fn press_and_focus(
+    driver: &mut Driver,
+    visits: &[(&str, &str)],
+) -> std::result::Result<(), Failed> {
+    steps(driver, |t| {
+        for (key, identifier) in visits {
+            t.try_press_keys(&[key])?;
+            t.try_expect(&find::id(*identifier), focused())?;
+        }
+        Ok(())
+    })
 }
 
 /// `web_input`: [`input`]'s pointers, wheel and keys, then an input method's composition into the
@@ -881,7 +960,9 @@ pub fn web_input(driver: &mut Driver, report: &mut Report) -> Result<()> {
                 },
             ],
         }]))?;
-        expect(window.locate(Locator::identifier("comment"))).to_have_value("日本")
+        steps(driver, |t| {
+            t.try_expect(&find::id("comment"), value("日本"))
+        })
     });
     Ok(())
 }
@@ -901,9 +982,10 @@ pub fn conformance(driver: &mut Driver, report: &mut Report) -> Result<()> {
         },
     );
     let _ = report.check("activating the button changes what it controls", || {
-        let mut window = driver.main_window()?;
-        window.locate(Locator::identifier("like")).tap()?;
-        expect(window.locate(Locator::identifier("likes"))).to_have_name("Likes: 1")
+        steps(driver, |t| {
+            t.try_tap(&find::id("like"))?;
+            t.try_expect(&find::id("likes"), name("Likes: 1"))
+        })
     });
     if driver.lane_name().is_some() {
         let _ = report.check(

@@ -8,13 +8,14 @@ use flui_driver::protocol::method::{
 };
 use flui_driver::testing::ScriptedLane;
 use flui_driver::trace::{self, Trace, TraceOptions};
-use flui_driver::{Driver, InputPolicy, Isolation, Launch, Locator, expect};
+use flui_driver::{Driver, InputPolicy, Isolation, Launch, Locator};
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
 use flui_widgets::{Column, RawButton, Row, Text};
 use serde_json::{Value, json};
 
 use crate::trace::{count, record, rewrite, stepper, tap_once, trace_dir};
+use crate::waits::{holds, is_named};
 
 /// `value` with each node of a render tree it names numbered as another run numbered them.
 fn of_another_run(value: &mut serde_json::Value) {
@@ -907,7 +908,7 @@ fn a_replay_finds_an_element_no_answer_named_by_its_locator() {
         let options = TraceOptions::new(&dir).keep_text(keep_text);
         let trace = record(&mut driver, &dir, options, |driver| {
             driver.main_window()?.element(recorded).tap()?;
-            expect(driver.main_window()?.locate(count())).to_have_name("Count: 1")
+            holds(driver, is_named(count(), "Count: 1"))
         });
         let (mut driver, now) = app(true);
         assert_ne!(recorded.element, now.element, "the button's handles");

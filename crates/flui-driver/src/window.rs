@@ -732,10 +732,6 @@ impl<'a> ElementLocator<'a> {
         &self.locator
     }
 
-    pub(crate) fn driver(&mut self) -> &mut Driver {
-        self.driver
-    }
-
     /// Every element it matches now.
     ///
     /// # Errors

@@ -12,8 +12,9 @@ use flui::testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
 use flui::testing::scenario::matcher::{disabled, exists, gone, value_contains};
 use flui::testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
 use flui::testing::{LogicalPoint, LogicalRect, Role};
+use flui_driver::protocol::wait::{Condition, WaitEnd};
 use flui_driver::trace::TraceOptions;
-use flui_driver::{Locator, StateFilter, TextMatch, Window, expect};
+use flui_driver::{Locator, StateFilter, TextMatch, Window};
 use flui_inspector::{Player, Recording};
 use rustc_hash::FxHashMap;
 use serde_json::{Value, json};
@@ -101,10 +102,15 @@ impl Kept {
 fn count_on(window: &mut Window<'_>) {
     let caption = Locator::named("Counting");
     window.locate(caption).tap().expect("the caption is there");
-    expect(window.locate(Locator::named("Count 2")))
-        .to_appear()
-        .expect("it counts");
+    appears(window, "Count 2");
     look_for_reset(window);
+}
+
+/// Waits for what is named `name`, one step of the trace.
+fn appears(window: &mut Window<'_>, name: &str) {
+    let named = Condition::Appears(Locator::named(name));
+    let waited = window.wait_until(named, Duration::from_secs(5));
+    assert_eq!(waited.expect("it waits").end, WaitEnd::Satisfied, "{name}");
 }
 
 /// Taps on what is not there.
@@ -653,8 +659,7 @@ fn a_step_in_another_window_shows_that_window() {
         assert_eq!(windows.len(), 2, "{windows:?}");
         for (window, says) in windows.into_iter().zip(["Count 0", "Aside"]) {
             let mut window = driver.window(window);
-            let label = window.locate(Locator::named(says));
-            expect(label).to_appear().expect("the window's page");
+            appears(&mut window, says);
         }
     });
     app.quit();

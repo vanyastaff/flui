@@ -9,7 +9,6 @@
   holds one beside the handle an act is aimed at, so a generated test and a replay act on an element named by
   its handle. The protocol is 0.61
   ([ADR-0497](/docs/adr/ADR-0497-the-app-writes-a-locator-for-an-element-and-a-trace-holds-one-beside-the-handle-an-act-is-aimed-at.md)).
-- **`flui-driver`**: `expect(…).to_appear()`, at least one element that matches.
 
 ### Fixed
 

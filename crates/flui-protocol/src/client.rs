@@ -19,6 +19,9 @@ use crate::report::{CheckFailure, UnpassedCheck};
 use crate::tree::WindowId;
 use crate::wait::{Condition, WaitOutcome};
 
+/// How long an expectation holds out on a connection that was told no other limit.
+pub const EXPECT_LIMIT: Duration = Duration::from_secs(5);
+
 /// A connection to one window of an application: see the [module docs](self).
 pub trait Connection {
     /// The window the connection drives: the one every call, wait, input and end addresses. An
@@ -52,6 +55,12 @@ pub trait Connection {
     /// As [`Self::call`].
     fn wait(&mut self, condition: &Condition, limit: Duration) -> Result<WaitOutcome, CallError>;
 
+    /// How long a test over the connection waits for what it expects, when the test does not say: the
+    /// target's own, since one that draws on a processor needs longer than one that does not.
+    fn expect_limit(&self) -> Duration {
+        EXPECT_LIMIT
+    }
+
     /// Perform `actions` on the window, by the connection's input path.
     ///
     /// # Errors
@@ -82,6 +91,48 @@ pub trait Connection {
     /// [`FrameCaptureWrite::NoFrame`], as this default does.
     fn write_frame_capture(&mut self, _step: u64, _directory: &Path) -> FrameCaptureWrite {
         FrameCaptureWrite::NoFrame
+    }
+}
+
+/// A borrowed connection drives the window its lender does: a test that goes on with what only its target has
+/// lends it to a tester for the steps between. The end of that tester is an [end](Connection::finish) of the
+/// connection, so what is left to go on with is the connection's own: one to an application that runs by
+/// itself has let go of its input, and one that hosts the application has closed it.
+impl<C: Connection> Connection for &mut C {
+    fn window(&mut self) -> Result<WindowId, CallError> {
+        C::window(self)
+    }
+
+    fn call<M: WindowMethod>(&mut self, params: M::Params) -> Result<M::Output, CallError> {
+        C::call::<M>(self, params)
+    }
+
+    fn wait(&mut self, condition: &Condition, limit: Duration) -> Result<WaitOutcome, CallError> {
+        C::wait(self, condition, limit)
+    }
+
+    fn expect_limit(&self) -> Duration {
+        C::expect_limit(self)
+    }
+
+    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
+        C::perform(self, actions)
+    }
+
+    fn now(&self) -> ClockReading {
+        C::now(self)
+    }
+
+    fn end_checks(&self) -> EndChecks {
+        C::end_checks(self)
+    }
+
+    fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck> {
+        C::finish(self, checks)
+    }
+
+    fn write_frame_capture(&mut self, step: u64, directory: &Path) -> FrameCaptureWrite {
+        C::write_frame_capture(self, step, directory)
     }
 }
 

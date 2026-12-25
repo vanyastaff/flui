@@ -24,12 +24,12 @@ use flui_driver::protocol::report::Report;
 use flui_driver::protocol::verdict::Verdict;
 use flui_driver::protocol::wire::Role;
 use flui_driver::steps::OsEvent;
-use flui_driver::{
-    Driver, Error, InputPath, InputPolicy, Launch, Locator, Scenario, WindowSpec, expect,
-};
+use flui_driver::{Driver, Error, InputPath, InputPolicy, Launch, Locator, Scenario, WindowSpec};
 
 use crate::scenarios;
 use crate::trees::find;
+use crate::waits::{shows, started};
+use flui_testing::scenario::matcher::name;
 
 /// The scenario app `app`, built from this crate's example in its debug profile, which carries
 /// the agent.
@@ -55,15 +55,6 @@ fn session(app: &str, dir: &tempfile::TempDir) -> Driver {
         .expect("the lane starts")
 }
 
-/// Waits for the app's window to show its controls.
-fn shown(driver: &mut Driver) {
-    let mut window = driver.main_window().expect("the app shows a window");
-    expect(window.locate(Locator::identifier("like")))
-        .timeout(Duration::from_secs(30))
-        .to_have_count(1)
-        .expect("the gallery shows its like button");
-}
-
 /// Whether the process holds `permissions`, which `what` needs; without them the run reports
 /// `CANNOT_VERIFY`, or fails under `FLUI_REQUIRE_MACOS_PERMISSIONS=1`.
 fn permitted_for(what: &str, permissions: &[Permission]) -> bool {
@@ -87,7 +78,7 @@ fn permitted_for(what: &str, permissions: &[Permission]) -> bool {
 fn the_accessibility_api_reads_and_presses_the_app_as_voiceover_does() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session("controls", &dir);
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     let tree = window.os_tree();
     if !permitted_for(
@@ -119,11 +110,12 @@ fn the_accessibility_api_reads_and_presses_the_app_as_voiceover_does() {
         projection.os
     );
     window.os_invoke("like").expect("AXPress presses like");
-    expect(window.locate(Locator::identifier("likes")))
-        .to_have_name("Likes: 1")
-        .expect("the press reached the app");
+    shows(&mut driver, Locator::identifier("likes"), name("Likes: 1"));
     assert!(matches!(
-        window.os_invoke("nothing-here"),
+        driver
+            .main_window()
+            .expect("a window")
+            .os_invoke("nothing-here"),
         Err(Error::NotFound { .. })
     ));
 }
@@ -138,11 +130,7 @@ fn every_role_reads_back_as_its_ax_role_through_the_accessibility_api() {
     }
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session("roles", &dir);
-    let mut window = driver.main_window().expect("a window");
-    expect(window.locate(Locator::named("button fixture")))
-        .timeout(Duration::from_secs(30))
-        .to_have_count(1)
-        .expect("the roles page shows");
+    started(&mut driver, Locator::named("button fixture"));
     let mut report = Report::new();
     driver.run_scenario(&mut report, "macos-roles", scenarios::roles);
     assert_eq!(
@@ -161,7 +149,7 @@ fn every_role_reads_back_as_its_ax_role_through_the_accessibility_api() {
 fn the_window_server_captures_the_apps_window_alone() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session("controls", &dir);
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     let placement = window.placement().expect("a placement");
     let captured = window
@@ -418,7 +406,7 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver =
         session("controls", &dir).with_input_policy(InputPolicy::require(InputPath::Os));
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     let pad = window
         .locate(Locator::identifier("pad"))
@@ -503,7 +491,7 @@ fn keys_and_presses_sent_back_to_back_all_arrive_in_order() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver =
         session("controls", &dir).with_input_policy(InputPolicy::require(InputPath::Os));
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     let pad = window
         .locate(Locator::identifier("pad"))

@@ -11,7 +11,7 @@
 - **`flui-driver`**: redaction follows the protocol's schema: what the schema does not describe, and everything a call its method does not read carried, field names included, are redacted too, and so are the numbers an inspected node reports, a password field's caret among them.
 - **`flui-driver`**: `ReplayReport::matched` is true only for a complete trace that holds a command, each sent, answered and equal.
 - **`flui-driver`**: `trace::native::NativeFiles::new` replaces `create` and cannot fail: the directory is made with the first file in it.
-- **`flui-driver`**: `trace::codegen` refuses the test names its file has something else by, such as `expect`.
+- **`flui-driver`**: `trace::codegen` refuses the test names its file has something else by, such as `each`.
 - **`flui-driver`**: a trace names `Window::capture_stable` `pixels.capture_stable`, and a capture of an OS lane by its method alone, without a `source` field.
 
 ### Fixed

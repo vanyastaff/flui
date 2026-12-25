@@ -7,14 +7,14 @@
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
+use flui_driver::Locator;
 use flui_driver::os_input::OsDevice;
-use flui_driver::{Locator, expect};
 
 use crate::linux_desktop::{Children, Desktop, available, give_keyboard};
 use crate::scenarios::certify;
 use crate::spoken::{Ear, ScreenReader, Words, fill_in_the_form};
+use crate::waits::started;
 
 /// What Orca loads as the person's own customizations: each line of its log reaches the file as
 /// it is written, not once a buffer fills.
@@ -140,15 +140,7 @@ fn a_form_is_filled_in_by_ear() {
     let mut ear = Ear::new(orca);
     ear.hears("Orca starts", "screen reader on");
     let mut driver = desktop.session("form");
-    expect(
-        driver
-            .main_window()
-            .expect("a window")
-            .locate(Locator::identifier("send")),
-    )
-    .timeout(Duration::from_secs(30))
-    .to_have_count(1)
-    .expect("the form shows");
+    started(&mut driver, Locator::identifier("send"));
     give_keyboard(&desktop.display);
     ear.hears("the window takes the keyboard", "flui-driver scenario name");
     certify(&mut driver, "orca", &[OsDevice::Keyboard]);
