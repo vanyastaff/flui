@@ -246,14 +246,12 @@ While the record is open:
 2. In the same step the commit marks every other table of the record for layout, the header included,
    if a column grew. The marks go through the `LocalRenderInvalidationHandle` each table took when it
    was attached, cloned out of the record first, with no borrow of it held.
-3. **The frame's layout fixpoint runs another pass while a layout mark is pending.** Today
-   `settle_layout_with_builders` ends when no builder and no lazy list did work, and a mark made in
-   its last pass is laid out by `PipelineCell::run_frame`, after the last build: a `LayoutBuilder` in
-   a cell would paint what it built for the old width, and content rows that grew shorter would leave
-   a gap. A pending mark turns only a pass that would have settled into a charged one; a pass that
-   advanced stays free, so every frame that converges today still converges (ADR-0308 §2). ADR-0308
-   §1 states when a fixpoint settles, and is rewritten with this change, as is the report of a frame
-   that did not settle, which names a layout builder as the one cause.
+3. **The frame's layout fixpoint runs another pass while a layout mark is pending.** A mark left for
+   `PipelineCell::run_frame` would be laid out after the last build: a `LayoutBuilder` in a cell would
+   paint what it built for the old width, and content rows that grew shorter would leave a gap. A
+   pending mark turns only a pass that would have settled into a charged one; a pass that advanced
+   stays free. ADR-0308 §1 states when a fixpoint settles, and its §3 the report of a frame that did
+   not.
 4. It settles: a width is the largest of a finite set of cells, and a pass in which none grew marks
    nobody.
 
@@ -467,8 +465,7 @@ SwiftUI's `LazyVStack` has this shape: a stack inside a `ScrollView`.
 The prototype is the branch `claude/project-thread-elz35p-lazy-table-wip`: the lazy page
 (`WIP_ROWS=1`), the page with content columns (`WIP_ROWS=content`), and `wip_columns_line_up`, which
 read every amount of the band at one left edge once the page settled and after two scrolls. It closes
-no record and does not change the fixpoint, so item 3 of §3 rests on the code read, and its test
-comes with it.
+no record and does not change the fixpoint, which item 3 of §3 does with a test of its own.
 
 Revisit when a two-axis viewport is on `main` and a table widget is wanted over it, or when an
 application needs exact widths for data it cannot name the widest values of.
