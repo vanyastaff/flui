@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use flui_foundation::geometry::Offset;
-use flui_layer::{ColorFilterLayer, Effect, ImageFilterLayer};
+use flui_layer::{BlurTrack, ColorFilterLayer, Effect, ImageFilterLayer};
 use flui_painting::paint::{ColorFilter, ImageFilter};
 
 /// A filter over everything a node paints, its children included, stated in the node's own space.
@@ -34,6 +34,7 @@ pub struct PaintFilter {
 enum Filter {
     Color(Arc<ColorFilter>),
     Image(Arc<ImageFilter>),
+    Blur(BlurTrack),
 }
 
 impl PaintFilter {
@@ -55,6 +56,16 @@ impl PaintFilter {
         }
     }
 
+    /// Blurs the picture as strongly as `track` states over time (ADR-0439 §2): the scene carries
+    /// the motion on the node's filter layer, which the raster side samples at each tick.
+    #[must_use]
+    pub const fn tracked_blur(track: BlurTrack) -> Self {
+        Self {
+            filter: Filter::Blur(track),
+            pivot: Offset::ZERO,
+        }
+    }
+
     /// The same filter with its transform stages stated about `pivot`, a point of the node's box,
     /// in place of the node's origin. No other stage depends on it.
     #[must_use]
@@ -67,6 +78,8 @@ impl PaintFilter {
     pub(crate) fn layer(self, origin: Offset) -> Effect {
         match self.filter {
             Filter::Color(filter) => ColorFilterLayer::new(filter).into(),
+            // A blur is about no point.
+            Filter::Blur(track) => ImageFilterLayer::tracked(track).into(),
             Filter::Image(filter) => {
                 let moved = image_filter_moved(&filter, origin + self.pivot);
                 ImageFilterLayer::new(moved.map_or(filter, Arc::new)).into()

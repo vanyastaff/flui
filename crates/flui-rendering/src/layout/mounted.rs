@@ -57,7 +57,7 @@ impl<T: Render> Mounted<T> {
         // A comparison is user code. Where one panics after the anchor was replaced, the node is
         // still named in the anchor its configuration holds by then.
         let update = Renaming {
-            from: self.anchor().cloned(),
+            from: self.id.and_then(|_| self.anchor().cloned()),
             node: self,
         };
         update.node.configuration.update(next)

@@ -37,7 +37,7 @@ pub(crate) use glyph_fills::GlyphFills;
 #[cfg(test)]
 pub(crate) use shape::holds_exactly;
 pub(crate) use shape::{
-    DecoratedStretch, Dropped, LinePlacement, Moved, ShapingBuffers, Unpainted,
+    DecoratedStretch, Dropped, LinePlacement, Moved, Purpose, ShapingBuffers, Unpainted,
 };
 pub use shape::{ParagraphLayout, ParagraphSpec};
 pub(crate) use shape_cache::ShapeCache;

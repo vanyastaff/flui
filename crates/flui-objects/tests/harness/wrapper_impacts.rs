@@ -9,8 +9,9 @@ use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size};
 use flui_interaction::events::CursorIcon;
 use flui_interaction::pointer::{
     CursorRequest, HitMetadata, HitTestBehavior, InteractionLane, MouseRegionCallbacks,
-    MouseRegionTarget, PathClipTarget, PointerTarget, ShaderMaskTarget,
+    MouseRegionTarget, PathClipTarget, PointerTarget, ShaderMaskTarget, TapRegionRegistry,
 };
+use flui_interaction::testing::ScriptedTapRegion;
 use flui_layer::{BackdropGroupKey, LayerLink, LeaderClip};
 use flui_objects::{
     ClipSourceToken, DecorationPosition, HitShape, OvalClip, PathClip, RRectClip,
@@ -21,7 +22,8 @@ use flui_objects::{
     RenderImageFiltered, RenderIndexedSemantics, RenderInputRegion, RenderLeaderLayer,
     RenderListener, RenderMergeSemantics, RenderMetadata, RenderMouseRegion, RenderPaintAnchor,
     RenderPressPassThrough, RenderRepaintBoundary, RenderShaderMask,
-    RenderSliverSemanticsAnnotations, RenderTapRegionScope, RenderVisibility,
+    RenderSliverSemanticsAnnotations, RenderSubtreeAnchor, RenderTapRegion, RenderTapRegionScope,
+    RenderVisibility, SubtreeAnchor,
 };
 use flui_painting::Alignment;
 use flui_painting::paint::{BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Path, Shader};
@@ -118,8 +120,15 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let (top, centre) = (Alignment::TOP_LEFT, Alignment::CENTER);
     let (seven, other_seven) = (Arc::new(7), Arc::new(7));
     let annotated = |value: &Arc<u32>| RenderAnnotatedRegion::new(Arc::clone(value));
+    let (here, there) = (SubtreeAnchor::new(), SubtreeAnchor::new());
+    let named_in = |anchor: &SubtreeAnchor| RenderSubtreeAnchor::new(anchor.clone());
+    let regions = TapRegionRegistry::new();
+    let tapped = ScriptedTapRegion::register(&regions);
+    let other_tapped = ScriptedTapRegion::register(&regions);
+    let tapped_named_in =
+        |anchor: &SubtreeAnchor| RenderTapRegion::new(tapped.id(), anchor.clone());
 
-    let table: [(&str, [Impact; 4], Impact); 51] = [
+    let table: [(&str, [Impact; 4], Impact); 54] = [
         (
             "RenderAbsorbPointer",
             marks!(RenderAbsorbPointer::new, false, true),
@@ -463,6 +472,25 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
                 opaque,
                 HitTestBehavior::DeferToChild
             ),
+            NONE,
+        ),
+        (
+            "RenderSubtreeAnchor.anchor",
+            marks!(named_in, &here, &there),
+            NONE,
+        ),
+        (
+            "RenderTapRegion.region",
+            marks!(
+                |region: &ScriptedTapRegion| RenderTapRegion::new(region.id(), here.clone()),
+                &tapped,
+                &other_tapped
+            ),
+            NONE,
+        ),
+        (
+            "RenderTapRegion.anchor",
+            marks!(tapped_named_in, &here, &there),
             NONE,
         ),
         (

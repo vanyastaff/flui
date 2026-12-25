@@ -639,6 +639,10 @@ fn filter_damage_contract() {
         "filter_damage",
         &[
             (
+                "a_filter_that_changes_nothing_widens_no_damage",
+                f::a_filter_that_changes_nothing_widens_no_damage,
+            ),
+            (
                 "a_stored_bound_covers_a_blur_under_any_map_above_it",
                 f::a_stored_bound_covers_a_blur_under_any_map_above_it,
             ),

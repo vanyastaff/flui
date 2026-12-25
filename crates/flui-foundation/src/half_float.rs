@@ -1,8 +1,7 @@
-//! IEEE 754 binary16 ("half float") channels, the storage of an
-//! [`ImagePixels::Rgba16Float`](super::ImagePixels::Rgba16Float) image.
+//! IEEE 754 binary16 ("half float") numbers, the channels of an image wider than sRGB and of an
+//! extended-range render target.
 
 /// The largest finite half float.
-#[cfg(any(feature = "decode", test))]
 const MAX_FINITE: f32 = 65_504.0;
 
 /// `value` as half-float bits, rounded to nearest with ties to even. A magnitude past
@@ -10,13 +9,13 @@ const MAX_FINITE: f32 = 65_504.0;
 /// a quiet NaN, so a stored channel is finite wherever its source was a number.
 ///
 /// It takes no branch, so a loop over it runs a vector of channels at a time.
-#[cfg(any(feature = "decode", test))]
 #[inline]
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the sign and the fifteen bits below it"
 )]
-pub(crate) fn encode(value: f32) -> u16 {
+#[must_use]
+pub fn encode(value: f32) -> u16 {
     /// The bits of the smallest normal half float, `2^-14`.
     const SMALLEST_NORMAL: u32 = 0x3880_0000;
     let bits = value.to_bits();
@@ -50,7 +49,9 @@ pub(crate) fn encode(value: f32) -> u16 {
 }
 
 /// The value `bits` holds as a half float.
-pub(crate) fn decode(bits: u16) -> f32 {
+#[inline]
+#[must_use]
+pub fn decode(bits: u16) -> f32 {
     let sign = u32::from(bits & 0x8000) << 16;
     let exponent = u32::from(bits >> 10) & 0x1F;
     let mantissa = u32::from(bits & 0x03FF);

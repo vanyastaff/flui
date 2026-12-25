@@ -4,8 +4,9 @@
 
 use std::borrow::Cow;
 
-use crate::paint::{Image, ImageContent, ImagePixels, Ktx2DecodeError, half_float};
+use crate::paint::{Image, ImageContent, ImagePixels, Ktx2DecodeError};
 use crate::styling::srgb_to_linear;
+use flui_foundation::half_float;
 
 /// The real SH basis constants of bands 0 to 2, in the order of
 /// [`RadianceSh9::coefficients`].

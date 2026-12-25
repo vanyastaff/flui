@@ -114,7 +114,7 @@ impl Cutting {
         ellipsis: Arc<Shaping>,
         ellipsis_width: f32,
     ) -> Self {
-        let (layout, text) = (&shaped.layout, &shaped.text);
+        let (layout, text) = (shaped.laid_out(), &shaped.text);
         let hard = paragraph.ends_lines_at_breaks_alone();
         Self {
             overflow: paragraph.overflow,

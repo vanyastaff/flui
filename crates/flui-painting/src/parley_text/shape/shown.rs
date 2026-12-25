@@ -6,15 +6,17 @@
 
 use std::ops::Range;
 
-use parley::{Cluster, Layout, Line};
+use parley::Layout;
 
 use super::cutting::{CutLine, Hidden};
 use super::display::Placed;
+use super::kept_line::{KeptCluster, KeptLine};
+use super::label::Label;
 use super::{ParagraphLayout, Unpainted};
 
 /// A kept line and the box it stands in.
 pub(super) struct Standing<'l> {
-    line: Line<'l, Unpainted>,
+    line: KeptLine<'l>,
     cut: Option<&'l CutLine>,
     top: f32,
     pub(super) baseline: f32,
@@ -56,7 +58,7 @@ pub(super) fn standing<'l>(
                 metrics.block_min_coord
             };
             let mut stands = Standing {
-                line,
+                line: KeptLine::Set(line),
                 cut,
                 top,
                 baseline: metrics.baseline,
@@ -79,9 +81,23 @@ pub(super) fn standing<'l>(
         })
 }
 
+/// The line of `label`, which starts at `start`.
+fn alone(label: &Label, start: f32) -> Standing<'_> {
+    let line = label.line;
+    Standing {
+        line: KeptLine::Label { label, start },
+        cut: None,
+        top: line.top,
+        baseline: line.baseline,
+        bottom: line.bottom,
+        height: line.height,
+        below: line.height,
+    }
+}
+
 /// A kept line where it is seen.
 pub(in crate::parley_text) struct ShownLine<'l> {
-    pub(in crate::parley_text) line: Line<'l, Unpainted>,
+    pub(in crate::parley_text) line: KeptLine<'l>,
     pub(in crate::parley_text) top: f32,
     pub(in crate::parley_text) baseline: f32,
     pub(in crate::parley_text) bottom: f32,
@@ -104,7 +120,7 @@ pub(in crate::parley_text) struct Piece<'l> {
 }
 
 pub(in crate::parley_text) enum Shows<'l> {
-    Cluster(Cluster<'l, Unpainted>),
+    Cluster(KeptCluster<'l>),
     /// The ellipsis, for these bytes of the text.
     Ellipsis(&'l Range<usize>),
 }
@@ -114,32 +130,29 @@ impl<'l> ShownLine<'l> {
     pub(in crate::parley_text) fn pieces(&self) -> impl Iterator<Item = Piece<'l>> + use<'l> {
         let (hidden, ellipsis_width) = (self.hidden, self.ellipsis_width);
         let mut right = self.start;
-        self.line
-            .runs()
-            .flat_map(|run| run.visual_clusters())
-            .filter_map(move |cluster| {
-                let rtl = cluster.is_rtl();
-                let (advance, shows) = match hidden {
-                    Some(hidden) if hidden.bytes.contains(&cluster.text_range().start) => {
-                        if cluster.text_range().start != hidden.at {
-                            return None;
-                        }
-                        (ellipsis_width, Shows::Ellipsis(&hidden.bytes))
+        self.line.clusters().filter_map(move |cluster| {
+            let rtl = cluster.is_rtl();
+            let (advance, shows) = match hidden {
+                Some(hidden) if hidden.bytes.contains(&cluster.text_range().start) => {
+                    if cluster.text_range().start != hidden.at {
+                        return None;
                     }
-                    Some(hidden) if hidden.carriage_return == Some(cluster.text_range().start) => {
-                        (0.0, Shows::Cluster(cluster))
-                    }
-                    _ => (cluster.advance(), Shows::Cluster(cluster)),
-                };
-                let left = right;
-                right += advance;
-                Some(Piece {
-                    left,
-                    right,
-                    rtl,
-                    shows,
-                })
+                    (ellipsis_width, Shows::Ellipsis(&hidden.bytes))
+                }
+                Some(hidden) if hidden.carriage_return == Some(cluster.text_range().start) => {
+                    (0.0, Shows::Cluster(cluster))
+                }
+                _ => (cluster.advance(), Shows::Cluster(cluster)),
+            };
+            let left = right;
+            right += advance;
+            Some(Piece {
+                left,
+                right,
+                rtl,
+                shows,
             })
+        })
     }
 
     /// Adds to `placed`, for each glyph of the line in the order its runs come in, what `place`
@@ -154,7 +167,7 @@ impl<'l> ShownLine<'l> {
     ) -> Option<f32> {
         let mut ellipsis_at = None;
         let mut set = self.start - across;
-        for cluster in self.line.runs().flat_map(|run| run.visual_clusters()) {
+        for cluster in self.line.clusters() {
             let (start, advance) = (cluster.text_range().start, cluster.advance());
             let hidden = self.hidden.filter(|hidden| hidden.bytes.contains(&start));
             if let Some(hidden) = hidden {
@@ -166,7 +179,7 @@ impl<'l> ShownLine<'l> {
             }
             set += advance;
             let to = hidden.is_none().then(|| place(start, across)).flatten();
-            placed.extend(cluster.glyphs().map(|_| to));
+            placed.extend((0..cluster.glyph_count()).map(|_| to));
             let is_carriage_return = |hidden: &Hidden| hidden.carriage_return == Some(start);
             if self.hidden.is_some_and(is_carriage_return) {
                 across -= advance;
@@ -193,15 +206,23 @@ impl ParagraphLayout {
         let cutting = self.cutting.as_deref();
         let ellipsis_width = cutting.map_or(0.0, |cutting| cutting.ellipsis_width);
         let cuts = cutting.map_or(&[][..], |cutting| &cutting.lines);
-        standing(self.layout(), self.kept(), cuts).map(move |stands| {
-            let metrics = stands.line.metrics();
-            let (start, width, hang) = match stands.cut {
-                Some(cut) => (self.start_of(cut), cut.shown, cut.hang),
-                None => (
-                    metrics.offset + metrics.inline_min_coord,
-                    Self::visible_line_width(&stands.line),
-                    metrics.hanging_advance,
+        let set = self
+            .parley_lines()
+            .into_iter()
+            .flat_map(move |layout| standing(layout, self.kept(), cuts));
+        let label = self
+            .shaping
+            .label()
+            .map(|label| alone(label, self.line_start(label.line.advance)));
+        set.chain(label).map(move |stands| {
+            let (start, width, hang) = match (stands.cut, &stands.line) {
+                (Some(cut), _) => (self.start_of(cut), cut.shown, cut.hang),
+                (None, KeptLine::Set(line)) => (
+                    stands.line.origin().0,
+                    Self::visible_line_width(line),
+                    line.metrics().hanging_advance,
                 ),
+                (None, KeptLine::Label { label, start }) => (*start, label.advances(), 0.0),
             };
             ShownLine {
                 line: stands.line,
@@ -231,7 +252,7 @@ impl ParagraphLayout {
     /// among it.
     fn start_of(&self, cut: &CutLine) -> f32 {
         // White space hangs past the end the text reads to: of right-to-left text, the left one.
-        let hanging = if self.shaping.layout.is_rtl() {
+        let hanging = if self.shaping.is_rtl() {
             -cut.hang
         } else {
             0.0

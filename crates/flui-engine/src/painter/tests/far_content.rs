@@ -162,3 +162,36 @@ fn a_frame_past_the_texture_side_is_refused_under_a_clamped_blur() {
         );
     }
 }
+
+/// Content past every pixel a frame can be placed at is no error of a frame that shows none of
+/// it: the layer is not drawn, and what follows it is.
+///
+/// Red-check: answer the error of the input's frame whatever the steps ask for.
+#[test]
+fn a_clamped_blur_of_content_past_every_pixel_index_draws_nothing() {
+    let blur = ImageFilterPass::Blur {
+        sigma_x: 4.0,
+        sigma_y: 4.0,
+        tile_mode: TileMode::Clamp,
+    };
+    let away = f64::from(1 << 25);
+    for towards in [[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]] {
+        let pixels = render_with(&mut painter(), |painter| {
+            painter.save_layer_with_image_filter(ImageFilterSpec::Chain(vec![blur.clone()].into()));
+            let [x, y] = towards.map(|sign| sign * away);
+            painter.draw_rect(Rect::from_xywh(x, y, 64.0, 64.0), &Paint::fill(Color::BLUE));
+            painter.restore_layer();
+            painter.recording_result().expect("no error of the frame");
+            painter.draw_rect(
+                Rect::from_ltrb(0.0, 0.0, 8.0, 8.0),
+                &Paint::fill(Color::RED),
+            );
+        });
+        assert_eq!(
+            pixel_at(&pixels, SIZE, 4, 4),
+            [255, 0, 0, 255],
+            "{towards:?}"
+        );
+        assert_eq!(pixel_at(&pixels, SIZE, 40, 40), [0; 4], "{towards:?}");
+    }
+}

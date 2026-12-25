@@ -32,6 +32,7 @@ mod image_sampling;
 mod image_tiles;
 mod kept_masks;
 mod mask_filter_miter_points;
+mod oversized_levels;
 mod packed_levels;
 mod path_shape;
 mod projective;

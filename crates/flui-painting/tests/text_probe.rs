@@ -2,7 +2,7 @@
 //! layout, and answers what a fresh shaping would.
 
 use flui_foundation::TextDirection;
-use flui_painting::testing::{PROBE_MONO_100, text_context_shapings};
+use flui_painting::testing::{PROBE_MONO_100, drop_kept_texts, text_context_shapings};
 use flui_painting::typography::{TextAlign, TextBaseline, TextOverflow, TextSpan, TextStyle};
 use flui_painting::{
     TextConstraints, TextContext, TextLayoutError, TextMeasurement, TextMeasurementError,
@@ -294,4 +294,126 @@ pub(crate) fn a_measured_text_is_answered_at_the_sizes_it_was_shaped_at() {
         .dry_size(&text, TextConstraints::of_width(0.0, NARROW))
         .expect("the sizes it was measured at are held");
     assert!(size.width <= NARROW && NARROW < width, "{size:?}, {width}");
+}
+
+/// The boxes a page puts a label in as it is resized: ones it fits and ones that break it.
+const BOXES_OF_A_LABEL: [f64; 7] = [WIDE, 180.0, 61.0, WIDE, 40.0, 61.0, 180.0];
+
+/// A text on one line is kept as its glyphs and shaped again the first time a box breaks it,
+/// asked of it or laid out in, and never after that; in the boxes it fits it is not shaped again.
+pub(crate) fn a_label_is_shaped_again_once() {
+    const TEXT: &str = "Margaret Hamilton";
+    type Use = fn(&mut TextPainter, &mut TextContext, f64);
+    let lay_out: Use = |text, ctx, width| {
+        text.layout(ctx, 0.0, width).expect("lays out");
+    };
+    let ask: Use = |text, ctx, width| {
+        asked(text, ctx, width);
+    };
+    let ask_and_lay_out: Use = |text, ctx, width| {
+        asked(text, ctx, width);
+        text.layout(ctx, 0.0, width).expect("lays out");
+    };
+    let ask_and_stay: Use = |text, ctx, width| {
+        asked(text, ctx, width);
+        text.layout(ctx, 0.0, WIDE).expect("lays out");
+    };
+    for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
+        let label = || painter(TextSpan::new(TEXT)).with_text_align(align);
+        for (name, used) in [
+            ("laid out", lay_out),
+            ("asked", ask),
+            ("asked and laid out", ask_and_lay_out),
+            ("asked where it does not stand", ask_and_stay),
+        ] {
+            let mut ctx = keeping_nothing(&fonts());
+            let mut text = label();
+            text.layout(&mut ctx, 0.0, WIDE).expect("lays out");
+            for width in [180.0, WIDE] {
+                used(&mut text, &mut ctx, width);
+            }
+            assert_eq!(
+                text_context_shapings(&ctx),
+                1,
+                "{name} {align:?}, where it fits"
+            );
+            for width in BOXES_OF_A_LABEL {
+                used(&mut text, &mut ctx, width);
+            }
+            assert_eq!(
+                text_context_shapings(&ctx),
+                2,
+                "{name} {align:?}, where it does not"
+            );
+        }
+
+        // Kept from the second painter on, whose label the others share; the first of them in a
+        // narrower box shapes the lines, which stand for all.
+        let mut ctx = TextContext::new(&fonts());
+        let mut texts = [(); 4].map(|()| label());
+        for text in &mut texts {
+            text.layout(&mut ctx, 0.0, WIDE).expect("lays out");
+        }
+        assert_eq!(text_context_shapings(&ctx), 2, "{align:?}");
+        for width in BOXES_OF_A_LABEL {
+            for text in &mut texts {
+                text.layout(&mut ctx, 0.0, width).expect("lays out");
+            }
+        }
+        assert_eq!(text_context_shapings(&ctx), 3, "{align:?}, shared");
+    }
+}
+
+/// A painter that has the lines of a text keeps them in a box the context has it in as a label alone,
+/// and shapes nothing more: here the context has dropped its texts, and kept that one again since.
+pub(crate) fn a_painter_keeps_the_lines_only_it_has() {
+    const TEXT: &str = "Margaret Hamilton";
+    let shaped_after = |lay_out: fn(&mut TextContext, &mut TextPainter)| {
+        let mut ctx = TextContext::new(&fonts());
+        let mut text = painter(TextSpan::new(TEXT));
+        for width in [WIDE, 61.0] {
+            text.layout(&mut ctx, 0.0, width).expect("lays out");
+        }
+        drop_kept_texts(&mut ctx);
+        let _shown = [(); 2].map(|()| {
+            let mut shown = painter(TextSpan::new(TEXT));
+            shown.layout(&mut ctx, 0.0, WIDE).expect("lays out");
+            shown
+        });
+        let shapings = text_context_shapings(&ctx);
+        lay_out(&mut ctx, &mut text);
+        text_context_shapings(&ctx) - shapings
+    };
+    let by_another = shaped_after(|ctx, _| {
+        painter(TextSpan::new(TEXT))
+            .layout(ctx, 0.0, 61.0)
+            .expect("lays out");
+    });
+    assert_eq!(by_another, 1, "the context has the label alone");
+    let by_the_one = shaped_after(|ctx, text| {
+        for width in [WIDE, 61.0, WIDE, 40.0, WIDE] {
+            text.layout(ctx, 0.0, width).expect("lays out");
+        }
+    });
+    assert_eq!(by_the_one, 0);
+}
+
+/// A label a measurement was lent answers the layout after it, though the context has dropped its own.
+pub(crate) fn a_measured_label_is_laid_out_as_it_is() {
+    for width in [WIDE, 180.0] {
+        let mut ctx = TextContext::new(&fonts());
+        let label = || painter(TextSpan::new("Margaret Hamilton"));
+        let _shown = [(); 2].map(|()| {
+            let mut text = label();
+            text.layout(&mut ctx, 0.0, WIDE).expect("lays out");
+            text
+        });
+        let mut text = label();
+        TextMeasurement::new(&mut ctx, &TextSizing::fixed())
+            .dry_size(&text, TextConstraints::of_width(0.0, WIDE))
+            .expect("measures");
+        drop_kept_texts(&mut ctx);
+        text.layout(&mut ctx, 0.0, width).expect("lays out");
+        assert_eq!(text_context_shapings(&ctx), 2, "in {width}");
+    }
 }

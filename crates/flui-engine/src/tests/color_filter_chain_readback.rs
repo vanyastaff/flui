@@ -466,10 +466,10 @@ fn fused_chain_matches_unfused_on_hdr_rgba16f_out_of_gamut_inputs() {
                 .iter()
                 .map(|px| {
                     [
-                        crate::headless::f16_to_f32(u16::from_le_bytes([px[0], px[1]])),
-                        crate::headless::f16_to_f32(u16::from_le_bytes([px[2], px[3]])),
-                        crate::headless::f16_to_f32(u16::from_le_bytes([px[4], px[5]])),
-                        crate::headless::f16_to_f32(u16::from_le_bytes([px[6], px[7]])),
+                        flui_foundation::half_float::decode(u16::from_le_bytes([px[0], px[1]])),
+                        flui_foundation::half_float::decode(u16::from_le_bytes([px[2], px[3]])),
+                        flui_foundation::half_float::decode(u16::from_le_bytes([px[4], px[5]])),
+                        flui_foundation::half_float::decode(u16::from_le_bytes([px[6], px[7]])),
                     ]
                 })
                 .collect();

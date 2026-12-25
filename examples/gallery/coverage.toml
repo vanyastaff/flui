@@ -34,6 +34,7 @@ support = [
     "AnimateExt",
     "AnimateState",
     "AnimatedAlignState",
+    "AnimatedBlurState",
     "AnimatedBuilderState",
     "AnimatedContainerState",
     "AnimatedCrossFadeState",

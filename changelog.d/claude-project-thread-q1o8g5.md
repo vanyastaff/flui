@@ -24,8 +24,7 @@
   a child, and `claims_presses`; and `Hit::letting_through`, for a node that hides nothing below it.
 - **`flui-rendering`**: `layout::SubtreeAnchor` and the hook `identity`: a node of a configuration
   that names an anchor is named there while it is mounted. The hook `bounds_no_hits` is for a wrapper
-  that sets no bound on the hits of its child. `RenderSubtreeAnchor` serves a sliver tree
-  as well.
+  that sets no bound on the hits of its child.
 - **`flui-objects`**: `ClipShape`, the trait of a shape that `RenderClip` cuts its child to, open to
   an application's own shape.
 - **`flui-view`**: `ConfiguredView`, a render view that answers what its render object is configured
@@ -92,7 +91,8 @@
   rest; `RenderMouseRegion` is built by `with_target`, `with_cursor`, `with_opaque` and
   `with_behavior`. `RenderInteractive` takes its parts by `set_pointer` and `set_mouse`, in place of
   `pointer_mut` and `mouse_mut`.
-- **`flui-objects`**: `RenderSubtreeAnchor` is a configuration: its setter and its `Default` are gone.
+- **`flui-objects`**: `RenderSubtreeAnchor` is a configuration and serves a sliver tree as well: its
+  setter and its `Default` are gone.
 - **`flui-widgets`**: `ClipOval::clipper` takes the `Rect` the ellipse is inscribed in, in place of an
   `Oval`.
 - **`flui-objects`**: `RenderPhysicalShape` takes its path as one `PathClip`, by `with_path_clip` and

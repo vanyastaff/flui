@@ -11,10 +11,11 @@
 //! shader from the frame's headroom, so one binding serves every window.
 
 use bytemuck::{Pod, Zeroable};
-use flui_painting::paint::{GainMap, GainMapChannels, ImageRange};
+use flui_painting::paint::{GainMap, GainMapChannels, GainMapPixels, ImageRange};
 use wgpu::util::DeviceExt as _;
 
 use super::mipmap::PendingMipmaps;
+use super::texture_cache::{Mean, Reduction, Stored, first_level, level_sides};
 
 /// The texels `image_range()` in `include/image_sample.wgsl` reads, in order:
 /// `[mode, headroom_base, headroom_alternate, 0]`, then `gain_min`, `gain_max`,
@@ -160,12 +161,15 @@ impl ImageRangeBinding {
         }
     }
 
-    /// The GPU bytes [`Self::upload`] allocates for `range` (`0` for SDR).
-    pub(crate) fn byte_size(range: &ImageRange) -> usize {
+    /// The GPU bytes [`Self::upload`] allocates for `range` (`0` for SDR), with a map held as
+    /// [`HeldMap::new`] tells.
+    pub(crate) fn byte_size(range: &ImageRange, mip_chain: bool, max_side: u32) -> usize {
         match range {
             ImageRange::Sdr => 0,
             ImageRange::GainMapped(gain_map) => {
-                gain_map.pixels().data().len() + std::mem::size_of::<ImageRangeParams>()
+                HeldMap::new(gain_map.pixels(), mip_chain, max_side)
+                    .size_bytes
+                    .saturating_add(std::mem::size_of::<ImageRangeParams>())
             }
             _ => std::mem::size_of::<ImageRangeParams>(),
         }
@@ -190,10 +194,13 @@ impl ImageRangeBinding {
         range: &ImageRange,
         sdr: &Self,
         mip_chain: bool,
+        max_side: u32,
     ) -> Option<UploadedImageRange> {
         let (map, map_bytes, pending_mipmap) = match range {
             ImageRange::Sdr => return None,
-            ImageRange::GainMapped(gain_map) => upload_map(device, queue, gain_map, mip_chain),
+            ImageRange::GainMapped(gain_map) => {
+                upload_map(device, queue, gain_map, mip_chain, max_side)
+            }
             _ => (sdr.map.clone(), 0, None),
         };
         let binding = Self {
@@ -237,6 +244,39 @@ fn params(
         .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
+/// The texture a gain map is held in: from the first level of its chain that fits the device's
+/// texture side, as an image is, with the levels after it where its image has them.
+struct HeldMap {
+    level: u32,
+    sides: [u32; 2],
+    mip_count: u32,
+    size_bytes: usize,
+}
+
+impl HeldMap {
+    fn new(pixels: &GainMapPixels, mip_chain: bool, max_side: u32) -> Self {
+        let own = [pixels.width(), pixels.height()];
+        let level = first_level(own, max_side);
+        let sides = level_sides(own, level);
+        let mip_count = if mip_chain {
+            sides[0].max(sides[1]).ilog2() + 1
+        } else {
+            1
+        };
+        let base = sides[0] as usize * sides[1] as usize * pixels.channels().bytes_per_pixel();
+        Self {
+            level,
+            sides,
+            mip_count,
+            size_bytes: if mip_count > 1 {
+                base.saturating_add(base / 3)
+            } else {
+                base
+            },
+        }
+    }
+}
+
 /// The map of `gain_map` as an `R8Unorm` or `Rgba8Unorm` texture, with its size
 /// in bytes and any multi-level texture awaiting GPU mipmap generation.
 fn upload_map(
@@ -244,21 +284,23 @@ fn upload_map(
     queue: &wgpu::Queue,
     gain_map: &GainMap,
     mip_chain: bool,
+    max_side: u32,
 ) -> (wgpu::TextureView, usize, Option<PendingMipmaps>) {
     let pixels = gain_map.pixels();
-    let format = match pixels.channels() {
-        GainMapChannels::Three => wgpu::TextureFormat::Rgba8Unorm,
-        _ => wgpu::TextureFormat::R8Unorm,
+    let (format, stored) = match pixels.channels() {
+        GainMapChannels::Three => (wgpu::TextureFormat::Rgba8Unorm, Stored::Rgba8),
+        _ => (wgpu::TextureFormat::R8Unorm, Stored::R8),
     };
+    let HeldMap {
+        level,
+        sides: [width, height],
+        mip_count,
+        size_bytes,
+    } = HeldMap::new(pixels, mip_chain, max_side);
     let size = wgpu::Extent3d {
-        width: pixels.width(),
-        height: pixels.height(),
+        width,
+        height,
         depth_or_array_layers: 1,
-    };
-    let mip_count = if mip_chain {
-        pixels.width().max(pixels.height()).ilog2() + 1
-    } else {
-        1
     };
     let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
     if mip_count > 1 {
@@ -275,32 +317,31 @@ fn upload_map(
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    let bytes_per_pixel = u32::try_from(pixels.channels().bytes_per_pixel())
-        .expect("BUG: a gain map pixel takes at most four bytes");
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        pixels.data(),
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(bytes_per_pixel * pixels.width()),
-            rows_per_image: Some(pixels.height()),
-        },
-        size,
-    );
-    let base_bytes = pixels.data().len();
-    let size_bytes = if mip_count > 1 {
-        base_bytes.saturating_add(base_bytes / 3)
+    if level > 0 {
+        let own = [pixels.width(), pixels.height()];
+        Reduction::new(pixels.data(), (stored, Mean::Plain), own, [width, height])
+            .write(queue, &texture);
     } else {
-        base_bytes
-    };
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels.data(),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                // A stored texel takes at most eight bytes.
+                bytes_per_row: Some(stored.bytes() as u32 * width),
+                rows_per_image: Some(height),
+            },
+            size,
+        );
+    }
     let pending = (mip_count > 1).then(|| PendingMipmaps {
         texture: texture.clone(),
-        image: [pixels.width(), pixels.height()],
+        image: [width, height],
         levels: mip_count,
         straight: false,
     });

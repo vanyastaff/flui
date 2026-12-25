@@ -614,6 +614,8 @@ pub(crate) fn tone_map(linear: [f32; 3], headroom: f32) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "testing")]
+    use flui_foundation::half_float;
     use wgpu::{SurfaceColorSpaces as Spaces, TextureFormat as Format};
 
     fn caps(pairs: &[(Format, Spaces)]) -> wgpu::SurfaceCapabilities {
@@ -1191,33 +1193,6 @@ mod tests {
         assert!((white[0] - 0.580_7).abs() < 2e-3, "{white:?}");
     }
 
-    #[cfg(feature = "testing")]
-    fn f16_bits(value: f32) -> u16 {
-        // Round to nearest; the samples are normal, in range and few.
-        let bits = value.to_bits();
-        let sign = ((bits >> 16) & 0x8000) as u16;
-        let exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;
-        let mantissa = bits & 0x007f_ffff;
-        if value == 0.0 {
-            return sign;
-        }
-        assert!((1..31).contains(&exponent), "{value} is not a normal f16");
-        let rounded = (mantissa + 0x1000) >> 13;
-        sign | (((exponent as u32) << 10) + rounded) as u16
-    }
-
-    #[cfg(feature = "testing")]
-    fn f16_value(bits: u16) -> f32 {
-        let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
-        let exponent = i32::from((bits >> 10) & 0x1f);
-        let mantissa = f32::from(bits & 0x3ff);
-        match exponent {
-            0 => sign * mantissa * 2f32.powi(-24),
-            31 => sign * f32::INFINITY,
-            _ => sign * (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
-        }
-    }
-
     /// The presentation blit and `convert_pixel` agree on every transfer,
     /// gamut, an over-white highlight and a translucent pixel.
     #[cfg(feature = "testing")]
@@ -1247,7 +1222,11 @@ mod tests {
             1,
             format,
         );
-        let texels: Vec<u16> = samples.iter().flatten().map(|&v| f16_bits(v)).collect();
+        let texels: Vec<u16> = samples
+            .iter()
+            .flatten()
+            .map(|&v| half_float::encode(v))
+            .collect();
         queue.write_texture(
             source.as_image_copy(),
             bytemuck::cast_slice(&texels),
@@ -1323,7 +1302,8 @@ mod tests {
             for (index, sample) in samples.iter().enumerate() {
                 let expected = convert_pixel(transform, *sample);
                 for channel in 0..4 {
-                    let actual = f16_value(u16::from_le_bytes(halves[index * 4 + channel]));
+                    let actual =
+                        half_float::decode(u16::from_le_bytes(halves[index * 4 + channel]));
                     let tolerance = 3e-3 + 2e-3 * expected[channel].abs();
                     assert!(
                         (actual - expected[channel]).abs() <= tolerance,
@@ -1349,7 +1329,10 @@ mod tests {
         let format = wgpu::TextureFormat::Rgba16Float;
         let (source, _) =
             crate::tests::support::create_sampleable_target(&device, "PQ source", 1, 1, format);
-        let white: Vec<u16> = [1.0_f32; 4].iter().map(|&v| f16_bits(v)).collect();
+        let white: Vec<u16> = [1.0_f32; 4]
+            .iter()
+            .map(|&v| half_float::encode(v))
+            .collect();
         queue.write_texture(
             source.as_image_copy(),
             bytemuck::cast_slice(&white),
@@ -1385,7 +1368,7 @@ mod tests {
         let at_reference = pq_encode(PQ_REFERENCE_WHITE_NITS / 10_000.0);
         assert!(at_display - at_reference > 0.02, "the two whites differ");
         for half in &halves[..3] {
-            let actual = f16_value(u16::from_le_bytes(*half));
+            let actual = half_float::decode(u16::from_le_bytes(*half));
             assert!(
                 (actual - at_display).abs() < 3e-3,
                 "{actual} against {at_display}, the reference white is {at_reference}"
