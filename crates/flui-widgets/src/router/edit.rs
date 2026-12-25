@@ -13,7 +13,7 @@ use super::handle::RouterError;
 use super::placement::{PopTarget, StartedRuns};
 use super::routable::Routable;
 use super::router::{Editing, RouterEntry, RouterRetiredValues, RouterShared};
-use super::run::{PushedPage, RunKey, RunPath};
+use super::run::{EntryKey, PushedPage, RunKey, RunPath};
 use crate::navigator::NavigatorHandle;
 
 impl<R: Routable> RouterShared<R> {
@@ -65,6 +65,36 @@ impl<R: Routable> RouterShared<R> {
         navigator.pop_until(|id| self.pages.borrow().contains_key(&id));
     }
 
+    /// Pop the popups that cover the `Outlet` of the innermost of `runs`:
+    /// those above the top page of the outer navigator and of the `Outlet` of
+    /// each run above it, outermost first. Whether there was one.
+    fn dismiss_above(&self, outer: &NavigatorHandle, runs: &[RunKey]) -> bool {
+        let above = runs.split_last().map_or(&[][..], |(_, above)| above);
+        let mut dismissed = false;
+        let mut dismiss = |navigator: &NavigatorHandle| {
+            if self.popup_on_top(navigator) {
+                dismissed = true;
+                self.dismiss_popups(navigator);
+            }
+        };
+        dismiss(outer);
+        for navigator in above.iter().filter_map(|&run| self.outlet_of(run)) {
+            dismiss(&navigator);
+        }
+        dismissed
+    }
+
+    /// [`dismiss_above`](Self::dismiss_above) for the runs of the top entry.
+    fn dismiss_above_top(&self, outer: &NavigatorHandle) {
+        let runs = self.top_entry().map_or_default(|top| top.runs);
+        self.dismiss_above(outer, &runs);
+    }
+
+    /// The key of the top entry.
+    fn top_key(&self) -> Option<EntryKey> {
+        self.stack.borrow().last().map(|top| top.key)
+    }
+
     /// Whether a popup is above the top page of `navigator`.
     pub(super) fn popup_on_top(&self, navigator: &NavigatorHandle) -> bool {
         navigator
@@ -93,37 +123,43 @@ impl<R: Routable> RouterShared<R> {
         };
         let mut dismissed = false;
         let mut given_back = 0;
-        loop {
+        let page = loop {
             started.clear();
             let top = self.top_entry();
             let held = held_within(top.as_ref(), within);
             // A value whose own code moves the stack each time its page is
-            // built starts a run of its own rather than being placed for
-            // ever.
-            let below = if within.is_some() || given_back < 2 {
-                top
-            } else {
-                None
-            };
-            entry.runs = self.runs_for(&entry.route, below.as_ref(), &held, &mut started);
-            let shared = below.as_ref().map_or(0, |below| entry.shared_depth(below));
+            // built starts a run of its own, inside the one the edit is made
+            // within, rather than being placed for ever.
+            let settled = given_back >= 2;
+            let below = top.as_ref().filter(|_| !settled);
+            entry.runs = self.runs_for(&entry.route, below, &held, &mut started);
+            let shared = below.map_or(held.len(), |below| entry.shared_depth(below));
+            // The page's code may have moved the stack, so that the value
+            // continues other runs than it did.
+            let holds = || settled || self.top_key() == top.as_ref().map(|top| top.key);
+            if shared == 0 {
+                let page = self.level_page(None, entry.page_at(0), &entry.route);
+                if holds() {
+                    break page;
+                }
+                given_back += 1;
+                continue;
+            }
             // A value that continues a run is a page of the `Outlet` of the
             // innermost run it continues: its own, or the shell of a run that
             // starts there. The shells above stay (ADR-0443 §2).
-            let Some(&run) = shared.checked_sub(1).and_then(|last| entry.runs.get(last)) else {
-                break;
-            };
-            // That page goes under every popup of the Router's: those go
+            //
+            // That page goes under every popup of the levels above: those go
             // first, as `replace` dismisses them. Their observers may
             // navigate, so the top is read again.
-            if !dismissed && self.popup_on_top(&navigator) {
+            if !dismissed {
                 dismissed = true;
-                drop(below);
-                self.dismiss_popups(&navigator);
-                self.require_current(within)?;
-                continue;
+                if self.dismiss_above(&navigator, &entry.runs[..shared]) {
+                    self.require_current(within)?;
+                    continue;
+                }
             }
-            entry = match self.push_into_run(run, entry, &mut started, pushed) {
+            entry = match self.push_into_run(shared, entry, &mut started, pushed, &holds) {
                 Ok(()) => return Ok(()),
                 Err(entry) => entry,
             };
@@ -132,9 +168,8 @@ impl<R: Routable> RouterShared<R> {
             // Router's is placed over what the stack holds now.
             self.require_current(within)?;
             given_back += 1;
-        }
+        };
         let shown = entry.page_at(0);
-        let page = self.level_page(None, shown, &entry.route);
         let mut entry = Some(entry);
         pushed.push(&navigator, page, &mut |id| {
             self.pages.borrow_mut().insert(id, shown);
@@ -152,7 +187,7 @@ impl<R: Routable> RouterShared<R> {
         let navigator = self.navigator()?;
         let _told = self.announce_on_exit();
         self.require_current(within)?;
-        self.dismiss_popups(&navigator);
+        self.dismiss_above_top(&navigator);
         self.require_current(within)?;
         let entries = self.entries();
         let mut started = StartedRuns::new();
@@ -170,10 +205,10 @@ impl<R: Routable> RouterShared<R> {
         self.apply(next, started, within)
     }
 
-    /// Pop with `pop` on the navigator that shows the top: a popup above
-    /// the outer navigator's top page, else the `Outlet` that shows the top
-    /// entry while a popup is above its top page or its run holds another
-    /// page, else the outer navigator's top page, unless it is the last.
+    /// Pop with `pop` on the navigator that shows the top: a popup, the
+    /// outermost first, else the innermost `Outlet` that shows the top entry
+    /// with another page below it, else the outer navigator's top page,
+    /// unless it is the last.
     pub(super) fn pop_top(
         &self,
         within: Option<RunKey>,
@@ -261,7 +296,7 @@ impl<R: Routable> RouterShared<R> {
         // navigator the entry is on.
         if prefix.1 != target.0.len() || prefix.0 != prefix.2 {
             self.require_current(within)?;
-            self.dismiss_popups(&navigator);
+            self.dismiss_above_top(&navigator);
             self.require_current(within)?;
             // Popup observers may have navigated again. No cached index or
             // kept-entry identity survives that user-effect boundary.

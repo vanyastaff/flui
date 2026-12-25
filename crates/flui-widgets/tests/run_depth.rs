@@ -14,9 +14,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::rc::Rc;
+use std::str::FromStr;
 use std::time::Duration;
 
+use flui_foundation::Listenable;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::host::{HeadlessHost, HeadlessWindow, HeadlessWindowId};
 use flui_testing::log_capture;
@@ -26,7 +29,7 @@ use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
     Nested, Outlet, PageHandle, PageTransitions, ParallaxPageTransition, PopScope, PopupRoute,
-    RouterError, SizedBox,
+    RouteResult, RouterError, SizedBox,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -47,6 +50,11 @@ enum ShopRoute {
     Cart,
     #[nest("/item/:item")]
     Item { item: u32, route: Nested<ItemRoute> },
+    #[nest("/deal/:deal")]
+    Deal {
+        deal: Hooked,
+        route: Nested<ItemRoute>,
+    },
 }
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -65,6 +73,49 @@ enum PhotoRoute {
     Grid,
     #[route("/:id")]
     Photo { id: u32 },
+}
+
+thread_local! {
+    /// What each printing of a [`Hooked`] runs first, itself apart: a prefix
+    /// whose printing navigates.
+    static HOOK: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+/// A prefix parameter that runs [`HOOK`] when it is printed.
+#[derive(Debug, Clone, PartialEq)]
+struct Hooked(u32);
+
+impl FromStr for Hooked {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse().map(Self)
+    }
+}
+
+impl fmt::Display for Hooked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(hook) = HOOK.take() {
+            hook();
+            HOOK.set(Some(hook));
+        }
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Run `edit` with `hook` run by each printing of a [`Hooked`].
+fn hooked<T>(hook: impl Fn() + 'static, edit: impl FnOnce() -> T) -> T {
+    HOOK.set(Some(Rc::new(hook)));
+    let edited = edit();
+    drop(HOOK.take());
+    edited
+}
+
+fn deal(route: ItemRoute) -> ShopRoute {
+    ShopRoute::Deal {
+        deal: Hooked(5),
+        route: Nested::new(route),
+    }
 }
 
 fn shop(shop: u32, route: ShopRoute) -> AppRoute {
@@ -104,6 +155,9 @@ struct Seen {
     refuses: Cell<Option<&'static str>>,
     /// Whether each `Outlet` has transitions of its own, which take no swipe.
     own_transitions: Cell<bool>,
+    /// Whether the shop's shell places the same `Outlet` view at each build.
+    keeps_outlet: Cell<bool>,
+    kept: RefCell<Option<BoxedView>>,
     /// Whether the shell of an item mounts no `Outlet`.
     no_item_outlet: Cell<bool>,
 }
@@ -176,12 +230,19 @@ fn square() -> BoxedView {
 }
 
 fn shop_page(seen: &Rc<Seen>) -> BoxedView {
+    if let Some(kept) = seen.kept.borrow().clone() {
+        return kept;
+    }
     let pages = Rc::clone(seen);
     let outlet = Outlet::new(move |route: &ShopRoute, ctx: &dyn BuildContext| {
         *pages.shop.borrow_mut() = Router::<ShopRoute>::of(ctx).ok();
         match route {
             ShopRoute::Front => pages.saw("front", ctx),
             ShopRoute::Cart => pages.saw("cart", ctx),
+            ShopRoute::Deal { .. } => {
+                pages.saw("deal", ctx);
+                return item_page(&pages);
+            }
             ShopRoute::Item { item, .. } => {
                 pages.saw(&format!("item {item}"), ctx);
                 pages.item_shells.borrow_mut().push(route.clone());
@@ -192,7 +253,11 @@ fn shop_page(seen: &Rc<Seen>) -> BoxedView {
         }
         square()
     });
-    placed(seen, outlet)
+    let view = placed(seen, outlet);
+    if seen.keeps_outlet.get() {
+        *seen.kept.borrow_mut() = Some(view.clone());
+    }
+    view
 }
 
 fn item_page(seen: &Rc<Seen>) -> BoxedView {
@@ -259,13 +324,19 @@ impl App {
     }
 
     fn open_seen(stack: Vec<AppRoute>, seen: Rc<Seen>) -> Self {
+        Self::open_for(stack, seen, 10)
+    }
+
+    /// The app `frames` frames after it opened on `stack`.
+    fn open_for(stack: Vec<AppRoute>, seen: Rc<Seen>, frames: u32) -> Self {
         let router = router(stack, &seen);
-        let host = HeadlessHost::new(HeadlessWindow::new(200, 200));
+        let mut host = HeadlessHost::new(HeadlessWindow::new(200, 200));
         host.attach(&router).expect("a fresh window");
         let window = host.primary_window();
-        let mut app = Self { host, window, seen };
-        app.settle();
-        app
+        for _ in 0..frames {
+            let _ = host.pump(FRAME);
+        }
+        Self { host, window, seen }
     }
 
     fn settle(&mut self) {
@@ -303,7 +374,7 @@ fn deep() -> Vec<AppRoute> {
 
 #[test]
 fn a_deep_stack_shows_one_shell_for_each_run_and_each_entry_in_the_innermost_outlet() {
-    let app = App::open(deep());
+    let app = App::open_for(deep(), Rc::new(Seen::default()), 1);
     assert_eq!(app.current(), ["item 7", "photo 3", "photos", "shop 1"]);
     assert_eq!(app.seen.siblings("shop 1"), 2, "Home and the shop's shell");
     assert_eq!(
@@ -544,22 +615,27 @@ fn an_inner_shell_is_built_again_from_the_entry_that_becomes_its_runs_bottom_one
 
 #[test]
 fn the_back_button_of_every_shell_of_the_first_entry_follows_its_entries() {
-    let mut app = App::open(vec![shop(1, item(7, ItemRoute::Overview))]);
-    let buttons = |app: &App| {
-        let buttons = app.seen.buttons.borrow();
-        ["shop 1", "item 7"].map(|name| buttons[name])
-    };
-    assert_eq!(buttons(&app), [false, false], "nothing to go back to");
-    assert_eq!(handle(&app.seen.item).push(ItemRoute::Reviews), Ok(()));
-    app.settle();
-    assert_eq!(buttons(&app), [true, true], "the item goes back");
-    assert!(app.back());
-    assert_eq!(buttons(&app), [false, false]);
-    assert_eq!(handle(&app.seen.shop).push(ShopRoute::Cart), Ok(()));
-    app.settle();
-    assert!(app.back());
-    assert_eq!(buttons(&app), [false, false]);
-    assert!(!app.back());
+    for keeps_outlet in [false, true] {
+        let seen = Rc::new(Seen::default());
+        seen.keeps_outlet.set(keeps_outlet);
+        let mut app = App::open_seen(vec![shop(1, item(7, ItemRoute::Overview))], seen);
+        let buttons = |app: &App| {
+            let buttons = app.seen.buttons.borrow();
+            ["shop 1", "item 7"].map(|name| buttons[name])
+        };
+        assert_eq!(buttons(&app), [false, false], "nothing to go back to");
+        assert_eq!(handle(&app.seen.item).push(ItemRoute::Reviews), Ok(()));
+        app.settle();
+        assert_eq!(buttons(&app), [true, true], "the item goes back");
+        assert!(app.back());
+        assert_eq!(buttons(&app), [false, false]);
+        assert_eq!(handle(&app.seen.shop).push(ShopRoute::Cart), Ok(()));
+        app.settle();
+        assert_eq!(buttons(&app), [true, false], "the shop alone goes back");
+        assert!(app.back());
+        assert_eq!(buttons(&app), [false, false]);
+        assert!(!app.back());
+    }
 }
 
 #[test]
@@ -604,4 +680,238 @@ fn a_swipe_over_the_outermost_shell_asks_every_level_below_it() {
         settle(&mut t);
         assert_eq!(handle(&seen.app).stack(), *left, "refuses: {refuses:?}");
     }
+}
+
+/// A popup on the navigator the page `on` is on, as a menu is.
+fn menu(app: &mut App, on: &str) -> RouteResult<()> {
+    let popup = PopupRoute::new(|_ctx, _animation, _secondary| square());
+    let menu = app.seen.built(on).1.push(popup);
+    app.settle();
+    menu
+}
+
+#[test]
+fn a_popup_of_a_middle_level_goes_before_the_entry_below_it() {
+    let ways: [(&str, Back); 5] = [
+        ("a system Back", App::back),
+        ("the Router pops", |app| {
+            handle(&app.seen.app).pop() == Ok(true)
+        }),
+        ("the innermost level pops", |app| {
+            handle(&app.seen.photos).pop() == Ok(true)
+        }),
+        ("the outermost shell pops", |app| {
+            app.seen.page("shop 1").pop() == Ok(true)
+        }),
+        ("its back button", |app| app.seen.page("shop 1").maybe_pop()),
+    ];
+    for (name, back) in ways {
+        for on in ["photos", "item 7"] {
+            let mut app = App::open(deep());
+            let menu = menu(&mut app, on);
+            assert!(back(&mut app), "{name}, above {on}");
+            app.settle();
+            assert!(
+                menu.try_take().is_some(),
+                "{name}, above {on}: the popup goes"
+            );
+            assert_eq!(handle(&app.seen.app).stack(), deep(), "{name}, above {on}");
+        }
+    }
+}
+
+#[test]
+fn an_edit_below_a_popup_of_a_middle_level_takes_it() {
+    type Edit = fn(&Seen) -> Result<(), RouterError>;
+    let edits: [(&str, Edit); 3] = [
+        ("push", |seen| {
+            handle(&seen.photos).push(PhotoRoute::Photo { id: 4 })
+        }),
+        ("replace", |seen| {
+            handle(&seen.photos).replace(PhotoRoute::Photo { id: 4 })
+        }),
+        ("go", |seen| handle(&seen.photos).go("/4")),
+    ];
+    for (name, edit) in edits {
+        for on in ["photos", "item 7"] {
+            let mut app = App::open(deep());
+            let menu = menu(&mut app, on);
+            assert_eq!(edit(&app.seen), Ok(()), "{name}, above {on}");
+            app.settle();
+            assert!(
+                menu.try_take().is_some(),
+                "{name}, above {on}: the popup goes"
+            );
+            assert_eq!(
+                app.current(),
+                ["item 7", "photo 4", "photos", "shop 1"],
+                "{name}, above {on}"
+            );
+        }
+    }
+}
+
+fn fails() {
+    panic!("the popup fails");
+}
+
+/// Go to `location` while the page `on`'s navigator shows a popup whose
+/// dismissal panics, so the edit is cut short once it has committed.
+fn go_cut_short(app: &mut App, on: &str, location: &str) {
+    drop(
+        app.seen
+            .built(on)
+            .1
+            .push(PopupRoute::<()>::new(|_ctx, _animation, _secondary| {
+                PopScope::new(square())
+                    .on_pop_invoked(|_ctx, _did_pop| fails())
+                    .boxed()
+            })),
+    );
+    app.settle();
+    let router = handle(&app.seen.app);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0287: the test observes the panic a popup's callback raises in an edit"
+    )]
+    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go(location)));
+    assert!(gone.is_err(), "the popup's panic reaches the caller");
+    assert_eq!(router.location().to_string(), location);
+}
+
+#[test]
+fn an_edit_ends_the_sync_a_panic_cut_short_at_every_level() {
+    // The front stays, and the item's shell in the cart's place is lost.
+    let stack = vec![
+        AppRoute::Home,
+        shop(1, ShopRoute::Front),
+        shop(1, ShopRoute::Cart),
+    ];
+    let mut app = App::open(stack);
+    go_cut_short(&mut app, "cart", "/shop/1/item/7");
+    assert_eq!(
+        handle(&app.seen.app).push(shop(1, item(7, ItemRoute::Reviews))),
+        Ok(())
+    );
+    app.settle();
+    assert_eq!(app.current(), ["item 7", "reviews", "shop 1"]);
+
+    // The item's run loses a page while the cut level is the one above it.
+    let stack = vec![
+        AppRoute::Home,
+        shop(1, ShopRoute::Front),
+        shop(1, item(7, ItemRoute::Overview)),
+        shop(1, item(7, ItemRoute::Reviews)),
+        shop(1, ShopRoute::Cart),
+    ];
+    for pushes in [false, true] {
+        let mut app = App::open(stack.clone());
+        go_cut_short(&mut app, "cart", "/shop/1/item/7/photos");
+        let router = handle(&app.seen.app);
+        let entries = router.stack().len();
+        if pushes {
+            let photo = shop(1, item(7, photos(PhotoRoute::Photo { id: 3 })));
+            assert_eq!(router.push(photo), Ok(()));
+            app.settle();
+            assert_eq!(app.current(), ["item 7", "photo 3", "photos", "shop 1"]);
+        } else {
+            assert_eq!(router.pop(), Ok(true));
+            app.settle();
+            assert_eq!(router.stack().len(), entries - 1, "one entry goes");
+            assert_eq!(app.current(), ["item 7", "overview", "shop 1"]);
+        }
+        assert_eq!(app.seen.siblings("item 7"), 2, "the front and the item");
+    }
+}
+
+#[test]
+fn a_push_whose_prefix_opens_an_equal_run_at_an_inner_level_joins_it() {
+    let mut app = App::open(vec![shop(1, ShopRoute::Front)]);
+    let router = handle(&app.seen.app);
+    let first = Cell::new(true);
+    let detour = router.clone();
+    let pushed = hooked(
+        move || {
+            if first.replace(false) {
+                let overview = shop(1, deal(ItemRoute::Overview));
+                assert_eq!(detour.push(overview), Ok(()));
+            }
+        },
+        || router.push(shop(1, deal(ItemRoute::Reviews))),
+    );
+    assert_eq!(pushed, Ok(()));
+    app.settle();
+    assert_eq!(app.current(), ["deal", "reviews", "shop 1"]);
+    assert_eq!(router.stack().len(), 3);
+    assert_eq!(app.seen.siblings("deal"), 2, "the front and one deal");
+    assert_eq!(app.seen.siblings("reviews"), 2, "both entries of the deal");
+}
+
+#[test]
+fn a_push_of_a_level_whose_prefix_navigates_at_each_printing_ends() {
+    let mut app = App::open(vec![
+        shop(1, ShopRoute::Front),
+        shop(1, deal(ItemRoute::Overview)),
+    ]);
+    let router = handle(&app.seen.app);
+    let detours = Rc::new(Cell::new(0));
+    let (detour, counted) = (router.clone(), Rc::clone(&detours));
+    let pushed = hooked(
+        move || {
+            counted.set(counted.get() + 1);
+            assert!(counted.get() < 100, "the push goes round for ever");
+            let overview = shop(1, deal(ItemRoute::Overview));
+            assert_eq!(detour.replace(overview), Ok(()));
+        },
+        || handle(&app.seen.shop).push(deal(ItemRoute::Reviews)),
+    );
+    assert_eq!(pushed, Ok(()));
+    assert!(detours.get() > 0, "the prefix navigated");
+    app.settle();
+    assert_eq!(app.current(), ["deal", "reviews", "shop 1"]);
+    assert_eq!(router.stack().len(), 3);
+}
+
+#[test]
+fn a_result_pushed_at_an_inner_level_is_delivered_by_its_pop() {
+    let mut app = App::open(deep());
+    let photos = handle(&app.seen.photos);
+    let photo = photos.push_for_result::<i32>(PhotoRoute::Photo { id: 4 });
+    let photo = photo.expect("the push is taken");
+    app.settle();
+    assert_eq!(app.seen.page("photo 4").pop_with(9), Ok(true));
+    app.settle();
+    assert_eq!(photo.try_take(), Some(Ok(Some(9))));
+    assert_eq!(handle(&app.seen.app).stack(), deep());
+}
+
+#[test]
+fn a_scope_of_an_inner_shell_refuses_the_back_that_would_take_it() {
+    let stack = deep()[..3].to_vec();
+    for back in [App::back as Back, |app| app.seen.page("shop 1").maybe_pop()] {
+        let seen = Rc::new(Seen::default());
+        seen.refuses.set(Some("item"));
+        let mut app = App::open_seen(stack.clone(), seen);
+        assert!(back(&mut app), "refused, so handled");
+        app.settle();
+        assert_eq!(handle(&app.seen.app).stack(), stack);
+    }
+}
+
+#[test]
+fn a_levels_listener_hears_the_edits_of_its_run_alone() {
+    let mut app = App::open(deep()[..3].to_vec());
+    let heard = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&heard);
+    let _listening = handle(&app.seen.item).listen(Rc::new(move || {
+        counted.set(counted.get() + 1);
+    }));
+    let shop_level = handle(&app.seen.shop);
+    assert_eq!(shop_level.push(ShopRoute::Cart), Ok(()));
+    app.settle();
+    assert_eq!(heard.get(), 0, "an entry above the run");
+    assert!(app.back());
+    assert_eq!(shop_level.push(item(7, ItemRoute::Reviews)), Ok(()));
+    app.settle();
+    assert_eq!(heard.get(), 1, "an entry of the run, from the level above");
 }

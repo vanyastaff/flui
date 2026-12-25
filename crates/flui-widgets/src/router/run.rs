@@ -294,6 +294,10 @@ pub(super) trait RunPlacement {
     /// its value at this level.
     fn label(&self, route: &dyn Any) -> Option<String>;
 
+    /// The label announced for the page of `shell`, the shell of a run inside
+    /// this one: that of the entry it is built from, read at each build.
+    fn shell_label(&self, shell: &Rc<ShellRoute>) -> Box<dyn Fn() -> Option<String>>;
+
     /// What the shell of `run`, a run inside this one whose bottom entry is
     /// `route`, is built under.
     fn nested_scope(
@@ -386,6 +390,15 @@ impl<P: Nest<M>, M: 'static> RunPlacement for OutletBinding<P, M> {
 
     fn label(&self, route: &dyn Any) -> Option<String> {
         self.level.value(route).and_then(Routable::semantics_label)
+    }
+
+    fn shell_label(&self, shell: &Rc<ShellRoute>) -> Box<dyn Fn() -> Option<String>> {
+        let (level, shell) = (Rc::clone(&self.level), Rc::clone(shell));
+        Box::new(move || {
+            level
+                .value(&*shell.route())
+                .and_then(Routable::semantics_label)
+        })
     }
 
     fn nested_scope(

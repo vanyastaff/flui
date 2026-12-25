@@ -3771,7 +3771,8 @@ continues the run of the entry below the one it replaces, so a replaced
 bottom entry takes its shell with it. A pop a navigator makes reaches the
 stack through the Router's observer on that navigator: an `Entry` page
 forgets its entry, a `Shell` page every entry of its run. A Router pop takes
-a popup on the `Outlet`'s navigator before the run's top entry. A Back
+the popup that covers the most levels, then the run's top entry: first
+a popup on the outer navigator, then one on an `Outlet`'s, outermost first. A Back
 descends into the `Outlet`'s navigator as into any navigator built in a
 page, so it pops the run's top entry first and the shell with the run's
 last. A page on a navigator built in another page is current only while
@@ -3886,7 +3887,7 @@ swipe over a page is admitted, at its start and at its release, while the page
 stands for one entry and the page inside its `Outlet` lets it leave; at its
 release no popup may cover the page either, on any navigator; a release
 refused then settles the page back. When a run at the bottom of the stack gains its
-second entry or loses it, the outer pages build again, since the shell's back
+second entry or loses it, the pages that show its shells build again, since the shell's back
 button follows an entry its own navigator never hears of.
 
 **Rejected:** a count of local-history entries kept on the shell's route: a

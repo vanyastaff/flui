@@ -1132,11 +1132,12 @@ impl<R: Routable> RouterShared<R> {
         if told == depth {
             return;
         }
-        // The shell at each depth is on the navigator of the level above.
+        // The shell of the outermost run is on the outer navigator, and each
+        // other on that of the run above it.
         if let Ok(outer) = self.navigator() {
             outer.rebuild_pages();
         }
-        for run in runs.into_iter().flatten().take(depth.max(told)) {
+        for run in runs.into_iter().flatten().take(depth.max(told) - 1) {
             if let Some(inner) = self.outlet_of(run) {
                 inner.rebuild_pages();
             }

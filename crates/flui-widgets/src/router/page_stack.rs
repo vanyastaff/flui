@@ -35,8 +35,9 @@ impl<R: Routable> RouterShared<R> {
             .is_some_and(|places| Some(*places.end()) == self.top_place())
     }
 
-    /// Ask the top entry to leave, as a system Back does: the page the
-    /// `Outlet` shows first, then, for the run's last entry, the shell, whose
+    /// Ask the popup that covers the top entry to leave, or the entry, as a
+    /// system Back does: the page the innermost
+    /// `Outlet` shows first, then, for a run's last entry, its shell, whose
     /// own scopes hear it. An entry no page shows yet has none to ask.
     fn ask_top(&self) -> Result<bool, RouterError> {
         let _editing = self.editable()?;
@@ -46,6 +47,9 @@ impl<R: Routable> RouterShared<R> {
             if self.take_unplaced_top().is_some() {
                 return Ok(true);
             }
+        }
+        if let Some(covered) = self.covering_popup() {
+            return Ok(covered.maybe_pop());
         }
         if self.top_placements().iter().any(NavigatorHandle::maybe_pop) {
             return Ok(true);
