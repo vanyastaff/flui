@@ -674,6 +674,8 @@ struct Script {
     memory_budgets: Vec<Option<u64>>,
     /// What `present_grant` answers for every slot.
     present_grant: Option<flui_foundation::PresentGrant>,
+    /// What the next calls of `owes_glyphs` answer, oldest first.
+    owes_glyphs: VecDeque<bool>,
     /// Whether the next `present_grant` panics.
     panic_in_present_grant: bool,
     /// Fragment programs currently registered on the backend, in order.
@@ -1103,6 +1105,12 @@ impl ScriptedSlots {
         self.script.lock().present_grant = grant;
     }
 
+    /// The next presented draws leave glyphs out of their images as `answers` says, oldest first;
+    /// each draw after them leaves out none.
+    pub fn leave_glyphs_out(&self, answers: impl IntoIterator<Item = bool>) {
+        self.script.lock().owes_glyphs.extend(answers);
+    }
+
     /// The next `present_grant` panics.
     pub fn panic_in_next_present_grant(&self) {
         self.script.lock().panic_in_present_grant = true;
@@ -1356,6 +1364,10 @@ impl RasterBackend for ScriptedSlots {
         };
         assert!(!panics, "injected panic in present_grant");
         grant
+    }
+
+    fn owes_glyphs(&self, _slot: SlotId) -> bool {
+        self.script.lock().owes_glyphs.pop_front().unwrap_or(false)
     }
 
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {

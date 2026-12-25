@@ -184,6 +184,9 @@ pub(crate) struct InboxState {
     /// shown since: only a frame of the owner's moves them on (ADR-0439 §3). Not taken by the
     /// owner yet.
     pub(crate) tracks_cut: bool,
+    /// Whether the image the slot shows lacks glyphs a draw of the same scene has room for, and
+    /// no draw is due (ADR-0511 §2): the owner is asked for one. Not taken by the owner yet.
+    pub(crate) redraw_owed: bool,
     /// The ticks the slot drew since it was made.
     pub(crate) ticks: TrackTicks,
     /// Number of queued `Lifecycle::Restore` messages not yet processed by the
@@ -233,6 +236,7 @@ impl SlotInbox {
                 panicked: false,
                 track_settled: None,
                 tracks_cut: false,
+                redraw_owed: false,
                 ticks: TrackTicks::default(),
                 pending_restores: 0,
             }),

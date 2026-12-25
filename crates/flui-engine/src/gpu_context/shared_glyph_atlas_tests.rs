@@ -438,9 +438,12 @@ fn at_the_page_limit_a_frame_takes_older_tiles_and_drops_only_what_its_own_leave
 /// New glyphs find no room between those a window's text still reads of a
 /// full page. The end of that frame makes room, and the window owes a full
 /// repaint: its next frame, over a corner no glyph reaches, draws them.
+/// The context says so of the window's slot until that frame, for the executor
+/// to ask for it.
 ///
 /// Red-check: owe nothing for the glyphs left out, and the next frame draws
-/// the corner alone.
+/// the corner alone; keep the answer of the frame before, and the second
+/// frame's image is said to lack glyphs.
 #[test]
 fn the_frame_after_one_that_left_glyphs_out_draws_them() {
     // Sixteen cells of four glyphs.
@@ -462,7 +465,12 @@ fn the_frame_after_one_that_left_glyphs_out_draws_them() {
         first.evictions > 0,
         "precondition: room was made: {first:?}"
     );
+    assert!(
+        atlas.context.owes_glyphs(window.slot),
+        "glyphs are left out"
+    );
     let second = atlas.draw(&mut window, &changed, corner());
+    assert!(!atlas.context.owes_glyphs(window.slot), "none is left out");
     assert_eq!(second.color_grows, 0, "the room is kept for it: {second:?}");
     let third = atlas.draw(&mut window, &changed, corner());
     assert!(

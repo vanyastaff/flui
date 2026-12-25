@@ -3963,3 +3963,57 @@ fn an_idle_release_that_panics_resumes_from_its_turn_and_is_not_retried() {
     assert_eq!(after.idle_release_at, None);
     assert_eq!(transient_reclaims(&rig.backend), 1, "not retried");
 }
+
+/// A slot whose presented draw left out glyphs there is room for now asks its owner for a frame
+/// (ADR-0511 §2). One scene asks once however many of its draws leave glyphs out, so two windows
+/// that take each other's tiles draw no frame for it in turn; it asks again after a draw that left
+/// none out. Such a draw takes back what the owner has not taken, and a frame with nothing to
+/// present leaves it.
+///
+/// Red-check: ask after every draw that left glyphs out, and `the same scene again` asks; keep the
+/// scene asked for past a whole draw, and `after a whole draw` does not; leave the word in the
+/// record after a whole draw, and `a whole draw first` asks for a frame that brings nothing.
+#[test]
+fn a_scene_that_left_glyphs_out_asks_for_one_frame_until_a_draw_leaves_none_out() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let still = attached(&mut rig, 2);
+    let shown = scene();
+    let mut epoch = 0;
+    let mut draw = |rig: &mut Rig, scene: &Scene, out: bool| {
+        rig.backend.leave_glyphs_out([out]);
+        epoch += 1;
+        let scene = Scene::from_version(scene.version().clone());
+        let snapshot = snapshot(at, epoch, DamageRegion::Unchanged, scene);
+        let slot = at.slot;
+        let _receipt = (rig.sender)
+            .send(RasterCommand::Frame { slot, snapshot })
+            .expect("the frame is accepted");
+        let _ = rig.executor.step();
+        assert_eq!(drain(&rig.sender, slot).len(), 1);
+    };
+    let asked = |rig: &Rig| rig.sender.take_redraw_owed(at.slot);
+
+    draw(&mut rig, &shown, true);
+    assert!(asked(&rig), "the first draw that left glyphs out");
+    assert!(!asked(&rig), "taken once");
+    draw(&mut rig, &shown, true);
+    assert!(!asked(&rig), "the same scene again");
+    draw(&mut rig, &shown, false);
+    assert!(!asked(&rig), "a whole draw");
+    draw(&mut rig, &shown, true);
+    assert!(asked(&rig), "after a whole draw");
+    draw(&mut rig, &scene(), true);
+    assert!(asked(&rig), "another scene");
+
+    draw(&mut rig, &scene(), true);
+    draw(&mut rig, &scene(), false);
+    assert!(!asked(&rig), "a whole draw first");
+
+    draw(&mut rig, &scene(), true);
+    rig.backend
+        .script_render(ScriptedAnswer::Answer(PresentOutcome::NoDamage));
+    draw(&mut rig, &shown, false);
+    assert!(asked(&rig), "nothing was presented since");
+    assert!(!rig.sender.take_redraw_owed(still.slot), "no other slot's");
+}

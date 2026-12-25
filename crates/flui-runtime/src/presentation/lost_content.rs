@@ -1,5 +1,7 @@
-//! The frame a presentation owes its window after the platform discarded what the window showed
-//! ([`FrameRequest::content_lost`](flui_platform::FrameRequest::content_lost)): the held scene,
+//! The frame a presentation owes its window when the window does not show the held scene whole:
+//! the platform discarded what it showed
+//! ([`FrameRequest::content_lost`](flui_platform::FrameRequest::content_lost)), or the raster side
+//! left glyphs out that the next draw has (`UiRuntime::redraw_primary_scene`). The held scene is
 //! drawn over the whole window though nothing in it changed.
 
 use flui_foundation::FrameEpoch;
