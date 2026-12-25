@@ -105,8 +105,8 @@ an answer and nothing else. The body cannot ask which it is. What it may ask is 
 
 A type that lays its one child out in its own room and at its origin (an opacity, a tap region, a
 semantics label) has `Children = Through` and writes no layout; without a child it takes the least size
-of its room. A blanket impl of both layout traits over `Render<Children = Through>` makes it serve both
-trees. A type that fills its room when it has no child, such as a listener, is `One`.
+of its room, or all of it where its hooks say `fills_without_child`, as a listener's do. A blanket impl
+of both layout traits over `Render<Children = Through>` makes it serve both trees.
 
 The tree holds a `Mounted<T>`: the configuration, the last `Out`, the memory, the draft (§5), the
 subscriptions and the bits of the hooks. It implements `RenderObject<BoxProtocol>` for a `BoxLayout` and
@@ -301,13 +301,14 @@ delegates cannot be compared. Only the derive implements the trait: its method i
 | Hook | Holds, of today's methods |
 |---|---|
 | `line` | `compute_distance_to_actual_baseline`, `forwards_baseline_to_only_child`: `None`, `Child`, `First`, `Highest` or `Own(fn)`; by default the child's for `One` and `Through`, none for `Many` |
+| `fills_without_child` | the size `perform_layout` and `compute_dry_layout` give a `Through` box without a child: the largest of its constraints, in place of the least |
 | `answers` | none: the size for a room without running the body, or a refusal |
 | `paint`, `skip_paint` | the same; `paint` stands in place of painting the child, which it paints itself, and answers `RenderObject::draws_itself` |
 | `hit` | `hit_test`, `hit_test_children`, `hit_test_self`, `joins_hits_below`; `blocks_hit_slop` follows from it: the child is not asked and the node blocks |
 | `hit_shape`, `hit_self`, `hit_area` | the part of the box `hit_test` accepts; `hit_test_self` where the node is hit in a part of what its child is asked in; `hit_slop_area`. Of a box alone: a type with one of them does not compile in a sliver tree |
 | `asks_child_outside_size` | the child of a box is asked at a position outside its size, where the child is shown elsewhere, and the node itself is not hit there. Of a box alone too |
-| `targets` | `pointer_target`, `scroll_target`, `pan_zoom_target`, `smart_zoom_target`, `mouse_cursor`, `mouse_tracker_annotation`, `metadata` |
-| `adds_regions`, `passes_presses` | `describe_input_regions`; `REPORTS_INPUT_REGIONS` holds for a type with the first |
+| `targets` | the same: `RenderObject::targets` answers in one value what an entry of a hit path carries, the pointer, scroll, pan-zoom and smart zoom targets, the mouse region, the cursor and the metadata |
+| `adds_regions`, `claims_presses`, `passes_presses` | `describe_input_regions`; `REPORTS_INPUT_REGIONS` holds for a type with the first |
 | `effects` | `paint_effects`. The opacity and the filter are left out while the node has no child and no `paint`: over nothing, a filter or a blend mode changes the empty pixels up to the clip |
 | `clip` | the clip of `paint_effects`, the part of the box `hit_test` accepts, and `describe_approximate_paint_clip`: one `PaintClip` cuts the picture, the hits and the semantics alike, and none of them at `Clip::None`. Of a box alone, until a sliver has its laid-out rectangle; `describe_semantics_clip` comes with the viewport |
 | `boundary` | `is_repaint_boundary`, `is_paint_anchor`: a constant, `Repaint` or `PaintAnchor` |

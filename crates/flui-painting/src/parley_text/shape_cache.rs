@@ -19,6 +19,10 @@
 //! text is kept in ([`KeptText`]). The text is found, and
 //! not shaped, while any of its layouts is kept.
 //!
+//! A text on one line that a label can stand for (`shape::label`, ADR-0533) is kept as its glyphs:
+//! it answers every box it fits, and the first box that breaks it shapes its lines once, which are
+//! kept from then on beside it.
+//!
 //! A colour is in no key: the shaping has none (`glyph_fills`), and the painting kept is
 //! in the colours of the first painter, which the later ones in those share.
 //!
@@ -52,7 +56,9 @@ use smallvec::SmallVec;
 use super::glyph_fills::SpanFill;
 use super::line_ends::LineEnds;
 use super::once_bool::OnceBool;
-use super::shape::{InkBox, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted};
+use super::shape::{
+    InkBox, KeptLine, Label, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted,
+};
 use crate::display_list::{PlacedGradient, ShapedParagraph};
 use crate::styling::Gradient;
 use crate::typography::{TextAlign, TextFill, TextOverflow, TextStyle};
@@ -72,7 +78,7 @@ const MAX_PARAGRAPHS: usize = 64 * 1024;
 const LOOKED_AT_FOR_ROOM: usize = 8;
 
 /// How many bytes the kept paragraphs no painter holds are left with by a trim, by [`held_bytes`]:
-/// about 8500 labels of twenty characters, at 3.8 KiB each with its painting and its key. A table of
+/// about 17 800 labels of twenty characters, at 1.9 kB each with its painting and its key. A table of
 /// 3000 orders of a dozen labels each shows about 7000 (the gui-bench dashboard).
 const MAX_IDLE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -127,12 +133,24 @@ const LETTERS_PER_LINE_RUN: usize = 12;
 /// `StyleMetrics` (36), rounded up.
 const STYLE_BYTES: usize = 128;
 
-/// What shaping a paragraph produced and nothing changes afterwards: the
-/// Parley layout, the text it holds and the span records. It names no colour
+/// How a shaping holds its lines (ADR-0533 §1).
+#[derive(Clone)]
+enum Form {
+    /// As Parley set them. Boxed, since most shapings are labels.
+    Lines(Box<Layout<Unpainted>>),
+    Label(Label),
+}
+
+/// What shaping a paragraph produced and nothing changes afterwards: its
+/// lines, the text they hold and the span records. It names no colour
 /// ([`GlyphFills`](super::glyph_fills::GlyphFills)).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Shaping {
-    pub(super) layout: Layout<Unpainted>,
+    form: Form,
+    /// Whether a box has ended a line of the text inside it, or asked for a layout of it where a
+    /// label was: it stays set by Parley from then on, whose lines the next box moves without a
+    /// shaping.
+    pub(super) has_broken: bool,
     /// How long a text would fill the layout's buffers ([`Self::filled`]), at the most they have
     /// held, where they are those of a painter whose text changes, for its next one
     /// ([`Self::serves`]). Zero where they were made as long as what they hold ([`Self::fit`]),
@@ -144,7 +162,8 @@ pub(super) struct Shaping {
     /// The text the layout holds, shared with every paragraph painted from the
     /// shaping.
     pub(super) text: Arc<str>,
-    pub(super) spans: Vec<ShapedSpan>,
+    /// One is held inline, as most text has.
+    pub(super) spans: SmallVec<[ShapedSpan; 1]>,
     /// The narrowest and widest width of the text: `(min, max)`, with every soft
     /// break taken and with none.
     pub(super) content_widths: (f32, f32),
@@ -173,23 +192,148 @@ pub(super) struct Shaping {
 }
 
 impl Shaping {
+    /// A shaping of no text, to be made in `layout`.
+    pub(super) fn over(layout: Box<Layout<Unpainted>>) -> Self {
+        Self {
+            form: Form::Lines(layout),
+            has_broken: false,
+            room: 0,
+            parted: 0,
+            text: Arc::default(),
+            spans: SmallVec::new(),
+            content_widths: (0.0, 0.0),
+            set_closer: false,
+            steps_back: OnceBool::new(),
+            hard_white_space: OnceBool::new(),
+            one_line_box: false,
+            moved: OnceLock::new(),
+            ends: OnceLock::new(),
+            ink: OnceLock::new(),
+            overhang: OnceLock::new(),
+        }
+    }
+
+    /// The lines as Parley set them; `None` where they are a label.
+    pub(super) fn layout(&self) -> Option<&Layout<Unpainted>> {
+        match &self.form {
+            Form::Lines(layout) => Some(layout),
+            Form::Label(_) => None,
+        }
+    }
+
+    pub(super) fn is_label(&self) -> bool {
+        self.label().is_some()
+    }
+
+    /// Has the next text shaped in `layout`.
+    pub(super) fn shape_in(&mut self, layout: Box<Layout<Unpainted>>) {
+        self.form = Form::Lines(layout);
+    }
+
+    /// The layout, while the lines are broken and placed.
+    #[expect(
+        clippy::expect_used,
+        reason = "asked while a shaping is laid out, which makes a label of it last"
+    )]
+    pub(super) fn laid_out(&self) -> &Layout<Unpainted> {
+        self.layout()
+            .expect("BUG: a label is made of lines that are broken and placed")
+    }
+
+    pub(super) fn label(&self) -> Option<&Label> {
+        match &self.form {
+            Form::Lines(_) => None,
+            Form::Label(label) => Some(label),
+        }
+    }
+
+    /// The layout, to shape into or to break: one with nothing in it takes the place of a label.
+    pub(super) fn layout_mut(&mut self) -> &mut Layout<Unpainted> {
+        if let Form::Label(_) = self.form {
+            self.form = Form::Lines(Box::default());
+        }
+        match &mut self.form {
+            Form::Lines(layout) => layout,
+            Form::Label(_) => unreachable!("BUG: a label gave its place to a layout"),
+        }
+    }
+
+    /// Holds `label` in place of the layout it was made of, which it answers; `None` where that
+    /// was no layout.
+    pub(super) fn hold(&mut self, label: Label) -> Option<Box<Layout<Unpainted>>> {
+        (self.room, self.parted) = (0, 0);
+        self.ends = OnceLock::new();
+        self.spans.shrink_to_fit();
+        match std::mem::replace(&mut self.form, Form::Label(label)) {
+            Form::Lines(layout) => Some(layout),
+            Form::Label(_) => None,
+        }
+    }
+
+    /// Forgets all that was asked and told of the text before, but for the buffers and their room.
+    /// Every field is named, so that one added does not compile until it is thought of here.
+    pub(super) fn forget(&mut self) {
+        let Self {
+            form: _,
+            room: _,
+            spans: _,
+            has_broken,
+            parted,
+            text,
+            content_widths,
+            set_closer,
+            steps_back,
+            hard_white_space,
+            one_line_box,
+            moved,
+            ends,
+            ink,
+            overhang,
+        } = self;
+        (*has_broken, *parted) = (false, 0);
+        *text = Arc::default();
+        *content_widths = (0.0, 0.0);
+        (*set_closer, *one_line_box) = (false, false);
+        (*steps_back, *hard_white_space) = (OnceBool::new(), OnceBool::new());
+        (*moved, *ends) = (OnceLock::new(), OnceLock::new());
+        (*ink, *overhang) = (OnceLock::new(), OnceLock::new());
+    }
+
+    pub(super) fn is_rtl(&self) -> bool {
+        self.layout().is_some_and(Layout::is_rtl)
+    }
+
+    /// Its lines, each from the left.
+    pub(super) fn lines(&self) -> impl Iterator<Item = KeptLine<'_>> {
+        let set = self.layout().into_iter().flat_map(Layout::lines);
+        let label = self
+            .label()
+            .map(|label| KeptLine::Label { label, start: 0.0 });
+        set.map(KeptLine::Set).chain(label)
+    }
+
     /// Holds the layout in buffers as long as what it holds, and returns the ones it was in.
     ///
     /// Parley builds a layout in buffers that grow by doubling, and reserves a glyph for every
     /// character though most are held in their cluster: a label of a dozen letters fills
     /// 1.2 kB of 3.2.
-    pub(super) fn fit(&mut self) -> Layout<Unpainted> {
+    pub(super) fn fit(&mut self) -> Option<Box<Layout<Unpainted>>> {
         (self.room, self.parted) = (0, 0);
         self.spans.shrink_to_fit();
         // A clone of a `Vec` takes the room its items need.
-        let fitting = self.layout.clone();
-        std::mem::replace(&mut self.layout, fitting)
+        match &mut self.form {
+            Form::Lines(layout) => {
+                let fitting = layout.clone();
+                Some(std::mem::replace(layout, fitting))
+            }
+            Form::Label(_) => None,
+        }
     }
 
     /// How many lines end inside a word. Parley shapes the runs on both sides of such an end again
     /// where the letters it parts join, and holds them beside the text's own.
     pub(super) fn words_parted(&self) -> u32 {
-        let lines = self.layout.lines();
+        let lines = self.layout().into_iter().flat_map(Layout::lines);
         let parted = lines.filter(|line| line.break_reason() == BreakReason::Emergency);
         u32::try_from(parted.count()).unwrap_or(u32::MAX)
     }
@@ -197,7 +341,8 @@ impl Shaping {
     /// How long a text would fill the buffers what is held here fills: this one's length in bytes,
     /// or that of its lines where they outweigh it, as those of a word a line do.
     fn filled(&self) -> u32 {
-        let line_runs: usize = self.layout.lines().map(|line| line.len().max(1)).sum();
+        let lines = self.layout().into_iter().flat_map(Layout::lines);
+        let line_runs = lines.map(|line| line.len().max(1)).sum::<usize>();
         let lines = LETTERS_PER_LINE_RUN * line_runs.saturating_sub(1);
         u32::try_from(self.text.len().max(lines)).unwrap_or(u32::MAX)
     }
@@ -230,6 +375,17 @@ impl Shaping {
             && near(spans.len(), self.spans.capacity())
             && !spans_text_is(spans, &self.text)
     }
+}
+
+/// How a paragraph offered to the cache was made.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Made {
+    /// Of its spans.
+    Shaped,
+    /// Of its spans, its text being kept as a label that did not answer: its lines answer for all.
+    ShapedAgain,
+    /// Of a layout in another box or by other rules.
+    Moved,
 }
 
 /// What the cache holds of a paragraph asked for.
@@ -486,6 +642,80 @@ impl HeldBytes {
     }
 }
 
+/// The lines of a shaping in Parley's layout: what they come to, and what it holds of them.
+struct SetLines {
+    glyphs: usize,
+    line_runs: usize,
+    bytes: usize,
+}
+
+impl SetLines {
+    fn of(
+        layout: &Layout<Unpainted>,
+        paragraph: &ParagraphLayout,
+        spec: &ParagraphSpec<'_>,
+    ) -> Self {
+        let shaping = &paragraph.shaping;
+        let characters = shaping.text.chars().count();
+        let mut glyphs = 0;
+        let mut stored_glyphs = 0;
+        // A run that spans lines counts once per line it is on, as its line item
+        // does: an overestimate of its run records.
+        let mut line_runs = 0;
+        for line in layout.lines() {
+            for run in line.runs() {
+                line_runs += 1;
+                for cluster in run.clusters() {
+                    let (mut count, mut at_its_pen) = (0, true);
+                    for glyph in cluster.glyphs() {
+                        count += 1;
+                        at_its_pen &= glyph.x == 0.0 && glyph.y == 0.0;
+                    }
+                    glyphs += count;
+                    if count != 1 || !at_its_pen {
+                        stored_glyphs += count;
+                    }
+                }
+            }
+        }
+        let reshaped = match shaping.words_parted().max(shaping.parted) as usize {
+            0 => 0,
+            // The runs on both sides of each, at the most the whole text once more.
+            parted => {
+                2 * parted * RESHAPED_RUN_BYTES
+                    + characters * CLUSTER_BYTES
+                    + stored_glyphs * GLYPH_BYTES
+            }
+        };
+        // Lines that came to a layout that fitted others have grown its buffers.
+        let doubled = if shaping.parted > 0 && shaping.room == 0 {
+            2
+        } else {
+            1
+        };
+        let gaps = if may_have_gaps(paragraph, spec) {
+            characters
+        } else {
+            0
+        };
+        let bytes = size_of::<Layout<Unpainted>>()
+            + characters * CHARACTER_BYTES
+            + characters * CLUSTER_BYTES
+            + stored_glyphs * GLYPH_BYTES
+            + gaps * GAP_BYTES
+            + line_runs * (RUN_BYTES + LINE_ITEM_BYTES)
+            + layout.len() * LINE_BYTES
+            + doubled * reshaped
+            + (shaping.spans.len() + 1) * STYLE_BYTES
+            + LineEnds::bytes_for(&shaping.text, paragraph.cutting.is_some());
+        Self {
+            glyphs,
+            line_runs,
+            bytes,
+        }
+    }
+}
+
 /// An estimate of the bytes `paragraph`, laid out from `spec`, holds once it is kept, from what
 /// Parley's public API counts (characters, glyphs, runs, lines) and the record sizes
 /// of Parley 0.14, with the text and span records the paragraph holds beside
@@ -495,66 +725,31 @@ impl HeldBytes {
 /// room again. That is less than the records of a run on several lines are counted over their own,
 /// but where a line ends inside a word, which is counted.
 fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> HeldBytes {
-    let layout: &Layout<Unpainted> = &paragraph.shaping.layout;
-    let characters = paragraph.shaping.text.chars().count();
-    let mut glyphs = 0;
-    let mut stored_glyphs = 0;
-    // A run that spans lines counts once per line it is on, as its line item
-    // does: an overestimate of its run records.
-    let mut line_runs = 0;
-    for line in layout.lines() {
-        for run in line.runs() {
-            line_runs += 1;
-            for cluster in run.clusters() {
-                let (mut count, mut at_its_pen) = (0, true);
-                for glyph in cluster.glyphs() {
-                    count += 1;
-                    at_its_pen &= glyph.x == 0.0 && glyph.y == 0.0;
-                }
-                glyphs += count;
-                if count != 1 || !at_its_pen {
-                    stored_glyphs += count;
-                }
-            }
-        }
-    }
     let shaping = &paragraph.shaping;
-    let reshaped = match shaping.words_parted().max(shaping.parted) as usize {
-        0 => 0,
-        // The runs on both sides of each, at the most the whole text once more.
-        parted => {
-            2 * parted * RESHAPED_RUN_BYTES
-                + characters * CLUSTER_BYTES
-                + stored_glyphs * GLYPH_BYTES
-        }
-    };
-    // Lines that came to a layout that fitted others have grown its buffers.
-    let doubled = if shaping.parted > 0 && shaping.room == 0 {
-        2
-    } else {
-        1
-    };
-    let gaps = if may_have_gaps(paragraph, spec) {
-        characters
-    } else {
-        0
+    let SetLines {
+        glyphs,
+        line_runs,
+        bytes,
+    } = match (shaping.layout(), shaping.label()) {
+        (Some(layout), _) => SetLines::of(layout, paragraph, spec),
+        (None, label) => SetLines {
+            glyphs: label.map_or(0, Label::count),
+            line_runs: 1,
+            bytes: label.map_or(0, Label::heap_bytes),
+        },
     };
     let of_shaping = size_of::<KeptText>()
         + key_bytes(spec)
         + size_of::<Shaping>()
         + size_of::<Charge>()
         + 4 * size_of::<usize>()
-        + characters * CHARACTER_BYTES
-        + characters * CLUSTER_BYTES
-        + stored_glyphs * GLYPH_BYTES
-        + gaps * GAP_BYTES
-        + line_runs * (RUN_BYTES + LINE_ITEM_BYTES)
-        + layout.len() * LINE_BYTES
-        + doubled * reshaped
-        + (paragraph.shaping.spans.len() + 1) * STYLE_BYTES
-        + paragraph.shaping.text.len()
-        + size_of_val(paragraph.shaping.spans.as_slice())
-        + LineEnds::bytes_for(&paragraph.shaping.text, paragraph.cutting.is_some());
+        + bytes
+        + shaping.text.len()
+        + if shaping.spans.spilled() {
+            size_of_val(shaping.spans.as_slice())
+        } else {
+            0
+        };
     let of_gradients = paragraph.kept_shaping().map_or_else(
         || painted_gradient_bytes(gradients(styles(spec))),
         |shaping| shaping.painted_gradient_bytes(),
@@ -713,21 +908,32 @@ impl ShapeCache {
         Some(&mut self.texts[at]).filter(|text| text.is_of(spec))
     }
 
-    /// Offers `paragraph`, just laid out from `spec` and validated: `shaped` where its text was
-    /// shaped for it. A text is kept the second time it is shaped, and a further layout of a kept
-    /// one the second time it is laid out so, within the bounds; the paragraph's layout is then
+    /// Whether the text [`find`](Self::find) looked for by `hashes` is kept with its lines.
+    pub(super) fn has_lines_of(&mut self, hashes: SpecHashes, spec: &ParagraphSpec<'_>) -> bool {
+        self.text_of(hashes, spec)
+            .is_some_and(|text| text.has_lines())
+    }
+
+    /// Offers `paragraph`, just laid out from `spec` and validated, and `made` as it says. A text
+    /// is kept the second time it is shaped, and a further layout of a kept one the second time it is
+    /// laid out so, or at once where that took a shaping, within the bounds; the paragraph's layout is then
     /// shared with the cache.
     pub(super) fn offer(
         &mut self,
         hashes: SpecHashes,
         spec: &ParagraphSpec<'_>,
-        shaped: bool,
+        made: Made,
         paragraph: &mut ParagraphLayout,
     ) {
         if self.bounds.paragraphs == 0 || self.bounds.seen == 0 {
             return;
         }
-        if !(self.seen).meet(if shaped { hashes.text } else { hashes.spec }) {
+        let is_due = match made {
+            Made::Shaped => self.seen.meet(hashes.text),
+            Made::Moved => self.seen.meet(hashes.spec),
+            Made::ShapedAgain => true,
+        };
+        if !is_due {
             return;
         }
         paragraph.stand();
@@ -744,9 +950,10 @@ impl ShapeCache {
         if self.kept.paragraphs() >= self.bounds.paragraphs {
             return;
         }
+        let has_lines = !paragraph.is_label();
         if self
             .text_of(hashes, spec)
-            .is_some_and(|text| !text.make_room())
+            .is_some_and(|text| !text.make_room(has_lines))
         {
             return;
         }

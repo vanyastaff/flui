@@ -83,7 +83,7 @@ impl RenderAnimatedBlur {
 
     /// The blur the animation states.
     fn blur(&self) -> ImageFilter {
-        // The sample is finite, so the fallback is never taken.
+        // The sample is finite, and one below zero is no length: it blurs nothing.
         ImageFilter::blur(FilterLength::try_new(self.sigma.get()).unwrap_or(FilterLength::ZERO))
     }
 }

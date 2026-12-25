@@ -165,7 +165,7 @@ fn reached(version: &SceneVersion, node: SceneNodeId) -> Bounds {
         .subtree_bounds()
         .kernel;
     match bounds(version, node) {
-        Bounds::Finite(rect) if rect.width() > 0.0 => Bounds::Finite(rect.expand(kernel)),
+        Bounds::Finite(rect) if !rect.is_empty() => Bounds::Finite(rect.expand(kernel)),
         drawn => drawn,
     }
 }

@@ -21,8 +21,8 @@ deferral sentinel made an explicit child arrow indistinguishable from an absent
 request, so an ancestor's text cursor could override it.
 
 `MouseRegion` defaults to deferral; its `cursor(cursor)` builder selects an
-explicit cursor. `RenderMouseRegion` stores that request, the render traits
-return it, and both pipeline hit-test paths attach it to the canonical
+explicit cursor. `RenderMouseRegion` holds that request, `RenderObject::targets`
+answers it, and both pipeline hit-test paths attach it to the canonical
 `HitTestEntry`. Ordinary render objects defer. The request enum remains
 exhaustive: absence and explicit choice are the complete contribution states;
 additional platform icons belong to `CursorIcon` and additional kinds of cursor

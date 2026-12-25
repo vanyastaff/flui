@@ -24,7 +24,7 @@ use flui_testing::scenario::{
 use flui_testing::widgets::SharedSignal;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
-use flui_widgets::{Center, CustomPaint, SizedBox, Text};
+use flui_widgets::{Center, Column, CustomPaint, SizedBox, Text};
 
 /// Shows the number a test sets, as text.
 #[derive(Clone, StatefulView)]
@@ -1855,4 +1855,16 @@ fn a_refused_semantics_action_raises_and_an_audit_after_the_end_is_an_error() {
             && ended.to_string().contains("the test has ended"),
         "an audit after the end fails as every step then does: {ended}"
     );
+}
+
+/// Two that match are one too many for a find that names one, and enough for a find of all.
+#[test]
+fn several_that_match_exist_only_for_a_find_of_all() {
+    let row = || Text::new("Row").into_view().boxed();
+    let mut t = Tester::mount(Column::new(vec![row(), row()]));
+    t.expect(&find::text("Row").all(), matcher::exists());
+    t.expect(&find::text("Row").all(), matcher::count(2));
+    let one = t.try_expect(&find::text("Row"), matcher::exists());
+    assert!(matches!(one, Err(TestError::Unsatisfied { .. })), "{one:?}");
+    t.finish();
 }

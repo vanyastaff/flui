@@ -45,7 +45,7 @@ pub struct TextContext {
     pub(crate) layout_ctx: parley::LayoutContext<Unpainted>,
     /// The buffers a text is laid out in when its painter gives none: the painter keeps a copy
     /// that fits, and they stay for the next text.
-    pub(crate) working_layout: parley::Layout<Unpainted>,
+    pub(crate) working_layout: Option<Box<parley::Layout<Unpainted>>>,
     /// The style properties of the paragraph being shaped, its root's and then
     /// each span's in order; empty between shapings, which keep its capacity.
     pub(crate) style_scratch: Vec<parley::StyleProperty<'static, Unpainted>>,
@@ -83,7 +83,7 @@ impl TextContext {
             lent: 0,
             font_ctx: fonts.font_context(),
             layout_ctx: parley::LayoutContext::new(),
-            working_layout: parley::Layout::default(),
+            working_layout: None,
             style_scratch: Vec::new(),
             span_scratch: Vec::new(),
             spare_spans: AuthoredSpans::new(),
@@ -166,7 +166,7 @@ impl TextContext {
     /// blob id, on its next use.
     pub fn reclaim(&mut self, level: MemoryPressureLevel) {
         self.layout_ctx = parley::LayoutContext::new();
-        self.working_layout = parley::Layout::default();
+        self.working_layout = None;
         self.style_scratch = Vec::new();
         self.span_scratch = Vec::new();
         self.spare_spans = AuthoredSpans::new();

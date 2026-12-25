@@ -202,6 +202,8 @@ mod live_paint;
 mod overflow_bar;
 #[path = "harness/paragraph_overflow.rs"]
 mod paragraph_overflow;
+#[path = "harness/pointer_areas.rs"]
+mod pointer_areas;
 #[path = "harness/predictions.rs"]
 mod predictions;
 #[path = "harness/shown.rs"]
@@ -264,7 +266,7 @@ use flui_painting::{
     typography::{TextSpan, TextStyle},
 };
 use flui_rendering::constraints::AxisDirection;
-use flui_rendering::layout::{Mounted, Render};
+use flui_rendering::layout::{Mounted, Render, Targets};
 use flui_rendering::parent_data::TableCellVerticalAlignment;
 use flui_rendering::{
     RenderUpdateImpact,
@@ -1479,9 +1481,9 @@ fn harness_listener_passes_layout_through_and_attaches_handler() {
     let run = RenderTester::mount(
         // DeferToChild over a hittable ColoredBox: the listener registers when
         // the child is hit.
-        box_node(RenderListener::new(
-            Some(target.clone()),
-            HitTestBehavior::DeferToChild,
+        box_node(Mounted::new(
+            RenderListener::new(HitTestBehavior::DeferToChild)
+                .with_targets(Targets::NONE.with_pointer(Some(target.clone()))),
         ))
         .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
@@ -1538,13 +1540,12 @@ fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
         )
     });
 
-    let mut mouse = RenderMouseRegion::new();
-    mouse.set_mouse_region_target(Some(mouse_target));
-    let mut interactive = RenderInteractive::new(RenderListener::new(
-        Some(pointer_target.clone()),
-        HitTestBehavior::Opaque,
-    ));
-    assert!(interactive.set_mouse(Some(mouse)).is_none());
+    let mouse = RenderMouseRegion::new().with_target(Some(mouse_target));
+    let mut interactive = RenderInteractive::new(
+        RenderListener::new(HitTestBehavior::Opaque)
+            .with_targets(Targets::NONE.with_pointer(Some(pointer_target.clone()))),
+    );
+    interactive.set_mouse(Some(mouse));
 
     // The child fills a quarter of the box; an opaque control is hit over
     // all of it.
@@ -1606,7 +1607,7 @@ fn harness_interactive_behavior_decides_the_hit_outside_its_child() {
             box_node(RenderStack::new())
                 .child(box_node(RenderColoredBox::red(80.0, 80.0)).label("behind"))
                 .child(
-                    box_node(RenderInteractive::new(RenderListener::new(None, behavior)))
+                    box_node(RenderInteractive::new(RenderListener::new(behavior)))
                         .label("interactive"),
                 ),
         )
@@ -1633,8 +1634,7 @@ fn harness_interactive_describes_one_semantics_configuration() {
     configuration.set_role(SemanticsRole::Button);
     configuration.set_enabled(Some(true));
 
-    let mut interactive =
-        RenderInteractive::new(RenderListener::new(None, HitTestBehavior::Opaque));
+    let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
     let (previous, impact) = interactive.set_semantics(Some(
         RenderSemanticsAnnotations::from_configuration(configuration).with_container(true),
     ));
@@ -1679,7 +1679,6 @@ fn harness_interactive_describes_one_semantics_configuration() {
     let trees = [
         box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
             box_node(RenderInteractive::new(RenderListener::new(
-                None,
                 HitTestBehavior::Opaque,
             )))
             .child(labelled_child()),
@@ -1704,8 +1703,7 @@ fn harness_interactive_describes_one_semantics_configuration() {
 /// The ring is the last thing painted, inside the box, and only while shown.
 fn harness_interactive_paints_the_focus_ring_over_its_child() {
     let commands = |ring: Option<FocusRingStyle>| {
-        let mut interactive =
-            RenderInteractive::new(RenderListener::new(None, HitTestBehavior::Opaque));
+        let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
         let _ = interactive.set_focus_ring(ring);
         let run = RenderTester::mount(
             box_node(interactive).child(box_node(RenderColoredBox::blue(40.0, 40.0))),
@@ -1722,8 +1720,7 @@ fn harness_interactive_paints_the_focus_ring_over_its_child() {
         "the child paints first, then the inner band and the outer band over its outer part"
     );
 
-    let mut interactive =
-        RenderInteractive::new(RenderListener::new(None, HitTestBehavior::Opaque));
+    let mut interactive = RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque));
     assert_eq!(
         interactive.set_focus_ring(Some(FocusRingStyle::BUILT_IN)),
         flui_rendering::RenderUpdateImpact::PAINT,
@@ -1738,8 +1735,7 @@ fn harness_interactive_paints_the_focus_ring_over_its_child() {
 fn harness_interactive_claims_presses_for_the_input_regions() {
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
     let regions = |claims: bool| {
-        let mut listener = RenderListener::new(None, HitTestBehavior::Opaque);
-        let _ = listener.set_claims_presses(claims);
+        let listener = RenderListener::new(HitTestBehavior::Opaque).with_claims_presses(claims);
         let run = RenderTester::mount(
             box_node(Mounted::new(RenderInputRegion::new(
                 InputRegionKind::WindowMove,
@@ -1786,7 +1782,6 @@ fn harness_interactive_preserves_child_baselines() {
         )
         .child(
             box_node(RenderInteractive::new(RenderListener::new(
-                None,
                 HitTestBehavior::Opaque,
             )))
             .label("interactive")
@@ -1851,7 +1846,7 @@ fn publishes_its_identity_while_mounted<T: RenderBox>(
 /// The control's owner measures it through its anchor.
 fn harness_interactive_publishes_its_identity_into_its_anchor() {
     publishes_its_identity_while_mounted(
-        RenderInteractive::new(RenderListener::new(None, HitTestBehavior::Opaque)),
+        RenderInteractive::new(RenderListener::new(HitTestBehavior::Opaque)),
         RenderInteractive::set_anchor,
     );
 }
@@ -1890,8 +1885,7 @@ fn harness_mouse_region_uses_one_tracker_target_for_hover_enter_and_exit() {
             .expect("register mouse-region target")
     });
 
-    let mut region = RenderMouseRegion::new();
-    region.set_mouse_region_target(Some(mouse_target.clone()));
+    let region = Mounted::new(RenderMouseRegion::new().with_target(Some(mouse_target.clone())));
 
     let run = RenderTester::mount(box_node(region))
         .with_constraints(BoxConstraints::tight(Size::new(60.0, 30.0)))
@@ -4867,10 +4861,11 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
         .bounds(flui_animation::ValueRange::try_new(-100.0, 100.0).expect("a range"))
         .build();
     controller.set_value(3.0).expect("no build is running");
+    let sigma = animation_from(&controller);
     let mut run = RenderTester::mount(
         box_node(RenderFlex::row()).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderAnimatedBlur::new(animation_from(&controller)))
+                box_node(RenderAnimatedBlur::new(sigma.clone()))
                     .label("blur")
                     .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
             ),
@@ -4887,6 +4882,20 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
         run.pump();
         assert_eq!(filters(&run, start), [blur(shown)], "a sample of {sigma}");
     }
+
+    sigma.set_parent(Rc::new(flui_animation::ConstantAnimation::new(f64::NAN)));
+    run.pump();
+    let kept = run.read(run.id("blur"), RenderAnimatedBlur::sigma);
+    assert_eq!(
+        kept.expect("mounted"),
+        5.0,
+        "a refused value keeps the last"
+    );
+    sigma.set_parent(Rc::new(controller));
+    assert_eq!(RenderAnimatedBlur::new(held(f64::NAN)).sigma(), 0.0);
+    let child = run.id("child");
+    assert!(run.hit(39.0, 29.0).contains(&child));
+    assert!(!run.hit(41.0, 29.0).contains(&child), "the halo is not hit");
 
     // Twelve reaches 60 units along each axis, five and six on the step below it.
     let clears = track(12.0, 5.0);
@@ -10898,9 +10907,9 @@ fn harness_input_regions_cut_press_takers_out_of_a_move_area() {
     use flui_rendering::input_regions::{CaptionButton, InputRegion, InputRegionKind};
     let at = |left: f64, top: f64| StackParentData::new().with_top(top).with_left(left);
     let listener = |claims: bool| {
-        let mut listener = RenderListener::new(None, HitTestBehavior::DeferToChild);
-        let _ = listener.set_claims_presses(claims);
-        box_node(listener).child(box_node(RenderColoredBox::green(20.0, 20.0)))
+        let listener =
+            RenderListener::new(HitTestBehavior::DeferToChild).with_claims_presses(claims);
+        box_node(Mounted::new(listener)).child(box_node(RenderColoredBox::green(20.0, 20.0)))
     };
     let bar = box_node(Mounted::new(RenderInputRegion::new(
         InputRegionKind::WindowMove,
@@ -10966,23 +10975,12 @@ fn harness_input_regions_cut_press_takers_out_of_a_move_area() {
             ),
         ],
     );
-
-    let mut listener = RenderListener::new(None, HitTestBehavior::DeferToChild);
-    assert_eq!(
-        listener.set_claims_presses(true),
-        flui_rendering::RenderUpdateImpact::PAINT
-    );
-    assert_eq!(
-        listener.set_claims_presses(true),
-        flui_rendering::RenderUpdateImpact::NONE
-    );
 }
 
 /// A disabled pass-through lets the walk cut its press-taking listener out again.
 fn harness_press_pass_through_disabled_cuts_out_again() {
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
-    let mut listener = RenderListener::new(None, HitTestBehavior::DeferToChild);
-    let _ = listener.set_claims_presses(true);
+    let listener = RenderListener::new(HitTestBehavior::DeferToChild).with_claims_presses(true);
     let pass_through = Mounted::new(RenderPressPassThrough::new(false));
     let run = RenderTester::mount(
         box_node(RenderStack::new()).child(
@@ -10991,7 +10989,10 @@ fn harness_press_pass_through_disabled_cuts_out_again() {
             )))
             .child(
                 box_node(pass_through)
-                    .child(box_node(listener).child(box_node(RenderColoredBox::green(20.0, 20.0))))
+                    .child(
+                        box_node(Mounted::new(listener))
+                            .child(box_node(RenderColoredBox::green(20.0, 20.0))),
+                    )
                     .label("pass_through"),
             ),
         ),
@@ -11029,9 +11030,8 @@ fn harness_input_regions_give_back_presses_no_press_taker_receives() {
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
     let at = |left: f64, top: f64| StackParentData::new().with_top(top).with_left(left);
     let claiming = |child| {
-        let mut listener = RenderListener::new(None, HitTestBehavior::DeferToChild);
-        let _ = listener.set_claims_presses(true);
-        box_node(listener).child(child)
+        let listener = RenderListener::new(HitTestBehavior::DeferToChild).with_claims_presses(true);
+        box_node(Mounted::new(listener)).child(child)
     };
     let button_with_handle = claiming(
         box_node(RenderStack::new())
@@ -13058,7 +13058,12 @@ fn harness_single_child_layouts_preserve_live_and_dry_baselines() {
         ),
         (
             "listener",
-            |child| box_node(RenderListener::new(None, HitTestBehavior::DeferToChild)).child(child),
+            |child| {
+                box_node(Mounted::new(RenderListener::new(
+                    HitTestBehavior::DeferToChild,
+                )))
+                .child(child)
+            },
             40.0,
         ),
         (
@@ -13388,7 +13393,7 @@ fn harness_mouse_region_preserves_child_baselines() {
                 .with_text_baseline(TextBaseline::Alphabetic),
         )
         .child(
-            box_node(RenderMouseRegion::new())
+            box_node(Mounted::new(RenderMouseRegion::new()))
                 .label("region")
                 .child(box_node(SizedBaselineProbe {
                     box_size: Size::new(100.0, 50.0),
@@ -16047,6 +16052,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     live_paint,
     overflow_bar,
     paragraph_overflow,
+    pointer_areas,
     predictions,
     shown,
     single_child_viewport,

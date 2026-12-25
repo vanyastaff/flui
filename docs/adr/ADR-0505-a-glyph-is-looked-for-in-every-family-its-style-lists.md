@@ -42,7 +42,8 @@ Which face draws each character of a text whose style lists several families?
 Chosen option: 1, because it is the only one that does what the field says and shapes each text once: Parley asks the
 first family's character map for every cluster today, and the maps behind it are read only where that one has no
 answer. A list costs a text that needs none of it a lookup of each name in the collection and, where a name brings
-another face, one small list from the heap at each shaping; another width and another paint shape nothing.
+another face, one small list from the heap at each shaping; another paint shapes nothing, nor does another width
+but the first that breaks a text held as its glyphs (ADR-0533).
 
 **The families of a text**, in order, are its `font_family` and then its `font_family_fallback`, each its span's own or,
 where the span sets none, the one it inherits (`TextStyle::merge`; `resolve_families`, `font_resolve.rs`):

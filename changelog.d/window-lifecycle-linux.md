@@ -5,7 +5,7 @@
   `request_inner_size`, `set_min_inner_size`/`set_max_inner_size`, `set_resizable`,
   `set_decorations`, minimize, maximize, borderless fullscreen, show, hide, focus) and publishes a
   `WindowState` that follows what the window system reports. X11 windows have every capability;
-  Wayland windows lack `sets_position`, `hides`, `shows`, `activates`, `observes_position`,
+  Wayland windows lack `sets_position`, `activates`, `observes_position`,
   `observes_minimized` and `places_at_open`, and `Platform::window_capabilities` says so before
   a window exists.
 - **`flui-native`** (Linux, X11): the snapshot reads the mode from `WM_STATE` and

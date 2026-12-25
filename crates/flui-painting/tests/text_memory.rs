@@ -26,6 +26,20 @@ fn laid_out(context: &mut TextContext, text: &str) -> HeapCounts {
     heap
 }
 
+/// [`laid_out`], asked how wide the text is before.
+fn asked_and_laid_out(context: &mut TextContext, text: &str) -> HeapCounts {
+    let mut painter = painter(text);
+    let (heap, ()) = HeapCounts::during(|| {
+        TextMeasurement::new(context, &TextSizing::fixed())
+            .max_intrinsic_width(&painter)
+            .expect("the fixture measures");
+        painter
+            .layout(context, 0.0, 2000.0)
+            .expect("the fixture lays out");
+    });
+    heap
+}
+
 /// A context that has loaded its fonts and laid out a text longer than every one after it, and
 /// keeps no text for a painter to come.
 fn warm() -> TextContext {
@@ -36,6 +50,19 @@ fn warm() -> TextContext {
         laid_out(&mut context, text);
     }
     context
+}
+
+/// A text on one line keeps its letters, a glyph and an advance each, beside what a paragraph of
+/// any length does: a few blocks, and eight bytes a letter.
+pub(crate) fn a_label_holds_what_its_line_shows() {
+    let mut context = warm();
+    let [short, long] = ["Delivered", "Delivered, and signed for at the door"].map(|text| {
+        let heap = laid_out(&mut context, text);
+        assert_eq!((heap.allocations, heap.reallocations), (5, 0), "{text:?}");
+        heap.live_bytes
+    });
+    assert!(short <= 456, "{short}");
+    assert!(long - short <= 28 * 9, "{long} and {short}");
 }
 
 /// A label keeps what Parley says of its characters, its one run and its one line, and none of
@@ -77,11 +104,12 @@ pub(crate) fn a_new_text_asks_for_what_it_keeps() {
 }
 
 /// A painter whose text changes keeps its buffers for the next one, whether that is asked how wide
-/// it is first or laid out at once: it asks the heap for less than half of what a new painter does.
+/// it is first or laid out at once: it asks the heap for less than half of what a new painter does that
+/// is asked first.
 pub(crate) fn a_changed_text_is_shaped_where_the_last_one_was() {
     let mut context = warm();
-    let new = laid_out(&mut context, "Total: 9").allocations;
-    let mut painter = painter("Total: 10");
+    let new = asked_and_laid_out(&mut context, "Total: 9").allocations;
+    let mut painter = painter("Total: 9");
     let mut lay_out = |painter: &mut TextPainter, is_asked: bool| {
         if is_asked {
             TextMeasurement::new(&mut context, &TextSizing::fixed())
@@ -93,6 +121,9 @@ pub(crate) fn a_changed_text_is_shaped_where_the_last_one_was() {
             .expect("the fixture lays out");
     };
     lay_out(&mut painter, false);
+    // A label has no buffers, so the first text measured after it asks for them.
+    painter.set_text(Some(TextSpan::new("Total: 10").into()));
+    lay_out(&mut painter, true);
     let rows = (11..20).zip([false, true].into_iter().cycle());
     for (total, is_asked) in rows.chain((98..105).map(|total| (total, false))) {
         painter.set_text(Some(TextSpan::new(format!("Total: {total}")).into()));
@@ -100,6 +131,28 @@ pub(crate) fn a_changed_text_is_shaped_where_the_last_one_was() {
         assert!(
             2 * heap.allocations < new,
             "{total}, asked first: {is_asked}: {heap:?}, a new one {new}"
+        );
+    }
+}
+
+/// A label whose text changes is a label again, which the context's own buffers shape: it asks the
+/// heap for the new text and its letters and leaves no more there.
+pub(crate) fn a_changed_label_is_shaped_in_the_contexts_buffers() {
+    let mut context = warm();
+    let mut painter = painter("Total: 10");
+    painter
+        .layout(&mut context, 0.0, 2000.0)
+        .expect("the fixture lays out");
+    for total in 11..20 {
+        painter.set_text(Some(TextSpan::new(format!("Total: {total}")).into()));
+        let (heap, ()) = HeapCounts::during(|| {
+            painter
+                .layout(&mut context, 0.0, 2000.0)
+                .expect("the fixture lays out");
+        });
+        assert!(
+            heap.allocations <= 4 && heap.reallocations == 0 && heap.live_bytes == 0,
+            "{total}: {heap:?}"
         );
     }
 }
@@ -132,7 +185,7 @@ pub(crate) fn a_question_before_the_layout_keeps_the_buffers() {
         }),
     ];
     let mut context = warm();
-    let new = laid_out(&mut context, "Total: 10").allocations;
+    let new = asked_and_laid_out(&mut context, "Total: 10").allocations;
     for (name, question) in questions {
         let mut painter = painter("Total: 10");
         let lay_out = |painter: &mut TextPainter, context: &mut TextContext| {
@@ -220,6 +273,27 @@ pub(crate) fn a_text_does_not_keep_the_room_of_one_unlike_it() {
         held_after(&[wide(&third)]),
         "a text whose lines were many"
     );
+}
+
+/// A text measured where a label far shorter was keeps a copy that fits it, and not the buffers a
+/// changed label's next value is measured in.
+pub(crate) fn a_text_measured_after_a_label_unlike_it_keeps_what_it_fills() {
+    let mut context = warm();
+    let paragraph = "a page pasted into a field ".repeat(40);
+    let mut held_after = |texts: &[&str]| {
+        let mut painter = painter("");
+        for text in texts {
+            painter.set_text(Some(TextSpan::new(*text).into()));
+            TextMeasurement::new(&mut context, &TextSizing::fixed())
+                .max_intrinsic_width(&painter)
+                .expect("the fixture measures");
+            painter
+                .layout(&mut context, 0.0, 400.0)
+                .expect("the fixture lays out");
+        }
+        freed(painter)
+    };
+    assert_eq!(held_after(&["Sent", &paragraph]), held_after(&[&paragraph]));
 }
 
 /// `text` with each word in one of five sizes, the next in the next.

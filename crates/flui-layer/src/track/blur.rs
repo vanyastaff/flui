@@ -67,6 +67,6 @@ impl BlurTrack {
 }
 
 fn blur(sigma: f64) -> ImageFilter {
-    // Every value of a track is finite, so the fallback is never taken.
+    // A value of a track is finite, and one below zero is no length: it blurs nothing.
     ImageFilter::blur(FilterLength::try_new(sigma).unwrap_or(FilterLength::ZERO))
 }

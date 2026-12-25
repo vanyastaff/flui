@@ -11,11 +11,13 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use flui_driver::os_input::OsDevice;
-use flui_driver::{Driver, Locator, expect};
+use flui_driver::{Driver, Locator};
 
 use crate::input_method_recording::recorded;
 use crate::linux_desktop::{Children, Desktop, PATIENCE, available, give_keyboard};
 use crate::scenarios::{certify, press_keys};
+use crate::waits::{holds, meets, value_is};
+use flui_driver::protocol::wait::Expectation;
 
 /// An input method on a [`Desktop`], ended with it.
 struct InputMethod {
@@ -138,17 +140,6 @@ fn fcitx5(desktop: &Desktop) -> InputMethod {
     }
 }
 
-fn value_is(driver: &mut Driver, field: &str, value: &str, why: &str) {
-    expect(
-        driver
-            .main_window()
-            .expect("a window")
-            .locate(Locator::identifier(field)),
-    )
-    .to_have_value(value)
-    .unwrap_or_else(|error| panic!("{why}: {error}"));
-}
-
 fn tap(driver: &mut Driver, field: &str) {
     driver
         .main_window()
@@ -180,13 +171,10 @@ fn chinese_is_written(program: &str, recording: &str, input_method: fn(&Desktop)
     // The name has the focus as the form opens. It is left before the recording begins, which
     // holds the whole of each field it is to replay.
     press_keys(&mut driver, &["Tab", "Tab", "Tab"]);
-    expect(
-        driver
-            .main_window()
-            .expect("a window")
-            .locate(Locator::identifier("updates")),
+    holds(
+        &mut driver,
+        meets(Locator::identifier("updates"), Expectation::Focused),
     )
-    .to_be_focused()
     .expect("the button takes the focus");
     let [_, ni] = method.composing;
     recorded(

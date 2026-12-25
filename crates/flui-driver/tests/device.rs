@@ -6,6 +6,7 @@
 //! The list mounts what the scenario app shows, so [`WINDOW`] is that app's window, and
 //! [`Tester::attach`] refuses a run in another.
 
+use std::sync::mpsc;
 use std::time::Duration;
 
 use flui_driver::protocol::client::CallError;
@@ -13,7 +14,7 @@ use flui_driver::protocol::error::ErrorCode;
 use flui_driver::protocol::method::{self, Method};
 use flui_driver::testing::{Reply, ScriptedAgent};
 use flui_driver::{Driver, Launch, call_by_name};
-use flui_testing::scenario::matcher::{checked, name, value};
+use flui_testing::scenario::matcher::{checked, exists, name, value};
 use flui_testing::scenario::{Connection, TestError, Tester, WindowSpec, find};
 use serde_json::json;
 
@@ -195,4 +196,50 @@ fn a_starting_app_is_asked_until_it_shows_a_window() {
         matches!(&refused, TestError::Agent { error, .. } if error.code == ErrorCode::NotFound),
         "{refused}"
     );
+}
+
+/// A driver lent to a tester goes on once the tester ends: the next one drives the same window.
+#[test]
+fn a_lent_driver_goes_on_after_the_tester() {
+    let mut driver = hosted(333, 777);
+    for likes in ["Likes: 1", "Likes: 2"] {
+        let mut t = Tester::attach_any(&mut driver);
+        t.tap(&find::id("like"));
+        t.expect(&find::id("likes"), name(likes));
+        t.finish();
+    }
+    driver.main_window().expect("the driver still has its app");
+}
+
+/// What a tester expects holds out as long as its session was told.
+#[test]
+fn an_expectation_waits_as_long_as_the_session_was_told() {
+    let (told, asked) = mpsc::channel();
+    let agent = ScriptedAgent::start(
+        &[method::WindowList::NAME, method::WaitUntil::NAME],
+        Box::new(move |name, params| {
+            if name == "window.list" {
+                return Reply::Result(json!({ "windows": ["w1"] }));
+            }
+            let _ = told.send(params["timeout_ms"].clone());
+            Reply::Result(json!({
+                "end": "satisfied",
+                "frames": 0,
+                "observation": { "count": 1, "matched": [], "revision": 1 },
+                "scope": "complete",
+            }))
+        }),
+    )
+    .expect("the stand-in binds its endpoint");
+    let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
+        .expect("a session");
+    for told in [None, Some(15)] {
+        if let Some(seconds) = told {
+            driver.set_timeout(Duration::from_secs(seconds));
+        }
+        let mut t = Tester::attach_any(&mut driver);
+        t.expect(&find::id("like"), exists());
+        t.finish_unchecked("the stand-in serves no input to release");
+    }
+    assert_eq!(asked.try_iter().collect::<Vec<_>>(), [5_000, 15_000]);
 }

@@ -268,7 +268,7 @@ impl NativeTextSizing {
     /// The native context is gone (a backgrounded Android or iOS app has no
     /// window), which a timer cannot repair: park with no deadline, so nothing
     /// wakes the owner for it. The owner turn that follows the window's return
-    /// (`PrimarySurfaceRestored`) refreshes again and captures.
+    /// (`SurfaceRestored`) refreshes again and captures.
     fn park_until_available(
         &self,
         dispatcher: &PresentationDispatcher,

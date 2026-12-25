@@ -33,7 +33,7 @@ use flui_driver::protocol::report::Report;
 use flui_driver::protocol::verdict::Verdict;
 use flui_driver::protocol::wire::Role;
 use flui_driver::steps::OsEvent;
-use flui_driver::{Driver, Error, InputPath, InputPolicy, Launch, Locator, expect};
+use flui_driver::{Driver, Error, InputPath, InputPolicy, Launch, Locator};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetForegroundWindow, IsWindowVisible, SetForegroundWindow,
@@ -42,6 +42,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::private_desktop::{self, LiveDesktop};
 use crate::scenarios::{self, certify};
 use crate::trees::find;
+use crate::waits::{shows, started};
+use flui_testing::scenario::matcher::name;
 
 /// The scenario app `app`, built from this crate's example in its debug profile, which carries
 /// the agent. A build queued behind the other tests' cargo locks fails the test as a timeout
@@ -91,26 +93,13 @@ pub fn live_job(_live: &LiveDesktop) -> KillOnCloseJob {
     KillOnCloseJob::try_new().expect("a job")
 }
 
-/// Waits for the app's window to show its controls.
-fn shown(driver: &mut Driver) {
-    let mut window = driver.main_window().expect("the app shows a window");
-    expect(window.locate(Locator::identifier("like")))
-        .timeout(Duration::from_secs(30))
-        .to_have_count(1)
-        .expect("the gallery shows its like button");
-}
-
 /// Gives the app's window the keyboard once it shows the control `identifier`, as a person does
 /// who finds another window in front: with a press on its title.
 ///
 /// Windows lets a program take the front for itself only until something is typed, and then for
 /// minutes to none but the one that had the input. A run that types leaves the next one so.
 pub fn give_keyboard(live: &LiveDesktop, driver: &mut Driver, identifier: &str) {
-    let mut window = driver.main_window().expect("the app shows a window");
-    expect(window.locate(Locator::identifier(identifier)))
-        .timeout(Duration::from_secs(30))
-        .to_have_count(1)
-        .expect("the app shows its controls");
+    started(driver, Locator::identifier(identifier));
     let window = the_scenario_window();
     #[expect(unsafe_code, reason = "asks for the window's turn")]
     // SAFETY: the handle of a window, or of one that is gone, which the call refuses.
@@ -244,7 +233,7 @@ fn ui_automation_reads_and_invokes_the_app_as_a_screen_reader_does() {
     let live = private_desktop::require();
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session(&live, "controls", &dir);
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     let tree = window.os_tree().expect("UI Automation reads the window");
     let like = find(&tree, "like").expect("UI Automation shows like");
@@ -267,11 +256,12 @@ fn ui_automation_reads_and_invokes_the_app_as_a_screen_reader_does() {
     window
         .os_invoke("like")
         .expect("UI Automation invokes like");
-    expect(window.locate(Locator::identifier("likes")))
-        .to_have_name("Likes: 1")
-        .expect("the invoke reached the app");
+    shows(&mut driver, Locator::identifier("likes"), name("Likes: 1"));
     assert!(matches!(
-        window.os_invoke("nothing-here"),
+        driver
+            .main_window()
+            .expect("a window")
+            .os_invoke("nothing-here"),
         Err(Error::NotFound { .. })
     ));
 }
@@ -281,11 +271,7 @@ fn every_role_reads_back_as_its_control_type_through_ui_automation() {
     let live = private_desktop::require();
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session(&live, "roles", &dir);
-    let mut window = driver.main_window().expect("a window");
-    expect(window.locate(Locator::named("button fixture")))
-        .timeout(Duration::from_secs(30))
-        .to_have_count(1)
-        .expect("the roles page shows");
+    started(&mut driver, Locator::named("button fixture"));
     let mut report = Report::new();
     driver.run_scenario(&mut report, "roles", scenarios::roles);
     assert_eq!(
@@ -305,7 +291,7 @@ fn the_compositor_captures_the_apps_window_alone() {
     let live = private_desktop::require();
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session(&live, "controls", &dir);
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     let placement = window.placement().expect("a placement");
     let captured = window
@@ -562,7 +548,7 @@ fn the_conformance_scenario_runs_through_the_os_lane() {
     let live = private_desktop::require();
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session(&live, "controls", &dir);
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let on_input_desktop = input_desktop_for("the_conformance_scenario_runs_through_the_os_lane");
     if on_input_desktop {
         give_keyboard(&live, &mut driver, first_control("controls"));
@@ -673,7 +659,7 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver =
         session(&live, "controls", &dir).with_input_policy(InputPolicy::require(InputPath::Os));
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     give_keyboard(&live, &mut driver, first_control("controls"));
     let intruder = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));

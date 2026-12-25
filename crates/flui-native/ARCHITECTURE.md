@@ -956,8 +956,9 @@ trait depends on `flui-platform` instead.
   window reads them from its own OS, the occlusion through `ReportedFacts`
   so no host leaves it out. Shown is the show state: Win32's `WS_VISIBLE`,
   an X11 window mapped, waiting for its first frame or iconic, AppKit's
-  `isVisible` or `isMiniaturized`, and on Wayland, Android, iOS and the Web,
-  where the application cannot hide its window, open. Occluded is what
+  `isVisible` or `isMiniaturized`, a Wayland window that has its toplevel
+  role, and on Android, iOS and the Web, where the application cannot hide its
+  window, open. Occluded is what
   each window system tells of a shown window kept off the screen: a DWM
   cloak, a locked session or one without a display, an X11
   `VisibilityNotify` of `FullyObscured` or
@@ -4596,6 +4597,36 @@ like every other wake-deadline source there.
 Wayland maps a surface at its first commit, which is the first present, so the deferral there
 is the protocol's own. Win32's native backend is likewise unchanged.
 
+### A hidden Wayland window is a surface without its role
+
+xdg-shell has no request that hides a window. Its client destroys the toplevel, which unmaps the
+window, and makes another to show it (`window::linux::wayland::toplevel::role`). The `wl_surface`
+outlives both roles, and with it whatever names the window by its surface: the seats' input, drags,
+the accessibility bridge, the runtime and the renderer's target. An application that closes to a
+status icon keeps its state this way, which a closed window's runtime does not.
+
+- **One path gives a window its role,** at open and at each `Show`: from what the window keeps of the
+  commands it took (title, limits, frame, icon, mode, owner), so a command to a hidden window is
+  carried out as it is shown. A mode still on its way as the window hides is asked for again. A tile's
+  size is the compositor's and is given up with the role.
+- **`Hide` and `Show` set what is wanted, and the owner's turn carries it out** (`settle_role`), since a
+  command may come from inside the window's handler, which could not hear of its surface before the
+  call returns. Both in one turn leave the window as it is. The snapshot says at once what was asked.
+- **The renderer lets go of its swap chain first** (`SurfaceChange::Release`) and makes another once the
+  surface has its role again (`Rebuild`). A renderer on a raster thread waits for that thread inside
+  `Release`, so no present comes after it unless that thread hangs and is given up. A present over a surface without a role leaves a buffer on
+  it, with which it can take no role, and Mesa's `FIFO` present waits for the callback of a frame that
+  no compositor shows. The memory of the chain is given back with it.
+- **What the compositor says of the role before is not heard**: events of destroyed objects are dropped
+  at the dispatch, so no serial of the old role is acknowledged on the new one, and a callback of a
+  commit made before neither holds the next frame back nor says that the window is shown
+  (`Commits::unmapped`). Exports of the window for a portal go with the toplevel they name.
+- The compositor forgets who owns a window as the owner's toplevel goes: an owner names itself again to
+  the windows it owns once it is mapped. That is read from a frame shown or an output entered since the
+  window has its role: a compositor (sway) may tell a hidden window no `leave`.
+- A window hidden as it covered an output covers that one again, and one opened hidden for a display
+  covers that display as it is first shown.
+
 ### Per-window execution eligibility
 
 `WindowExecutionState` separates native execution permission from focus, visibility
@@ -6978,7 +7009,7 @@ for `High`, with `max` the highest supported-mode rate of the Activity's display
 `InitWindow`, because the request rides on one `ANativeWindow`, and again when a
 sample finds another highest rate for the Activity's display (a `High` hint
 skipped while that rate was unknown). The host also sends its demand on
-`PrimarySurfaceRestored`; the two overlap on a resume and are idempotent. Where
+`SurfaceRestored`; the two overlap on a resume and are idempotent. Where
 `ANativeWindow_setFrameRate` did not resolve (`HostDisplays::takes_frame_rate_requests`),
 the window's `frame_rate_hint` capability is `Unavailable` and the hint answers
 `Unsupported` with `NotOnThisDevice`.

@@ -1097,9 +1097,9 @@ impl flui_rendering::traits::RenderBox for BombMetadataLeaf {
 
     fn paint(&self, _ctx: &mut flui_rendering::context::PaintContext<'_, Self::Arity>) {}
 
-    fn metadata(&self) -> Option<flui_interaction::pointer::HitMetadata> {
-        Some(flui_interaction::pointer::HitMetadata::new(
-            PanicsWhenDropped,
+    fn targets(&self) -> flui_rendering::layout::Targets {
+        flui_rendering::layout::Targets::NONE.with_metadata(Some(
+            flui_interaction::pointer::HitMetadata::new(PanicsWhenDropped),
         ))
     }
 }

@@ -10,6 +10,7 @@ use flui_protocol::audit::AuditReport;
 use flui_protocol::client::CallError;
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::locator::Locator;
+use flui_protocol::report::CheckFailure;
 use flui_protocol::session::Placement;
 use flui_protocol::wait::{Condition, Observation, UnsettledCause, WaitEnd};
 use flui_protocol::window::Environment;
@@ -420,6 +421,26 @@ impl fmt::Display for TestError {
 }
 
 impl std::error::Error for TestError {}
+
+/// A check a tester made is cannot-verify when its target lacks what the step needed, as a step through an
+/// input lane the host cannot run is; any other error is the check failing.
+impl CheckFailure for TestError {
+    fn is_cannot_verify(&self) -> bool {
+        matches!(self, Self::NotSupported { .. })
+    }
+
+    fn missing_capability(&self) -> Option<String> {
+        let Self::NotSupported { error, .. } = self else {
+            return None;
+        };
+        Some(
+            error
+                .capability
+                .clone()
+                .unwrap_or_else(|| "unnamed".to_owned()),
+        )
+    }
+}
 
 /// What a failed step was and what the window showed (ADR-0400 §2): the journal step and its
 /// caller, the frame and the time, the nearest candidates, an outline excerpt, and for a wait the

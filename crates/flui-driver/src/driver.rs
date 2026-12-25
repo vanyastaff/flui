@@ -55,7 +55,7 @@ const RUN_HOLDS: Duration = Duration::from_mins(10);
 
 /// How long an action may take to find its element actionable, and an expectation to hold, when
 /// the call names no timeout.
-pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const DEFAULT_TIMEOUT: Duration = flui_protocol::client::EXPECT_LIMIT;
 
 /// How often an app that shows no window yet, or a lane that does not find one yet, is asked again.
 pub(crate) const WINDOW_RETRY: Duration = Duration::from_millis(50);
@@ -405,8 +405,8 @@ impl Driver {
         self
     }
 
-    /// How long an action finds its element actionable and an expectation holds when the call
-    /// names no timeout; 5 s when not set.
+    /// How long an action may take to find its element actionable when the call names no timeout, and an
+    /// expectation of a tester over the driver to hold; 5 s when not set.
     pub fn set_timeout(&mut self, timeout: Duration) {
         self.timeout = timeout;
     }

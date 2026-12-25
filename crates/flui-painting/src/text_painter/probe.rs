@@ -1,5 +1,6 @@
 //! What a painter holds for its next shaping to start from, besides the layout that is read: what
-//! a measurement shaped of a text nothing has laid out yet, or the buffers of a layout its text has
+//! a measurement shaped of a text nothing has laid out yet, or that is laid out as a label and was
+//! measured where that does not answer, or the buffers of a layout its text has
 //! outdated.
 //!
 //! A table with an intrinsic column asks each cell for its widest and its narrowest width

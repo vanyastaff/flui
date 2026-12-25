@@ -29,7 +29,7 @@ use flui_rendering::pipeline::{PipelineCell, PipelineOwner, TextContextHandle};
 
 /// The hit metadata render object `id` marks its hit entries with: what a hit path would carry
 /// for it (ADR-0424 §2). `None` for an object that publishes none, or one no longer in the
-/// tree. Runs the render object's `metadata`, which may panic.
+/// tree. Runs the render object's `targets`, which may panic.
 pub(crate) fn render_metadata(
     owner: &PipelineOwner,
     id: flui_foundation::RenderId,
@@ -38,10 +38,10 @@ pub(crate) fn render_metadata(
         .render_tree()
         .get(id)
         .and_then(|node| match node.as_box() {
-            Some(entry) => entry.render_object().metadata(),
+            Some(entry) => entry.render_object().targets().metadata,
             None => node
                 .as_sliver()
-                .and_then(|entry| entry.render_object().metadata()),
+                .and_then(|entry| entry.render_object().targets().metadata),
         })
 }
 

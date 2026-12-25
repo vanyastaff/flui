@@ -179,10 +179,10 @@ pub(in crate::app) enum RuntimeEvent {
     /// The platform shell invoked system Back (Android's
     /// `OnBackInvokedCallback` or the browser's `popstate` listener).
     SystemBack,
-    /// A recreated native surface has no previous scene to display. Surface
-    /// recovery still belongs to the primary presentation, not every sibling.
-    #[cfg(any(test, target_os = "android", target_os = "ios"))]
-    PrimarySurfaceRestored,
+    /// The platform gave the window a surface again: the last one's picture went
+    /// with it, so the window paints in full.
+    #[cfg(not(target_arch = "wasm32"))]
+    SurfaceRestored,
 }
 
 /// One queued unit of owner-thread work. Shared-UI runtime notifications use
@@ -313,8 +313,8 @@ impl RuntimeEvent {
             None
         };
         let observation = match self {
-            #[cfg(any(test, target_os = "android", target_os = "ios"))]
-            Self::PrimarySurfaceRestored => {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::SurfaceRestored => {
                 host.displays().reapply_frame_rate(address);
                 return host
                     .logical()

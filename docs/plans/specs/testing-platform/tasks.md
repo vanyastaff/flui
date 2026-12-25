@@ -32,7 +32,7 @@
 | TP15 | Цель `perf` в `flui-widgets` на `measure` | не начата | `crates/flui-widgets/tests/perf.rs` держит `const FRAME`, цель не зовёт `Tester::measure` |
 | TP16 | Доступность и движение, удаление `A11yQuery` | не начата | `A11yQuery` в `crates/flui-testing/src/a11y.rs` и `tests/a11y_query.rs` |
 | TP17 | `HeadlessHost`, `AppRun` и остальные пользователи | не начата | `HeadlessHost` в `crates/flui-system/tests`, `flui-sdk/tests/surface`, `flui-devtools/tests`; типа `AppRun` нет |
-| TP18 | Драйвер и CLI: `Device`, удаление `Window`, `Element`, `Expect` | частично | клиент агента в `flui-cli` удалён, команды зовут `flui_driver::Driver` (`rg agent::client crates/flui-cli` пуст); `Tester::attach` над `Driver` и список на все цели: `crates/flui-driver/tests/device.rs` (`every_scenario_runs_over_the_drivers_connection`), `x11_desktop.rs` (`one_list_of_scenarios_runs_in_the_window_and_through_the_x_server`); тест из записанной сессии пишется сценарием `Tester` (`trace_generated`, `trace_generated_mounted`); нет: в `crates/flui-driver/src` остались `window.rs`, `expect.rs`, `compose.rs`, типа `Device` нет |
+| TP18 | Драйвер и CLI: `Device`, удаление `Window`, `Element` | частично | клиент агента в `flui-cli` удалён, команды зовут `flui_driver::Driver` (`rg agent::client crates/flui-cli` пуст); `Tester::attach` над `Driver` и список на все цели: `crates/flui-driver/tests/device.rs` (`every_scenario_runs_over_the_drivers_connection`), `x11_desktop.rs` (`one_list_of_scenarios_runs_in_the_window_and_through_the_x_server`); тест из записанной сессии пишется сценарием `Tester` (`trace_generated`, `trace_generated_mounted`); `expect` и `expect_soft` удалены, общие сценарии драйвера (`tests/scenarios.rs`) идут через `Tester::attach_any`; нет: в `crates/flui-driver/src` остались `window.rs`, `compose.rs`, типа `Device` нет |
 | TP19 | Двойники по швам | не начата | `ScriptedSink`, `HeadlessSink` и двойники окна на месте |
 | TP20 | Золотые снимки | частично | `crates/flui-painting/src/pixels/{golden,run}.rs`, шов `flui_layer::testing::Rasterize`, `Settled::golden` и `Settled::screenshot`, цели `golden` `flui-engine` и фасада (`tests/golden.rs`) с шагом CI; нет: цель `golden` `flui-material`, `flui test --goldens`, перенос `.snap` `flui-objects`, опыты E5 и E10 |
 | TP21 | Устойчивость: `strategy`, `model`, `proptest!` | не начата | модулей `strategy` в китах нет |
@@ -56,7 +56,7 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   `harness::mount*`, `dispatch_pointer_*`, `PointerScript` и его четыре построителя,
   `find_by_render_type` и его `try_`/`find_all_` формы, `A11yQuery`, `ProbeRoot`,
   `ScriptedSink`, `HeadlessSink`, `pump_report`; `HeadlessHost` как публичный
-  тип с TP17; `Window`, `ElementLocator`, `Element`, `Expect`, `SoftExpect` драйвера с TP18.
+  тип с TP17; `Window`, `ElementLocator`, `Element` драйвера с TP18.
   Форма получает `#[deprecated(note = "use …")]` в том PR, где на `main` есть её замена; до
   этого её строка в `docs/gaps.md` называет, чего замене не хватает. Ещё не перенесённый модуль
   тестов несёт на строке `mod`, а где модуля нет (бенч, модульный тест в `src/`) на самом
@@ -84,8 +84,8 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   перезапуск приложения, чтение дерева виджетов и ввод через метод ввода, которых у `scenario`
   нет) и собственный набор старого `Tester` `crates/flui-testing/tests/tester.rs`, который
   уходит вместе с ним.
-- **Проверка:** `rg '\.to_(exist|be_|have_)' --glob '!crates/flui-driver/**' crates packages src tests book`
-  = 0 (`Expect` драйвера живёт до TP18); остальные строки проверки TP3 держат тесты в
+- **Проверка:** `rg '\.to_(exist|be_|have_)' crates packages src tests book`
+  = 0; остальные строки проверки TP3 держат тесты в
   `crates/flui-testing/tests/tester_scenario.rs` и trybuild `scenario_ui`.
 
 ### TP4. Остаток
@@ -220,7 +220,7 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 ### TP18. Драйвер и CLI
 
 - **Что:** `Driver` становится `Device: Connection`; `Window`, `ElementLocator`, `Element`,
-  `Expect`, `SoftExpect`, `Launch::headless`, `compose.rs` (кроме сборки жеста для пути `os`),
+  `Launch::headless`, `compose.rs` (кроме сборки жеста для пути `os`),
   `scenario.rs`, `steps.rs`, закрытый `trait Connection`, `in_process.rs` и фича `headless`
   удалены; методы только устройства (`perform_via`, `os_tree`, `release_input`, пиксельные
   предикаты) остаются у `Device`; кодек PNG уходит в фичу `codec` `flui-painting` рядом с фичей
@@ -233,7 +233,7 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   переносятся в `scenarios!`, а первый пример получает цель `device`, которую ночные
   платформенные прогоны запускают через `each::<Device>`. Спека `flui-driver` правится тем же PR.
 - **Проверка:** nextest драйвера, CLI и `flui-painting` с тестом живого агента;
-  `rg -w 'ElementLocator|SoftExpect' --glob '*.rs'` и `rg 'Launch::headless' --glob '*.rs'` = 0;
+  `rg -w 'ElementLocator' --glob '*.rs'` и `rg 'Launch::headless' --glob '*.rs'` = 0;
   `cargo heli tree -p flui-driver -e normal` не называет `flui-testing`; compile-fail на `pump_for`
   у `Tester<Device>`; прогон цели `device` на Linux в CI-образе, ссылка в теле PR.
 

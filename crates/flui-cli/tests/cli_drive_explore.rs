@@ -35,8 +35,8 @@ fn what_cannot_be_kept_is_refused_before_the_build() {
         // Words the language or the test itself takes.
         (&["-o", "type.rs"], "no test is named after type.rs"),
         (
-            &["-o", "tests/expect.rs"],
-            "no test is named after tests/expect.rs",
+            &["-o", "tests/each.rs"],
+            "no test is named after tests/each.rs",
         ),
         (&["--session", "s.json"], "goes through no session"),
         (&["--launch", "Launch::headless(app)"], "--output"),

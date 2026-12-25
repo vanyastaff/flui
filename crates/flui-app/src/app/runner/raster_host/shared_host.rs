@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::thread_link::ThreadLink;
+use super::thread_link::{Leaving, ThreadLink};
 use super::{DeviceReports, HostPrograms, RasterFactory, RasterHost};
 
 use flui_engine::RasterPlacement;
@@ -178,12 +178,12 @@ impl SharedRasterHost {
         // meets is held as the deferred work's is.
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let detaching = std::mem::take(&mut host.detaching);
+            let leaving = std::mem::take(&mut host.leaving);
             let death_wake = host.death_wake.take();
             drop(host);
             let mut caught = host_panic;
             let mut wedged = death_wake.is_some();
-            for wait in detaching {
+            for wait in leaving {
                 wedged |= !wait.wait(&mut caught);
             }
             if wedged {
@@ -403,34 +403,42 @@ impl SharedRasterHost {
             // this returns: its slot comes down first, and the host forgets it
             // when the turn that holds it ends.
             #[cfg(not(target_arch = "wasm32"))]
+            if self.wait_while_busy(address, Leaving::Slot)
+                && let Ok(mut link) = self.link.try_borrow_mut()
             {
-                // Read, then let go of the link before the wait, which removes
-                // the slot from it.
-                let wait = self
-                    .link
-                    .try_borrow()
-                    .ok()
-                    .and_then(|link| link.detach_wait(address));
-                if let Some(wait) = wait {
-                    // The slot it took down is not the link's any more: the
-                    // host's deferred detach then expects the thread to answer
-                    // it stale, and still says so of any other slot.
-                    let mut caught = FirstPanic::new();
-                    if wait.wait(&mut caught) {
-                        if let Ok(mut link) = self.link.try_borrow_mut() {
-                            let _forgotten = link.slots.remove(&address);
-                        }
-                    } else {
-                        self.keep_every_window(&mut caught);
-                    }
-                    self.hold_deferred(caught);
-                }
+                // The slot it took down is not the link's any more: the
+                // host's deferred detach then expects the thread to answer
+                // it stale, and still says so of any other slot.
+                let _forgotten = link.slots.remove(&address);
             }
             return;
         }
         // A detach answers nothing, so the deferred work it ran resumes its
         // panic here: the window it closed may have been the last to wake.
         resume_unless_unwinding(self.take_deferred_panic());
+    }
+
+    /// Have the raster thread let go of `leaving` of `address`'s window while
+    /// another call holds the host, and answer whether it did: `false` too where no
+    /// thread holds it. A panic met is held for a window's wake to resume.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wait_while_busy(&self, address: PresentationAddress, leaving: Leaving) -> bool {
+        // Read, then let go of the link before the wait, which runs a host's code.
+        let wait = self
+            .link
+            .try_borrow()
+            .ok()
+            .and_then(|link| link.wait_for(address, leaving));
+        let Some(wait) = wait else {
+            return false;
+        };
+        let mut caught = FirstPanic::new();
+        let let_go = wait.wait(&mut caught);
+        if !let_go {
+            self.keep_every_window(&mut caught);
+        }
+        self.hold_deferred(caught);
+        let_go
     }
 
     /// Wait until every frame `address`'s window sent is settled, at most
@@ -458,17 +466,15 @@ impl SharedRasterHost {
 
     /// The platform gave `address`'s window a surface (`available`) or is
     /// taking it away ([`RasterHost::set_surface`]), now, or when the turn
-    /// that holds the host ends; a release then lands after the platform's
-    /// callback returned, which only a platform callback re-entering the GPU
-    /// work can cause. Answers whether the window's next frame repaints in
+    /// that holds the host ends. A raster thread lets go of the surface before
+    /// this returns either way; an inline executor's release that met the host
+    /// turning lands after the platform's callback returned, which only a
+    /// platform callback re-entering the GPU work can cause. Answers whether the window's next frame repaints in
     /// full: a surface given back while the host is busy is taken as on its
     /// way.
     #[cfg_attr(
-        not(any(target_os = "android", target_os = "ios")),
-        expect(
-            dead_code,
-            reason = "only Android and iOS take a window's surface away; no desktop platform does"
-        )
+        target_arch = "wasm32",
+        expect(dead_code, reason = "no page takes a canvas's surface away")
     )]
     pub(crate) fn set_surface(&self, address: PresentationAddress, available: bool) -> bool {
         if let Some(restoring) = self.try_with(|host| host.set_surface(address, available)) {
@@ -482,6 +488,11 @@ impl SharedRasterHost {
             .surfaces
             .borrow_mut()
             .push((address, available));
+        // The surface goes when this returns, whatever the host is busy with.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !available {
+            let _let_go = self.wait_while_busy(address, Leaving::Surface);
+        }
         available
     }
 

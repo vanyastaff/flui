@@ -457,6 +457,18 @@ fn text_memory_contract() {
         "text_memory",
         &[
             (
+                "a_label_holds_what_its_line_shows",
+                tm::a_label_holds_what_its_line_shows,
+            ),
+            (
+                "a_changed_label_is_shaped_in_the_contexts_buffers",
+                tm::a_changed_label_is_shaped_in_the_contexts_buffers,
+            ),
+            (
+                "a_text_measured_after_a_label_unlike_it_keeps_what_it_fills",
+                tm::a_text_measured_after_a_label_unlike_it_keeps_what_it_fills,
+            ),
+            (
                 "a_text_keeps_the_heap_it_fills",
                 tm::a_text_keeps_the_heap_it_fills,
             ),
@@ -613,6 +625,18 @@ fn text_probe_contract() {
             (
                 "a_text_asked_before_its_layout_is_shaped_once",
                 tp::a_text_asked_before_its_layout_is_shaped_once,
+            ),
+            (
+                "a_label_is_shaped_again_once",
+                tp::a_label_is_shaped_again_once,
+            ),
+            (
+                "a_painter_keeps_the_lines_only_it_has",
+                tp::a_painter_keeps_the_lines_only_it_has,
+            ),
+            (
+                "a_measured_label_is_laid_out_as_it_is",
+                tp::a_measured_label_is_laid_out_as_it_is,
             ),
             (
                 "a_text_laid_out_answers_for_other_boxes_without_shaping",
@@ -1087,6 +1111,10 @@ fn value_contract() {
             (
                 "a_common_style_allocates_nothing",
                 values::a_common_style_allocates_nothing,
+            ),
+            (
+                "a_shared_style_compares_as_one_made_alike",
+                values::a_shared_style_compares_as_one_made_alike,
             ),
             #[cfg(feature = "serde")]
             (
@@ -2462,6 +2490,14 @@ fn shape_cache_contract() {
             (
                 "a_text_is_kept_in_so_many_boxes",
                 sc::a_text_is_kept_in_so_many_boxes,
+            ),
+            (
+                "the_lines_of_a_label_are_kept_whoever_holds_it",
+                sc::the_lines_of_a_label_are_kept_whoever_holds_it,
+            ),
+            (
+                "a_measured_label_is_kept_where_it_is_laid_out",
+                sc::a_measured_label_is_kept_where_it_is_laid_out,
             ),
             (
                 "a_gradient_is_counted_in_every_box",

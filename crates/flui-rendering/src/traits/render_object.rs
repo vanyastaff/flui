@@ -50,8 +50,8 @@ pub enum SemanticsClip {
 use flui_foundation::inspect::Inspect;
 use std::any::Any;
 
-use crate::{protocol::Protocol, traits::PaintEffects};
-use flui_interaction::pointer::{CursorRequest, MouseTrackerAnnotation, PointerTarget};
+use crate::{layout::Targets, protocol::Protocol, traits::PaintEffects};
+use flui_interaction::pointer::{CursorRequest, PointerTarget};
 use flui_semantics::SemanticsConfiguration;
 
 /// Result of a raw hit-test bridge call.
@@ -71,12 +71,12 @@ pub struct HitTestOutcome {
     pub blocks_below: bool,
 
     /// The pointer target this hit routes to, in place of the node-wide
-    /// [`RenderObject::pointer_target`]: the part of the node under the
+    /// [`RenderObject::targets`]: the part of the node under the
     /// position decides it. `None` keeps the node-wide target.
     pub pointer_target: Option<PointerTarget>,
 
     /// The cursor this hit asks for, in place of the node-wide
-    /// [`RenderObject::mouse_cursor`]. `None` keeps the node-wide request.
+    /// [`RenderObject::targets`]. `None` keeps the node-wide request.
     pub cursor: Option<CursorRequest>,
 }
 
@@ -672,115 +672,22 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
 
     /// Whether this node joins the hit path whenever a descendant joined it, also when the
     /// descendant let the hit through (a translucent target) and the node's own `hit_test`
-    /// therefore reported no blocking hit. A node whose [`metadata`](Self::metadata)
-    /// marks its whole subtree (a first-click box) needs it: its entry must ride every path
+    /// therefore reported no blocking hit. A node whose [`targets`](Self::targets) hold metadata
+    /// that marks its whole subtree (a first-click box) needs it: its entry must ride every path
     /// that runs through it. Default `false`.
     fn joins_hits_below(&self) -> bool {
         false
     }
 
-    /// The data-only pointer target this render object contributes to its hit
-    /// entry, if any.
+    /// What this node's entry of a hit path carries: the identities of the handlers its owner
+    /// registered, the cursor, and a value for a searcher of the path. Asked once for each hit
+    /// that lands on the node, and [`Targets::NONE`] for a node that only stands in the path.
     ///
-    /// When a hit lands on this node, the pipeline attaches the returned
-    /// identity to the node's [`HitTestEntry`](flui_interaction::pointer::HitTestEntry);
-    /// pointer dispatch resolves it through the owner-local interaction lane
-    /// and invokes the registered handler with the locally transformed
-    /// [`PointerEvent`]. Delivery is leaf-first to every target with no
-    /// propagation result (ADR-0027). Default `None` — only a render object
-    /// that listens for pointer events (e.g. `RenderListener`) overrides it.
-    /// The executable callback never lives in render storage; the render
-    /// object registers itself as the `HitTestEntry`'s target by identity.
-    ///
-    /// [`PointerEvent`]: flui_interaction::events::PointerEvent
-    fn pointer_target(&self) -> Option<flui_interaction::pointer::PointerTarget> {
-        None
-    }
-
-    /// The data-only arbitrated scroll-signal target this render object
-    /// contributes to its hit entry.
-    ///
-    /// Pointer-signal (wheel/trackpad-scroll) delivery has TWO channels:
-    /// every pointer target on the path *observes* the raw event, but
-    /// only the first (leaf-most) scroll target whose handler returns
-    /// `EventPropagation::Stop` *acts* on it
-    /// (`HitTestResult::dispatch_scroll`). A scrollable claims a tick only
-    /// when it can actually move (it registers only if the target offset
-    /// differs from the current pixels), so nested scrollables hand the wheel from the
-    /// inner to the outer at an extent instead of both scrolling.
-    ///
-    /// Default `None` — only a render object that arbitrates scroll signals
-    /// (e.g. `RenderListener` configured with a claiming handler) overrides
-    /// it. Like [`pointer_target`](Self::pointer_target), the identity is
-    /// data-only; the executable handler lives in the owner-local interaction
-    /// lane.
-    fn scroll_target(&self) -> Option<flui_interaction::pointer::ScrollTarget> {
-        None
-    }
-
-    /// The data-only arbitrated trackpad pan-zoom target this render object
-    /// contributes to its hit entry.
-    ///
-    /// The pan-zoom counterpart of [`scroll_target`](Self::scroll_target),
-    /// with the identical two-channel contract: every pointer target on the
-    /// path *observes* the raw gesture tick, but only the first (leaf-most)
-    /// pan-zoom target whose handler returns `EventPropagation::Stop` *acts*
-    /// on it (`HitTestResult::dispatch_pan_zoom`). A consumer claims a tick
-    /// only when it will actually consume it, so nested pinch consumers hand
-    /// the gesture inward-out instead of all transforming at once.
-    ///
-    /// Default `None` — only a render object that arbitrates pan-zoom (e.g.
-    /// `RenderListener` configured with a claiming handler) overrides it.
-    fn pan_zoom_target(&self) -> Option<flui_interaction::pointer::PanZoomTarget> {
-        None
-    }
-
-    /// The smart zoom counterpart of [`scroll_target`](Self::scroll_target):
-    /// every pointer target on the path observes the platform's smart zoom,
-    /// but only the first (leaf-most) smart zoom target whose handler returns
-    /// `EventPropagation::Stop` acts on it (`HitTestResult::dispatch_smart_zoom`).
-    ///
-    /// Default `None`; a `RenderListener` configured with a claiming handler
-    /// overrides it.
-    fn smart_zoom_target(&self) -> Option<flui_interaction::pointer::SmartZoomTarget> {
-        None
-    }
-
-    /// The mouse cursor this render object contributes to its hit entry.
-    ///
-    /// Defaults to deferring; `RenderMouseRegion` overrides this so
-    /// [`MouseTracker`](flui_interaction::pointer::MouseTracker) can resolve the active
-    /// platform cursor from the leaf-first hit-test path.
-    fn mouse_cursor(&self) -> CursorRequest {
-        CursorRequest::Defer
-    }
-
-    /// An opaque payload this render object attaches to any hit that lands on
-    /// it, for searchers that cannot otherwise identify it.
-    ///
-    /// When a hit lands here, the pipeline attaches the returned value to the
-    /// node's [`HitTestEntry`](flui_interaction::pointer::HitTestEntry), where a
-    /// caller downcasts it with `metadata_as::<T>()`. This is how a drag finds
-    /// the `DragTarget`s it has moved over: it cannot ask the element tree who
-    /// is under a point, and a bare `RenderId` is only resolvable inside the
-    /// pipeline.
-    ///
-    /// Default `None` — only a render object that exists to be *found*
-    /// overrides it.
-    fn metadata(&self) -> Option<flui_interaction::pointer::HitMetadata> {
-        None
-    }
-
-    /// Mouse-tracker annotation contributed to this render object's hit entry.
-    ///
-    /// The pipeline passes the entry's render id so the annotation can use the
-    /// same stable region identity as the hit-test path. Default `None`.
-    fn mouse_tracker_annotation(
-        &self,
-        id: flui_foundation::RenderId,
-    ) -> Option<MouseTrackerAnnotation> {
-        let _ = id;
-        None
+    /// The identities are data: the pipeline puts them on the entry, and dispatch finds the
+    /// handler through the owner-local interaction lane (ADR-0027). Each field of [`Targets`]
+    /// says how its events are delivered.
+    fn targets(&self) -> Targets {
+        Targets::NONE
     }
 
     /// Whether this render object adds input regions
