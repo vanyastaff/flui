@@ -36,7 +36,7 @@ use cargo_metadata::{DependencyKind, Metadata, Package, PackageId, TargetKind};
 use flui_protocol::overlay::Diagnostics;
 
 use super::launch;
-use crate::build::source_paths;
+use crate::build::rustflags;
 use crate::build::util::cargo_config;
 use crate::build::util::cargo_messages::BuiltLibrary;
 use crate::interrupt::Stop;
@@ -530,7 +530,7 @@ impl Builds<'_> {
 
     /// [`cargo`](Self::cargo) with `subcommand` in place of `build`.
     fn cargo_running(&self, subcommand: &str) -> Result<Command, DevDylibError> {
-        let source = source_paths::rustflags_source(self.workspace_root, self.host)
+        let source = rustflags::rustflags_source(self.workspace_root, self.host)
             .map_err(|error| DevDylibError::Project(error.to_string()))?;
         let flags = source.joined(&[
             "--cfg".to_owned(),

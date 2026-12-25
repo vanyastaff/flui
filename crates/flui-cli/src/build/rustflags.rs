@@ -1,30 +1,26 @@
-//! The source paths a release build leaves in the binary.
+//! The rustflags a `flui` command adds to the author's, and what a release
+//! build gives cargo.
 //!
 //! rustc writes the path of every source file a panic can name (each
 //! `core::panic::Location`) into the binary, and a path outside the package
 //! being compiled is absolute: the cargo registry under `CARGO_HOME`, a path
 //! dependency, the target directory's generated files. Shipped, those name the
-//! build machine's user and folders, and cost bytes (in a `flui create`
-//! counter on Linux, its release binary is about 70 KB smaller without them).
+//! build machine's user and folders. A release build of `flui build` sets
+//! cargo's [`trim-paths`] to `"object"`, which rewrites them in the binary and
+//! leaves the paths a compiler message names as they are. A debug build keeps
+//! the full paths, which debuggers and editors open.
 //!
-//! A release build of `flui build` rewrites each prefix with rustc's
-//! `--remap-path-prefix`, so a registry crate's file reads
-//! `wgpu-30.0.0/src/lib.rs` and a path dependency's `flui-view-0.2.0/src/…`.
-//! Cargo's own `trim-paths` profile setting does this, but it is unstable in
-//! the toolchain the framework pins. A debug build keeps the full paths, which
-//! debuggers and editors open.
-//!
-//! The flags join the rustflags the author already gives cargo, from whichever
+//! Added flags join the rustflags the author already gives cargo, from whichever
 //! one source cargo reads them (its order: `CARGO_ENCODED_RUSTFLAGS`, then
 //! `RUSTFLAGS`, then every `target.<triple>` and matching `target.<cfg>`
 //! table's `rustflags`, then `build.rustflags`), so a build keeps its linker
 //! and CPU flags. A configuration file that gives them as a string, which
 //! cargo refuses to merge with a `--config` array, is read here and its flags
-//! passed whole in `CARGO_ENCODED_RUSTFLAGS`. The rewrites are a function of
-//! the directories alone, so two builds of one project pass the same flags and
-//! cargo's cache holds.
+//! passed whole in `CARGO_ENCODED_RUSTFLAGS`.
+//!
+//! [`trim-paths`]: https://doc.rust-lang.org/cargo/reference/profiles.html#trim-paths
 
-use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::path::Path;
 use std::str::FromStr as _;
 
 use cargo_platform::{Cfg, Platform};
@@ -35,180 +31,33 @@ use crate::build::util::{cargo_config, environment};
 /// The separator cargo puts between the flags of `CARGO_ENCODED_RUSTFLAGS`.
 const ENCODED_SEPARATOR: char = '\x1f';
 
-/// One rewrite: a directory of the build machine and the relative prefix its
-/// files are named by in the binary.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Remap {
-    from: PathBuf,
-    to: String,
-}
-
-impl Remap {
-    /// rustc's flag. rustc splits the value at its last `=`, so `from` may
-    /// hold one and `to`, a package name and version or a fixed word, holds
-    /// none. Both end in a separator, so a prefix never matches half of a
-    /// directory name.
-    fn flag(&self) -> String {
-        let mut from = self.from.to_string_lossy().into_owned();
-        if !from.ends_with(MAIN_SEPARATOR) {
-            from.push(MAIN_SEPARATOR);
-        }
-        format!("--remap-path-prefix={from}={}", self.to)
-    }
-}
-
-/// The directories of one build that rustc may name a source file in.
-#[derive(Debug, Clone, Default)]
-struct BuildDirs {
-    /// The workspace root; its members are compiled with paths relative to it.
-    root: PathBuf,
-    target: PathBuf,
-    /// `build.build-dir`, where it differs from the target directory.
-    build: Option<PathBuf>,
-    /// Each package of the resolved graph: its directory and
-    /// `<name>-<version>`.
-    packages: Vec<(PathBuf, String)>,
-    /// Each index directory of the registry sources under the cargo home.
-    registries: Vec<PathBuf>,
-    git_checkouts: Option<PathBuf>,
-}
-
-/// The rewrites of one project's build, a directory after every directory
-/// that holds it, since rustc applies the last one that matches a path.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct SourcePathRemap {
-    remaps: Vec<Remap>,
-}
-
-impl SourcePathRemap {
-    /// The rewrites of the project in `dir`: each registry source directory
-    /// of `cargo_home` (its crates are named `<name>-<version>/`), its git
-    /// checkouts, the workspace root, every package of the resolved graph whose
-    /// directory none of those holds (a path dependency elsewhere, a vendored
-    /// source outside the workspace), the target directory and a separate
-    /// build directory.
-    ///
-    /// # Errors
-    ///
-    /// When `cargo metadata` fails for the project.
-    pub(crate) fn of_project(dir: &Path, cargo_home: Option<&Path>) -> BuildResult<Self> {
-        let metadata = cargo_metadata::MetadataCommand::new()
-            .current_dir(dir)
-            .exec()
-            .map_err(crate::build::util::cargo::metadata_failed)?;
-        let registries =
-            cargo_home.map_or_default(|home| registry_sources(&home.join("registry").join("src")));
-        Ok(Self::of_dirs(BuildDirs {
-            root: metadata.workspace_root.clone().into_std_path_buf(),
-            target: metadata.target_directory.clone().into_std_path_buf(),
-            build: metadata
-                .build_directory
-                .clone()
-                .map(cargo_metadata::camino::Utf8PathBuf::into_std_path_buf),
-            packages: metadata
-                .packages
-                .iter()
-                .filter_map(|package| {
-                    let dir = package.manifest_path.parent()?.as_std_path().to_path_buf();
-                    Some((dir, format!("{}-{}", package.name, package.version)))
-                })
-                .collect(),
-            registries,
-            git_checkouts: cargo_home.map(|home| home.join("git").join("checkouts")),
-        }))
-    }
-
-    fn of_dirs(dirs: BuildDirs) -> Self {
-        let BuildDirs {
-            root,
-            target,
-            build,
-            packages,
-            registries,
-            git_checkouts,
-        } = dirs;
-        let mut remaps: Vec<Remap> = registries
-            .into_iter()
-            .map(|from| Remap {
-                from,
-                to: String::new(),
-            })
-            .chain(git_checkouts.map(|from| Remap {
-                from,
-                to: format!("git{MAIN_SEPARATOR}"),
-            }))
-            .chain([Remap {
-                from: root,
-                to: String::new(),
-            }])
-            .collect();
-        // A package whose directory no prefix above holds: a path dependency
-        // elsewhere on the machine, a vendored source outside the workspace.
-        let packages: Vec<Remap> = packages
-            .into_iter()
-            .filter(|(dir, _)| !remaps.iter().any(|remap| dir.starts_with(&remap.from)))
-            .map(|(from, package)| Remap {
-                from,
-                to: format!("{package}{MAIN_SEPARATOR}"),
-            })
-            .collect();
-        remaps.extend(packages);
-        // Generated files: the target directory, and the build directory
-        // where `build.build-dir` puts the intermediate outputs apart from it.
-        if let Some(build) = build.filter(|build| *build != target) {
-            remaps.push(Remap {
-                from: build,
-                to: format!("build{MAIN_SEPARATOR}"),
-            });
-        }
-        remaps.push(Remap {
-            from: target,
-            to: format!("target{MAIN_SEPARATOR}"),
-        });
-        // rustc takes the last rewrite that matches, so a directory comes
-        // after every directory that holds it (a registry or a target
-        // directory inside the workspace), and the order is the same on every
-        // run.
-        remaps.sort_by(|a, b| {
-            a.from
-                .components()
-                .count()
-                .cmp(&b.from.components().count())
-                .then_with(|| a.from.cmp(&b.from))
-        });
-        remaps.dedup_by(|later, earlier| later.from == earlier.from);
-        Self { remaps }
-    }
-
-    /// rustc's flags, in the order rustc reads them.
-    fn flags(&self) -> Vec<String> {
-        self.remaps.iter().map(Remap::flag).collect()
-    }
-
-    /// What cargo is given so that the flags, and `more` after them, join the
-    /// author's rustflags from `source` (see [`RustflagsSource::of_build`]).
-    pub(crate) fn onto(&self, source: &RustflagsSource, more: &[String]) -> CargoRustflags {
-        source.joined(&[self.flags().as_slice(), more].concat())
-    }
-}
+/// The cargo configuration under which a release binary names no directory of
+/// the build machine. It wins over the project's manifest.
+const TRIM_PATHS: &str = "profile.release.trim-paths=\"object\"";
 
 /// What a release build of the project in `dir` for `triple` gives cargo on
-/// top of its own arguments: the rewrites and the flags `more`, joined to the
+/// top of its own arguments: [`TRIM_PATHS`], and the flags `more` joined to the
 /// rustflags this process's environment and the project's cargo configuration
 /// give.
 ///
 /// # Errors
 ///
-/// When `cargo metadata` fails for the project, or `rustc` cannot list the
-/// target's cfgs that a `target.'cfg(…)'` table needs.
+/// When `more` holds a flag and `rustc` cannot list the target's cfgs that a
+/// `target.'cfg(…)'` table needs.
 pub(crate) fn release_rustflags(
     dir: &Path,
     triple: &str,
     more: &[String],
 ) -> BuildResult<CargoRustflags> {
-    let cargo_home = cargo_config::cargo_home(dir);
-    let remap = SourcePathRemap::of_project(dir, cargo_home.as_deref())?;
-    Ok(remap.onto(&rustflags_source(dir, triple)?, more))
+    let mut given = if more.is_empty() {
+        CargoRustflags::default()
+    } else {
+        rustflags_source(dir, triple)?.joined(more)
+    };
+    given
+        .args
+        .extend(["--config".to_owned(), TRIM_PATHS.to_owned()]);
+    Ok(given)
 }
 
 /// The source a build for `triple` run in `dir` reads its rustflags from: this process's
@@ -394,7 +243,7 @@ fn key_flags(values: &[&toml::Value]) -> Vec<String> {
 }
 
 /// The arguments and variables a cargo command takes on top of its own so
-/// that rustc gets the author's flags and the rewrites.
+/// that rustc gets the author's flags and the added ones.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct CargoRustflags {
     /// Cargo arguments (`--config <key>=<array>`).
@@ -418,20 +267,6 @@ impl CargoRustflags {
 /// file name) is not.
 fn toml_key(triple: &str) -> String {
     toml::Value::String(triple.to_owned()).to_string()
-}
-
-/// Each index directory of a registry's `src` (`index.crates.io-<hash>`),
-/// sorted so that two builds pass the same flags; none when it is absent.
-fn registry_sources(src: &Path) -> Vec<PathBuf> {
-    let mut sources: Vec<PathBuf> = std::fs::read_dir(src)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .collect();
-    sources.sort();
-    sources
 }
 
 #[cfg(test)]
