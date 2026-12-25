@@ -195,6 +195,43 @@ fn a_device_rebuild_keeps_the_applications_memory_budget() {
     );
 }
 
+/// The budget the windows derive starts at what the context's own device can spare: before a
+/// painter, in the painter it builds and after another device is taken.
+///
+/// Red-check: build either ledger with `MemoryLedger::default()` and the card gets 256 MiB.
+#[test]
+fn the_budget_starts_at_what_the_contexts_device_can_spare() {
+    const MIB: u64 = 1024 * 1024;
+    let (mut context, _factory) = noop_context();
+    assert_eq!(context.memory().budget, 256 * MIB, "a device of no kind");
+
+    let display: std::sync::Arc<dyn flui_platform::DisplayConnection> =
+        std::sync::Arc::new(crate::testing::FakeDisplay);
+    let instance = crate::testing::noop_instance_of(&display, wgpu::DeviceType::DiscreteGpu);
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("the no-op backend has an adapter");
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("the no-op backend gives a device");
+    let _refused = context.install(adapter, device, queue);
+    assert_eq!(context.memory().budget, 512 * MIB, "a card, no painter yet");
+
+    let slot = SlotMint::default().mint().expect("a slot id");
+    context
+        .attach_offscreen(slot, (16, 16), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("an offscreen window");
+    let _drawn = context.render(
+        slot,
+        drawn_frame(),
+        &square_and_glyph(),
+        FULL,
+        flui_layer::TrackTime::REST,
+    );
+    assert_eq!(draw_tick(&mut context), 1, "a painter drew");
+    assert_eq!(context.memory().budget, 512 * MIB, "the card's painter");
+}
+
 /// Bytes of the windows' retained images.
 fn retained(memory: &EngineMemory) -> u64 {
     memory.holder(MemoryHolderKind::RetainedImages)

@@ -196,9 +196,9 @@ retained bytes therefore leave the caches less room, as Skia's graphite cache co
 budgeted resource in `fBudgetedBytes` at insert and purges purgeable ones while it is over
 (`graphite/ResourceCache.cpp:176-183`, `purgeAsNeeded`), saveLayer textures, the counterpart of
 the layer textures a frame is lent, included. The budget is the larger of the floor of the
-device's kind and `w × h × b × 12` summed
-over the shown windows, `b` the bytes per pixel of each window's target format, unless the
-application sets one through `AppConfig::memory_budget`, `GpuContext::set_memory_budget` or
+device's kind and `w × h × b × 12` summed over the shown windows, `b` the bytes per pixel of each
+window's target format, unless the application sets one through `AppConfig::memory_budget`,
+`GpuContext::set_memory_budget` or
 `HeadlessRenderer::set_memory_budget`. The value lives on the context, so every painter it builds,
 the one after a panicked frame and the one on a rebuilt or adopted device included, takes it. The
 shown windows' share is refreshed whenever a window is shown, hidden, resized, attached or
@@ -206,12 +206,12 @@ detached, not only at the next draw.
 
 The floor (`BudgetFloor`) is what the device can spare whatever its windows show: 256 MiB, Skia's
 default (`GrResourceCache.h:91`, `graphite/ContextOptions.h:130-133`), on a GPU inside a computer's
-memory and wherever the driver does not say; 512 MiB on a card with memory of its own; 128 MiB on a
-phone or a tablet, where every application lives in one memory and HWUI keeps to twelve images of
-the screen, 124 MiB of 1080x2400 (`CacheManager.cpp`). The size of the memory itself is not read:
-wgpu does not tell it, and asking Vulkan, DXGI and Metal through wgpu's hal takes three `unsafe`
-reads, of which DXGI's needs the adapter that an adopted device does not bring, to choose a number
-that no source ties to that size.
+memory and wherever the driver does not say, a browser included; 512 MiB on a card with memory of
+its own; 128 MiB in an Android or iOS application, where every application lives in one memory and
+HWUI keeps to twelve images of the screen, 119 MiB of 1080x2400 (`CacheManager.cpp`). The size of
+the memory itself is not read: wgpu does not tell it, and asking Vulkan, DXGI and Metal through
+wgpu's hal takes three `unsafe` reads, of which DXGI's needs the adapter that an adopted device
+does not bring, to choose a number that no source ties to that size.
 
 A draw that cannot meet the budget without the entries it uses runs over it: what the open frame
 needs is not refused below the hard limit, four budgets (`HARD_LIMIT_BUDGETS`), and the frame's
@@ -219,10 +219,11 @@ report carries the most it held past the budget (`EngineMemory::overrun`). Past 
 `MemoryLedger::admit` refuses with `Error::PreparedResourceLimit`, naming the resource, the bytes
 asked for and the limit; `GpuResources::admit_foreground_target` asks it for a frame's foreground
 attachments, and `TextureCache` asks it before creating an image texture or atlas page. Four
-budgets are 1 GiB at the floor of 256 MiB: room for
-a frame's pinned peak over several 4K `Rgba16Float` windows (66 MiB an image), and a bound under
-what a phone's driver gives an application before it fails the device, where a driver's
-out-of-memory is a lost device on some backends (ADR-0460) and a typed refusal fails one frame.
+budgets the windows derive are 1 GiB at the least, room for a frame's pinned peak over several 4K
+`Rgba16Float` windows (66 MiB an image), and a bound that keeps a degenerate frame from the driver's
+out-of-memory, which is a lost device on some backends (ADR-0460) where a typed refusal fails one
+frame. The kind of the device does not move the limit, which counts 256 MiB for the floor on every
+one: a card may keep more between frames, and one frame may ask for the same on any device.
 
 One budget covers CPU-resident caches (recordings and paths) and GPU-resident buffers and textures,
 each in the bytes the engine asked for; CPU staging mirrors such as glyph shadows and uniform
@@ -405,6 +406,7 @@ levels of a mip chain) are a few for each, and the ledger bounds the textures' b
   `a_pressure_class_eviction_takes_the_current_draws_entries_too`,
   `a_retired_charge_stays_counted_until_its_submission_completes`,
   `the_budget_is_the_applications_or_the_larger_of_the_floor_and_the_windows`,
+  `the_floor_of_the_budget_follows_the_kind_of_the_device`,
   `pinned_and_retained_bytes_leave_the_caches_less_room`,
   `an_evicted_gpu_object_stays_counted_until_its_submission_completes`,
   `the_survivor_of_a_panicked_painter_retires_what_its_holders_held` and
@@ -423,7 +425,8 @@ levels of a mip chain) are a few for each, and the ledger bounds the textures' b
   `a_turns_memory_pass_runs_once_every_slot_has_drawn` and `an_executor_turn_runs_the_memory_pass`.
 - The budget inside a frame: `the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths`
   and `a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget`; across
-  painters: `a_device_rebuild_keeps_the_applications_memory_budget` and
+  painters: `a_device_rebuild_keeps_the_applications_memory_budget`,
+  `the_budget_starts_at_what_the_contexts_device_can_spare` and
   `app_memory_budget_reaches_the_raster_backend_and_the_web_runners_request`; the windows' share
   and the offscreen targets: `the_window_budget_follows_a_hide_a_resize_and_a_detach` and
   `an_offscreen_slots_target_is_charged_until_it_detaches`.

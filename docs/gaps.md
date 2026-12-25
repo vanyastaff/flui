@@ -1308,7 +1308,7 @@ The limits of `flui-engine`, each stated where the code holds it:
   corners is drawn as that shape only by an antialiased `SrcOver` fill without a shader: its
   stroke, its aliased, blended or shaded fill stand where the path was recorded while a clip to
   the same path fits the device grid, up to half a pixel apart off the grid;
-- the budget's floor follows the kind of the device and not the size of its memory (`BudgetFloor`, `crates/flui-engine/src/resources/memory.rs`): a card of 2 GiB gets that of one of 24;
+- the budget's floor follows the kind of the device and not the size of its memory (`BudgetFloor`, `crates/flui-engine/src/resources/memory.rs`): a card of 2 GiB gets that of one of 24, and the hard limit of a frame, 1 GiB at the least, is half of it;
 - an external texture has no managed producer factory and the engine keeps no ledger of them;
 - a blur or a morphology is drawn along the device axes alone, so a kernel a turn or a shear moves off
   them is drawn by the one on them whose box bounds it

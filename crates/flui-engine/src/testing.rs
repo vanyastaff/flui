@@ -1982,12 +1982,21 @@ pub fn noop_probe(
 pub(crate) fn noop_instance(
     display: &std::sync::Arc<dyn flui_platform::DisplayConnection>,
 ) -> wgpu::Instance {
+    noop_instance_of(display, wgpu::DeviceType::Other)
+}
+
+/// [`noop_instance`] whose adapter says it is of `device_type`.
+pub(crate) fn noop_instance_of(
+    display: &std::sync::Arc<dyn flui_platform::DisplayConnection>,
+    device_type: wgpu::DeviceType,
+) -> wgpu::Instance {
     wgpu::Instance::new(crate::device::recipe::instance_descriptor(
         display,
         wgpu::Backends::NOOP,
         wgpu::BackendOptions {
             noop: wgpu::NoopBackendOptions {
                 enable: true,
+                device_type: Some(device_type),
                 ..Default::default()
             },
             ..Default::default()

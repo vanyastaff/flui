@@ -47,7 +47,7 @@ use crate::{
     painter::FramePainter,
     pipelines::registered::ProgramTable,
     resources::external_textures::KeptTextures,
-    resources::memory::{BudgetFloor, MemoryLedger},
+    resources::memory::MemoryLedger,
     surface::factory::{PendingSurface, SurfaceFactory},
     surface::slot::{SlotDevice, WindowSlot},
 };
@@ -954,10 +954,7 @@ impl GpuContext {
             return memory;
         }
         self.unlent_memory().unwrap_or_else(|| {
-            let floor = BudgetFloor::on(self.domain.device().adapter_info().device_type);
-            MemoryLedger::new(self.memory_budget)
-                .with_floor(floor)
-                .snapshot()
+            MemoryLedger::on(self.domain.device(), self.memory_budget).snapshot()
         })
     }
 

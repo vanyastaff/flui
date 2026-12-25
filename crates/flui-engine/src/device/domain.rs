@@ -520,17 +520,21 @@ fn submit_and_track<T>(
 ) -> Result<T, DomainError> {
     let submitted = ledger.submission()?;
     let hold = CompletionHold::new(permits, Some(submitted), metadata, None, external_leases);
-    let mut fault = FirstPanic::new();
-    let submitted = fault.contain(submit);
-    fault.contain(|| register(Arc::clone(&hold)));
-    if fault.is_held() {
+    let submitted = catch(submit);
+    let registered = catch(|| register(Arc::clone(&hold)));
+    // Before a panic's payload is destroyed: its destructor finds the ledger lost already.
+    if submitted.is_err() || registered.is_err() {
         quarantine(ledger, holds, hold);
     } else {
         hold.arm();
     }
-    fault.resume();
-    // A submit that failed while the thread already unwinds ends here: the first panic goes on.
-    submitted.ok_or(DomainError::Unavailable)
+    let first = match (submitted, registered) {
+        (Ok(value), Ok(())) => return Ok(value),
+        (Err(first), _) | (Ok(_), Err(first)) => first,
+    };
+    FirstPanic::from(first).resume();
+    // The thread unwinds already, and that panic goes on: the submission is refused.
+    Err(DomainError::Unavailable)
 }
 
 /// Consuming submission bundle: fields cannot be detached or submitted twice.
@@ -869,7 +873,10 @@ impl Drop for DeviceDomain {
 
 #[cfg(test)]
 mod tests {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::{
+        cell::Cell,
+        panic::{AssertUnwindSafe, catch_unwind},
+    };
 
     use super::*;
 
@@ -921,7 +928,8 @@ mod tests {
         #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
         real_gpu_completion_releases_charge();
         competing_submit_faults_keep_charges();
-        a_submit_that_fails_in_an_unwind_is_refused();
+        a_submission_that_fails_in_an_unwind_is_refused();
+        a_losing_panic_is_destroyed_after_the_ledger_is_lost();
         bounded_frame_work_is_not_transient_backpressure();
         active_frame_work_is_separate_from_prior_backlog();
         delayed_allocation_retirement_keeps_retry_durable();
@@ -1140,47 +1148,92 @@ mod tests {
         drop(next);
     }
 
-    /// A submission whose submit fails while the thread unwinds already keeps its charge and is
-    /// refused: the first panic goes on, and a second one would abort.
-    fn a_submit_that_fails_in_an_unwind_is_refused() {
-        struct SubmitsOnDrop<'a>(Arc<Ledger>, &'a CrossThreadMutex<Option<DomainError>>);
+    /// A submission that fails while the thread already unwinds keeps its charge and is refused:
+    /// the first panic goes on, and a second one would abort.
+    fn a_submission_that_fails_in_an_unwind_is_refused() {
+        struct SubmitsOnDrop<'a> {
+            ledger: &'a Arc<Ledger>,
+            submit_fails: bool,
+            refused: &'a Cell<Option<DomainError>>,
+        }
         impl Drop for SubmitsOnDrop<'_> {
             fn drop(&mut self) {
-                let permit = Arc::new(self.0.reserve(PreparedCost::objects(1)).expect("room"));
+                let permit = Arc::new(self.ledger.reserve(PreparedCost::objects(1)).expect("room"));
                 let holds = CrossThreadMutex::new(Vec::new());
                 let submitted = submit_and_track(
-                    &self.0,
+                    self.ledger,
                     &holds,
                     smallvec::smallvec![permit],
                     None,
                     Vec::new(),
-                    || -> () { panic!("submit fault") },
-                    |_| (),
+                    || assert!(!self.submit_fails, "submit fault"),
+                    |_| assert!(self.submit_fails, "registration fault"),
                 );
-                *self.1.lock() = submitted.err();
+                self.refused.set(submitted.err());
             }
         }
-        let cost = PreparedCost::objects(1);
+        for submit_fails in [true, false] {
+            let cost = PreparedCost::objects(1);
+            let ledger = Ledger::new(PreparedIrLimits {
+                cost,
+                submissions: 1,
+                frame_submissions: 1,
+            });
+            let refused = Cell::new(None);
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let _owner = SubmitsOnDrop {
+                    ledger: &ledger,
+                    submit_fails,
+                    refused: &refused,
+                };
+                panic!("the first fault");
+            }));
+            let first = outcome.expect_err("the frame unwinds");
+            assert_eq!(
+                first.downcast_ref::<&str>().copied(),
+                Some("the first fault")
+            );
+            assert!(matches!(refused.take(), Some(DomainError::Unavailable)));
+            assert!(matches!(
+                ledger.reserve(cost),
+                Err(DomainError::Unavailable)
+            ));
+        }
+    }
+
+    /// The panic that loses is destroyed after the ledger is lost, so what its payload's
+    /// destructor asks for is refused.
+    fn a_losing_panic_is_destroyed_after_the_ledger_is_lost() {
+        struct ReservesOnDrop(Arc<Ledger>, Arc<CrossThreadMutex<Option<bool>>>);
+        impl Drop for ReservesOnDrop {
+            fn drop(&mut self) {
+                let refused = self.0.reserve(PreparedCost::objects(1)).is_err();
+                *self.1.lock() = Some(refused);
+            }
+        }
         let ledger = Ledger::new(PreparedIrLimits {
-            cost,
+            cost: PreparedCost::objects(2),
             submissions: 1,
             frame_submissions: 1,
         });
-        let refused = CrossThreadMutex::new(None);
+        let refused = Arc::new(CrossThreadMutex::new(None));
+        let payload = ReservesOnDrop(Arc::clone(&ledger), Arc::clone(&refused));
+        let holds = CrossThreadMutex::new(Vec::new());
+        let permit = Arc::new(ledger.reserve(PreparedCost::objects(1)).expect("room"));
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let _owner = SubmitsOnDrop(Arc::clone(&ledger), &refused);
-            panic!("the first fault");
+            submit_and_track(
+                &ledger,
+                &holds,
+                smallvec::smallvec![permit],
+                None,
+                Vec::new(),
+                || panic!("submit fault"),
+                |_| std::panic::panic_any(payload),
+            )
+            .map(|()| ())
         }));
-        let first = outcome.expect_err("the frame unwinds");
-        assert_eq!(
-            first.downcast_ref::<&str>().copied(),
-            Some("the first fault")
-        );
-        assert!(matches!(*refused.lock(), Some(DomainError::Unavailable)));
-        assert!(matches!(
-            ledger.reserve(cost),
-            Err(DomainError::Unavailable)
-        ));
+        assert!(outcome.is_err(), "the submit's panic goes on");
+        assert_eq!(*refused.lock(), Some(true));
     }
 
     fn competing_submit_faults_keep_charges() {

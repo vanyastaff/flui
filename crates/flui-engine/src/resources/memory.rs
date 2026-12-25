@@ -36,7 +36,7 @@ pub(crate) struct BudgetFloor(u64);
 
 impl BudgetFloor {
     /// A phone or a tablet, whose GPU shares the memory every application lives in. Android's own
-    /// renderer keeps to twelve images of the screen, which are 124 MiB of 1080 by 2400.
+    /// renderer keeps to twelve images of the screen, which are 119 MiB of 1080 by 2400.
     const HANDHELD: Self = Self(128 * MIB);
     /// A GPU inside a computer's memory, one that draws on the processor and one that does not say
     /// what it is: Skia's default.
@@ -54,8 +54,8 @@ impl BudgetFloor {
 
     const fn of(device_type: wgpu::DeviceType, is_handheld: bool) -> Self {
         match device_type {
-            wgpu::DeviceType::DiscreteGpu => Self::DISCRETE,
             _ if is_handheld => Self::HANDHELD,
+            wgpu::DeviceType::DiscreteGpu => Self::DISCRETE,
             _ => Self::SHARED,
         }
     }
@@ -79,10 +79,10 @@ const IMAGES_PER_WINDOW: u64 = 12;
 /// allocation the open frame asks for is refused with a typed error.
 ///
 /// The budget is twelve images of each shown window; a frame whose working
-/// set passes forty-eight of them (1 GiB at the floor of 256 MiB) is a degenerate scene,
-/// nested masks or filters over the whole window, and refusing its frame is
-/// what the device's 256 MiB prepared cap did before, scaled to the windows
-/// so that a 4K float window is never refused.
+/// set passes forty-eight of them (1 GiB where the windows ask for little) is a
+/// degenerate scene, nested masks or filters over the whole window, and refusing
+/// its frame is what the device's 256 MiB prepared cap did before, scaled to the
+/// windows so that a 4K float window is never refused.
 pub(crate) const HARD_LIMIT_BUDGETS: u64 = 4;
 
 /// Which part of the budget a charge's bytes take, and whether the ledger
@@ -337,6 +337,14 @@ pub(crate) struct MemoryLedger {
 
 #[cfg(test)]
 impl MemoryLedger {
+    /// An empty ledger of no device, whose budget is `explicit` when given.
+    pub(crate) fn new(explicit: Option<u64>) -> Self {
+        Self {
+            explicit_budget: explicit,
+            ..Self::default()
+        }
+    }
+
     /// Notes the bytes a chunk boundary left.
     pub(crate) fn note_held(&mut self, held: u64) {
         self.held_peak.0 = self.held_peak.0.max(held);
@@ -357,18 +365,14 @@ impl MemoryLedger {
 }
 
 impl MemoryLedger {
-    /// An empty ledger whose budget is `explicit` when given.
-    pub(crate) fn new(explicit: Option<u64>) -> Self {
+    /// An empty ledger of `device`, whose budget is `explicit` when given and otherwise the larger
+    /// of the shown windows' share and what a device of its kind can spare.
+    pub(crate) fn on(device: &wgpu::Device, explicit: Option<u64>) -> Self {
         Self {
             explicit_budget: explicit,
+            floor: BudgetFloor::on(device.adapter_info().device_type),
             ..Self::default()
         }
-    }
-
-    /// The ledger of a device whose budget the windows derive stays at `floor` or above.
-    pub(crate) fn with_floor(mut self, floor: BudgetFloor) -> Self {
-        self.floor = floor;
-        self
     }
 
     /// Charges `bytes` of `holder` in `class`.
@@ -474,8 +478,13 @@ impl MemoryLedger {
 
     /// The whole past which an allocation the open frame asks for is
     /// refused: [`HARD_LIMIT_BUDGETS`] budgets.
+    ///
+    /// The kind of the device moves the budget and not this: a card may keep
+    /// more between frames, and one frame may ask for the same on any device.
     pub(crate) fn hard_limit(&self) -> u64 {
-        self.budget().saturating_mul(HARD_LIMIT_BUDGETS)
+        self.explicit_budget
+            .unwrap_or_else(|| self.window_budget.max(BudgetFloor::SHARED.bytes()))
+            .saturating_mul(HARD_LIMIT_BUDGETS)
     }
 
     /// The application's budget; `None` derives it from the windows.
@@ -811,13 +820,22 @@ mod tests {
         use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
         let on = |device_type, is_handheld| {
             let floor = BudgetFloor::of(device_type, is_handheld);
-            let mut ledger = MemoryLedger::new(None).with_floor(floor);
-            let floor = ledger.budget();
+            let mut ledger = MemoryLedger {
+                floor,
+                ..MemoryLedger::default()
+            };
+            let spared = ledger.budget();
+            assert_eq!(
+                ledger.hard_limit(),
+                1024 * MIB,
+                "a frame may ask for as much on any"
+            );
             ledger.set_window_budget([(3840, 2160, 8)]);
-            assert_eq!(ledger.budget(), floor.max(3840 * 2160 * 8 * 12));
-            floor / MIB
+            assert_eq!(ledger.budget(), spared.max(3840 * 2160 * 8 * 12));
+            spared / MIB
         };
         assert_eq!(on(DiscreteGpu, false), 512);
+        assert_eq!(on(DiscreteGpu, true), 128, "whatever its driver says");
         for device_type in [IntegratedGpu, VirtualGpu, Cpu, Other] {
             assert_eq!(on(device_type, false), 256, "{device_type:?}");
             assert_eq!(on(device_type, true), 128, "{device_type:?}, in a hand");
