@@ -50,6 +50,8 @@ pub use picture::PictureLayer;
 pub use shader_mask::ShaderMaskLayer;
 pub use transform::{Motion, TransformLayer};
 
+use crate::track::{MotionTrack, TrackTime, TransformTrack};
+
 /// One compositor primitive.
 ///
 /// The enum is deliberately **not** `#[non_exhaustive]`: compile-time
@@ -146,6 +148,31 @@ impl Layer {
             | Layer::ColorFilter(_)
             | Layer::ImageFilter(_)
             | Layer::Follower(_) => None,
+        }
+    }
+
+    /// The first time from which the track this layer states rests, or `None` for a layer that
+    /// states none. The one list of the layers that move on a track: what asks when a scene
+    /// rests and what tells a render object that its motion did both read it.
+    #[must_use]
+    pub fn track_settles_at(&self) -> Option<TrackTime> {
+        match self {
+            Layer::Transform(layer) => layer.track().map(TransformTrack::settles_at),
+            Layer::Opacity(layer) => layer.track().map(MotionTrack::settles_at),
+            Layer::ImageFilter(layer) => layer.track().map(|blur| blur.sigma().settles_at()),
+            Layer::Picture(_)
+            | Layer::Offset(_)
+            | Layer::ClipRect(_)
+            | Layer::ClipRRect(_)
+            | Layer::ClipPath(_)
+            | Layer::ClipSuperellipse(_)
+            | Layer::ColorFilter(_)
+            | Layer::ShaderMask(_)
+            | Layer::BackdropFilter(_)
+            | Layer::Leader(_)
+            | Layer::Follower(_)
+            | Layer::AnnotatedRegion(_)
+            | Layer::MeshSurface(_) => None,
         }
     }
 

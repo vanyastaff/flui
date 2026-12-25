@@ -763,6 +763,11 @@ flui-widgets' `motion_tracks` contract pins the hit and the settle through `Anim
 `RenderAnimatedOpacity::set_track` does the same for an alpha: the node owns an `OpacityLayer` that
 carries the `MotionTrack` until it settles, over a sample of nothing too, while semantics read the
 sample (`harness_animated_opacity_states_its_fade`).
+`RenderAnimatedBlur` does it for the standard deviation of a blur. Its layer stays at a deviation of
+zero, which the engine draws with no group and a tick's damage does not widen for. The paint holds for the strongest blur
+of the motion, so the enclosing boundary is painted once as a motion starts and once as it rests, where the
+step of that reach differs, and never between
+(`harness_animated_blur_states_its_sample_and_its_track`).
 
 The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value
 `Cell` records, without atomic buffers or reader/writer spin loops. A ticket

@@ -15,6 +15,7 @@
 use flui_foundation::inspect::{Fields, Inspect, Level, Shared, Unit, Untyped, Value};
 
 use crate::Layer;
+use crate::track::TrackTime;
 
 impl Inspect for Layer {
     fn kind(&self) -> &'static str {
@@ -72,7 +73,10 @@ impl Inspect for Layer {
             }
             Layer::ImageFilter(layer) => {
                 #[expect(deprecated, reason = "ImageFilter is a composite with no typed value")]
-                out.value("filter", Value::Debug(Untyped::new(layer.filter())));
+                out.value(
+                    "filter",
+                    Value::Debug(Untyped::new(&layer.filter_at(TrackTime::REST))),
+                );
                 out.field("offset", &layer.offset()).unit(Unit::LogicalPx);
             }
             Layer::ShaderMask(layer) => {

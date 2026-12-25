@@ -4,9 +4,9 @@
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_layer::{
-    BoundaryContent, ClipRectLayer, Closure, ColorFilterLayer, ContentBuilder, DamageRect,
-    DamageRegion, Effect, GroupComposite, ImageFilterLayer, Layer, OpacityLayer, SceneNodeId,
-    SceneOwner, TransformLayer, read_closure,
+    BoundaryContent, ClipRectLayer, Closure, ColorFilterLayer, ContentBuilder, ContentVersion,
+    DamageRect, DamageRegion, Effect, GroupComposite, ImageFilterLayer, Layer, OpacityLayer,
+    SceneNodeId, SceneOwner, TransformLayer, read_closure,
 };
 use flui_painting::paint::{
     BlendMode, Clip, ColorFilter, ColorMatrix, FilterLength, FragmentProgram, ImageFilter, TileMode,
@@ -397,5 +397,37 @@ pub(crate) fn a_repaint_inside_a_mask_damages_the_masks_box_alone() {
         owner.apply(SURFACE).expect("a repaint");
         let damage = shown(owner.patch_damage());
         assert_eq!(bounds(&damage), pixels(damaged), "{rect:?}: {damage:?}");
+    }
+}
+
+/// A chunk that changes under a filter that leaves every pixel as it was damages its own place, as
+/// under no filter; under a blur, which draws a group, all of the group's content.
+pub(crate) fn a_filter_that_changes_nothing_widens_no_damage() {
+    let far = Rect::from_ltrb(500.0, 400.0, 540.0, 420.0);
+    let show = |owner: &mut SceneOwner, filter: &ImageFilter, still: ContentVersion, rect| {
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let changed = writer.next_content_version().expect("a version");
+        let mut content = BoundaryContent::builder();
+        content.push_effect(image(filter.clone()), RenderId::new(1), 0);
+        content.chunk(chunk(2, still, far));
+        content.chunk(chunk(3, changed, rect));
+        content.pop_effect();
+        writer.push(publish(root, content.finish()));
+        owner.apply(SURFACE).expect("a repaint");
+        shown(owner.patch_damage())
+    };
+    let nothing = FilterLength::ZERO;
+    for (name, filter, own) in [
+        ("a blur of nothing", ImageFilter::blur(nothing), true),
+        ("a dilation of nothing", ImageFilter::dilate(nothing), true),
+        ("a blur", ImageFilter::blur(FilterLength::new(2.0)), false),
+    ] {
+        let mut owner = SceneOwner::new();
+        let still = owner.writer().next_content_version().expect("a version");
+        let _ = show(&mut owner, &filter, still, BOX);
+        let damage = show(&mut owner, &filter, still, BOX);
+        assert_eq!(bounds(&damage) == pixels(BOX), own, "{name}: {damage:?}");
+        assert_eq!(covered(&damage, pixels(far)), !own, "{name}: {damage:?}");
     }
 }

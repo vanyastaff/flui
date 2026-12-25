@@ -115,6 +115,10 @@ pub(crate) enum FilterReads {
 
 impl FilterReads {
     pub(crate) fn of(filter: &ImageFilter) -> Self {
+        // Drawn with no group: its content alone, where it is.
+        if filter.is_identity() {
+            return Self::ItsOwn;
+        }
         match filter {
             ImageFilter::Matrix(_) | ImageFilter::ColorAdjust(_) | ImageFilter::ColorLut(_) => {
                 Self::ItsOwn
@@ -839,7 +843,7 @@ mod tests {
         assert_eq!(
             read_closure(
                 &Layer::from(crate::ImageFilterLayer::new(
-                    ImageFilter::try_magnify(Point::ZERO, 1.0).expect("identity transform"),
+                    ImageFilter::try_magnify(Point::ZERO, 2.0).expect("a finite magnifier"),
                 )),
                 &Matrix4::IDENTITY,
                 nan_edge_content,

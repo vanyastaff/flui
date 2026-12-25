@@ -304,6 +304,10 @@ pub(crate) fn track_damage(
                 {
                     footprints.add(after.entry_reach(key, entry));
                 }
+                // Both are drawn within the reach of the strongest blur of the motion.
+                Layer::ImageFilter(filter) if filter.filter_at(from) != filter.filter_at(to) => {
+                    footprints.add(after.entry_reach(key, entry));
+                }
                 _ => {}
             }
         }

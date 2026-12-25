@@ -9,15 +9,18 @@ use std::time::Duration;
 use flui_animation::{Cubic, Curve, MotionOverride, SharedCurve, SpringDescription, curves};
 use flui_foundation::geometry::{Angle, Matrix4, Rect, Vec2};
 use flui_layer::{TrackTime, TransformTrack};
-use flui_objects::{RenderAnimatedOpacity, RenderAnimatedTransform, TranslationFraction};
+use flui_objects::{
+    RenderAnimatedBlur, RenderAnimatedOpacity, RenderAnimatedTransform, TranslationFraction,
+};
+use flui_painting::paint::ImageFilter;
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{Tester, find};
 use flui_widgets::{
-    AnimatedOpacity, AnimatedRotation, AnimatedScale, AnimatedSlide, Center, ColoredBox,
-    GestureDetector, MotionBuilder, RotationPath, Semantics, SizedBox, TickerMode,
+    AnimatedBlur, AnimatedOpacity, AnimatedRotation, AnimatedScale, AnimatedSlide, Center,
+    ColoredBox, GestureDetector, MotionBuilder, RotationPath, Semantics, SizedBox, TickerMode,
 };
 
 /// The button's side, in logical pixels.
@@ -190,7 +193,7 @@ impl<C: Curve> Curve for Untold<C> {
     }
 }
 
-/// A box that scales, turns, slides and fades by `amount`, each its own way, along `curve`.
+/// A box that scales, turns, slides, blurs and fades by `amount`, each its own way, along `curve`.
 fn moved_by(amount: f64, curve: &SharedCurve, duration: Duration) -> Center {
     let slid = AnimatedSlide::new(TranslationFraction::new(amount, -0.5 * amount))
         .duration(duration)
@@ -205,23 +208,39 @@ fn moved_by(amount: f64, curve: &SharedCurve, duration: Duration) -> Center {
         .duration(duration)
         .curve(curve.clone())
         .child(turned);
+    // At zero for the amounts below zero.
+    let blurred = AnimatedBlur::new(4.0 * amount)
+        .duration(duration)
+        .curve(curve.clone())
+        .child(scaled);
     // Between nothing and whole for every amount and overshoot the cases below take.
     Center::new().child(
         AnimatedOpacity::new(0.5 + 0.1 * amount)
             .duration(duration)
             .curve(curve.clone())
-            .child(scaled),
+            .child(blurred),
     )
 }
 
-/// How many of the three transforms and the fade carry a track now.
+/// The standard deviation along x of each of `filters`, all blurs.
+fn sigmas(filters: &[ImageFilter]) -> Vec<f64> {
+    let sigma = |filter: &ImageFilter| match filter {
+        ImageFilter::Blur { sigma_x, .. } => sigma_x.get(),
+        other => panic!("only blurs are drawn: {other:?}"),
+    };
+    filters.iter().map(sigma).collect()
+}
+
+/// How many of the three transforms, the fade and the blur carry a track now.
 fn tracks(t: &mut Tester) -> usize {
     let mut frame = t.frame();
     let fades = frame.read_all::<RenderAnimatedOpacity, bool>(|node| node.drawn_track().is_some());
+    let blurs = frame.read_all::<RenderAnimatedBlur, bool>(|node| node.drawn_track().is_some());
     frame
         .read_all::<RenderAnimatedTransform, bool>(|node| node.drawn_track().is_some())
         .into_iter()
         .chain(fades)
+        .chain(blurs)
         .filter(|(_, tracked)| *tracked)
         .count()
 }
@@ -287,7 +306,9 @@ pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
                         // At rest on the identity no node has a layer.
                         transforms = vec![Matrix4::IDENTITY; 3];
                     }
-                    shown.push((tracks(&mut t), transforms, t.frame().opacities()));
+                    let frame = t.frame();
+                    let (alphas, sigmas) = (frame.opacities(), sigmas(&frame.image_filters()));
+                    shown.push((tracks(&mut t), transforms, alphas, sigmas));
                 }
                 shown
             };
@@ -296,8 +317,10 @@ pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
                 let kept = first == curve && before == after;
                 let animated = run(false, false, kept);
                 let stated = run(before, after, kept);
-                for (refresh, ((tracks, stated, faded), (none, animated, alphas))) in
-                    stated.iter().zip(&animated).enumerate()
+                for (
+                    refresh,
+                    ((tracks, stated, faded, blurred), (none, animated, alphas, sigmas)),
+                ) in stated.iter().zip(&animated).enumerate()
                 {
                     let case = format!(
                         "{first:?} then {then} by {curve:?}, tracks {before} then {after}, refresh {refresh}"
@@ -310,7 +333,7 @@ pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
                         _ => None,
                     };
                     if let Some(tracked) = expected {
-                        assert_eq!(*tracks, if tracked { 4 } else { 0 }, "{case}");
+                        assert_eq!(*tracks, if tracked { 5 } else { 0 }, "{case}");
                     }
                     assert_eq!(stated.len(), animated.len(), "{case}");
                     let ([faded], [alpha]) = (faded.as_slice(), alphas.as_slice()) else {
@@ -319,6 +342,13 @@ pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
                     assert!(
                         (faded - alpha).abs() < 1e-3,
                         "{case}: {faded} as a track, {alpha} as an animation"
+                    );
+                    let ([blurred], [sigma]) = (blurred.as_slice(), sigmas.as_slice()) else {
+                        panic!("{case}: one blur each, got {blurred:?} and {sigmas:?}");
+                    };
+                    assert!(
+                        (blurred - sigma).abs() < 5e-3,
+                        "{case}: a blur of {blurred} as a track, of {sigma} as an animation"
                     );
                     for (stated, animated) in stated.iter().zip(animated) {
                         // The first twelve are of the scale and the turn, the rest pixels.
@@ -352,7 +382,7 @@ pub(crate) fn a_run_that_does_not_move_with_the_clock_states_no_track() {
     t.platform().set_motion(MotionOverride::Full);
     t.replace_root(muted(0.0, true));
     t.pump();
-    assert_eq!(tracks(&mut t), 4, "full motion again");
+    assert_eq!(tracks(&mut t), 5, "full motion again");
     t.settle();
 
     t.replace_root(muted(0.0, false));
@@ -421,4 +451,35 @@ pub(crate) fn a_fade_to_nothing_draws_its_child_until_the_track_rests() {
         assert_eq!(frame.draw_list().len(), 1, "whole at rest");
         assert!(frame.opacities().is_empty(), "with no layer of its own");
     }
+}
+
+/// A blur that clears is drawn all the way there with no frame from the tree, and once the raster
+/// side reports the track at rest the layer states the clear picture alone.
+///
+/// Red-check: leave `track_settled` out of `RenderAnimatedBlur`, or read the filter at rest in
+/// `Frame::image_filters`.
+pub(crate) fn a_blur_that_clears_is_drawn_with_no_frame_of_the_tree() {
+    const HALF: Duration = Duration::from_millis(150);
+    let view = |sigma: f64| {
+        AnimatedBlur::new(sigma)
+            .duration(HALF * 2)
+            .curve(curves::LINEAR)
+            .child(ColoredBox::new(Color::RED).child(SizedBox::new(SIDE, SIDE)))
+    };
+    let mut t = Tester::mount(view(8.0));
+    t.settle();
+    t.replace_root(view(0.0));
+    t.pump_for(HALF);
+    let frame = t.frame();
+    let shown = sigmas(&frame.image_filters());
+    // The window shows a tick up to two refreshes old, a tenth of the run.
+    assert!(
+        matches!(shown[..], [sigma] if (sigma - 4.0).abs() < 1.0),
+        "half way at {shown:?}"
+    );
+    assert_eq!(frame.report().pipeline.frames_produced, 0);
+
+    t.pump_for(HALF * 2);
+    assert_eq!(sigmas(&t.frame().image_filters()), [0.0]);
+    assert_eq!(tracks(&mut t), 0, "the settle report took the track off");
 }
