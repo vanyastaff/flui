@@ -403,6 +403,10 @@ impl WindowHandler for WindowRoutes {
         });
     }
 
+    // Nothing in the framework shows a popup on a surface of its own yet
+    // (docs/gaps.md, ADR-0536), so a window has none to report.
+    fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
+
     fn back_requested(&self) {
         contained((), "window back request", || {
             if self.held.borrow().backs == 0 && self.back_requested.is_set() {

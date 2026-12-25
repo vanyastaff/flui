@@ -149,6 +149,19 @@ fn a_popup_with_no_area_or_no_place_is_refused() {
             y: f64::INFINITY
         })
     );
+    assert_eq!(
+        admitted(show(page, Rect::from_ltrb(60.0, 10.0, 10.0, 30.0))),
+        refused(InvalidGeometry::Extent {
+            width: -50.0,
+            height: 20.0
+        }),
+        "the edges the wrong way round"
+    );
+    assert_eq!(
+        admitted(show(page, Rect::from_ltrb(10.0, 10.0, 10.0, 10.0))),
+        Ok(()),
+        "a point, as a context menu's"
+    );
 }
 
 #[test]
