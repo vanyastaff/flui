@@ -134,6 +134,7 @@ impl SliverTable {
     /// What the cells are styled by, or the version of the data: a new value measures again (§2).
     pub fn measured_by(self, inputs: impl PartialEq + 'static) -> Self;
     pub fn vertical_alignment(self, alignment: TableCellVerticalAlignment) -> Self;
+    pub fn text_baseline(self, baseline: TextBaseline) -> Self;
     pub fn border(self, border: TableBorder) -> Self;
     pub fn find_index_by_key(self, find: impl Fn(&dyn ViewKey) -> Option<usize> + 'static) -> Self;
     pub fn focusable(self, focusable: bool) -> Self;
@@ -171,11 +172,16 @@ Two rules of a table of many rows are restated for tables of one:
   as the row's. Any other table is laid out as today: a `DataTable` of a heading alone in an
   `Expanded` does not stretch it.
 - **A border is the whole table's.** `SliverTable` splits its `TableBorder`. Every row draws the outer
-  and the inner vertical edges. The header draws the top, and `horizontal_inside` as its bottom edge,
+  and the inner vertical edges. The header draws the top, and `horizontal_inside` on its bottom edge,
   so the line stays under it while it is stuck; without a header the first row draws the top. Every
-  later data row draws `horizontal_inside` as its top edge, the last one the bottom, and a header over
-  no rows the bottom in place of the inner line. The wrapper around the row builder knows the index
-  and the count, and a change of either rebuilds it.
+  later data row draws `horizontal_inside` on its top edge, the last one the bottom, and a header over
+  no rows the bottom in place of the inner line. A line between rows is drawn as an inner line
+  (`RenderTable::set_line_above`, `set_line_below`) and not as an outer side, so one of another colour
+  neither cuts the outer edges nor squares their corners. The wrapper around the row builder knows
+  the index and the count, and a change of either rebuilds it.
+
+The header takes every pointer within it, so a tap beside its cells does not reach the row that has
+scrolled under it.
 
 `flui-material` gets `SliverDataTable`, which has `DataTable`'s columns, theme and selection over
 `SliverTable`, with `DataTable`'s 48 px rows. `DataTable` stays for a table that is content: a
@@ -186,7 +192,7 @@ the two to take.
 
 `TrackSize::Intrinsic` in a `SliverTable` is as wide as the widest of the header's cell, the cells of
 `widest` and the cells of the first window of rows. A table whose columns all have another size
-measures nothing.
+measures nothing, and reads nothing of what the cells are laid out by.
 
 - **The record of widths is open** from its creation to the end of the first painted frame in which
   the rows laid out by it are together at least as tall as the viewport, or are all the rows there
@@ -371,9 +377,9 @@ band is not in the tree: a reader reaches it by scrolling the page's node or by 
   `a_later_wider_row_does_not_widen_its_column`, `a_sort_or_a_filter_moves_no_column`,
   `rows_that_arrive_later_are_measured`,
   `a_table_that_opens_below_the_window_closes_after_its_first_window`,
-  `one_row_in_the_cache_does_not_close_the_columns`, `bold_text_widens_the_columns`, `a_smaller_text_scale_narrows_the_columns`,
-  `a_row_is_created_once`, `widest_cells_are_not_painted_hit_focused_or_announced`,
-  `a_resize_builds_no_row`, `a_border_is_drawn_once_between_two_rows_and_under_the_header`,
+  `another_text_size_measures_the_columns_again`, `what_the_cells_are_laid_out_by_measures_them_again`,
+  `a_row_is_built_once_by_a_frame_that_shows_it`, `a_tap_on_the_header_reaches_no_row_under_it`, `widest_cells_are_not_painted_hit_focused_or_announced`,
+  `a_resize_builds_no_row`, `a_border_is_drawn_once_around_and_between_the_rows`,
   `reveal_puts_an_unbuilt_row_below_the_header_and_keeps_the_focus`,
   `reveal_reaches_a_table_below_the_window`, `reveal_clears_a_pinned_app_bar`, `each_refusal_of_reveal_is_answered`,
   `a_focused_row_outlives_the_band`, `a_row_that_holds_its_editor_outlives_the_band`, and

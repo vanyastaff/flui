@@ -32,6 +32,12 @@ use flui_widgets::{
 
 const CONTENT: TrackSize = TrackSize::Intrinsic { flex: None };
 
+/// Something a test adds to the table before it is shown.
+type ChangeTable = Box<dyn Fn(SliverTable) -> SliverTable>;
+
+/// A change of the page by its name, and whether it measures the columns again.
+type Change = (&'static str, fn(&Page), bool);
+
 /// What a page shows, changed by a test between two frames.
 struct Page {
     /// The width of the first cell of each row, by the row's name.
@@ -45,7 +51,7 @@ struct Page {
     locale: Cell<&'static str>,
     direction: Cell<TextDirection>,
     /// What a test does to the table before it is shown.
-    given: RefCell<Option<Box<dyn Fn(SliverTable) -> SliverTable>>>,
+    given: RefCell<Option<ChangeTable>>,
     extent: RowExtent,
     /// The height of what stands before the table.
     above: f64,
@@ -535,7 +541,7 @@ fn a_replaced_value_that_panics_leaves_no_column_open() {
 /// Each value the cells are laid out by opens the columns again, and nothing else does.
 #[test]
 fn what_the_cells_are_laid_out_by_measures_them_again() {
-    let changes: [(&str, fn(&Page), bool); 6] = [
+    let changes: [Change; 6] = [
         ("nothing", |_| {}, false),
         ("the text style", |page| page.font_size.set(20.0), true),
         ("the text weight", |page| page.weight.set(300), true),

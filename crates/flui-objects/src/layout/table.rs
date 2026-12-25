@@ -521,6 +521,8 @@ impl flui_foundation::inspect::Inspect for RenderTable {
             )),
         );
         out.field("has_border", &self.border.is_some());
+        out.field("line_above", &self.line_above);
+        out.field("line_below", &self.line_below);
         out.field("shares_columns", &self.shared_content.is_some());
     }
 }
