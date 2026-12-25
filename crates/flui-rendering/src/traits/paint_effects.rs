@@ -11,7 +11,7 @@
 //! imperatively push and pop it.
 
 use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect, Size};
-use flui_layer::{GroupComposite, Motion};
+use flui_layer::{GroupComposite, Motion, TrackTime};
 use flui_painting::paint::{BlendMode, Clip, Path};
 
 use flui_interaction::pointer::PathClipTarget;
@@ -114,7 +114,7 @@ pub struct PaintEffects {
     /// states (ADR-0425 §2).
     pub transform: Option<PaintTransform>,
 
-    /// The track the node's transform follows: a translation in the node's parent's space,
+    /// The track the node's transform follows: a motion in the node's own space,
     /// applied over [`Self::transform`] or, without one, alone (ADR-0439 §2). The scene
     /// carries it on the node's transform layer, which the raster side samples at each tick;
     /// the node answers the same track from `hit_test_transform`. Shared, so stating it
@@ -181,8 +181,7 @@ impl PaintEffects {
         let Some(track) = &self.track else {
             return matrix;
         };
-        let rest = track.rest();
-        let moved = Matrix4::translation(rest.dx, rest.dy, 0.0);
+        let moved = track.matrix_at(TrackTime::REST);
         Some(matrix.map_or(moved, |matrix| moved * matrix))
     }
 }

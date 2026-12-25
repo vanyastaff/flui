@@ -28,7 +28,7 @@ mod visibility;
 
 pub use animated_decorated_box::RenderAnimatedDecoratedBox;
 pub use animated_opacity::*;
-pub use animated_transform::{RenderAnimatedTransform, TransformMotion};
+pub use animated_transform::{RenderAnimatedTransform, TransformMotion, ValueTrack};
 pub use annotated_region::RenderAnnotatedRegion;
 pub use backdrop_filter::*;
 pub use blend_group::RenderBlendGroup;

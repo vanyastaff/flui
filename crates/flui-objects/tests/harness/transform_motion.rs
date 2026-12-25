@@ -581,9 +581,10 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
 
     // Turned back mid-flight: the layer is patched, and at the switch the button is hit where
     // it was drawn under the track it replaces.
-    let back = track
-        .try_retarget(mid, Offset::new(0.0, 0.0))
-        .expect("a retarget");
+    let back = TransformTrack::translation(
+        axis(120.0).try_retarget(mid, 0.0).expect("a retarget"),
+        axis(0.0).try_retarget(mid, 0.0).expect("a retarget"),
+    );
     assert_eq!(
         set_track(&mut run, Some(back)),
         RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS

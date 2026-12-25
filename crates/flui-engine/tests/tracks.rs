@@ -847,7 +847,7 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
         // Every draw is on the cadence, later than the one before, and somewhere new.
         let places = sampled
             .iter()
-            .map(|at| track.offset_at(*at).dx)
+            .map(|at| track.matrix_at(*at).transform_point(0.0, 0.0).0)
             .collect::<Vec<f64>>();
         for (pair, moved) in sampled.windows(2).zip(places.windows(2)) {
             assert!(pair[0] < pair[1], "{sampled:?}");

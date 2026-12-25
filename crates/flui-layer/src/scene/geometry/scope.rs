@@ -9,6 +9,7 @@ use super::links::{Link, Links, Map, Moment, layer_links};
 use super::reach::{Reach, blurred, clipped, outset, translated, widened};
 use super::to_surface::{ToSurface, keeps_sides, scales_alike};
 use crate::damage::closure::moved;
+use crate::damage::sweep::Sweep;
 use crate::layer::Layer;
 use crate::scene::version::NodeRecord;
 
@@ -102,7 +103,7 @@ impl Scope {
         let mut to = outer;
         for link in links.steps() {
             outside.push(to);
-            to = to.inside(links.map(link));
+            to = to.within(link, links);
         }
         links
             .steps()
@@ -120,8 +121,8 @@ impl Scope {
     /// So the outermost of what siblings draw there is what the union of
     /// them draws, read a sibling at a time.
     ///
-    /// `None` where a step mixes them: another turn in the plane or a
-    /// perspective, a filter, and a clip that shows nothing of a scope, whose
+    /// `None` where a step mixes them: another turn in the plane, a track's
+    /// included, or a perspective, a filter, and a clip that shows nothing of a scope, whose
     /// siblings' union may still stretch across the clip and take the scope's
     /// kernel there. A blur off the clip is not one, since it keeps the clip whole.
     /// So do two steps where `beside`, the widest blur of the siblings, is any: a
@@ -131,12 +132,14 @@ impl Scope {
     pub(crate) fn through_by_side(self, links: &Links<'_>, beside: f64) -> Option<Self> {
         links.steps().iter().rev().try_fold(self, |scope, link| {
             let by_side = match *link {
+                // Its farthest corner is of no one side.
+                Link::Swept(Sweep::Around { .. }) => false,
                 Link::Translate(_)
                 | Link::Swept(_)
                 | Link::Extent(_)
                 | Link::Everywhere
                 | Link::Hidden => true,
-                Link::Matrix(..) | Link::Resolved(_) => match links.map(link) {
+                Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => match links.map(link) {
                     Some(Map::Matrix(matrix)) => {
                         scales_alike(&matrix) || (beside == 0.0 && keeps_sides(&matrix))
                     }
@@ -173,7 +176,7 @@ impl Scope {
     #[inline]
     fn crossing<'v>(self, link: &Link<'v>, links: &Links<'v>, to: ToSurface) -> Self {
         match *link {
-            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
+            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
                 let map = links.map(link);
                 let local = match (self.local, map) {
                     (Reach::Rect(rect), Some(Map::Matrix(matrix))) => {
@@ -201,6 +204,7 @@ impl Scope {
             Link::Hidden => Self::EMPTY,
             Link::Swept(sweep) => Self {
                 local: self.local.swept(sweep),
+                kernel: self.kernel + sweep.loose(),
                 ..self
             },
             Link::Clip(clip) if self.kernel > 0.0 && self.local != Reach::Nothing => Self {

@@ -28,7 +28,7 @@ pub(crate) use self::to_surface::ToSurface;
 
 use self::chain::{landed, map_out_spread};
 use self::followers::{Unattached, Unresolved, product};
-use self::links::{Map, Moment, layer_links};
+use self::links::{Map, Moment, layer_links, standing};
 use super::content::{Entry, EntryIndex, LinkRole};
 use super::id::NodeKey;
 use super::version::{Address, NodeRecord, VersionInner};
@@ -53,15 +53,18 @@ struct OpenEffect<'v> {
 }
 
 /// The space under an effect, as the surface sees it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct EffectSpace {
     /// The map to the surface, with the tracks above the effect at the reader's time, or at
-    /// rest for one that reads them at any.
+    /// the place their sweeps are told from for one that reads them at any.
     pub(crate) ctm: Matrix4,
-    /// How those tracks move it from there, in surface pixels: [`Sweep::STILL`] for a reader
-    /// at a time, and `None` where a perspective leaves the motion no bound.
-    pub(crate) sweep: Option<Sweep>,
+    /// How those tracks move it from there, on the surface: none for a reader at a time.
+    pub(crate) sweeps: Sweeps,
 }
+
+/// The motions of the tracks above a space, on the surface, outermost first; `None` for one
+/// that has no bound there.
+pub(crate) type Sweeps = SmallVec<[Option<Sweep>; 1]>;
 
 /// Reads one version's geometry.
 #[derive(Clone, Copy)]
@@ -389,16 +392,26 @@ impl<'v> Geometry<'v> {
                             0,
                         )
                     });
-                    let map = match (layer, &resolution) {
-                        (Layer::Transform(transform), _) => Some(Map::of(transform)),
-                        (_, Some(Ok(resolved))) => Some(Map::Matrix(*resolved)),
-                        _ => None,
+                    let around = open.last().map_or(outer, |parent| parent.under);
+                    let under = match (layer, &resolution) {
+                        (Layer::Transform(transform), _) => {
+                            let (sweep, there) = standing(transform, self.moment);
+                            let map = there.map_or_else(
+                                || Map::of(transform),
+                                |matrix| Map::Matrix(matrix.flattened()),
+                            );
+                            sweep
+                                .map_or(around, |sweep| around.swept(sweep))
+                                .inside(Some(map))
+                        }
+                        (_, Some(Ok(resolved))) => around.inside(Some(Map::Matrix(*resolved))),
+                        _ => around,
                     };
                     open.push(OpenEffect {
                         entry: index,
                         layer,
                         inside: content.effect_scope(next_effect).level.chunks,
-                        under: open.last().map_or(outer, |parent| parent.under).inside(map),
+                        under,
                         resolution,
                     });
                     next_effect += 1;
@@ -528,19 +541,17 @@ impl<'v> Geometry<'v> {
             self.effect_links(layer, at, &mut links, 0);
         }
         let mut outside = Matrix4::IDENTITY;
-        let mut sweep = Some(Sweep::STILL);
+        let mut sweeps = Sweeps::new();
         for link in links.steps() {
             if let Link::Swept(motion) = link {
-                sweep = sweep
-                    .zip(motion.under(&outside))
-                    .map(|(outer, motion)| motion.within(outer));
+                sweeps.push(motion.under(&outside));
             } else if let Some(map) = links.map(link) {
                 map.after(&mut outside);
             }
         }
         Some(EffectSpace {
             ctm: product(&links).ok()?,
-            sweep,
+            sweeps,
         })
     }
 
@@ -562,7 +573,8 @@ impl<'v> Geometry<'v> {
             .filter_map(|(entry, inside)| {
                 let at = Address { node: key, entry };
                 let space = self.effect_space(at)?;
-                Some((at, space, landed(&space.ctm, inside, 0.0)))
+                let input = landed(&space.ctm, inside, 0.0);
+                Some((at, space, input))
             })
             .collect()
     }

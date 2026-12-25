@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::testing::heap::HeapCounts;
 use flui_layer::{
     BackdropFilterLayer, BoundaryContent, Bounds, ClipRectLayer, CubicBezier, CubicBezierTrack,
@@ -58,10 +58,17 @@ fn slide(rng: &mut Rng, base: Matrix4) -> TransformLayer {
     TransformLayer::tracked(base, track)
 }
 
+/// A scale to its size, to nothing, or from beyond it, about a point of the window.
+fn grow(rng: &mut Rng, base: Matrix4) -> TransformLayer {
+    let (from, to) = [(0.0, 1.0), (0.5, 1.5), (2.0, 0.5), (1.0, 0.0)][rng.below(4)];
+    let about = Point::new(rng.coord(600), rng.coord(400));
+    TransformLayer::tracked(base, TransformTrack::scale(motion(rng, from, to), about))
+}
+
 /// Every kind of step a chain has, a third of them on a track.
 fn moving_effect(rng: &mut Rng) -> Effect {
     let turn = Matrix4::translation(200.0, 100.0, 0.0) * Matrix4::rotation_z(0.3);
-    match rng.below(12) {
+    match rng.below(15) {
         0 | 1 => Effect::from(slide(rng, Matrix4::IDENTITY)),
         2 => Effect::from(slide(rng, turn)),
         3 => Effect::from(OpacityLayer::tracked(motion(rng, 0.0, 1.0), Offset::ZERO)),
@@ -77,6 +84,13 @@ fn moving_effect(rng: &mut Rng) -> Effect {
                 transform: shrink,
                 sampling: ImageSampling::Linear,
             }))
+        }
+        7 => Effect::from(grow(rng, Matrix4::IDENTITY)),
+        8 => Effect::from(grow(rng, turn)),
+        9 => {
+            let about = Point::new(rng.coord(600), rng.coord(400));
+            let track = TransformTrack::rotation(motion(rng, 0.0, 0.4), about);
+            Effect::from(TransformLayer::tracked(turn, track))
         }
         _ => effect(rng),
     }
@@ -423,6 +437,115 @@ pub(crate) fn a_slide_under_a_perspective_damages_the_window() {
     assert_eq!(
         tick(&owner, START, after(50)),
         DamageRegion::Full(FullReason::Unbounded)
+    );
+}
+
+/// What turns or grows about a point lands, at every time, inside the bound its boundary
+/// stores and inside the damage of a patch that repaints it, whose owner names no time: under
+/// a map that stretches the way it turns, a turn of its own inside, and a clip.
+///
+/// Red-check: leave `stretch` at 1 in `Sweep::under`, read a turn's box by its sides, or tell a
+/// scale from its rest.
+pub(crate) fn a_bound_holds_a_turn_and_a_scale_at_every_time() {
+    let about = Point::new(420.0, 320.0);
+    let tilted = Matrix4::translation(300.0, 200.0, 0.0) * Matrix4::rotation_z(0.5);
+    let stretched = Matrix4::translation(100.0, 60.0, 0.0) * Matrix4::scaling(1.0, 0.3, 1.0);
+    let half = Matrix4::translation(200.0, 100.0, 0.0) * Matrix4::scaling(0.5, 0.5, 1.0);
+    let tracks = [
+        TransformTrack::rotation(linear(0.0, 1.0), about),
+        TransformTrack::rotation(linear(-0.1, 0.2), about),
+        TransformTrack::scale(linear(0.0, 1.5), about),
+        TransformTrack::scale(linear(2.0, -0.5), about),
+    ];
+    for outside in [Matrix4::IDENTITY, tilted, stretched, half * tilted] {
+        for inside in [
+            Matrix4::IDENTITY,
+            Matrix4::translation(30.0, 0.0, 0.0) * tilted,
+        ] {
+            for (track, clipped) in tracks
+                .iter()
+                .flat_map(|track| [(track, false), (track, true)])
+            {
+                let mut owner = SceneOwner::new();
+                let write = |owner: &mut SceneOwner| {
+                    let mut writer = owner.writer();
+                    let version = writer.next_content_version().expect("a version");
+                    let root = writer.current().root();
+                    let mut content = BoundaryContent::builder();
+                    let still = Effect::from(TransformLayer::at_rest(outside));
+                    content.push_effect(still, RenderId::new(1), 0);
+                    let moving = TransformLayer::tracked(inside, *track);
+                    content.push_effect(Effect::from(moving), RenderId::new(2), 0);
+                    if clipped {
+                        let clip = ClipRectLayer::hard_edge(CARD.expand(5.0));
+                        content.push_effect(Effect::from(clip), RenderId::new(3), 0);
+                    }
+                    content.chunk(chunk(4, version, CARD));
+                    writer.push(publish(root, content.finish()));
+                    owner.apply(SURFACE).expect("the scene applies");
+                    root
+                };
+                let root = write(&mut owner);
+                write(&mut owner);
+                let stored = bounds(owner.current(), root);
+                let patch = owner.patch_damage();
+                let layer = TransformLayer::tracked(inside, *track);
+                for step in 0..=100 {
+                    let matrix = outside * layer.sample(after(step)).0;
+                    let drawn = matrix.transform_rect(&CARD);
+                    let case = format!("{track:?} at {step} ms over {inside:?} in {outside:?}");
+                    assert!(
+                        holds(stored, Bounds::Finite(drawn)),
+                        "{case}: {drawn:?} past {stored:?}"
+                    );
+                    let shown = drawn.intersect(&Rect::from_xywh(0.0, 0.0, 800.0, 600.0));
+                    let Some(shown) =
+                        shown.filter(|rect| rect.width() > 0.0 && rect.height() > 0.0)
+                    else {
+                        continue;
+                    };
+                    let place = covering(shown.left(), shown.top(), shown.right(), shown.bottom());
+                    match &patch {
+                        DamageRegion::Region(patch) => {
+                            assert!(
+                                covered(patch.rects(), place),
+                                "{case}: {place:?} of {patch:?}"
+                            );
+                        }
+                        DamageRegion::Full(_) => {}
+                        DamageRegion::Unchanged => panic!("{case}: the patch damages nothing"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A card that grows about its own middle takes, over the whole motion, the box it has at its
+/// largest: what is beside it is not repainted with it.
+pub(crate) fn a_scale_about_the_middle_is_bounded_by_its_largest_box() {
+    let middle = Point::new(420.0, 320.0);
+    let mut owner = scene(|content, version| {
+        let track = TransformTrack::scale(linear(0.0, 2.0), middle);
+        let layer = TransformLayer::tracked(Matrix4::IDENTITY, track);
+        content.push_effect(Effect::from(layer), RenderId::new(1), 0);
+        content.chunk(chunk(2, version, CARD));
+    });
+    let root = owner.current().root();
+    let largest = CARD.expand(CARD.width() / 2.0);
+    assert_eq!(bounds(owner.current(), root), Bounds::Finite(largest));
+    let mut writer = owner.writer();
+    writer.push(place(root, 0.0, 200.0));
+    owner.apply(SURFACE).expect("the root moves");
+    let DamageRegion::Region(moved) = owner.patch_damage() else {
+        panic!("a part of the window");
+    };
+    assert!(
+        moved
+            .rects()
+            .iter()
+            .all(|rect| rect.right() - rect.left() < 90),
+        "{moved:?}"
     );
 }
 

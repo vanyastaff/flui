@@ -715,11 +715,11 @@ both sides is a composited-layer update, a crossing marks paint, and no layer on
 either side marks nothing. The engine reads the matrix alone until the grid
 change; the motion moves no pixel yet.
 
-**Track:** `RenderTransform::set_track` states a translation the raster side animates
+**Track:** `RenderTransform::set_track` states a movement the raster side animates
 (ADR-0439 §2). A tracked transform owns a layer, `TransformLayer::tracked` over its matrix,
 stated `Moving`; a change of track on a layer that stays is a composited-layer update, and a
 track that brings or removes the layer marks paint. `hit_test_transform(size, at)` answers the track's
-translation at the query's time over the matrix, and `apply_paint_transform` the one at rest.
+matrix at the query's time over its own, and `apply_paint_transform` the one at rest.
 `harness_a_tracked_transform_is_hit_where_its_track_puts_it` hits the node within half a pixel
 of where `TransformLayer::sample` draws it at the start, mid-flight, at the settle time and at
 rest.
@@ -744,17 +744,18 @@ paints 3 here.
 `harness_animated_transform_states_its_motion` and
 `harness_a_moving_translation_owns_a_layer`.
 
-**Track:** `RenderAnimatedTransform::set_track` states a slide's or a translation's whole
-motion over the animation's value, in that value's units (ADR-0439 §2): fractions of the node's
-size for a slide, its `dx` mirrored under right-to-left, logical pixels for a translation. The
-node keeps the stated track and draws a copy in logical pixels at the size and pixel ratio of its
-last layout, at rest within half a device pixel (`TransformTrack::try_scaled`). While a drawn
-track exists the node owns a layer over its sample, stated `Moving`, whatever the sample's class
-short of degenerate; `hit_test_transform(size, at)` answers the drawn track at the query's time
-over the sample's matrix, and `apply_paint_transform` the one at rest. `track_settled` drops the
-drawn copy once the track rests at the reported time on the sample itself (a track that rests
-away from it stays drawn, or dropping it would move the child) and keeps the stated one, so the
-widget stating the same track again changes nothing. A scale or a rotation takes no track.
+**Track:** `RenderAnimatedTransform::set_track` states the whole motion of the value as a
+`ValueTrack` in that value's units (ADR-0439 §2): fractions of the node's size for a slide, its
+`dx` mirrored under right-to-left, logical pixels for a translation, a factor or turns about the
+centre for the other two. The node keeps the stated track and draws a matrix of it at the size and
+pixel ratio of its last layout, at rest once no corner is half a device pixel from where it stops
+(`MotionTrack::try_scaled`). The drawn track takes the place of the sample, whose animation the
+widget holds at the track's rest: the node owns a layer stated `Moving` whatever the sample's class,
+so a scale that rests at nothing is drawn on its way there; `hit_test_transform(size, at)` answers
+the drawn track at the query's time, and `apply_paint_transform` the one at rest. `track_settled`
+drops the drawn copy once the track rests at the reported time on the sample itself (a track that
+rests away from it stays drawn, or dropping it would move the child) and keeps the stated one, so
+the widget stating the same track again changes nothing.
 flui-widgets' `motion_tracks` contract pins the hit and the settle through `AnimatedSlide`.
 
 The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value

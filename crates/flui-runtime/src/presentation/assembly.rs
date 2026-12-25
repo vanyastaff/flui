@@ -440,6 +440,7 @@ impl PresentationState {
         // pipeline's ratio store, which takes the window's ratio, or ONE when it
         // reports none.
         state.share_device_pixel_ratio();
+        state.tell_real_time();
         state.set_device_pixel_ratio(device_pixel_ratio);
         state.attach_surface();
         state.clock.set_hidden(!state.window_visible.get());
@@ -619,6 +620,7 @@ impl PresentationState {
         };
         // The registry reads the ratio store of the given pipeline.
         state.share_device_pixel_ratio();
+        state.tell_real_time();
         state.attach_surface();
         state.clock.set_hidden(!state.window_visible.get());
         state

@@ -28,13 +28,16 @@ pub(crate) enum Link<'v> {
     /// translation in whole device pixels, which can land what it holds up
     /// to half a pixel from its true place (ADR-0425 §3).
     Matrix(&'v crate::TransformLayer),
-    /// The inner space's map into the outer one, a follower's: the resolved
-    /// map at this index of its chain.
+    /// The inner space's map into the outer one, a follower's or a tracked
+    /// transform's: the resolved map at this index of its chain.
     Resolved(usize),
+    /// [`Link::Resolved`] of a tracked transform that is a translation at the moment read,
+    /// and so is carried in whole device pixels as a moving [`Link::Matrix`] is.
+    Carried(usize),
     /// Nothing inside lands outside this rect of the inner space.
     Clip(Rect<f64>),
-    /// What is inside lands moved by any offset of this rect in the outer space: what a track
-    /// above it can still do to the place it rests at (ADR-0530 §2).
+    /// What is inside lands anywhere this motion of the outer space takes it: what a track
+    /// does over its whole time to the place the steps inside give it (ADR-0530 §2).
     Swept(Sweep),
     /// What is inside spreads or moves as the filter sends it. The filter's
     /// entry in its version, `None` for one read from its layer alone.
@@ -61,17 +64,18 @@ impl Link<'_> {
             {
                 1.0
             }
+            Self::Carried(_) => 1.0,
             _ => 0.0,
         }
     }
 }
 
-/// A chain of steps, outermost first, and the follower maps its
-/// [`Link::Resolved`] steps name.
+/// A chain of steps, outermost first, and the maps its [`Link::Resolved`]
+/// steps name.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Links<'v> {
     steps: SmallVec<[Link<'v>; 16]>,
-    resolved: SmallVec<[Matrix4; 1]>,
+    resolved: SmallVec<[Matrix4; 2]>,
 }
 
 /// The map one step applies.
@@ -101,7 +105,7 @@ impl<'v> Links<'v> {
         self.steps.push(link);
     }
 
-    /// Appends a follower's resolved map.
+    /// Appends a map no layer holds.
     pub(super) fn push_resolved(&mut self, map: Matrix4) {
         self.steps.push(Link::Resolved(self.resolved.len()));
         self.resolved.push(map);
@@ -113,7 +117,7 @@ impl<'v> Links<'v> {
         match *link {
             Link::Translate(offset) => Some(Map::Translate(offset)),
             Link::Matrix(layer) => Some(Map::of(layer)),
-            Link::Resolved(index) => Some(Map::Matrix(self.resolved[index])),
+            Link::Resolved(index) | Link::Carried(index) => Some(Map::Matrix(self.resolved[index])),
             Link::Clip(_)
             | Link::Swept(_)
             | Link::Filter(..)
@@ -164,6 +168,25 @@ pub(crate) enum Moment {
     At(TrackTime),
 }
 
+/// How `transform` maps what it holds at `moment`: what its track does to that from one place of
+/// its motion, for a reader at any time, and the matrix at that place or time, `None` where it
+/// is the layer's own at rest.
+pub(super) fn standing(
+    transform: &TransformLayer,
+    moment: Moment,
+) -> (Option<Sweep>, Option<Matrix4>) {
+    match (transform.track(), moment) {
+        (Some(track), Moment::At(at)) if !track.is_settled(at) => {
+            (None, Some(transform.sample(at).0))
+        }
+        (Some(_), Moment::Any) => match transform.swept() {
+            Some((sweep, there)) => (Some(sweep), there),
+            None => (None, None),
+        },
+        _ => (None, None),
+    }
+}
+
 /// The links `layer` puts between its parent's space and its children's at `moment`: its
 /// map first, then what it does inside it. `follows` is the map a follower
 /// resolved to, `None` for any other layer, and `at` the layer's entry, which
@@ -177,18 +200,25 @@ pub(super) fn layer_links<'v>(
 ) {
     match (layer, follows) {
         (Layer::Transform(transform), _) => {
-            // The matrix is the one the track rests at, and the track moves it in the space
-            // outside: by the way left at a moment, or by any offset of its whole motion.
-            if let Some(track) = transform.track() {
-                match moment {
-                    Moment::Any => out.push(Link::Swept(Sweep::of(track))),
-                    Moment::At(at) if track.is_settled(at) => {}
-                    Moment::At(at) => {
-                        out.push(Link::Translate(track.offset_at(at) - track.rest()));
+            let (sweep, there) = standing(transform, moment);
+            if let Some(sweep) = sweep {
+                out.push(Link::Swept(sweep));
+            }
+            match there {
+                None => out.push(Link::Matrix(transform)),
+                Some(matrix) => {
+                    let matrix = matrix.flattened();
+                    // A track read at a moment moves; one read at any is told from a place.
+                    let carried = sweep.is_none() && matrix.as_translation().is_some();
+                    out.push_resolved(matrix);
+                    if carried
+                        && let Some(link) = out.steps.last_mut()
+                        && let Link::Resolved(index) = *link
+                    {
+                        *link = Link::Carried(index);
                     }
                 }
             }
-            out.push(Link::Matrix(transform));
         }
         (Layer::Follower(_), Some(Ok(transform))) => out.push_resolved(transform),
         (Layer::Follower(_), _) => out.push(Link::Hidden),
@@ -302,6 +332,7 @@ mod tests {
             | Link::Matrix(_)
             | Link::Swept(_)
             | Link::Resolved(_)
+            | Link::Carried(_)
             | Link::Hidden => EffectReach::Moved,
             Link::Everywhere | Link::Extent(_) => EffectReach::Everywhere,
             Link::Filter(filter, _) => {

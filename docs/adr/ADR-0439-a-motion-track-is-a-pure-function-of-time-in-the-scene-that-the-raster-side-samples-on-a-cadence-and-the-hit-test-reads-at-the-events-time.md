@@ -8,6 +8,8 @@
   executor itself draws them in its windows' frames, and tracks cut on their way are owed a frame.
   §6, every frame that shows its tracks at rest reports it. §3, a scene is submitted again where its tracks
   are due at another interval, and the slot counts its ticks.
+  2026-12-25: §2, a transform track scales or turns too, a retargeted curve arrives with no velocity, and
+  a widget states a run as a track only while runs move with the frame clock.
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   (the executor and the slot record this builds on),
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (the
@@ -139,15 +141,24 @@ impl OpacityLayer {
 }
 ```
 
-A `TransformTrack` is a translation in the parent's space, one `MotionTrack` per axis; the layer's
-matrix at `at` is `T(offset(at)) * base`. The layer's stored transform is the matrix at rest, so
-every reader of `transform()` that predates tracks (bounds, semantics, a follower's link) sees the
-resting place. An opacity layer's alpha is its track's value clamped to `0.0..=1.0`. There is no
+A `TransformTrack` is one movement in the parent's space: a translation (one `MotionTrack` per axis),
+a uniform scale about a point or a turn about a point (one `MotionTrack` each). The layer's matrix at
+`at` is `track.matrix_at(at) * base`, and `transform()` is that at rest, so every reader that names no
+time (semantics, a follower's link) sees the resting place. A turn is told by its angle and not by
+two matrices, so half a turn has a direction and no box is sheared on the way. An opacity layer's alpha is its
+track's value clamped to `0.0..=1.0`. There is no
 side table of animations keyed by node: the track is content of the scene version, published and
 retired with it, and a patch that replaces the layer replaces the track.
 
 `RenderTransform::set_track` states a track from the render tree. A change of track on a layer
 that stays is `COMPOSITED_LAYER_UPDATE`: the layer is patched and its subtree is not repainted.
+`RenderAnimatedTransform::set_track` states a `ValueTrack`, the motion of the animated value in its
+own units, which takes the animation's place until it settles.
+
+A widget states a run as a track only where the track is that run: its motion has a closed form of
+`MotionTrack`, and runs move with the frame clock now (`Vsync::runs_in_real_time`: no registry above
+is muted, the motion clock is at its own rate, motion is not reduced and the host scales no
+duration). Any other run is an animation of the UI thread, by the same formula.
 
 ### §3. The raster side draws a moving scene again at each tick of its cadence
 
@@ -270,7 +281,9 @@ It travels the path a settlement does and adds no lock.
 spring is released with that velocity. A curve adds a carry term, `c · d · u(1 − u)²` for
 progress `u` over duration `d`, where `c` is the old velocity less the curve's own at its start:
 the sum starts at the old velocity, and the term vanishes with its slope at the end, so the
-curve still arrives on time.
+curve still arrives on time. A second term, `s · u²(1 − u)` with `s` the curve's own slope at its
+end times the span, takes that slope away, so the value arrives with no velocity. The segments of
+`flui-animation` have both terms, so a curve draws the same on either thread.
 
 ### Consequences
 

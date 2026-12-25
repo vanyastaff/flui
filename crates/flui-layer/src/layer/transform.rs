@@ -113,7 +113,7 @@ impl StoredTransform {
 /// [`rotation`](Self::rotation), [`scale`](Self::scale)) are at rest.
 /// Equality compares the motion and the track with the matrix.
 ///
-/// A layer stated with [`tracked`](Self::tracked) carries the whole motion of its translation
+/// A layer stated with [`tracked`](Self::tracked) carries the whole motion of its matrix
 /// (ADR-0439 §2): its matrix is the one it comes to rest at, and [`sample`](Self::sample)
 /// answers the matrix it shows at a time.
 ///
@@ -141,9 +141,9 @@ impl StoredTransform {
 /// ```
 #[derive(Clone)]
 pub struct TransformLayer {
+    /// The matrix, inside the track's where there is one.
     stored: StoredTransform,
-    /// The translation's motion, for a layer whose matrix is where that motion rests. Shared:
-    /// a clone of the layer points at the same track.
+    /// The motion over the matrix. Shared: a clone of the layer points at the same track.
     track: Option<Arc<TransformTrack>>,
 }
 
@@ -194,26 +194,21 @@ impl TransformLayer {
         }
     }
 
-    /// Transforms the subtree by `base` moved along `track`, a translation in the layer's
-    /// parent's space (ADR-0439 §2). The layer's [`transform`](Self::transform) is the matrix
-    /// it comes to rest at, `base` translated by the track's resting offset, and its
+    /// Transforms the subtree by `base` and then by `track`, a motion in the layer's parent's
+    /// space (ADR-0439 §2). The layer's [`transform`](Self::transform) is the matrix
+    /// it comes to rest at, `base` under the track's resting matrix, and its
     /// [`motion`](Self::motion) is moving; [`sample`](Self::sample) answers both at a time. A
     /// track given as an `Arc` is shared, so a render object states the one it holds again
     /// without allocating.
     #[must_use]
     pub fn tracked(base: Matrix4, track: impl Into<Arc<TransformTrack>>) -> Self {
-        let track = Into::<Arc<TransformTrack>>::into(track);
-        let rest = track.rest();
         Self {
-            stored: StoredTransform::new(
-                Matrix4::translation(rest.dx, rest.dy, 0.0) * base,
-                Motion::Moving,
-            ),
-            track: Some(track),
+            stored: StoredTransform::new(base, Motion::Moving),
+            track: Some(track.into()),
         }
     }
 
-    /// The track the layer's translation follows, `None` for a layer that states its matrix
+    /// The track the layer's matrix follows, `None` for a layer that states its matrix
     /// alone.
     #[inline]
     #[must_use]
@@ -227,16 +222,19 @@ impl TransformLayer {
     /// from then on; any other layer answers what it states, at every time. No allocation.
     #[must_use]
     pub fn sample(&self, at: TrackTime) -> (Matrix4, Motion) {
-        let transform = self.transform();
+        let base = self.stored.matrix();
         match &self.track {
-            None => (transform, self.motion()),
-            Some(track) if track.is_settled(at) => (transform, Motion::AtRest),
-            Some(track) => {
-                let (offset, rest) = (track.offset_at(at), track.rest());
-                let ahead = Matrix4::translation(offset.dx - rest.dx, offset.dy - rest.dy, 0.0);
-                (ahead * transform, Motion::Moving)
-            }
+            None => (base, self.motion()),
+            Some(track) => (
+                track.matrix_at(at) * base,
+                Motion::when(!track.is_settled(at)),
+            ),
         }
+    }
+
+    /// The matrix inside the track's; the layer's own without one.
+    pub(crate) fn base(&self) -> Matrix4 {
+        self.stored.matrix()
     }
 
     /// The identity transform, at rest.
@@ -267,11 +265,11 @@ impl TransformLayer {
         Self::at_rest(Matrix4::scaling(s, s, 1.0))
     }
 
-    /// The matrix applied to the subtree.
+    /// The matrix applied to the subtree; for a tracked layer the one it comes to rest at.
     #[inline]
     #[must_use]
     pub fn transform(&self) -> Matrix4 {
-        self.stored.matrix()
+        self.sample(TrackTime::REST).0
     }
 
     /// Whether a run or a gesture is changing the matrix.

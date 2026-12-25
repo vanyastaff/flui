@@ -173,10 +173,12 @@ fn cubic(p1: f64, p2: f64, parameter: f64) -> (f64, f64, f64) {
 
 /// A value eased along a [`CubicBezier`] from a time, over a duration (ADR-0439 §1).
 ///
-/// A track that replaces a moving one starts at that one's velocity, not at the curve's own:
-/// the difference is carried by `carry · d · u (1 - u)²` over the fraction `u` of the duration
-/// `d`, a term that is zero with zero slope at the end, so the track still arrives at its
-/// resting value on time with the curve's own final slope.
+/// A track that goes on from another ([`try_continuing_from`](Self::try_continuing_from))
+/// starts at that one's velocity and arrives with none, whatever slopes the curve has at its
+/// ends. Two terms over the fraction `u` of the duration `d` bend the curve for it:
+/// `carry · d · u (1 - u)²`, which changes the velocity at the start alone, and
+/// `arrival · u² (1 - u)`, which changes it at the end alone. Both are zero at both ends, so
+/// the track still arrives at its resting value on time.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CubicBezierTrack {
     curve: CubicBezier,
@@ -186,6 +188,9 @@ pub struct CubicBezierTrack {
     to: f64,
     /// The velocity at the start beyond the curve's own, per second.
     carry: f64,
+    /// The curve's own slope over the fraction of the duration at the end, in units of the
+    /// value, where the track arrives with no velocity; zero where it arrives with the curve's.
+    arrival: f64,
 }
 
 impl CubicBezierTrack {
@@ -217,11 +222,14 @@ impl CubicBezierTrack {
             from,
             to,
             carry: 0.0,
+            arrival: 0.0,
         })
     }
 
     /// A value eased along `curve` to `to` that starts at `start` from `from`, its velocity
-    /// included: how a track goes on from the one it replaces.
+    /// included, and arrives with no velocity: how a track goes on from the one it replaces,
+    /// and how a value at rest leaves for another one. A curve whose ends are flat moves a
+    /// value at rest as [`try_new`](Self::try_new) does.
     ///
     /// # Errors
     /// As [`try_new`](Self::try_new).
@@ -239,7 +247,8 @@ impl CubicBezierTrack {
         let seconds = duration.as_secs_f64();
         let own = (to - from.value) * curve.ease(0.0).velocity / seconds;
         track.carry = from.velocity - own;
-        if !(track.carry.is_finite() && (track.carry * seconds).is_finite()) {
+        track.arrival = (to - from.value) * curve.ease(1.0).velocity;
+        if !((track.carry * seconds).is_finite() && track.arrival.is_finite()) {
             return Err(TrackError::NonFinite);
         }
         Ok(track)
@@ -255,7 +264,7 @@ impl CubicBezierTrack {
         Self::try_continuing_from(self.curve, start, self.duration, from, to)
     }
 
-    /// This track with its values and its carried velocity multiplied by `factor`.
+    /// This track with its values and its velocities multiplied by `factor`.
     pub(super) fn try_scaled(&self, factor: f64) -> Result<Self, TrackError> {
         let mut track = Self::try_new(
             self.curve,
@@ -265,7 +274,8 @@ impl CubicBezierTrack {
             self.to * factor,
         )?;
         track.carry = self.carry * factor;
-        if !track.carry.is_finite() {
+        track.arrival = self.arrival * factor;
+        if !(track.carry.is_finite() && track.arrival.is_finite()) {
             return Err(TrackError::NonFinite);
         }
         Ok(track)
@@ -286,24 +296,31 @@ impl CubicBezierTrack {
         let left = 1.0 - fraction;
         let span = self.to - self.from;
         TrackSample {
-            value: self.from + span * eased.value + self.carry * seconds * fraction * left * left,
-            velocity: span * eased.velocity / seconds + self.carry * left * (1.0 - 3.0 * fraction),
+            value: self.from
+                + span * eased.value
+                + self.carry * seconds * fraction * left * left
+                + self.arrival * fraction * fraction * left,
+            velocity: span * eased.velocity / seconds
+                + self.carry * left * (1.0 - 3.0 * fraction)
+                + self.arrival * fraction * (2.0 - 3.0 * fraction) / seconds,
         }
     }
 
     /// A least and a greatest value of the whole motion: the curve's own, each moved by the most
-    /// the velocity taken over adds on that side.
+    /// the velocity taken over and the one given up at the end add on that side.
     #[must_use]
     pub fn extent(&self) -> (f64, f64) {
-        /// The greatest of `u (1 - u)²` over `0.0..=1.0`, at a third.
-        const CARRIED: f64 = 4.0 / 27.0;
+        /// The greatest of `u (1 - u)²` over `0.0..=1.0`, at a third, and of `u² (1 - u)`,
+        /// at two thirds.
+        const BENT: f64 = 4.0 / 27.0;
         let (least, greatest) = self.curve.extent();
         let span = self.to - self.from;
         let (one, other) = (self.from + span * least, self.from + span * greatest);
-        let carried = self.carry * self.duration.as_secs_f64() * CARRIED;
+        let carried = self.carry * self.duration.as_secs_f64() * BENT;
+        let arriving = self.arrival * BENT;
         (
-            one.min(other).min(self.to) + carried.min(0.0),
-            one.max(other).max(self.to) + carried.max(0.0),
+            one.min(other).min(self.to) + carried.min(0.0) + arriving.min(0.0),
+            one.max(other).max(self.to) + carried.max(0.0) + arriving.max(0.0),
         )
     }
 

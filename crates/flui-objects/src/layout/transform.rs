@@ -70,7 +70,7 @@ pub struct RenderTransform {
     /// Whether a run or a gesture is changing the matrix; `AtRest` until
     /// [`set_motion`](Self::set_motion) says otherwise (ADR-0425 §2).
     motion: Motion,
-    /// The track the translation follows over the matrix, `None` for a matrix stated alone
+    /// The track that moves the child over the matrix, `None` for a matrix stated alone
     /// (ADR-0439 §2). Shared with the layer each paint states.
     track: Option<Arc<TransformTrack>>,
 }
@@ -320,20 +320,20 @@ impl RenderTransform {
         self.origin
     }
 
-    /// The track the translation follows over the matrix, `None` for a matrix stated alone.
+    /// The track that moves the child over the matrix, `None` for a matrix stated alone.
     #[must_use]
     pub fn track(&self) -> Option<&TransformTrack> {
         self.track.as_deref()
     }
 
-    /// States the whole motion of a translation over the matrix, in the parent's space, or
-    /// takes it back with `None` (ADR-0439 §2).
+    /// States a whole motion over the matrix, in the node's own space, or takes it back with
+    /// `None` (ADR-0439 §2).
     ///
     /// The node paints one transform layer that carries the track: the raster side samples
     /// it at each of its ticks with no frame from this tree, and a hit test reads the same
     /// track at the time it asks about, so the child is hit where it is drawn. Coordinate
     /// queries read the track at rest. A track that replaces a moving one keeps its value
-    /// and velocity when it is made by [`TransformTrack::try_retarget`].
+    /// and velocity when its parts are made by [`MotionTrack::try_retarget`](flui_layer::MotionTrack::try_retarget).
     pub fn set_track(
         &mut self,
         track: Option<TransformTrack>,
@@ -352,12 +352,11 @@ impl RenderTransform {
         paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
-    /// The translation the track adds at `at`, the identity without a track.
+    /// The matrix the track puts over the node's own at `at`, the identity without a track.
     fn tracked_at(&self, at: TrackTime) -> Matrix4 {
-        self.track.as_deref().map_or(Matrix4::IDENTITY, |track| {
-            let offset = track.offset_at(at);
-            Matrix4::translation(offset.dx, offset.dy, 0.0)
-        })
+        self.track
+            .as_deref()
+            .map_or(Matrix4::IDENTITY, |track| track.matrix_at(at))
     }
 
     /// Computes the effective pivot offset for the transform from the laid-out
@@ -405,8 +404,7 @@ impl flui_foundation::inspect::Inspect for RenderTransform {
     fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         out.field("transform", &self.transform);
         if let Some(track) = &self.track {
-            out.field("track_rest", &track.rest())
-                .unit(flui_foundation::inspect::Unit::LogicalPx);
+            out.field("track_rest", &track.matrix_at(TrackTime::REST));
         }
         if let Some(alignment) = &self.alignment {
             out.field("alignment", alignment)
