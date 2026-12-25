@@ -40,7 +40,7 @@ type UnknownHook = Rc<dyn Fn(&RoutePath)>;
 /// Navigation state as a value: a stack of `R`, whose top, printed through
 /// [`Routable::to_path`], is the current location.
 ///
-/// A `Router` builds a [`Navigator`] and places one [`PageRoute`] on it per
+/// A `Router` builds a [`Navigator`] and places one [`PageRoute`](crate::PageRoute) on it per
 /// value in no run of its stack, and one per run of a `#[nest]` variant, whose
 /// [`Outlet`](super::Outlet) shows the run's values (ADR-0443 §2), so page
 /// transitions, heroes, `PopScope` and local
@@ -227,7 +227,7 @@ impl<R: Routable> Router<R> {
     /// The cost grows with the stack: the first frame builds all `N` pages,
     /// and every covered page then stays mounted with its state, since a
     /// router's pages keep their state while covered
-    /// ([`PageRoute::maintain_state`]). An application that saves deep
+    /// ([`PageRoute::maintain_state`](crate::PageRoute::maintain_state)). An application that saves deep
     /// stacks may trim what it restores.
     ///
     /// # Errors
@@ -253,7 +253,7 @@ impl<R: Routable> Router<R> {
     }
 
     /// Wrap each page in its entrance and exit transition — the
-    /// [`PageRoute::transitions`] of every page on this router's stack. A
+    /// [`PageRoute::transitions`](crate::PageRoute::transitions) of every page on this router's stack. A
     /// parent rebuild with new transitions reaches the pages placed with
     /// transitions. Without them, a page adopts the ambient
     /// [`PageTransitions`](crate::PageTransitions) page builder, and keeps it.
@@ -272,7 +272,7 @@ impl<R: Routable> Router<R> {
         self
     }
 
-    /// The [`PageRoute::transition_duration`] of every page this router places.
+    /// The [`PageRoute::transition_duration`](crate::PageRoute::transition_duration) of every page this router places.
     /// A page keeps the duration it was placed with: a parent rebuild with a
     /// new one reaches only the pages placed after it.
     #[must_use]
