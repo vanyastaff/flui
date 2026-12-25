@@ -123,9 +123,10 @@ impl Told {
         if self.stage == Stage::Configured {
             self.stage = Stage::Entered;
         }
-        if let Some(output) = output
-            && !self.outputs.contains(&output)
-        {
+        if let Some(output) = output {
+            // Told again after the window hid, with no `leave` between: it is the
+            // last one entered all the same.
+            self.outputs.retain(|entered| *entered != output);
             self.outputs.push(output);
         }
     }

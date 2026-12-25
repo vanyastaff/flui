@@ -420,15 +420,18 @@ impl RasterHost {
             // and a slot it no longer holds has no surface to release.
             let sent =
                 Self::send_with_room(placed, address, RasterCommand::Release { slot: id }, caught);
-            if let Err(error) = sent {
-                tracing::warn!(%error, "raster host: a window's surface release was refused");
-            }
             // A raster thread may be inside a present to this surface: the
             // shared host waits for it with its borrow released, as for a
-            // closing window's slot (ADR-0305 §9).
+            // closing window's slot (ADR-0305 §9). Owed before the log's
+            // subscriber runs, which may panic.
             #[cfg(not(target_arch = "wasm32"))]
             self.leaving
                 .extend(self.link.borrow().wait_for(address, Leaving::Surface));
+            if let Err(error) = sent {
+                let _logged = caught.contain(|| {
+                    tracing::warn!(%error, "raster host: a window's surface release was refused");
+                });
+            }
             false
         };
         let _turned = caught.contain(|| Self::turn_for(placed, address));

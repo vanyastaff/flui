@@ -15,8 +15,8 @@ pub(crate) struct PendingExport {
     answer: CrossThreadMutex<Option<PortalParentAnswer>>,
     connection: Connection,
     exports: Arc<CrossThreadMutex<Exports>>,
-    /// The toplevel it names, as [`Exports::toplevel`] counts them.
-    toplevel: u64,
+    /// The toplevel it names ([`Exports::toplevel`]).
+    toplevel: Arc<()>,
 }
 
 impl PendingExport {
@@ -26,7 +26,7 @@ impl PendingExport {
         connection: Connection,
         exports: Arc<CrossThreadMutex<Exports>>,
     ) -> Self {
-        let toplevel = exports.lock().toplevel;
+        let toplevel = Arc::clone(&exports.lock().toplevel);
         Self {
             answer: CrossThreadMutex::new(Some(answer)),
             connection,
@@ -41,9 +41,9 @@ impl PendingExport {
 /// its parent, so no export outlives the toplevel it names.
 #[derive(Default)]
 pub(crate) struct Exports {
-    /// How many toplevels the window has destroyed: one each time it hid,
-    /// and one as it closed.
-    toplevel: u64,
+    /// Stands for the toplevel the window has, or is given next, told from the ones
+    /// before by its address: an export on its way keeps the one it asked for.
+    toplevel: Arc<()>,
     held: Vec<Weak<ExportCell>>,
 }
 
@@ -53,7 +53,7 @@ impl Exports {
     pub(super) fn release(exports: &CrossThreadMutex<Self>) {
         let held = {
             let mut exports = exports.lock();
-            exports.toplevel = exports.toplevel.wrapping_add(1);
+            exports.toplevel = Arc::default();
             std::mem::take(&mut exports.held)
         };
         for cell in held.iter().filter_map(Weak::upgrade) {
@@ -114,7 +114,7 @@ impl Dispatch<ZxdgExportedV2, Arc<PendingExport>> for WaylandState {
         let answer = pending.answer.lock().take();
         let names_a_toplevel = {
             let mut exports = pending.exports.lock();
-            let stands = exports.toplevel == pending.toplevel;
+            let stands = Arc::ptr_eq(&exports.toplevel, &pending.toplevel);
             if stands {
                 exports.held.retain(|held| held.strong_count() > 0);
                 exports.held.push(Arc::downgrade(&cell));

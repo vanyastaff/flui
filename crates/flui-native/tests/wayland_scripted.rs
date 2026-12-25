@@ -597,7 +597,7 @@ mod cases {
         use flui_platform::WindowMode::{Fullscreen, Maximized, Normal};
 
         let session = Session::open(
-            Offer::default().exporter().toplevel_icons([16]),
+            Offer::default().exporter().frames().toplevel_icons([16]),
             WindowOptions::default().title("before"),
         );
         session.turn_until("the first frame", |session| {
@@ -612,6 +612,9 @@ mod cases {
             !session.compositor.heard().icon.is_empty()
         });
         let size = session.window.state().content_size;
+        let framed =
+            |session: &Session| (session.compositor.heard().toplevel).map(|asked| asked.framed);
+        assert_eq!(framed(&session), Some(Some(true)), "a system title bar");
         // The compositor never answers this one.
         apply(&session, WindowCommand::SetMode(Maximized));
         assert_eq!(session.window.state().mode, Normal);
@@ -635,6 +638,10 @@ mod cases {
         let frames = heard.frames;
         session.handler.take_calls();
         apply(&session, WindowCommand::SetTitle("since".to_owned()));
+        apply(
+            &session,
+            WindowCommand::SetFrame(flui_platform::WindowFrame::None),
+        );
         apply(&session, WindowCommand::SetConstraints(limits));
         apply(&session, WindowCommand::SetMode(Fullscreen));
         assert_eq!(session.window.state().mode, Fullscreen);
@@ -670,6 +677,11 @@ mod cases {
         assert!(toplevel.app_id.is_some_and(|id| !id.is_empty()));
         assert!(toplevel.maximized && !toplevel.fullscreen);
         assert_eq!(toplevel.min_size.0, 210);
+        assert_eq!(
+            toplevel.framed,
+            Some(false),
+            "the window draws its own frame"
+        );
         assert_eq!(shown(&session.compositor.heard()), [(16, 1, u32::MAX)]);
         assert_eq!(heard.toplevels, 2);
         assert!(heard.acknowledged.len() > configures);
@@ -867,6 +879,24 @@ mod cases {
         };
         // Before the compositor said where it is, then after it said the first
         // output too, and that it left none.
+        hidden_and_shown();
+        // Hidden on its way to cover the output it is on.
+        covering.configure(Configure::default());
+        covering.compositor.play(Step::Enter(1));
+        covering.turn_until("the window's output", |session| {
+            compositor_report(session.window.as_ref())
+                .is_some_and(|report| report.outputs.len() == 1)
+        });
+        apply(
+            &covering,
+            WindowCommand::SetMode(flui_platform::WindowMode::Fullscreen),
+        );
+        apply(&covering, WindowCommand::Hide);
+        covering.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        apply(&covering, WindowCommand::Show);
+        covering.turn_until("the output it was on", |session| {
+            fullscreen_on(session) == Some(Some(1))
+        });
         hidden_and_shown();
         covering.compositor.play(Step::Enter(0));
         covering.compositor.play(Step::Enter(1));

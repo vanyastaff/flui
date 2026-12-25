@@ -270,15 +270,15 @@ impl WaylandWindow {
         {
             let mut applied = self.applied.borrow_mut();
             let constraints = applied.constraints;
-            // A window hidden as it covered an output covers that one again: the
-            // last it entered, where the compositor tells of no output left, or the
-            // one it was sent to, where it has told of none yet.
+            applied.sizing.unmapped(on_its_way, constraints);
+            // A window hidden as it covered an output, or was about to, covers that
+            // one again: the last it entered, where the compositor tells of no output
+            // left, or the one it was sent to, where it has told of none yet.
             let entered = &applied.told.outputs;
             let on = last_live(entered, |output| self.live.contains(output))
                 .or(self.opens_on.get())
                 .filter(|_| applied.sizing.states().fullscreen);
             self.opens_on.set(on);
-            applied.sizing.unmapped(on_its_way, constraints);
             applied.configured = false;
             applied.leaving_maximized = false;
             applied.geometry = None;

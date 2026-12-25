@@ -86,6 +86,12 @@ use wayland_protocols::xdg::activation::v1::server::xdg_activation_token_v1::{
     self, XdgActivationTokenV1,
 };
 use wayland_protocols::xdg::activation::v1::server::xdg_activation_v1::{self, XdgActivationV1};
+use wayland_protocols::xdg::decoration::zv1::server::zxdg_decoration_manager_v1::{
+    self, ZxdgDecorationManagerV1,
+};
+use wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::{
+    self, ZxdgToplevelDecorationV1,
+};
 use wayland_protocols::xdg::foreign::zv2::server::zxdg_exported_v2::{self, ZxdgExportedV2};
 use wayland_protocols::xdg::foreign::zv2::server::zxdg_exporter_v2::{self, ZxdgExporterV2};
 use wayland_protocols::xdg::shell::server::xdg_positioner::{self, XdgPositioner};
@@ -220,6 +226,7 @@ pub struct Offer {
     withhold_frame_callbacks: bool,
     hang_up: Option<HangUp>,
     exporter: bool,
+    frames: bool,
     activation: bool,
     tablet: bool,
     icon_sizes: Option<Vec<i32>>,
@@ -242,6 +249,7 @@ impl Default for Offer {
             withhold_frame_callbacks: false,
             hang_up: None,
             exporter: false,
+            frames: false,
             activation: false,
             tablet: false,
             icon_sizes: None,
@@ -355,6 +363,14 @@ impl Offer {
     #[must_use]
     pub fn exporter(mut self) -> Self {
         self.exporter = true;
+        self
+    }
+
+    /// Offer `zxdg_decoration_manager_v1` (`xdg-decoration`): a toplevel gets the
+    /// frame it asks for, and [`AskedToplevel::framed`] says which.
+    #[must_use]
+    pub fn frames(mut self) -> Self {
+        self.frames = true;
         self
     }
 
@@ -653,6 +669,9 @@ pub struct AskedToplevel {
     /// The place in the offer of the output it last asked to be fullscreen on;
     /// `None` where it left the choice to the compositor.
     pub fullscreen_on: Option<usize>,
+    /// Whether it last asked the compositor to draw its frame; `None` where it
+    /// asked nothing.
+    pub framed: Option<bool>,
 }
 
 /// What the compositor heard from its client.
@@ -1080,6 +1099,9 @@ impl Compositor {
         }
         if offer.activation {
             display.create_global::<Self, XdgActivationV1, ()>(1, ());
+        }
+        if offer.frames {
+            display.create_global::<Self, ZxdgDecorationManagerV1, ()>(1, ());
         }
         if offer.exporter {
             display.create_global::<Self, ZxdgExporterV2, ()>(1, ());
@@ -2071,6 +2093,64 @@ impl Dispatch<XdgActivationTokenV1, AtomicBool> for Compositor {
             }
             _ => {}
         }
+    }
+}
+
+impl GlobalDispatch<ZxdgDecorationManagerV1, ()> for Compositor {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<ZxdgDecorationManagerV1>,
+        (): &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<ZxdgDecorationManagerV1, ()> for Compositor {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZxdgDecorationManagerV1,
+        request: zxdg_decoration_manager_v1::Request,
+        (): &(),
+        _: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        if let zxdg_decoration_manager_v1::Request::GetToplevelDecoration { id, toplevel } = request
+        {
+            data_init.init(id, toplevel);
+        }
+    }
+}
+
+impl Dispatch<ZxdgToplevelDecorationV1, XdgToplevel> for Compositor {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        decoration: &ZxdgToplevelDecorationV1,
+        request: zxdg_toplevel_decoration_v1::Request,
+        toplevel: &XdgToplevel,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        let zxdg_toplevel_decoration_v1::Request::SetMode { mode } = request else {
+            return;
+        };
+        let Ok(mode) = mode.into_result() else {
+            return;
+        };
+        decoration.configure(mode);
+        if !state.is_last_toplevel(toplevel) {
+            return;
+        }
+        state.shared.note(|heard| {
+            if let Some(asked) = &mut heard.toplevel {
+                asked.framed = Some(mode == zxdg_toplevel_decoration_v1::Mode::ServerSide);
+            }
+        });
     }
 }
 
