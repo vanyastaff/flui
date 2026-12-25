@@ -7,8 +7,9 @@
 //! the product of the shown alpha ([`GroupComposite::shown_alpha`](flui_layer::GroupComposite::shown_alpha))
 //! of the scopes a parent painted the child in and of the
 //! [`PaintEffects::opacity`](crate::traits::PaintEffects::opacity) of the node and its ancestors: 0 under a
-//! mode that shows no colour of its group. A motion track of a node, of its transform or its alpha,
-//! is read at the time the walk is asked about (ADR-0439 §2).
+//! mode that shows no colour of its group. The page of a popup is on a surface of its own, so clips,
+//! alphas and scales above it say nothing of it (ADR-0536 §5). A motion track of a node, of its
+//! transform or its alpha, is read at the time the walk is asked about (ADR-0439 §2).
 //! The hooks it calls are the render objects' own and answer from `(self, size)` as it is now, so
 //! a property that changed since the paint is already the new one, and one that panics unwinds out
 //! of the walk. A node whose paint panicked is asked for no effect, transform or clip: it is the

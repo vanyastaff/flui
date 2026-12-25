@@ -6,8 +6,8 @@ use flui_foundation::geometry::Rect;
 
 /// Diverts its subtree onto the surface of a popup of its window.
 ///
-/// The subtree draws nowhere in its parent's space: the window's picture, its damage and its
-/// bounds leave it out, whatever clips, fades or moves the ancestors.
+/// The subtree draws nowhere in its parent's space: the window's picture and its damage leave it
+/// out, whatever clips, fades or moves the ancestors.
 ///
 /// ```rust
 /// use flui_foundation::geometry::Rect;

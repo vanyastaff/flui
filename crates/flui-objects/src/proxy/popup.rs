@@ -13,7 +13,8 @@ use flui_rendering::layout::{Boundary, Hooks, Render, RenderConfig, Through};
 /// it, and a pointer on the popup's surface is tested from this node
 /// ([`PipelineOwner::hit_test_from`](flui_rendering::pipeline::PipelineOwner::hit_test_from)).
 /// For a screen reader the page stays in the window's tree as a node of its own, with its bounds
-/// where the page lies, uncut.
+/// where the page lies, uncut and unscaled. An ancestor that paints none of its children, at an
+/// opacity of 0 for one, shows no page either.
 #[derive(Debug, RenderConfig)]
 pub struct RenderPopup {
     #[affects(paint)]
