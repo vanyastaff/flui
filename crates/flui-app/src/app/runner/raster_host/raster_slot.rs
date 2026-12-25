@@ -365,7 +365,10 @@ impl RasterSlot {
     /// settled: the window's pacing then waits for their settlement, which
     /// wakes it, instead of arming its fallback.
     #[cfg_attr(
-        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        all(
+            any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+            not(all(test, feature = "testing"))
+        ),
         expect(dead_code, reason = "only the desktop loop turns a raster thread")
     )]
     pub(crate) fn has_pending(&self) -> bool {
