@@ -733,6 +733,92 @@ impl TextStore for Broken {
     }
 }
 
+/// The store of a field closes the owner as it takes the commit, in a frame: the close finds nobody owed a run yet,
+/// and the commit is written all the same.
+fn a_commit_whose_store_closes_the_owner_is_written() {
+    let (owner, text) = meddled(|owner| owner.close(), || {});
+    owner.set_transaction_open(true);
+    owner.complete_composition();
+    assert_eq!(text.composition(), None);
+}
+
+/// A store that fails to say how many grants wait in it is owed a run: one of them may be the commit. A close
+/// runs what is owed and cancels the rest.
+fn a_store_that_fails_to_count_its_grants_is_run_at_the_close() {
+    let fails = Cell::new(true);
+    let (owner, text) = meddled(|_| {}, move || assert!(!fails.take(), "the count"));
+    owner.set_transaction_open(true);
+    expect_panic("the count", || owner.complete_composition());
+    owner.close();
+    assert_eq!(text.composition(), None);
+}
+
+/// An owner whose field composes in a store with code of its own: `taken` runs once the store took a lock's grant, and
+/// `counted` as it is asked how many of them wait.
+fn meddled(
+    taken: impl Fn(&TextInputOwner) + 'static,
+    counted: impl Fn() + 'static,
+) -> (Rc<TextInputOwner>, Rc<InMemoryTextStore>) {
+    let owner = TextInputOwner::new(TextInputBackend::Push(Rc::new(Push::default())));
+    let text = composing_store();
+    let asked = Rc::downgrade(&owner);
+    let meddling = Meddling {
+        text: Rc::clone(&text),
+        taken: Box::new(move || {
+            if let Some(owner) = asked.upgrade() {
+                taken(&owner);
+            }
+        }),
+        counted: Box::new(counted),
+    };
+    let client = TextInputClient::new(Rc::new(meddling));
+    owner.handle().attach(client).expect("attach");
+    (owner, text)
+}
+
+struct Meddling {
+    text: Rc<InMemoryTextStore>,
+    taken: Box<dyn Fn()>,
+    counted: Box<dyn Fn()>,
+}
+
+impl TextStore for Meddling {
+    fn status(&self) -> TextStoreStatus {
+        self.text.status()
+    }
+
+    fn request_lock(
+        &self,
+        grant: LockGrant,
+        timing: LockTiming,
+    ) -> Result<LockOutcome, TextStoreError> {
+        let outcome = self.text.request_lock(grant, timing);
+        (self.taken)();
+        outcome
+    }
+
+    fn run_deferred_grants(&self) -> usize {
+        self.text.run_deferred_grants()
+    }
+
+    fn pending_grants(&self) -> usize {
+        (self.counted)();
+        self.text.pending_grants()
+    }
+
+    fn set_commit_gate(&self, gate: CommitGate) {
+        self.text.set_commit_gate(gate);
+    }
+
+    fn set_observer(&self, observer: Option<Rc<dyn TextStoreObserver>>) {
+        self.text.set_observer(observer);
+    }
+
+    fn press_target_at(&self, point: Point<f64>) -> Result<PressTarget, TextStoreError> {
+        self.text.press_target_at(point)
+    }
+}
+
 /// A field's store as a widget's is: it takes locks for as long as its owner serves it.
 struct Field {
     text: Rc<InMemoryTextStore>,
@@ -851,6 +937,14 @@ fn the_owner_drives_its_text_store_host() {
         (
             "a close ahead of a completion",
             a_close_ahead_of_a_completion_leaves_it_to_the_store,
+        ),
+        (
+            "a store that closes its owner",
+            a_commit_whose_store_closes_the_owner_is_written,
+        ),
+        (
+            "a store that fails to count",
+            a_store_that_fails_to_count_its_grants_is_run_at_the_close,
         ),
         (
             "a frame ahead of a completion",

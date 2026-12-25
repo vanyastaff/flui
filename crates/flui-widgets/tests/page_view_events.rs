@@ -64,7 +64,7 @@ fn page_change_writes_a_signal_after_the_frame() {
     };
     let mut t = mounted(&probe);
 
-    controller.jump_to_page(2);
+    controller.jump_to_page(2).expect("no build runs");
     assert_eq!(
         probe.value(),
         Ok(0),
@@ -100,8 +100,8 @@ fn page_changes_in_one_frame_are_delivered_in_order() {
     };
     let mut t = mounted(&probe);
 
-    controller.jump_to_page(1);
-    controller.jump_to_page(2);
+    controller.jump_to_page(1).expect("no build runs");
+    controller.jump_to_page(2).expect("no build runs");
     t.pump();
 
     assert_eq!(*delivered.borrow(), [1, 2], "both pages, in order");
@@ -148,7 +148,7 @@ fn a_page_view_unmounted_before_it_rebuilds_drops_its_recorded_change() {
     let mut t = mounted(&probe);
     let drops_while_mounted = drops.get();
 
-    controller.jump_to_page(2);
+    controller.jump_to_page(2).expect("no build runs");
     show.set(false);
     t.replace_root(root(&probe));
     t.pump();
@@ -215,7 +215,7 @@ fn a_page_view_unmounted_after_queueing_a_change_delivers_nothing() {
     // list's offset far past the first item; the build phase still reaches
     // the mounted page view, whose `build` queues the page, and the list's
     // layout then evicts it.
-    controller.jump_to_page(2);
+    controller.jump_to_page(2).expect("no build runs");
     offset.set(PAGE * 10.0);
     let ((), log) = flui_testing::log_capture::capture(|| t.replace_root(root(&probe)));
     t.pump();
@@ -254,7 +254,7 @@ fn the_latest_callback_receives_a_queued_page_change() {
     };
     let mut t = mounted(&probe);
 
-    controller.jump_to_page(2);
+    controller.jump_to_page(2).expect("no build runs");
     generation.set(2);
     t.replace_root(root(&probe));
     t.pump();
@@ -277,7 +277,7 @@ fn a_refused_page_change_write_is_reported_not_panicked() {
     };
     let mut t = mounted(&probe);
 
-    controller.jump_to_page(1);
+    controller.jump_to_page(1).expect("no build runs");
     let ((), log) = flui_testing::log_capture::capture(|| t.pump());
 
     assert!(
@@ -353,8 +353,8 @@ fn a_panicking_page_change_does_not_discard_the_later_pages() {
     };
     let mut app = crate::common::lay_out(probe.view(), crate::common::tight(PAGE, PAGE));
 
-    controller.jump_to_page(1);
-    controller.jump_to_page(2);
+    controller.jump_to_page(1).expect("no build runs");
+    controller.jump_to_page(2).expect("no build runs");
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.tick()));
     assert!(panicked.is_err(), "the callback's panic propagates");
     app.tick();
