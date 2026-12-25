@@ -43,11 +43,14 @@
 //! the last input, and a change of it drops every record before the pass, so
 //! no previous content is there to keep from.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
 use flui_layer::{BoundaryContent, Chunk, Entry, Lineage};
 use rustc_hash::FxHashMap;
+
+use super::child_order::PaintedChildren;
 
 /// The content a boundary published before the pass that repaints it, for
 /// that pass to keep the unchanged chunks of.
@@ -199,6 +202,29 @@ impl PaintedSlots {
         }
         self.words_from
             .is_some_and(|from| set_bit(stack, from, slot))
+    }
+
+    /// Records that the slots `run` of `slots` are painted after those of `painted`, as
+    /// [`Self::paint`] records each in turn.
+    pub(super) fn paint_run(
+        &mut self,
+        stack: &mut Vec<u64>,
+        slots: usize,
+        painted: &PaintedChildren,
+        run: Range<usize>,
+    ) {
+        let past = self
+            .range
+            .is_none_or(|(lowest, highest)| run.start > highest || run.end <= lowest);
+        if past && self.words_from.is_none() && !run.is_empty() {
+            let (lowest, highest) = self.range.unwrap_or((run.start, run.end - 1));
+            self.range = Some((lowest.min(run.start), highest.max(run.end - 1)));
+        } else {
+            for slot in run.clone() {
+                // Those of the run before it are painted too.
+                self.paint(stack, slots, painted.slots().chain(run.start..slot), slot);
+            }
+        }
     }
 
     /// Gives the node's words back to the stack, after its children gave

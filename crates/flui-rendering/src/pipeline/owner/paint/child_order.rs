@@ -5,6 +5,8 @@
 //! and keep no list for it: [`PaintedChildren`] counts such a run, and writes
 //! the whole list out, that run included, at the first child that leaves it.
 
+use std::ops::Range;
+
 use smallvec::SmallVec;
 
 use crate::context::FragmentScope;
@@ -79,6 +81,18 @@ impl PaintedChildren {
             slot,
             opacity: self.opacity(),
         });
+    }
+
+    /// Records the children in `slots` as painted here, one after another, after the ones before
+    /// them.
+    pub(super) fn paint_run(&mut self, slots: Range<usize>) {
+        if self.listed.is_none() && slots.start == self.plain && self.opacity() == 1.0 {
+            self.plain = slots.end;
+        } else {
+            for slot in slots {
+                self.paint(slot);
+            }
+        }
     }
 
     /// Records `child` as painted after the ones before it.

@@ -354,6 +354,9 @@ impl PipelineOwner {
         self.baseline_reads.evict(members);
         self.semantics_regions.kept.evict(members);
         evict_records(&mut self.last_child_paint_orders, members, |_, _| {});
+        if let Some(scratch) = self.paint_scratch.as_mut() {
+            scratch.evict(members);
+        }
         // The scene nodes of the removed boundaries are retired by the paint
         // that republishes the parent naming them.
         evict_records(&mut self.boundary_records, members, |id, record| {

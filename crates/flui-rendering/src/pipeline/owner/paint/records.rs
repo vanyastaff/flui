@@ -544,13 +544,8 @@ impl PipelineOwner {
     /// that serves the update would stop above `id`, and the request would
     /// stay on the node with nothing queued for it.
     pub(in crate::pipeline::owner) fn forget_reaches_over(&mut self, id: RenderId) {
-        let Some(scratch) = self.paint_scratch.as_mut() else {
-            return;
-        };
-        let mut current = Some(id);
-        while let Some(node) = current {
-            scratch.composer.reach.forget(node);
-            current = self.render_tree.parent(node);
+        if let Some(scratch) = self.paint_scratch.as_mut() {
+            scratch.composer.reach.forget_over(&self.render_tree, id);
         }
     }
 }

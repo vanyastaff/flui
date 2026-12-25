@@ -138,6 +138,8 @@ impl PipelineOwner {
             anchor,
         } = recorded;
         let children = render_node.children().len();
+        // Its children's reaches are learned again below.
+        composer.work.reach.blocks.forget(node_id);
         let mut painted_children = PaintedChildren::default();
         let mut reach = FragmentReach::new(cull, own);
         // Whether the walk came to something that only a paint bounds: the rest of the
