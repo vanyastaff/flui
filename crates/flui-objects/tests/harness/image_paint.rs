@@ -1,5 +1,6 @@
 //! Rows of `RenderImage` (`crates/flui-objects/src/image/render_image.rs`): what it answers
-//! before its image resolves, what its colour, blend mode and opacity setters mark, how a
+//! before its image resolves, what its colour, blend mode, inversion and opacity setters mark,
+//! the one colour filter its tint and inversion draw with, how a
 //! decode reduced below its source lays out and draws, a nine-slice of one included, and what
 //! its layout writes to its `DisplayDemand`. The pixels those properties paint are held by the
 //! facade's `image_paint_readback` rows.
@@ -10,7 +11,7 @@ use std::rc::Rc;
 use flui_foundation::geometry::{Rect, Size};
 use flui_objects::{DisplayDemand, RenderImage};
 use flui_painting::DrawOp;
-use flui_painting::paint::{BlendMode, FilterQuality, Image};
+use flui_painting::paint::{BlendMode, ColorFilter, ColorMatrix, FilterQuality, Image};
 use flui_painting::styling::Color;
 use flui_painting::{Alignment, BoxFit, ImagePlacement};
 use flui_rendering::RenderUpdateImpact;
@@ -98,7 +99,7 @@ pub(super) fn harness_image_intrinsics_are_finite_before_the_image_resolves() {
     }
 }
 
-/// The colour, its blend mode and the opacity each mark paint and nothing else when they
+/// The colour, its blend mode, the inversion and the opacity each mark paint and nothing else when they
 /// change, and nothing when set to the value already held: the opacity compares after it is
 /// clamped, so an out-of-range or NaN opacity that clamps to the held one is no change.
 pub(super) fn harness_image_paint_properties_mark_paint_only_on_a_change() {
@@ -111,7 +112,7 @@ pub(super) fn harness_image_paint_properties_mark_paint_only_on_a_change() {
     /// One setter call on the image, returning the impact it marks.
     type Set = fn(&mut RenderImage) -> RenderUpdateImpact;
     assert_eq!(image.filter_quality(), FilterQuality::Low);
-    let steps: [(&str, Set, RenderUpdateImpact); 19] = [
+    let steps: [(&str, Set, RenderUpdateImpact); 23] = [
         ("no colour, as held", |image| image.set_color(None), none),
         (
             "a colour",
@@ -143,6 +144,22 @@ pub(super) fn harness_image_paint_properties_mark_paint_only_on_a_change() {
             "the same mode",
             |image| image.set_color_blend_mode(BlendMode::Modulate),
             none,
+        ),
+        (
+            "not inverted, as held",
+            |image| image.set_invert_colors(false),
+            none,
+        ),
+        ("inverted", |image| image.set_invert_colors(true), paint),
+        (
+            "inverted again",
+            |image| image.set_invert_colors(true),
+            none,
+        ),
+        (
+            "not inverted",
+            |image| image.set_invert_colors(false),
+            paint,
         ),
         (
             "full opacity, as held",
@@ -660,5 +677,65 @@ pub(super) fn harness_image_filter_quality_marks_needs_paint_and_reaches_display
         assert!(!run.owner().has_dirty_nodes());
         let idle = run.pump();
         assert!(!idle.painted);
+    }
+}
+
+/// The tint and the inversion draw every region through one colour filter, the inversion
+/// after the tint: a `Mode` for the tint alone, the inversion matrix alone, a
+/// `ModeThenMatrix` of the two, and no filter for neither. A nine-slice draws its nine
+/// regions with the same filter.
+pub(super) fn harness_image_draws_its_tint_then_its_inversion_as_one_filter() {
+    let invert = ColorMatrix::invert();
+    let cases: [(&str, Option<Color>, bool, Option<ColorFilter>); 4] = [
+        ("neither", None, false, None),
+        (
+            "the tint",
+            Some(Color::GREEN),
+            false,
+            Some(ColorFilter::mode(Color::GREEN, BlendMode::Modulate)),
+        ),
+        (
+            "the inversion",
+            None,
+            true,
+            Some(ColorFilter::matrix(invert)),
+        ),
+        (
+            "the tint, then the inversion",
+            Some(Color::GREEN),
+            true,
+            Some(ColorFilter::mode_then_matrix(
+                Color::GREEN,
+                BlendMode::Modulate,
+                invert,
+            )),
+        ),
+    ];
+    for placement in [
+        ImagePlacement::fitted(BoxFit::Fill, Alignment::CENTER),
+        ImagePlacement::sliced(Rect::from_ltrb(2.0, 2.0, 6.0, 6.0)),
+    ] {
+        for (case, color, inverted, expected) in cases {
+            let mut image = RenderImage::from_image(pixels(8, 8), placement);
+            let _ = image.set_color(color)
+                | image.set_color_blend_mode(BlendMode::Modulate)
+                | image.set_invert_colors(inverted);
+            let run = RenderTester::mount(box_node(image))
+                .with_size(Size::new(32.0, 32.0))
+                .run_frame();
+            let filters: Vec<Option<ColorFilter>> = run
+                .draw_list()
+                .iter()
+                .filter_map(|command| match &command.op {
+                    DrawOp::ImageRegion { region, .. } => Some(command.payload(*region).filter),
+                    _ => None,
+                })
+                .collect();
+            assert!(!filters.is_empty(), "{case}, {placement:?}: a region drawn");
+            assert!(
+                filters.iter().all(|filter| *filter == expected),
+                "{case}, {placement:?}: {filters:?}, expected {expected:?} on each"
+            );
+        }
     }
 }

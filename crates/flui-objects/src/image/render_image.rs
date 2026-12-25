@@ -3,8 +3,8 @@
 //! The box size preserves the logical aspect ratio of the image's source;
 //! the placement (fit, alignment and repetition, or a stretchable centre
 //! slice) decides only where the image is painted inside that box. A colour,
-//! its blend mode and an opacity change only how each drawn pixel is
-//! coloured.
+//! its blend mode, an inversion and an opacity change only how each drawn
+//! pixel is coloured.
 //!
 //! The source's size is held apart from the pixels drawn (ADR-0422 §6): a
 //! decode reduced to the size its layout shows lays out, and answers
@@ -15,7 +15,7 @@ use flui_foundation::Leaf;
 use flui_foundation::geometry::{Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::ImagePlacement;
-use flui_painting::paint::{BlendMode, ColorFilter, FilterQuality, Image, Paint};
+use flui_painting::paint::{BlendMode, ColorFilter, ColorMatrix, FilterQuality, Image, Paint};
 use flui_painting::styling::Color;
 
 use flui_rendering::{
@@ -34,7 +34,8 @@ use super::DisplayDemand;
 /// - Placement inside the box: any [`BoxFit`](flui_painting::BoxFit) at a
 ///   fractional alignment, optional repetition, or a nine-slice centre
 /// - Intrinsic size queries based on the source's dimensions
-/// - A colour blended into each pixel, then an opacity, both paint-only
+/// - A colour blended into each pixel, then an inversion, then an opacity,
+///   all paint-only
 /// - A [`DisplayDemand`] its layout writes, for the widget that chooses the
 ///   size the image decodes at
 #[derive(Debug, Clone)]
@@ -71,8 +72,11 @@ pub struct RenderImage {
     /// the pixel the destination. Source-in by default, which keeps the
     /// image's transparent pixels transparent.
     color_blend_mode: BlendMode,
-    /// Multiplies each pixel's alpha after the colour is blended, in
-    /// `0.0..=1.0`.
+    /// Replaces each pixel's red, green and blue by their complements, after
+    /// `color` is blended and before the opacity applies.
+    invert_colors: bool,
+    /// Multiplies each pixel's alpha after the colour is blended and the
+    /// pixel inverted, in `0.0..=1.0`.
     opacity: f64,
     /// How the image is sampled when scaled. Paint-only.
     filter_quality: FilterQuality,
@@ -93,6 +97,7 @@ impl RenderImage {
             placement,
             color: None,
             color_blend_mode: BlendMode::SrcIn,
+            invert_colors: false,
             opacity: 1.0,
             filter_quality: FilterQuality::Low,
             display_demand: None,
@@ -213,6 +218,18 @@ impl RenderImage {
         flui_rendering::RenderUpdateImpact::PAINT
     }
 
+    /// Sets whether each pixel's red, green and blue are replaced by their
+    /// complements. The inversion applies after the colour is blended and
+    /// before the opacity, as Flutter 3.50.3 applies `invertColors` after a
+    /// paint's colour filter. Paint-only.
+    pub fn set_invert_colors(&mut self, invert_colors: bool) -> flui_rendering::RenderUpdateImpact {
+        if self.invert_colors == invert_colors {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.invert_colors = invert_colors;
+        flui_rendering::RenderUpdateImpact::PAINT
+    }
+
     /// Sets the opacity multiplied into each pixel's alpha after the colour.
     /// Values outside `0.0..=1.0` are clamped and NaN is zero, as
     /// [`PaintOpacity::new`] takes them. Paint-only.
@@ -313,6 +330,23 @@ impl RenderImage {
         ))
     }
 
+    /// The one colour filter of every drawn region: the tint, then the
+    /// inversion over its result, as Flutter 3.50.3's Impeller wraps a
+    /// paint's colour filter in its inversion (`impeller/display_list/paint.cc`).
+    fn color_filter(&self) -> Option<ColorFilter> {
+        let invert = ColorMatrix::invert();
+        match (self.color, self.invert_colors) {
+            (None, false) => None,
+            (Some(color), false) => Some(ColorFilter::mode(color, self.color_blend_mode)),
+            (None, true) => Some(ColorFilter::matrix(invert)),
+            (Some(color), true) => Some(ColorFilter::mode_then_matrix(
+                color,
+                self.color_blend_mode,
+                invert,
+            )),
+        }
+    }
+
     /// The image's logical size: source pixels divided by the scale. May
     /// overflow to infinity for a tiny scale; the placement bounds it.
     fn natural_size(&self) -> Size {
@@ -393,6 +427,8 @@ impl Inspect for RenderImage {
         out.field("color", &self.color);
         out.field("color_blend_mode", &self.color_blend_mode)
             .default(&BlendMode::SrcIn);
+        out.field("invert_colors", &self.invert_colors)
+            .default(&false);
         out.field("opacity", &self.opacity)
             .unit(Unit::Fraction)
             .default(&1.0_f64);
@@ -443,10 +479,7 @@ impl RenderBox for RenderImage {
         // paint's colour, so the tint applies first and the opacity after it,
         // as Flutter 3.50.1's Impeller draws an image with a colour filter
         // (`Canvas::DrawImageRect` defers the opacity to the filter).
-        let filter = self.color.map(|color| ColorFilter::Mode {
-            color,
-            blend_mode: self.color_blend_mode,
-        });
+        let filter = self.color_filter();
         let paint = (self.opacity < 1.0 || self.filter_quality != FilterQuality::Low).then(|| {
             Paint::fill(Color::WHITE.with_opacity(self.opacity))
                 .with_filter_quality(self.filter_quality)
