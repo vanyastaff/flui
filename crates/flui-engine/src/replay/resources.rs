@@ -67,17 +67,17 @@ impl ReplayResources {
         lowered
     }
 
-    /// Returns the frame graph's bound textures to `layer_pool`.
-    pub(crate) fn release_frame_graph(&mut self, layer_pool: &mut TexturePool) {
-        self.frame_graph.release(layer_pool);
+    /// Gives back the frame graph's bound textures.
+    pub(crate) fn release_frame_graph(&mut self) {
+        self.frame_graph.release();
     }
 
-    /// Returns the frame graph's bound textures and any live 3D textures held
-    /// by prepared scenes to `layer_pool` so a subsequent pool eviction can
-    /// drop them (ADR-0458 §3 M12).
-    pub(crate) fn reclaim(&mut self, layer_pool: &mut TexturePool) {
-        self.frame_graph.release(layer_pool);
-        self.release_scene3d_live(0, layer_pool);
+    /// Gives back the frame graph's bound textures and any live 3D textures
+    /// held by prepared scenes, so a subsequent pool eviction can drop them
+    /// (ADR-0458 §3 M12).
+    pub(crate) fn reclaim(&mut self) {
+        self.frame_graph.release();
+        self.release_scene3d_live(0);
     }
 
     /// Lets the 3D scenes' scratch go, under critical memory pressure.
@@ -85,13 +85,10 @@ impl ReplayResources {
         self.scene3d.release_scratch();
     }
 
-    /// Returns the live surfaces that prepared scenes sample to `layer_pool`,
-    /// from position `from` on (ADR-0432).
-    pub(crate) fn release_scene3d_live(&mut self, from: usize, layer_pool: &mut TexturePool) {
-        let from = from.min(self.scene3d.held_live.len());
-        for texture in self.scene3d.held_live.drain(from..) {
-            layer_pool.release(texture);
-        }
+    /// Gives back the live surfaces that prepared scenes sample, from position
+    /// `from` on (ADR-0432).
+    pub(crate) fn release_scene3d_live(&mut self, from: usize) {
+        self.scene3d.held_live.truncate(from);
     }
 
     /// Exclusive access to the LUT cache.

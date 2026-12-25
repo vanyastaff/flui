@@ -125,8 +125,7 @@ impl FramePainter {
         // A recording that samples a slot the repack freed misses at its next
         // splice, by the generation it holds.
         let _ = self.resources.texture_cache_mut().repack_atlas();
-        let layer_pool = self.resources.layer_texture_pool_mut();
-        self.replay.clips.kept.end_draw(layer_pool);
+        self.replay.clips.kept.end_draw();
         self.with_holders(|ledger, holders| {
             let _ = evict_aged(ledger, holders);
             let budget = ledger.budget();
@@ -263,10 +262,9 @@ impl FramePainter {
     /// not end to the layer pool, so its idle textures can go, and drops the
     /// replay's bindings and scratch, which the next frame builds again.
     fn return_frame_textures(&mut self) {
-        self.replay_resources
-            .reclaim(self.resources.layer_texture_pool_mut());
+        self.replay_resources.reclaim();
         let replay = &mut self.replay;
-        replay.reclaim(self.resources.layer_texture_pool_mut());
+        replay.reclaim();
     }
 
     /// What follows an eviction: a bind group over an evicted image goes now

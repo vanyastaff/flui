@@ -122,9 +122,6 @@ impl GpuReplay {
         target: RenderTarget<'_>,
     ) -> Result<()> {
         if !op.draws_anything() {
-            if let Some(resolved) = prepared {
-                resolved.give_back(ctx.resources.layer_texture_pool_mut());
-            }
             return Ok(());
         }
         if op.clamped > 0 {
@@ -159,8 +156,7 @@ impl GpuReplay {
                         .push(recording);
                 }
                 // Recorded in place, ahead of every later use of the pool.
-                ctx.replay_resources
-                    .release_scene3d_live(held_from, ctx.resources.layer_texture_pool_mut());
+                ctx.replay_resources.release_scene3d_live(held_from);
                 prepared.resolved
             }
             (
@@ -192,7 +188,7 @@ impl GpuReplay {
                 f64::from(op.origin_and_x[2]),
                 f64::from(op.axis_y[1]),
             );
-            let composited = self.composite_group_texture(
+            return self.composite_group_texture(
                 resolved_1x.view(),
                 GroupCompositeSpec {
                     bounds,
@@ -215,8 +211,6 @@ impl GpuReplay {
                 ctx,
                 target,
             );
-            resolved_1x.give_back(ctx.resources.layer_texture_pool_mut());
-            return composited;
         }
 
         let unclipped = crate::record::clip_chain::ClipChain::default();
@@ -233,13 +227,7 @@ impl GpuReplay {
             ctx,
         );
         self.uniform_size = prev_size;
-        self.viewport_bind_group = match binding {
-            Ok(bg) => bg,
-            Err(err) => {
-                resolved_1x.give_back(ctx.resources.layer_texture_pool_mut());
-                return Err(err);
-            }
-        };
+        self.viewport_bind_group = binding?;
 
         self.texture_batch.clear();
         let quad_inst = TextureInstance::new(
@@ -266,7 +254,6 @@ impl GpuReplay {
             None,
             ctx,
         );
-        resolved_1x.give_back(ctx.resources.layer_texture_pool_mut());
         if !chain.is_unclipped()
             && let Ok(unclipped_bg) =
                 self.prepare_unclipped_binding(ctx.device, ctx.pipelines, ctx.resources)
@@ -315,13 +302,7 @@ impl GpuReplay {
         if let Some(pool) = segment_pool {
             pool.park_segment(layer.final_segment.into_boxed());
         }
-        match out {
-            Ok(()) => Ok(surface),
-            Err(error) => {
-                ctx.resources.layer_texture_pool_mut().release(surface);
-                Err(error)
-            }
-        }
+        out.map(|()| surface)
     }
 }
 

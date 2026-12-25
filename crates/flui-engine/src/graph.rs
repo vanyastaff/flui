@@ -266,7 +266,7 @@ mod tests {
             assert!(bindings.get(dead_chain_dst).is_none());
             assert!(bindings.get(dead_snapshot).is_none());
             assert!(bindings.get(live_stage).is_some());
-            bindings.release(&mut pool);
+            bindings.release();
         }
     }
 
@@ -574,7 +574,7 @@ mod tests {
         let mut bindings = TransientBindings::default();
         bindings.materialize(&graph.textures, &graph.schedule, &mut pool);
         assert_eq!(bindings.physical_count(), 2);
-        bindings.release(&mut pool);
+        bindings.release();
     }
 
     #[test]

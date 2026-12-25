@@ -30,7 +30,7 @@ use crate::{
         memory::{
             DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder, MemoryLedger,
         },
-        texture_pool::{IDLE_EVICTION_DRAWS, PooledTexture, TexturePool},
+        texture_pool::{IDLE_EVICTION_DRAWS, PooledTexture},
     },
 };
 
@@ -103,9 +103,9 @@ impl SceneImageKey {
 
 /// The image a scene composites from.
 pub(crate) enum ResolvedImage {
-    /// Lent by the layer pool for this frame: back to it once composited.
+    /// Lent by the layer pool for this frame, and back in it once dropped.
     Pooled(PooledTexture),
-    /// A view of an image its slot's cache owns.
+    /// A view of an image its slot's cache owns, which never goes to the pool.
     Kept(wgpu::TextureView),
 }
 
@@ -114,17 +114,6 @@ impl ResolvedImage {
         match self {
             Self::Pooled(texture) => texture.view(),
             Self::Kept(view) => view,
-        }
-    }
-
-    /// Gives a pooled image back to `pool`. A kept image's texture belongs to its
-    /// cache, never to the pool: giving it back leaves it there, on the composite's
-    /// success and on its error path alike, so the pool never lends out a texture a
-    /// key still points at.
-    pub(crate) fn give_back(self, pool: &mut TexturePool) {
-        match self {
-            Self::Pooled(texture) => pool.release(texture),
-            Self::Kept(_) => {}
         }
     }
 }
@@ -198,9 +187,8 @@ impl SceneImageCache {
     /// The image kept for `key` that shows `scene`, marked used by the open draw.
     ///
     /// The view handed out here is of a texture the cache owns, not the layer pool:
-    /// the composite gives it back through [`ResolvedImage::give_back`], which leaves
-    /// it with the cache on every exit, an error included, so no later acquire of the
-    /// pool can draw over an image a key still points at.
+    /// it goes on as [`ResolvedImage::Kept`], whose drop gives the pool nothing, so no
+    /// later acquire of the pool can draw over an image a key still points at.
     pub(crate) fn look_up(
         &mut self,
         key: &SceneImageKey,

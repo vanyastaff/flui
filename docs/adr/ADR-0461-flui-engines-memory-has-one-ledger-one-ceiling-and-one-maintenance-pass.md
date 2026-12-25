@@ -38,7 +38,8 @@
 - **Revised:** 2026-12-23: the clip masks of the last draws are a cache too, of eight draws (§1, §2,
   [ADR-0499](ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md) §6);
   2026-12-24: §6, what a device takes before a frame asks;
-  2026-12-25: §3, the floor of the budget follows the kind of the device
+  2026-12-25: §3, the floor of the budget follows the kind of the device;
+  2026-12-25: §4, a pooled texture goes back as its handle drops
 - **Sources:** `gfx-rs/wgpu@v31.0.1`; Skia `chrome/m161`; `flutter/flutter@3.50.1`;
   `zed-industries/gpui@72729192`; `linebender/vello@v0.12.1`; Android `ComponentCallbacks2`
   (<https://developer.android.com/reference/android/content/ComponentCallbacks2>) and AOSP HWUI
@@ -279,7 +280,8 @@ Count bounds stay where they bound a lookup rather than memory: the path cache's
 ### §4. One pass, and pressure
 
 `FramePainter::finish_frame` ends every painter frame: it rewinds the buffer and uniform pools,
-ends the layer pool's loans and closes the frame's memory (`FramePainter::end_frame_memory`). In
+ends the multisample attachments and closes the frame's memory (`FramePainter::end_frame_memory`).
+A pooled texture is lent until its handle drops, on whatever exit of the frame (`PooledTexture`). In
 an executor's turn the memory pass waits for `end_turn`, after every window of the turn has drawn,
 so no window's pass evicts the entries a window the turn has not drawn yet is about to use;
 outside a turn, and for a headless renderer or a caller's painter, it runs at the frame's end. The

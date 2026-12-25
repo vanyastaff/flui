@@ -1140,9 +1140,7 @@ fn offscreen_pool_reuses_a_resized_working_set() {
     let original: Vec<_> = (0..4)
         .map(|_| pool.acquire(16, 16, READBACK_FORMAT))
         .collect();
-    for entry in original {
-        pool.release(entry);
-    }
+    drop(original);
     let resized: Vec<_> = (0..4)
         .map(|_| pool.acquire(32, 32, READBACK_FORMAT))
         .collect();
@@ -1150,9 +1148,7 @@ fn offscreen_pool_reuses_a_resized_working_set() {
         .iter()
         .map(|entry| entry.texture().clone())
         .collect();
-    for entry in resized {
-        pool.release(entry);
-    }
+    drop(resized);
     let reused: Vec<_> = (0..4)
         .map(|_| pool.acquire(32, 32, READBACK_FORMAT))
         .collect();
@@ -1163,9 +1159,7 @@ fn offscreen_pool_reuses_a_resized_working_set() {
             "the resized effect working set reuses its GPU allocations"
         );
     }
-    for entry in reused {
-        pool.release(entry);
-    }
+    drop(reused);
 }
 
 /// The second draw hits the same local geometry, but must use its current

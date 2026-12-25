@@ -426,7 +426,7 @@ fn a_layer_filter_chain_binds_two_textures_of_its_size() {
 
     // 3 filters (<= MAX_FUSED_COLOR_FILTERS) collapse into a single fused pass.
     let mut frame = crate::graph::FrameGraph::default();
-    let mut builder = frame.begin(FORMAT, 8192, pool);
+    let mut builder = frame.begin(FORMAT, 8192);
     let attachment = builder.import_attachment("Frame Attachment");
     let content = builder.filter_input((40, 40));
     let filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
@@ -442,12 +442,12 @@ fn a_layer_filter_chain_binds_two_textures_of_its_size() {
     let (_, steps) = frame.layer(Some(stage));
     assert_eq!(steps.len(), 1, "3 filters must fuse into 1 pass");
     assert_stored_only_for_later_readers(frame.graph());
-    frame.release(pool);
+    frame.release();
 
     // 17 filters (> 2 * MAX_FUSED_COLOR_FILTERS) emit 3 fused passes that
     // ping-pong four textures of one size in two physical slots.
     let mut frame = crate::graph::FrameGraph::default();
-    let mut builder = frame.begin(FORMAT, 8192, pool);
+    let mut builder = frame.begin(FORMAT, 8192);
     let attachment = builder.import_attachment("Frame Attachment");
     let content = builder.filter_input((40, 40));
     let mut long_filters: crate::record::command_ir::LayerFilterChain = smallvec::SmallVec::new();
@@ -467,7 +467,7 @@ fn a_layer_filter_chain_binds_two_textures_of_its_size() {
         "four textures of one size in two slots"
     );
     assert_stored_only_for_later_readers(frame.graph());
-    frame.release(pool);
+    frame.release();
 }
 
 /// The one layer `layer` holds.

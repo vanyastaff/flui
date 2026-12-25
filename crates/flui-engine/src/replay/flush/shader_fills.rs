@@ -569,10 +569,7 @@ impl GpuReplay {
                 replay.draw_fill_in(inputs, index, pass, size, ctx.device, ctx.pipelines);
             },
         );
-        if let Err(error) = drawn {
-            scratch.release(ctx.resources.layer_texture_pool_mut());
-            return Err(error);
-        }
+        drawn?;
         scratch.composite(
             ctx.pipelines.portable_coverage(ctx.device),
             ctx.device,
@@ -639,7 +636,6 @@ impl GpuReplay {
             )
         });
         self.viewport_bind_group = clip_of_run;
-        ctx.resources.layer_texture_pool_mut().release(layer);
         blended
     }
 }

@@ -418,8 +418,7 @@ impl FramePainter {
             .drawing_mut()
             .discard();
         self.retire_prepared_after_external_submit();
-        self.replay
-            .finish_external_frame(self.resources.layer_texture_pool_mut());
+        self.replay.finish_external_frame();
         // Every encoded flush in this frame must retain distinct writable buffers
         // until the final submission. Resetting after a render aliases encoders.
         self.resources.buffer_pool_mut().reset();
@@ -439,7 +438,7 @@ impl FramePainter {
         // Rewinding per `render` would alias a backdrop-flush uniform with a
         // final-render uniform in the same frame (`UniformPool::reset_frame`).
         self.resources.uniform_pool_mut().reset_frame();
-        self.resources.end_frame_loans();
+        self.resources.end_sample_attachments();
         // After the final submit every pooled buffer is free, and an object a
         // holder drops stays counted until the submissions that read it
         // finish, so the pass never frees memory the frame in flight reads.
@@ -708,7 +707,7 @@ impl FramePainter {
     }
 
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn transient_scratch_bytes(&self) -> (usize, usize) {
+    pub(crate) fn transient_scratch_bytes(&mut self) -> (usize, usize) {
         self.resources.transient_scratch_bytes()
     }
 
@@ -1529,8 +1528,7 @@ impl FramePainter {
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn release_frame_graph_for_test(&mut self) {
-        self.replay_resources
-            .release_frame_graph(self.resources.layer_texture_pool_mut());
+        self.replay_resources.release_frame_graph();
     }
 
     /// Drops every kept recording, as a raster panic does (ADR-0304 §10).

@@ -286,13 +286,8 @@ impl GpuReplay {
                     ctx.encoder,
                 )?;
                 let bytes = bytemuck::bytes_of(instance);
-                if let Err(err) = ctx
-                    .resources
-                    .reserve_prepared(crate::device::domain::PreparedCost::objects(2))
-                {
-                    scratch.release(ctx.resources.layer_texture_pool_mut());
-                    return Err(err);
-                }
+                ctx.resources
+                    .reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
                 let buffer = ctx
                     .resources
                     .buffer_pool_mut()
@@ -313,7 +308,7 @@ impl GpuReplay {
                         .as_ref()
                         .unwrap_or_else(|| ctx.resources.texture_cache().sdr_range()),
                 );
-                let filter_binding = match filter
+                let filter_binding = filter
                     .map(|filter| {
                         filter.prepare_bind_group(
                             ctx.device,
@@ -321,14 +316,7 @@ impl GpuReplay {
                             ctx.resources,
                         )
                     })
-                    .transpose()
-                {
-                    Ok(binding) => binding,
-                    Err(err) => {
-                        scratch.release(ctx.resources.layer_texture_pool_mut());
-                        return Err(err);
-                    }
-                };
+                    .transpose()?;
                 let (mapping_layout, pipeline) =
                     ctx.pipelines
                         .image_isolation(ctx.device, *route, filter_binding.is_some());

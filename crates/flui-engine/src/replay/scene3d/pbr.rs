@@ -91,10 +91,7 @@ impl GpuReplay {
                 match self.rasterize_isolated_surface(sub, segment_pool.as_deref_mut(), ctx) {
                     Ok(tex) => live_textures.push(Some(tex)),
                     Err(err) => {
-                        let pool = ctx.resources.layer_texture_pool_mut();
-                        for held in live_textures.drain(..).flatten() {
-                            pool.release(held);
-                        }
+                        live_textures.clear();
                         ctx.replay_resources.scene3d_mut().live_textures = live_textures;
                         return Err(err);
                     }
@@ -116,10 +113,7 @@ impl GpuReplay {
         } = ctx.reborrow();
 
         let Some(pipes_3d) = pipelines.ensure_scene3d(device) else {
-            let pool = resources.layer_texture_pool_mut();
-            for held in live_textures.drain(..).flatten() {
-                pool.release(held);
-            }
+            live_textures.clear();
             replay_resources.scene3d_mut().live_textures = live_textures;
             let fallback_out =
                 resources
