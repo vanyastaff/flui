@@ -1,6 +1,6 @@
 # ADR-0443: A nested router is a run of one typed stack, a guard decides an edit before it commits, and a pop's result is typed by its route
 
-- **Status:** Proposed (2026-12-14)
+- **Status:** Accepted (2026-12-25)
 - **Date:** 2026-12-14
 - **Related:** [ADR-0330](ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md) (the
   typed Router this extends; the clauses it would replace are named under "Decision"),
@@ -56,7 +56,7 @@ left to a record of its own: "Scope" below gives the reason and what this record
 | Parse a location three `#[nest]` levels deep | no heap allocation beyond the route value's own fields and the decoded copy of an escaped segment that fills one: 0 for a location of unit variants with no query, escaped and non-ASCII literals included (each `#[query]` field reads the query pairs decoded), against 1 `RoutePath` per level for a child parsed from a copied suffix | `a_nested_location_allocates_only_its_values` (`crates/flui-widgets/tests/routable_derive.rs`, `CountingAllocator`) |
 | The nested round trip | `from_path(&r.to_path()) == Ok(r)` for 10 000 generated values over two nest levels, a prefix parameter and query fields | `nested_routable_round_trips` |
 | One child type under two nests | two variants that nest one child type under two prefixes compile, parse and print by their own prefix, and their runs edit through their own variant | trybuild `routable_ui/pass/one_child_type_under_two_nests.rs`; `two_nests_of_one_child_type_round_trip`, `two_nests_of_one_child_type_edit_their_own_runs` |
-| A push inside a run | allocates no more than the same push on a Router with no nest allocates, the frame that builds the page apart | `perf_a_nested_push_allocates_what_a_flat_push_does` (`crates/flui-widgets/tests/outlet.rs`, `HeapCounts`) |
+| A push inside a run | allocates no more than the same push on a Router with no nest allocates, the frame that builds the page apart | `perf_a_nested_push_allocates_no_more_than_a_flat_push` (`crates/flui-widgets/tests/outlet.rs`, `HeapCounts`) |
 | Guard cost | a push or replace calls the guard once per entry it adds, a `go`, a link or a restore once per entry it adds that the stack does not share; a redirect hop restarts the edit at its target and calls the guard once per entry the target adds, so an edit that ends after `h` hops makes at most `(h + 1) × d` calls for a target `d` entries deep, `h ≤ 5`; an allowed push allocates exactly what the same push allocates with no guard | `a_deep_link_is_guarded_entry_by_entry`, `a_go_redirect_guards_each_entry_its_target_adds` (both count calls), `perf_a_guarded_push_allocates_what_an_unguarded_one_does` |
 | Redirect bound | at most 5 hops (go_router's default `redirectLimit`); a location the chain already visited is a loop at its first repeat, as go_router's `redirect` finds one; the stack unchanged either way, or the floor at mount | `a_redirect_chain_past_five_hops_is_a_loop`, `a_redirect_back_to_a_visited_location_is_a_loop_at_once` |
 | Nesting depth | every level the parse rows reach is placed and forgotten by the same map: at depth 2 and 3 an `Outlet` finds its own run, and a pop on its navigator forgets exactly one entry; an entry's run path holds three levels with no heap allocation | `an_outlet_at_depth_two_finds_its_own_run`, `a_pop_at_depth_three_forgets_only_its_entry`, `a_branch_outlet_registers_under_its_branch_run` (`crates/flui-widgets/tests/nested_router.rs`) |
@@ -914,7 +914,7 @@ pub enum PopOutcome { Popped, Refused }
   `PopScope::new(…).on_pop_invoked(|_, pop| pop.outcome())` compiles unannotated.
 - `tests/perf/navigation.rs`: `perf_a_guarded_push_allocates_what_an_unguarded_one_does`, held by
   `Baselines`; `crates/flui-widgets/tests/outlet.rs`:
-  `perf_a_nested_push_allocates_what_a_flat_push_does`, counted by `HeapCounts`.
+  `perf_a_nested_push_allocates_no_more_than_a_flat_push`, counted by `HeapCounts`.
 
 ## Pros and cons of the options
 

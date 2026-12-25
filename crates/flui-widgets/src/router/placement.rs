@@ -303,7 +303,27 @@ impl<R: Routable> RouterShared<R> {
             return;
         };
         if let Some(navigator) = placement.navigator() {
+            self.set_behind(run, true);
             self.sync_level(&navigator, Some((run, &*placement)), prepared);
+            self.set_behind(run, false);
+        }
+    }
+
+    fn set_behind(&self, run: RunKey, behind: bool) {
+        if let Some(record) = self.runs.borrow_mut().get_mut(&run) {
+            record.behind = behind;
+        }
+    }
+
+    /// End the sync of `run` a panic cut short, if one was.
+    fn catch_up(&self, run: RunKey) {
+        let behind = self
+            .runs
+            .borrow()
+            .get(&run)
+            .is_some_and(|record| record.behind);
+        if behind {
+            self.sync_run(run);
         }
     }
 
@@ -399,7 +419,7 @@ impl<R: Routable> RouterShared<R> {
         }
     }
 
-    /// Make `entries` the stack, record the runs `started` that they hold,
+    /// Make `entries` the stack, record the runs they hold, `started` among them,
     /// and drop the runs none of them holds. The old entries come back to be
     /// retired once the navigators follow.
     pub(super) fn commit(
@@ -408,7 +428,16 @@ impl<R: Routable> RouterShared<R> {
         started: StartedRuns<R>,
     ) -> RouterRetiredValues<RouterEntry<R>> {
         let old = std::mem::replace(&mut *self.stack.borrow_mut(), entries);
-        self.runs.borrow_mut().extend(started);
+        {
+            let stack = self.stack.borrow();
+            let mut runs = self.runs.borrow_mut();
+            runs.extend(started);
+            // Route code the edit ran before this commit may have made an
+            // edit of its own that dropped a run this one keeps.
+            for &run in stack.iter().flat_map(|entry| &entry.runs) {
+                runs.entry(run).or_insert_with(RunRecord::new);
+            }
+        }
         self.prune_runs();
         RouterRetiredValues(old)
     }
@@ -468,11 +497,15 @@ impl<R: Routable> RouterShared<R> {
     /// `Outlet`. Before an `Outlet` places the run, the entry joins the
     /// stack alone and the `Outlet` places it when it registers; its result
     /// then completes with no value when the entry leaves.
+    ///
+    /// Gives `entry` back when `run` no longer holds the top entry: route
+    /// code that ran for this push, or for its page, edited the stack.
     pub(super) fn push_into_run<T: 'static>(
         &self,
         run: RunKey,
         entry: RouterEntry<R>,
-    ) -> RouteResult<T> {
+    ) -> Result<RouteResult<T>, RouterEntry<R>> {
+        self.catch_up(run);
         let placement = self
             .runs
             .borrow()
@@ -485,11 +518,17 @@ impl<R: Routable> RouterShared<R> {
         if let (Some(placement), Some(navigator)) = (placement, navigator) {
             let key = entry.key;
             let page = inner_page::<R, T>(&*placement, &entry.route);
+            if !self.tops(run) {
+                return Err(entry);
+            }
             let ((), result) = navigator.push_page(page, |id| {
                 self.pages.borrow_mut().insert(id, Shown::Entry(key));
                 self.stack.borrow_mut().push(entry);
             });
-            return result;
+            return Ok(result);
+        }
+        if !self.tops(run) {
+            return Err(entry);
         }
         let (completer, result) = Completer::<T>::new();
         let key = entry.key;
@@ -506,7 +545,15 @@ impl<R: Routable> RouterShared<R> {
         };
         drop(refused);
         self.sync_run(run);
-        result
+        Ok(result)
+    }
+
+    /// Whether `run` holds the top entry.
+    fn tops(&self, run: RunKey) -> bool {
+        self.stack
+            .borrow()
+            .last()
+            .is_some_and(|entry| entry.runs.first() == Some(&run))
     }
 
     /// The navigator of the `Outlet` that shows the top entry, when a popup
@@ -514,6 +561,7 @@ impl<R: Routable> RouterShared<R> {
     /// there takes the popup or the top entry, and leaves the shell.
     pub(super) fn inner_pop_target(&self) -> Option<NavigatorHandle> {
         let run = *self.top_entry()?.runs.first()?;
+        self.catch_up(run);
         let placement = self
             .runs
             .borrow()

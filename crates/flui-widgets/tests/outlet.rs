@@ -67,6 +67,8 @@ enum SettingsRoute {
     Privacy,
     #[route("/security")]
     Security,
+    #[route("/note/:fuse")]
+    Note { fuse: Fuse },
 }
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -78,10 +80,12 @@ enum OtherRoute {
 thread_local! {
     /// Whether a `Fuse` panics when it is printed.
     static LIT: Cell<bool> = const { Cell::new(false) };
+    /// A Router the next `Fuse` printed sends to `/login`.
+    static DETOUR: RefCell<Option<RouterHandle<AppRoute>>> = const { RefCell::new(None) };
 }
 
 /// A route parameter whose printing panics while [`LIT`] is set: a route
-/// whose `to_path` fails.
+/// whose `to_path` fails, or navigates while [`DETOUR`] is set.
 #[derive(Debug, Clone, PartialEq)]
 struct Fuse(u32);
 
@@ -96,6 +100,10 @@ impl FromStr for Fuse {
 impl fmt::Display for Fuse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         assert!(!LIT.get(), "a route's `to_path` panics");
+        let detour = DETOUR.take();
+        if let Some(router) = detour {
+            router.go("/login").expect("the Router takes the detour");
+        }
         write!(f, "{}", self.0)
     }
 }
@@ -112,6 +120,8 @@ struct Seen {
     /// Each inner page built, with its handle and the generation of the
     /// `Outlet` that built it, in build order.
     inner_pages: RefCell<Vec<(SettingsRoute, PageHandle, u32)>>,
+    /// Whether each inner page was current when it built, in build order.
+    current: RefCell<Vec<(SettingsRoute, bool)>>,
     /// The route of each shell built, in build order, with its page.
     shells: RefCell<Vec<(AppRoute, PageHandle)>>,
     /// Pages a second `Outlet` built.
@@ -121,7 +131,7 @@ struct Seen {
     /// The generation the next shell build gives its `Outlet`.
     generation: Cell<u32>,
     /// The layout of the next shell build: 0 places its `Outlet`, 1 a
-    /// second one after it, 2 the second alone.
+    /// second one after it, 2 the second alone, 3 it under a new parent.
     shell_layout: Cell<u8>,
     /// Whether the `Index` page places a second `Outlet` for its run.
     second_outlet: Cell<bool>,
@@ -210,6 +220,9 @@ fn settings_outlet(seen: &Rc<Seen>) -> Outlet<SettingsRoute> {
         let handle = PageHandle::of(ctx).expect("an inner page is a page");
         let navigator = NavigatorHandle::maybe_of(ctx).expect("an inner page is on a navigator");
         seen.inner.borrow_mut().push((handle.clone(), navigator));
+        seen.current
+            .borrow_mut()
+            .push((page.clone(), handle.is_current()));
         seen.inner_pages
             .borrow_mut()
             .push((page.clone(), handle, generation));
@@ -253,13 +266,15 @@ fn pages(seen: &Rc<Seen>) -> impl Fn(&AppRoute, &dyn BuildContext) -> BoxedView 
                 let page = PageHandle::of(ctx).expect("a shell is a page");
                 seen.shells.borrow_mut().push((route.clone(), page));
                 // The shell's layouts, by `Seen::shell_layout`: its `Outlet`;
-                // a second `Outlet` after it, which waits; the first gone.
+                // a second `Outlet` after it, which waits; the first gone; the
+                // `Outlet` under a new parent.
                 let outlet = || Expanded::new(settings_outlet(&seen)).boxed();
                 let sibling = || SizedBox::new(10.0, 10.0).boxed();
                 match seen.shell_layout.get() {
                     0 => Column::new(vec![sibling(), outlet()]).boxed(),
                     1 => Column::new(vec![sibling(), outlet(), outlet()]).boxed(),
-                    _ => Column::new(vec![sibling(), sibling(), outlet()]).boxed(),
+                    2 => Column::new(vec![sibling(), sibling(), outlet()]).boxed(),
+                    _ => settings_outlet(&seen).boxed(),
                 }
             }
         }
@@ -817,6 +832,135 @@ fn an_outlet_remounted_places_its_run() {
 }
 
 #[test]
+fn an_outlet_replaced_in_one_build_keeps_its_run_shown() {
+    let (mut t, seen, rebuild) = open(vec![
+        AppRoute::Home,
+        settings(SettingsRoute::Index),
+        settings(SettingsRoute::Privacy),
+    ]);
+    let old = seen.inner();
+    seen.inner.borrow_mut().clear();
+    seen.shell_layout.set(3);
+    rebuild.notify();
+    settle(&mut t);
+    assert!(!seen.inner().is_same(&old), "the new Outlet");
+    assert_eq!(seen.inner_pages(), 2, "the new Outlet shows the run");
+}
+
+#[test]
+fn a_run_handed_over_while_a_page_fails_to_build_is_whole_after_the_next_edit() {
+    let (mut t, seen, rebuild) = open(vec![
+        AppRoute::Home,
+        settings(SettingsRoute::Index),
+        settings(SettingsRoute::Note { fuse: Fuse(1) }),
+    ]);
+    seen.shell_layout.set(1);
+    rebuild.notify();
+    settle(&mut t);
+    seen.inner.borrow_mut().clear();
+    seen.shell_layout.set(2);
+    rebuild.notify();
+    LIT.set(true);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0287: the test observes the panic a route's `to_path` raises in a hand-over"
+    )]
+    let _handed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.pump()));
+    LIT.set(false);
+    settle(&mut t);
+    seen.router()
+        .push(settings(SettingsRoute::Security))
+        .expect("the Router takes the push");
+    settle(&mut t);
+    assert!(seen.built(&SettingsRoute::Security));
+    assert_eq!(seen.inner_pages(), 3, "the second Outlet shows the run");
+}
+
+#[test]
+fn a_go_whose_route_navigates_while_its_page_is_built_keeps_its_run_shown() {
+    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let router = seen.router();
+    DETOUR.set(Some(router.clone()));
+    router
+        .go("/settings/note/1")
+        .expect("the location is a route");
+    assert!(DETOUR.take().is_none(), "the page's code navigated");
+    settle(&mut t);
+    let note = settings(SettingsRoute::Note { fuse: Fuse(1) });
+    assert_eq!(router.stack().last(), Some(&note));
+    let entries = router.stack().len();
+    router
+        .push(settings(SettingsRoute::Security))
+        .expect("the Router takes the push");
+    settle(&mut t);
+    assert_eq!(router.stack().len(), entries + 1);
+    assert!(
+        seen.inner_page(&SettingsRoute::Security).is_current(),
+        "the run's Outlet shows the push"
+    );
+}
+
+#[test]
+fn a_push_whose_route_leaves_the_run_while_its_page_is_built_starts_a_run() {
+    let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
+    let router = seen.router();
+    let note = SettingsRoute::Note { fuse: Fuse(1) };
+    DETOUR.set(Some(router.clone()));
+    router
+        .push(settings(note.clone()))
+        .expect("the Router takes the push");
+    assert!(DETOUR.take().is_none(), "the page's code navigated");
+    settle(&mut t);
+    assert_eq!(router.stack().last(), Some(&settings(note.clone())));
+    assert_eq!(
+        seen.outer_pages(),
+        router.stack().len(),
+        "the detour's pages and a shell of the value's own"
+    );
+    assert!(seen.inner_page(&note).is_current());
+}
+
+#[test]
+fn a_page_of_a_run_builds_again_when_its_shell_is_covered_and_uncovered() {
+    let (mut t, seen, _) = open(vec![
+        AppRoute::Home,
+        settings(SettingsRoute::Index),
+        settings(SettingsRoute::Privacy),
+    ]);
+    let last = |seen: &Seen| {
+        seen.current
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(route, _)| *route == SettingsRoute::Privacy)
+            .map(|(_, current)| *current)
+    };
+    assert_eq!(last(&seen), Some(true));
+    seen.router()
+        .push(AppRoute::Login)
+        .expect("the Router takes the push");
+    settle(&mut t);
+    seen.router().pop().expect("the Router takes the pop");
+    settle(&mut t);
+    assert_eq!(last(&seen), Some(true), "current again");
+
+    let (mut t, seen, _) = open(vec![
+        AppRoute::Home,
+        settings(SettingsRoute::Index),
+        settings(SettingsRoute::Privacy),
+        AppRoute::Login,
+    ]);
+    assert_eq!(last(&seen), Some(false), "opened under Login");
+    seen.router().pop().expect("the Router takes the pop");
+    settle(&mut t);
+    assert_eq!(
+        last(&seen),
+        Some(true),
+        "the page built again once uncovered"
+    );
+}
+
+#[test]
 fn a_second_outlet_for_one_run_shows_nothing() {
     let (mut t, seen, _) = open(vec![AppRoute::Home]);
     seen.second_outlet.set(true);
@@ -915,7 +1059,7 @@ fn push_allocations(stack: Vec<AppRoute>, route: AppRoute) -> u64 {
 }
 
 #[test]
-fn perf_a_nested_push_allocates_what_a_flat_push_does() {
+fn perf_a_nested_push_allocates_no_more_than_a_flat_push() {
     assert!(CountingAllocator::is_installed());
     let nested = push_allocations(
         vec![AppRoute::Home, settings(SettingsRoute::Index)],

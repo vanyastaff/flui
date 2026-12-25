@@ -3786,7 +3786,7 @@ run does not pop itself.
 `an_outlet_remounted_places_its_run`, `a_second_outlet_for_one_run_shows_nothing`,
 `an_outlet_under_no_shell_shows_nothing`,
 `an_outlet_of_another_child_type_shows_nothing` and
-`perf_a_nested_push_allocates_what_a_flat_push_does`.
+`perf_a_nested_push_allocates_no_more_than_a_flat_push`.
 
 ### A page reaches its own route through `PageHandle`, and pushes only pageless popups
 

@@ -254,7 +254,8 @@ pub enum PageError {
 /// It also holds what the handle answered when the route's entry built, so a
 /// dependent rebuilds when the route becomes or stops being current, or gains
 /// or loses the route below it: the navigator rebuilds a route's entry each
-/// time it tells the route of a new neighbour.
+/// time it tells the route of a new neighbour, and an entry of a navigator built in
+/// another page depends on that page's scope.
 pub(crate) struct PageScope {
     page: PageHandle,
     status: PageStatus,

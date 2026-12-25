@@ -94,6 +94,10 @@ pub(super) struct RunRecord<R: Routable> {
     /// disposed, and takes the run over this way. Bounded by the `Outlet`s
     /// mounted under the run's shell: each withdraws its wait when it leaves.
     pub(super) waiting: Vec<RunWaiter>,
+    /// Whether a sync of the `Outlet`'s navigator to the run's entries began
+    /// and did not end: a page's user code panicked in it. The next push or
+    /// pop ends it first, since both take the navigator to be in step.
+    pub(super) behind: bool,
 }
 
 impl<R: Routable> RunRecord<R> {
@@ -104,6 +108,7 @@ impl<R: Routable> RunRecord<R> {
             outlet: None,
             unplaced: Vec::new(),
             waiting: Vec::new(),
+            behind: false,
         }
     }
 }
@@ -393,8 +398,10 @@ impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
         shared.release_placement(&*binding);
         drop(binding);
         if let Some((parts, waiter)) = successor {
-            self.bind(&shared, parts);
+            // Scheduled first: a page's user code that panics while the run is
+            // placed leaves a successor that still builds its navigator.
             waiter.rebuild.schedule(RebuildReason::StateChange);
+            self.bind(&shared, parts);
         }
     }
 

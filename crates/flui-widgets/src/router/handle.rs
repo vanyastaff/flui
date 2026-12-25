@@ -152,7 +152,7 @@ impl<R: Routable> RouterHandle<R> {
             runs = self.shared.runs_for(&route, below.as_ref(), &mut started);
         }
         let continued = continues(&below, &runs);
-        let entry = RouterEntry {
+        let mut entry = RouterEntry {
             key: self.shared.keys.entry(),
             route: Rc::new(route),
             runs,
@@ -161,7 +161,14 @@ impl<R: Routable> RouterHandle<R> {
         // A value that continues the top run is a page of the run's
         // `Outlet`; the shell stays (ADR-0443 §2).
         if let Some(run) = continued {
-            return Ok(self.shared.push_into_run(run, entry));
+            entry = match self.shared.push_into_run(run, entry) {
+                Ok(result) => return Ok(result),
+                Err(entry) => entry,
+            };
+            // The run left while the value's own code ran: it starts one of
+            // its own.
+            started.clear();
+            entry.runs = self.shared.runs_for(&entry.route, None, &mut started);
         }
         let shown = entry
             .runs
