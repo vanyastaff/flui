@@ -8,6 +8,9 @@
 //! [`WindowState`](crate::WindowState) snapshot when
 //! [`state_changed`](WindowHandler::state_changed) says it moved.
 
+use flui_foundation::PopupId;
+
+use crate::popup::PopupEvent;
 use crate::{DispatchEventResult, FrameRequest, PlatformInput};
 
 /// What a [`WindowHandler`] answers when its window is asked to close.
@@ -144,6 +147,16 @@ pub trait WindowHandler {
     /// Delivered in the window's causal FIFO alongside input and state changes
     /// (ADR-0254 §4).
     fn back_requested(&self);
+
+    /// The window system placed or took away popup `id`, which this window
+    /// was asked to show ([`WindowCommand::Popup`](crate::WindowCommand::Popup),
+    /// ADR-0536).
+    ///
+    /// Delivered in the window's causal FIFO, so an answer may arrive after
+    /// the popup was closed or shown again: the id and the generation say what
+    /// it answers. A popup that left because its window was hidden, minimized
+    /// or closed, or lost the capability, is not reported: the snapshot is.
+    fn popup(&self, id: PopupId, event: PopupEvent);
 }
 
 #[cfg(test)]

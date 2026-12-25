@@ -150,7 +150,7 @@ every draw. It also bounds what any order of draws can cost: a tile is packed an
 later at most once in 120 draws. What a draw read of a tile is counted in texels, each glyph once a
 recording, so glyphs that many recordings share count more than once and the count errs towards keeping
 a tile, even where a glyph is left out for want of it
-([gaps](../gaps.md#a-glyph-dropped-for-room-waits-for-the-windows-next-frame)).
+([gaps](../gaps.md#a-glyph-page-at-its-limit-can-leave-a-glyph-out)).
 
 A frame that drops glyphs for want of room asks for more: room for them beside the eighth, and tiles
 this draw read up to half a cell, whatever another draw read. A glyph of several cells also needs them
@@ -165,7 +165,11 @@ glyphs out of each frame, rasterizes each of them once a frame, and lets no othe
 
 The cells a cleaning left are as good as read by its draw, so the page does not get smaller by them
 before the next frame has come. The window whose frame dropped a glyph owes a full repaint if room was
-made, so its next frame has the glyph.
+made, so its next frame has the glyph. A window at rest draws no next frame, so its slot asks the owner
+for one, which draws the scene the window shows again. A scene asks once, until a draw of it owes
+nothing: it left no glyph out, or no room can be made for what it left out. Where two windows take each
+other's tiles on every draw, neither draws for as long as the other does. While a track of the scene
+moves (ADR-0439 §3) its next tick is that draw, and only the tick that shows the tracks at rest asks.
 
 ### §3. A resize is a copy on the GPU
 
@@ -241,8 +245,9 @@ windows of two sources that draw in turn replay what each recorded.
 - Bad, because a page that shrinks moves tiles, and a recording over a moved tile is made again once.
 - Bad, because a draw that opens the colour page takes 1 MiB where it took 256 KiB, and a tile keeps
   the texels of glyphs nobody draws until it goes.
-- Bad, because a glyph dropped for room comes with the window's next frame, and nothing asks for that
-  frame ([gaps](../gaps.md#a-glyph-dropped-for-room-waits-for-the-windows-next-frame)).
+- Bad, because a glyph dropped for room comes a frame late, and that frame draws the whole scene again;
+  where it leaves the glyph out too, the window shows its text without it until something in it changes
+  ([gaps](../gaps.md#a-glyph-page-at-its-limit-can-leave-a-glyph-out)).
 - Neutral, because a resize takes a submission of its own: six from the first cell to the largest page.
 
 ### Confirmation
@@ -265,6 +270,12 @@ windows of two sources that draw in turn replay what each recorded.
 - `gpu_context/shared_glyph_atlas_tests.rs` counts on window slots: two windows, an idle one and a lent
   scene rasterize each glyph once and keep their recordings, and a window that dropped glyphs draws its
   next frame in full.
+- The request for the frame is held at each step it takes, on scripted draws:
+  `a_scene_that_left_glyphs_out_asks_for_one_frame_until_a_draw_leaves_none_out` and
+  `glyphs_left_out_of_a_moving_scene_ask_for_a_frame_once_it_rests` in the executor,
+  `a_redraw_of_the_held_scene_publishes_the_same_version_over_the_whole_window` in the UI runtime, and
+  `a_window_whose_frame_left_glyphs_out_draws_its_scene_once_more` in the application's host, inline and
+  on a raster thread.
 
 ## Pros and cons of the options
 

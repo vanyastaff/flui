@@ -9,6 +9,8 @@ error[E0308]: mismatched types
 note: associated function defined here
  --> src/paint/effects.rs
   |
+  | impl ImageFilter {
+...
   |     pub fn blur(sigma: FilterLength) -> Self {
   |            ^^^^
 

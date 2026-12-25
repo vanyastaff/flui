@@ -793,7 +793,8 @@ and on the UI runtime side by `surface_lost_keeps_needs_redraw_armed_for_a_retry
 A frame whose segment paints nothing publishes nothing (ADR-0304 §8): the retained
 scene already holds what the window shows. These cases publish the current version again
 with nothing painted: a version the surface withheld (above), a frame of an external
-texture, the frame a window that lost what it showed is owed, and the frame a window whose
+texture, the frame a window that lost what it showed or whose image lacks glyphs is owed
+(ADR-0511 §2), and the frame a window whose
 background changed is owed. The last one publishes a version of its own carrying the new
 `SceneBackground` with full damage (ADR-0469 §1): a colour set through `WindowHandle` or a
 backdrop a published snapshot reports runs the window source's hook, which asks for the frame,

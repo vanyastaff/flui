@@ -24,6 +24,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use flui_foundation::PopupId;
+use flui_platform::popup::PopupEvent;
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
     WindowHandler,
@@ -45,6 +47,8 @@ pub enum HandlerCall {
     Closed,
     /// [`WindowHandler::surface_changed`], with the change.
     SurfaceChanged(SurfaceChange),
+    /// [`WindowHandler::popup`], with the popup and what became of it.
+    Popup(PopupId, PopupEvent),
     /// [`WindowHandler::back_requested`].
     BackRequested,
 }
@@ -67,6 +71,7 @@ impl PartialEq for HandlerCall {
             }
             (Self::FrameRequested(a), Self::FrameRequested(b)) => a == b,
             (Self::SurfaceChanged(a), Self::SurfaceChanged(b)) => a == b,
+            (Self::Popup(id, event), Self::Popup(of, other)) => (id, event) == (of, other),
             (Self::StateChanged, Self::StateChanged)
             | (Self::CloseRequested, Self::CloseRequested)
             | (Self::Closed, Self::Closed)
@@ -87,6 +92,7 @@ struct Reactions {
     closed: Option<Reaction<(), ()>>,
     surface_changed: Option<Reaction<SurfaceChange, ()>>,
     back_requested: Option<Reaction<(), ()>>,
+    popup: Option<Reaction<(PopupId, PopupEvent), ()>>,
 }
 
 /// A [`WindowHandler`] that records its calls and answers as told: by
@@ -196,6 +202,11 @@ impl RecordingWindowHandler {
         self.reactions.borrow_mut().back_requested = Some(Rc::new(move |()| reaction()));
     }
 
+    /// Run `reaction` on each later report of a popup.
+    pub fn react_to_popup(&self, reaction: impl Fn(PopupId, PopupEvent) + 'static) {
+        self.reactions.borrow_mut().popup = Some(Rc::new(move |(id, event)| reaction(id, event)));
+    }
+
     /// Record `call`, then hand out the reaction `pick` names, for the caller
     /// to run with no borrow held: a reaction may re-enter this handler.
     fn record<A, R>(
@@ -251,6 +262,14 @@ impl WindowHandler for RecordingWindowHandler {
             &reactions.surface_changed
         }) {
             reaction(change);
+        }
+    }
+
+    fn popup(&self, id: PopupId, event: PopupEvent) {
+        if let Some(reaction) =
+            self.record(HandlerCall::Popup(id, event), |reactions| &reactions.popup)
+        {
+            reaction((id, event));
         }
     }
 

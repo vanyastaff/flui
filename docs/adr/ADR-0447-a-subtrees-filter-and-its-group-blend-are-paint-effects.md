@@ -253,6 +253,7 @@ impl ImageFilter { pub fn is_identity(&self) -> bool; }
 |---|---|
 | `ColorFilter::Matrix` | the identity matrix (the one filter for which `ColorFilterLayer` had such a test) |
 | `ColorFilter::Mode` | a mode and a colour that return the destination: a transparent colour under a mode that keeps the destination under a transparent source, and `Dst` |
+| `ColorFilter::ModeThenMatrix` | its blend and its matrix both identities |
 | The two gamma filters | never |
 | `ImageFilter::Blur` | both sigmas zero with `TileMode::Decal`: a blur of any other mode extends its input past the edges at a sigma of zero too |
 | `ImageFilter::Dilate`, `Erode` | a zero radius |

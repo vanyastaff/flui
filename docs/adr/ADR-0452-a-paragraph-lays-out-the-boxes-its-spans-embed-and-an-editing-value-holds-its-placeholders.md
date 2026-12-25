@@ -225,6 +225,8 @@ method, can separate a chip from its position?
     built by a builder the field is given.
 21. A text nested in a paragraph is left out of the selection area around it, or kept as a
     text of its own after its paragraph, as `main` orders it.
+22. The placeholder of option 1 with `build` handed the id alone, the child finding a
+    controller by itself.
 
 ## Decision
 
@@ -875,8 +877,10 @@ pub(super) struct ScopeData {
   N the chip's text, `P:k < N:0 ≤ N:len < P:k+3`. Two texts under one placeholder keep the
   order `main` gives two texts.
 - **One order.** `reading_order` (`mod.rs:986`) orders the texts that have no host as on
-  `main` and lists each nested text after its host, by ordinal; a nested text whose host is
-  not presented is not presented. `Ordered` (`input.rs:125`) carries the host's place in the
+  `main` and lists each nested text after its host, by ordinal. A nested text is presented
+  only where its host is and where the host's layout shows its placeholder, the answer paint
+  and the semantics walk read (§5): the text of a chip an ellipsis hides is not copied, with
+  semantics on or off. `Ordered` (`input.rs:125`) carries the host's place in the
   order and the placeholder's byte. One function compares two positions by that rule, and
   the two places that each compare `(rank, byte)` today call it: `covered` (`mod.rs:860`) and
   `compare` (`input.rs:474`). With semantics on, the order is still the publication's:
@@ -912,6 +916,12 @@ pub(super) struct ScopeData {
   as any text does (`keep_what_remains`, `mod.rs:778`): to the edge of what stays
   highlighted, which is its host's part beside the placeholder. A host that leaves takes
   its nested texts with it.
+- **A field's chip joins no area.** A field owns the selection of its own text and is no text
+  of the area (it follows none), while a `Text` in one of its chips would read the area's
+  scope around the field and join as a text of its own, copied without the text beside it. So
+  the field mounts its inline children under `SelectionContainer::disabled`, and with
+  semantics on a text the publication lists below the field's node has no entry in the area
+  and is left out.
 
 **Against Flutter 3.50.4.** Flutter cuts a paragraph's text into one selectable fragment for
 each stretch between two placeholder characters (`_getSelectableFragments`,
@@ -1061,7 +1071,8 @@ Every name these changes add to a catalog root is accounted for under ADR-0409, 
 `every_catalog_export_is_shown_or_classified` fails. `InlineContent` and
 `InlineContentBuilder` are shown by a story of the gallery's rich-text page
 (`examples/gallery/src/pages/widgets/text/rich_text.rs`). `EditingText`, `EditingSnapshot`,
-`EditingPlaceholder`, `EditingSegment`, `PlaceholderId`, `PlaceholderContent` and the two
+`EditingPlaceholder`, `EditingSegment`, `PlaceholderId`, `PlaceholderHandle`,
+`PlaceholderContent` and the two
 errors are not views and are classified under `support` in `examples/gallery/coverage.toml`,
 beside `TextEditingController` (`:356`). A story of the editable-text page shows a field with
 chips: it inserts one, removes one by the chip's own button and undoes that, and it is the
@@ -1076,14 +1087,30 @@ breaks under `Changed`.
 /// What a placeholder of an editing value stands for: the application's data for it, and
 /// the child the field shows in its place.
 pub trait PlaceholderContent: Any {
-    /// The child that stands at the placeholder `id` names.
-    fn build(&self, id: PlaceholderId) -> BoxedView;
+    /// The child that stands at `placeholder`.
+    fn build(&self, placeholder: PlaceholderHandle) -> BoxedView;
 }
 
 /// A placeholder of an editing value. Minted by `insert_placeholder`, with the content it
 /// names from then on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PlaceholderId(NonZeroU64);
+
+/// A placeholder as the field that shows it hands it to the child: its id, and the way to take
+/// it out of that field's value. It does not keep the controller alive.
+#[derive(Clone)]
+pub struct PlaceholderHandle { /* id: PlaceholderId, controller: a weak one; private */ }
+
+impl PlaceholderHandle {
+    pub fn id(&self) -> PlaceholderId;
+    /// `TextEditingController::remove_placeholder` of the field's controller (§10). False where
+    /// the value no longer holds the placeholder or the controller is gone.
+    pub fn remove(&self) -> bool;
+}
+
+impl PartialEq for PlaceholderHandle { /* the id, and the same controller */ }
+impl Eq for PlaceholderHandle {}
+impl fmt::Debug for PlaceholderHandle { /* the id */ }
 
 /// A field's text and the placeholders it holds, each with its content.
 #[derive(Clone, Default)]
@@ -1209,8 +1236,8 @@ id:
 struct Recipient { name: String, address: String }
 
 impl PlaceholderContent for Recipient {
-    fn build(&self, id: PlaceholderId) -> BoxedView {
-        BoxedView::new(RecipientChip::new(self.name.clone(), id))
+    fn build(&self, placeholder: PlaceholderHandle) -> BoxedView {
+        BoxedView::new(RecipientChip::new(self.name.clone(), placeholder))
     }
 }
 
@@ -1232,15 +1259,24 @@ for placeholder in controller.value().placeholders() {
   reads `value()` inside that notification finds the new placeholder with its content. The
   id the call returns afterwards is for later calls and is not needed to read the chip.
 - **The id is the chip's name in the field, not a key to data.** Two chips may hold equal
-  content, so the field keys each child by its id (§11), and `build` is handed the id so that
-  the child can name its own placeholder to the controller, as a chip's remove button does
-  (`remove_placeholder`, §10). The id comes from a mint private to the module,
+  content, so the field keys each child by its id (§11). The id comes from a mint private to
+  the module,
   `static NEXT_PLACEHOLDER: AtomicIdMint<NonZeroU64>`, the form
   `crates/flui-interaction/src/focus/focus_scope.rs:30` uses and ADR-0097 allows, and not
   from the address of the `Rc`, which a later content can be given again. The mint is the
   process's and not a controller's, because a value is edited before it has a controller. An
   exhausted mint is a typed error: the value is unchanged and the content is dropped with
   the error.
+- **A chip acts on its field through the handle it is built with.** `build` receives a
+  `PlaceholderHandle`, made by the field that shows the chip, and a chip's remove button calls
+  `placeholder.remove()`. The handle holds the controller's two `Rc`s (`controller.rs:352`)
+  weakly. A content that kept a clone of the controller for that call would close a cycle,
+  since the controller holds the value, the value the content and the content the
+  controller, and none of the three nor the history would ever be freed. A handle a child
+  keeps closes none, and after the controller is gone it answers false. It also names the
+  right field: after `b.set_value(a.value())` the chip in b is built with b's handle, where a
+  controller kept in the content would remove from a. A chip's view compares the handle, so
+  one moved to another controller is rebuilt.
 - **Equality and `Debug` read the text and the ids.** An id is minted with its content, no
   method changes the content of a placeholder, and `build` takes `&self`, so two values with
   the same text and the same ids hold the same contents. The content so needs neither
@@ -1337,8 +1373,9 @@ impl TextEditingController {
 the composition and advances the generation (`app_edit`, `controller.rs:1171`), so a session
 that opened before one is dropped by `write_session` as for any other application edit. The
 first two are steps of the history, as an insertion and a deletion are on `main`. Identity
-and content are read from `value()`, never by counting characters in a string, and
-`remove_placeholder` has its caller in the remove button of the gallery story's chip (§8).
+and content are read from `value()`, never by counting characters in a string.
+`remove_placeholder` is what the handle a chip is built with calls (§9), and the remove button
+of the gallery story's chip is its caller (§8).
 
 **Which writes the field's undo takes back.** A write is a step of the history where the
 controller's write hook hears it (`written`, `controller.rs:170`): a key, a paste, a cut, an
@@ -1480,8 +1517,9 @@ platform's own text model gives an embedded object: TSF's `TS_CHAR_EMBEDDED` is 
 ### §11 The field builds its spans and its children from the value
 
 The field takes `value()`, then walks its `segments`: a text segment becomes a span, and
-for a placeholder it asks the placeholder's content for its child (`PlaceholderContent::build`)
-and keys the child by the id, so a chip keeps its state when another is deleted before it and
+for a placeholder it asks the placeholder's content for its child (`PlaceholderContent::build`),
+with a handle over its own controller (§9), and keys the child by the id, so a chip keeps its
+state when another is deleted before it and
 when an undo puts it back. `EditableText` gains no method for it: a field that is handed a
 value with placeholders shows them, in every catalog that wraps the field.
 
@@ -1900,7 +1938,11 @@ Each change carries its `changelog.d` fragment (§8).
   `a_chip_inserted_before_another_moves_its_texts_place` (the order follows the ordinal in
   the build that inserts it),
   `two_texts_in_one_chip_are_copied_with_a_space`,
-  `a_text_in_a_chip_of_a_rich_text_is_a_text_of_its_own`; in `flui-semantics`' tests,
+  `a_text_in_a_chip_of_a_rich_text_is_a_text_of_its_own`,
+  `a_text_in_a_chip_an_ellipsis_hides_is_not_copied` (with semantics on and off),
+  `a_text_in_a_fields_chip_joins_no_selection_area` (a field with a chip between two texts of
+  an area: the copy holds the two texts, and a pointer over the chip starts no selection of
+  the area); in `flui-semantics`' tests,
   `a_document_lists_a_text_nested_in_a_text_after_it`; and
   `a_chip_in_a_field_is_a_node_under_the_fields_node` and
   `a_value_set_by_assistive_technology_removes_only_the_chips_it_leaves_out` (the old value
@@ -1949,8 +1991,11 @@ Each change carries its `changelog.d` fragment (§8).
   `a_content_is_dropped_when_nothing_can_show_its_chip` (alive while the value holds the
   chip, while a step can undo its removal and while a step can redo its insertion; dropped
   when a new edit cuts off the redo, when the step is the oldest of 1000 and leaves, and at
-  `set_text`), `a_chip_removes_itself_by_its_id` (`remove_placeholder` from the chip's own
-  button, undone and redone; false for an id the value does not hold),
+  `set_text`), `a_chip_removes_itself_through_its_handle` (`remove` from the chip's own
+  button, undone and redone; false once the value does not hold it and once the controller is
+  gone), `a_chip_with_a_remove_button_does_not_keep_its_controller` (the field and the
+  controller go while the test holds a handle: the content is dropped),
+  `a_chip_set_into_another_field_removes_itself_from_that_field`,
   `pasting_an_object_replacement_character_adds_no_placeholder` (a paste, `set_text` and an
   input method's commit, one table: the character is text and the store holds what was sent),
   `a_write_that_hands_a_chips_character_back_keeps_the_chip` (the table of its target; the
@@ -2207,6 +2252,15 @@ Each change carries its `changelog.d` fragment (§8).
 - Bad, because kept as a text of its own, the name is copied on a line after its paragraph, a
   selection inside the paragraph skips it, and a pointer over it answers for the paragraph:
   the three results of `main` in §6's table.
+
+### 22. `build` handed the id alone
+
+- Good, because the content trait names one plain value and no type of the field.
+- Bad, because a chip that removes itself needs a controller, and the nearest place to keep
+  one is the content: the controller, its value and the content then hold each other, and the
+  text, its history and every chip leak with the field.
+- Bad, because that controller is the one the content was made with: a value set into another
+  field shows chips whose button edits the first.
 
 ## More information
 

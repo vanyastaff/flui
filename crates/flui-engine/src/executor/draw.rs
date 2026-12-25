@@ -43,6 +43,9 @@ pub(super) enum Drawn {
         outcome: PresentOutcome,
         /// The draw's raster counters, when the call read them.
         counters: Option<RasterCounters>,
+        /// Whether a presented draw left out glyphs the slot's next one has room for
+        /// ([`RasterBackend::owes_glyphs`]).
+        owes_glyphs: bool,
     },
     /// The slot is shown and nobody saw a frame of it: its surface had no image to draw into (an
     /// occluded window), or the window refused the layer the frame was presented on (ADR-0500 §4).
@@ -99,9 +102,9 @@ impl Drawn {
 /// the context's [`FAULT_REBUILDS`] fails its frame and holds
 /// [`Error::GpuFaultPersists`] as the slot's failure, once.
 ///
-/// The backend calls made after `call` (the fault an unwound frame left, the loss of the device)
-/// run contained too; the first of their panics is answered beside the draw for the caller to
-/// hold as the slot's, after the draw's own.
+/// The backend calls made after `call` (the glyphs a shown draw left out, the fault an unwound
+/// frame left, the loss of the device) run contained too; the first of their panics is answered
+/// beside the draw for the caller to hold as the slot's, after the draw's own.
 pub(super) fn draw<B: RasterBackend>(
     backend: &mut B,
     slot: &mut ExecutorSlot,
@@ -114,7 +117,13 @@ pub(super) fn draw<B: RasterBackend>(
     let mut after = FirstPanic::new();
     let drawn = match caught.contain(|| call(backend, id)) {
         Some(Ok((outcome @ (PresentOutcome::Presented | PresentOutcome::NoDamage), counters))) => {
-            Drawn::Shown { outcome, counters }
+            let owes_glyphs = outcome == PresentOutcome::Presented
+                && after.contain(|| backend.owes_glyphs(id)).unwrap_or(false);
+            Drawn::Shown {
+                outcome,
+                counters,
+                owes_glyphs,
+            }
         }
         Some(Ok((PresentOutcome::NotShown, _))) => Drawn::NotShown,
         Some(Err(error)) => {

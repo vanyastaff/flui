@@ -759,6 +759,8 @@ pub(crate) fn desktop_placement(
 #[cfg(all(test, feature = "testing"))]
 mod gpu_fault_tests;
 #[cfg(all(test, feature = "testing"))]
+mod left_out_glyph_tests;
+#[cfg(all(test, feature = "testing"))]
 mod snapshot_tests;
 #[cfg(all(test, feature = "testing"))]
 pub(super) mod tests;
