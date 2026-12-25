@@ -734,6 +734,35 @@ fn checked_link() -> flui_view::BoxedView {
         .boxed()
 }
 
+/// `HeadlessHost::pump` fails the frame that shows two nodes claiming focus, a finding about the
+/// tree and not one node, and passes the frames after it, which show nothing new.
+#[test]
+fn a_bare_host_frame_fails_on_an_ambiguous_focus_once() {
+    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+
+    let focused = |label: &'static str| {
+        Semantics::new()
+            .container(true)
+            .focused(true)
+            .label(label)
+            .child(SizedBox::new(20.0, 20.0))
+            .boxed()
+    };
+    let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40));
+    host.attach(&flui_widgets::Column::new(vec![focused("one"), focused("two")]).boxed())
+        .expect("a fresh host has no root");
+    host.enable_semantics();
+    let frame = std::time::Duration::from_millis(16);
+    let payload = catch_unwind(AssertUnwindSafe(|| host.pump(frame)))
+        .expect_err("two nodes that claim focus fail the frame");
+    assert!(
+        panic_text(&*payload).contains("AmbiguousFocus"),
+        "the pump raised something else: {}",
+        panic_text(&*payload)
+    );
+    let _ = host.pump(frame);
+}
+
 /// `HeadlessHost::pump` fails a frame whose semantics publication found an
 /// author error, in whichever window published it, with no widget harness
 /// around the host.
@@ -754,7 +783,7 @@ fn a_bare_host_frame_fails_on_an_attribute_its_role_does_not_support() {
     }))
     .expect_err("the primary window's author error fails its frame");
     assert!(
-        panic_text(&*payload).contains("semantics publication found author errors"),
+        panic_text(&*payload).contains("semantics publication found errors"),
         "the pump raised something else: {}",
         panic_text(&*payload)
     );

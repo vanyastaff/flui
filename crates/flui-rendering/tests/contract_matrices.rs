@@ -110,6 +110,7 @@ fn semantics_assembly_matrix() {
         ("semantics_assembly::nested_merge_semantics_keeps_its_own_node", crate::semantics_assembly::nested_merge_semantics_keeps_its_own_node),
         ("semantics_assembly::sibling_insert_and_reorder_preserve_existing_accessibility_ids", crate::semantics_assembly::sibling_insert_and_reorder_preserve_existing_accessibility_ids),
         ("semantics_assembly::a_handler_that_panics_as_it_is_replaced_leaves_the_next_pass_whole", crate::semantics_assembly::a_handler_that_panics_as_it_is_replaced_leaves_the_next_pass_whole),
+        ("semantics_assembly::a_subscriber_reads_the_window_while_a_tree_defect_is_reported", crate::semantics_assembly::a_subscriber_reads_the_window_while_a_tree_defect_is_reported),
     ];
     for &(name, case) in cases {
         if let Err(payload) = std::panic::catch_unwind(case) {
