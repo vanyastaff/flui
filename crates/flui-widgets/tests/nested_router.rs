@@ -10,7 +10,10 @@
 //! shell with it, and the pop of the Router's last page does nothing. Under
 //! another entry the handle refuses every edit; once its run has left it is
 //! disposed and still reads. Its listeners hear of its own run alone. An
-//! edit whose route code covers the run moves nothing more.
+//! edit whose route or popup code covers the run moves nothing more. An edit
+//! that moves an entry dismisses the popups above the shell first, and one
+//! made while the tree builds is refused. A run its own route code drops and
+//! brings back is followed by the shell that shows it.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
