@@ -251,14 +251,15 @@ impl PipelineOwner {
     pub(super) fn bootstrap_repaint_boundary_flag(&mut self, id: RenderId) {
         if let Some(node) = self.render_tree.get(id) {
             let is_boundary = node.is_repaint_boundary();
+            let is_popup = node.popup().is_some();
             debug_assert!(
-                is_boundary || node.popup().is_none(),
+                is_boundary || !is_popup,
                 "BUG: {} is a popup boundary and no repaint boundary, so the walks take it for \
                  neither (RenderObject::popup)",
                 node.kind(),
             );
             node.set_repaint_boundary_flag(is_boundary);
-            if node.popup().is_some() {
+            if is_popup {
                 self.popups
                     .retain(|popup| self.render_tree.contains(*popup));
                 self.popups.push(id);

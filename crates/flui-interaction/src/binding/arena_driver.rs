@@ -30,7 +30,7 @@ pub(super) struct ArenaDriver {
     /// holds a generation: the sequence dispatched last, and those of live
     /// generations. Each new sequence first drops the entries no generation
     /// holds, so the map is bounded by the arena.
-    embedded: RefCell<FxHashMap<InputSequenceId, InputSurface>>,
+    surfaces: RefCell<FxHashMap<InputSequenceId, InputSurface>>,
 }
 
 impl ArenaDriver {
@@ -38,7 +38,7 @@ impl ArenaDriver {
         Self {
             arena,
             withdrawn: RefCell::new(Vec::new()),
-            embedded: RefCell::new(FxHashMap::default()),
+            surfaces: RefCell::new(FxHashMap::default()),
         }
     }
 
@@ -53,23 +53,23 @@ impl ArenaDriver {
         if surface == InputSurface::Window {
             return;
         }
-        let mut embedded = self.embedded.borrow_mut();
-        if embedded.get(&sequence) == Some(&surface) {
+        let mut surfaces = self.surfaces.borrow_mut();
+        if surfaces.get(&sequence) == Some(&surface) {
             return;
         }
-        embedded.retain(|held, _| self.arena.holds_opened_by(*held));
-        embedded.insert(sequence, surface);
+        surfaces.retain(|held, _| self.arena.holds_opened_by(*held));
+        surfaces.insert(sequence, surface);
     }
 
     /// Detach every generation a contact of `surface` opened, held ones
     /// included, and forget the surface's sequences.
     pub(super) fn detach_surface(&self, surface: InputSurface) -> DetachedArenaBatch {
         let batch = {
-            let embedded = self.embedded.borrow();
+            let surfaces = self.surfaces.borrow();
             self.arena
-                .detach_opened_by(|sequence| embedded.get(&sequence) == Some(&surface))
+                .detach_opened_by(|sequence| surfaces.get(&sequence) == Some(&surface))
         };
-        self.embedded
+        self.surfaces
             .borrow_mut()
             .retain(|_, opened_on| *opened_on != surface);
         batch
@@ -77,8 +77,8 @@ impl ArenaDriver {
 
     /// The number of sequences mapped to a surface.
     #[cfg(test)]
-    pub(super) fn embedded_sequences(&self) -> usize {
-        self.embedded.borrow().len()
+    pub(super) fn surface_sequences(&self) -> usize {
+        self.surfaces.borrow().len()
     }
 
     /// Settle a terminal contact's detached generation: Up sweeps it, Cancel
