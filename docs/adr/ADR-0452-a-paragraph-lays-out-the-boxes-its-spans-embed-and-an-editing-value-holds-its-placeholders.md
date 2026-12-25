@@ -1187,86 +1187,119 @@ impl EditableText {
 
 | State | Its one owner | Every copy on `main` | What each copy becomes |
 |---|---|---|---|
-| The span tree | The widget that authored it (`RichText.text`, `rich_text.rs:50`), which hands the paragraph's painter the same `Arc` (`TextPainter.text`, `crates/flui-painting/src/text_painter.rs:86`) | The flattened text and merged styles of one measurement (`ResolvedText.spans`, `measure.rs:454`); the shaped text and span records (`Shaping`, `shape_cache.rs:99`); the kept paragraph's key (`ShapeKey`, `:228`); the paragraph's link and cursor runs and its plain text (`paragraph.rs:67`, `:91`); the editable's plain text (`editable.rs:75`); the text a selection area registers (`selection_area/mod.rs:1375`) | Each stays written by the one path that writes it today, `set_text` or the measurement walk, and that walk now also yields the placeholders. None is written by a second path |
-| The placeholder list | The span tree: the list is derived by the flattening walk for each measurement | None: a placeholder is the root or absent, and its size is a field of the span | `ParagraphSpec.inline_boxes`, the `ShapeKey` built from it, and Parley's own list in the layout, each made from the walk's result in one measurement; the offsets a selection area keeps beside each text (§6), read from the same span in the call that reads the text |
-| The child list | The element of `RichText` or of the field's view, which reconciles the children | None: both objects are leaves | `InlineContent`'s children, built with the span (§8) or from the value (§11); the render children, in ordinal order |
-| A child's box | The child's layout | None | One `PlaceholderDimensions`, read from the child in each layout and passed to the measurement; the committed layout keeps the boxes it was laid out with (§4), compared at the next layout. The render object keeps no list of its own |
-| What a layout showed of the children | `InlineParts`, written by `perform_layout` alone (§5) | None | A child's place is its parent data, written by the same pass; paint, hit testing and the semantics visit read the record |
-| The regions among the children | The paragraph's layout: `semantics_regions` derives them in each semantics pass (`paragraph.rs:933`) | The two lists the walk reads (`semantics.rs:838`, `:916`) | A third list read by the same walk in the same pass (§6); nothing keeps it between passes |
-| The editing value | `ControllerInner` | `SessionWrite.text` (`controller.rs:130`); `Doc.text` in a session's working copy and its `original` (`text_store.rs:111`, `:593`, `:590`); the last reported document (`:226`); a publication's snapshot (`:122`); the `String` `text()` returns (`controller.rs:401`) and the one `selected_text()` returns (`:460`); the field view's text (`editable_text/field_view.rs:30`) and the semantics value made from it (`:222`); the masked text (`obscuring.rs:54`); the editable's plain text (`editable.rs:75`); the composition's origin (`controller.rs:173`, `text_store.rs:117`, `composition_ledger.rs:76`); the platform's own document, which on the web is an element's value the host mirrors (`text/web.rs:370`) | The first four are `EditingText` (§10). `text()`, the field view's text, the semantics value, the masked text and the editable's plain text are text for display, derived in each build from the snapshot of §11, with one U+FFFC for each placeholder; `selected_text()` leaves those characters out. The origins stay text and are never read for identity. The platform's document holds the characters, U+FFFC included, and no write changes what it sent (§9) |
-| The input session's mirror | `EditableTextStore.reported` (`text_store.rs:226`) | The working copy and the snapshot above | `Doc` holds an `EditingText`. The comparison that decides a write-back (`:598`) sees a change of ids as a change, the one that tells the platform (`:505`) compares text, and the mirror takes the new document in both (§10) |
+| The span tree | The widget that authored it (`RichText.text`, `rich_text.rs:45`; `Text`'s content, `text.rs:79`), which hands the paragraph's painter the same `Arc` (`TextPainter.text`, `crates/flui-painting/src/text_painter.rs:92`) | The flattened text and merged styles of one measurement (`ResolvedText.spans`, `measure.rs:348`); the shaped text and span records (`Shaping`, `shape_cache.rs:148`); the kept text's key (`TextKey`, `:415`); the paragraph's link and cursor runs and its plain text (`paragraph.rs:79`); the editable's plain text (`editable.rs:613`); the text a selection area shares with a paragraph (`selection_area/mod.rs:1211`) | Each stays written by the one path that writes it today, `set_text` or the measurement walk, and that walk now also yields the placeholders. None is written by a second path |
+| The placeholder list | The span tree: the list is derived by the flattening walk for each measurement. In a field, the value (below), whose offsets the editable is handed with its text | None: a placeholder is the root or absent, and its size is a field of the span | `ParagraphSpec.inline_boxes`, the two parts of the cache's key made from it (§3), and Parley's own list in the layout, each made from the walk's result in one measurement; the offsets a selection area keeps beside each text (§6), read from the same span in the call that reads the text; in a long text, the offsets `set_text` takes with the text, in the one call |
+| The child list | The element of `Text`, of `RichText` or of the field's view, which reconciles the children | None: both objects are leaves | `InlineContent`'s children, built with the span (§8) or from the value (§11); the render children, in ordinal order |
+| A child's box | The child's layout | None | One `PlaceholderDimensions`, read from the child in each layout and passed to the measurement. The committed set is Parley's own list in the layout (§4), compared at the next layout; neither the painter nor the render object keeps a second one. The painter's copy for questions holds the boxes of the last question, in its own layout |
+| Where the layout put the children | The committed layout, read through the kept line's view | None | The rectangles, built at the first read and dropped where the layout's lines move (§4); a child's parent data, written by the pass that reads them |
+| What a layout showed of the children | The layout pass: the dropped `Laid` of ADR-0521 §3, or `InlineParts`, written by `perform_layout` alone (§5) | None | Paint, hit testing and the semantics visit read that one answer |
+| The regions among the children | The paragraph's layout: `semantics_regions` derives them in each semantics pass (`paragraph.rs:1183`) | The two lists the walk reads (`semantics.rs:958`, `:1084`) | A third list read by the same walk in the same pass (§6); nothing keeps it between passes |
+| The editing value | `ControllerInner` | The shared handle's other holders: `SessionWrite.text` (`controller.rs:199`), the history's text and its steps' stretches (`edit_history.rs:36`, `:23`), `Doc.text` in a session's working copy and its `original` (`text_store.rs:112`, `:599`, `:596`), the last reported document (`:226`), a publication's snapshot (`:123`), the change owed to `on_changed` (`:791`), the field view's text (`field_view.rs:32`); the `String` `text()` returns (`controller.rs:467`) and the one `selected_text()` returns (`:542`); the semantics value (`field_view.rs:234`); the masked text (`obscuring.rs:55`); the editable's plain text (`editable.rs:613`); the composition's origin (`controller.rs:242`, `text_store.rs:118`, `composition_ledger.rs:76`); the platform's own document, which on the web is an element's value the host mirrors (`text/web.rs:363`) | The handle's holders hold the value, text and ids, shared and copied on a write (§10); a step's stretches hold the ids of their placeholders. `text()`, the semantics value, the masked text and the editable's plain text are text for display, derived in each build from the snapshot of §11, with one U+FFFC for each placeholder; `selected_text()` leaves those characters out. The origins stay text and are never read for identity. The platform's document holds the characters, U+FFFC included, and no write changes what it sent (§9) |
+| The input session's mirror | `EditableTextStore.reported` (`text_store.rs:226`) | The working copy and the snapshot above | `Doc` holds the value. The comparison that decides a write-back (`:604`) sees a change of ids as a change, the one that tells the platform (`:511`) compares text, and the mirror takes the new document in both (§10) |
+| A placeholder's id | The value that minted it | None | The key of the field's child for it (§11), derived in each build; a step of the history, which gives it back to the same value (§10). No other value holds it (§9) |
 
-### What acceptance changes in accepted records
+### What acceptance writes, and what each change rewrites
 
-Until it is accepted this record changes no other record. Accepting it supersedes two sentences of
-accepted ADRs and reverses text of the approved spec, and the change that accepts it rewrites
-each of them:
+A `Proposed` record supersedes nothing. This record follows the protocol of the spec it
+belongs to (`docs/plans/specs/render-object-coverage/tasks.md`, "Execution rules"): the change
+that accepts it writes the `Supersedes:` and `Superseded-by:` pairs, leaves the text of each
+superseded section as it is, and adds one bullet per unbuilt section to
+[`docs/gaps.md`](../gaps.md#accepted-adr-sections-not-built-yet). The change that builds a
+section removes its bullet and rewrites the records it makes untrue. The text of ADR-0223, of
+ADR-0416 §6, of ADR-0491 §1 and of ADR-0492 so stays as it is; what is rewritten is the
+approved spec and the records of the last table below.
 
-| Accepted ADR | What it states | On acceptance |
+**The pairs the accepting change writes:**
+
+| Superseded | By | For |
 |---|---|---|
-| [ADR-0223](ADR-0223-authored-semantics-regions.md), the lists a host's regions come in (`:35`) and a region's identity (`:48`) | a before-child and an after-child list; identity is the host, the before or after namespace and the key | a third list among the children and a third namespace (§6). This record takes `Supersedes:` for those two sentences and ADR-0223 takes `Superseded-by:`; its identity authority, its key rules and its action routing stand |
-| [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) §6 (`:250`) | grapheme and word boundaries come from ICU4X's segmenters | from those segmenters with one tailoring: a U+FFFC is a segment of its own (§9). This record takes `Supersedes:` for that sentence and ADR-0416 takes `Superseded-by:`; the rest of §6, its one Unicode source and its test stand |
+| [ADR-0223](ADR-0223-authored-semantics-regions.md), "`RenderBox` and `RenderSliver` expose before-child and after-child contributions" (`:39`) and "Identity is `(generational host RenderId, before/after namespace, logical key)`" (`:52`) | §6 | a third list among the children and a third namespace. Its identity authority, its key rules and its action routing stand |
+| [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) §6, "Grapheme and word boundaries for hit-testing, word selection and the editor come from ICU4X's segmenters" (`:275`) | §9 | those segmenters with one tailoring: a U+FFFC is a segment of its own. The rest of §6, its one Unicode source and its test stand |
+| [ADR-0491](ADR-0491-the-lines-of-a-paragraph-at-a-width-are-added-up-from-its-shaping-and-placed-when-something-reads-them.md) §1, the list of texts for which no table is made (`:91` to `:100`) | §3 | a text that holds an inline box joins the list, under its last entry: its lines are not all as tall |
+| [ADR-0492](ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md), the consequence that `TextPainter` keeps placeholders as something "a field does not need" (`:169`) | §4 | `LongTextPainter` takes the boxes of its text, block by block. One text of one style, the blocks and their bounds stand |
 
-ADR-0416 §1 stands: a paragraph is still one Parley layout, which now holds boxes. ADR-0090's
-`TextStoreEdit` keeps its methods and errors. ADR-0214 and ADR-0282 stand: a placeholder's
-character is a run under their rules. ADR-0183 stands: a placeholder's span is sized as any
-span.
+ADR-0416 §1 stands: a paragraph is still one Parley layout, which now holds boxes. ADR-0503
+and ADR-0533 stand: a box is a unit of a cut by the rule a cluster is, and a text with a box
+is no label by the test a label has. ADR-0478 §4 stands: the regions among the children are
+the node's own. ADR-0521 stands, and §5 says what each of its forms holds. ADR-0090's
+`TextStoreEdit` keeps its methods and errors. ADR-0214, ADR-0282 and ADR-0487 stand: a
+placeholder's character is a run under their rules. ADR-0183 stands: a placeholder's span is
+sized as any span. ADR-0412 stands: §8 says what a text with children compares.
 
-The approved spec, under `docs/plans/specs/render-object-coverage/`:
+**The bullets the accepting change adds to `docs/gaps.md`,** each removed by the change named:
+
+| Bullet | Removed by |
+|---|---|
+| ADR-0452 §1 to §4 and the boundary rule of §9: the span types, the ordinal, the inline box in the shaper and in both painters, the tailoring | the painting change |
+| ADR-0452 §5 to §8 for a paragraph: inline children of `RenderParagraph`, `SemanticsRegions::among_children`, `InlineContent` | the paragraph change |
+| ADR-0452 §5 for the editable, the field's part of §6, and §9 to §11: `EditingText`, its holders, the history's ids, the field's builder | the field change |
+
+**The spec lines the accepting change edits,** under
+`docs/plans/specs/render-object-coverage/`, since this record decides what they left
+*proposed* or reverses them:
 
 | Spec record | What it states | Rewritten to |
 |---|---|---|
-| `requirements.md`, R14's third bullet (`:991` to `:994`) | a U+FFFC in pasted, composed or programmatically replaced text is removed from the incoming text | it stays in the text. It is a character, unless the write holds as many U+FFFC as its range, where each stays what it was (§9). "A placeholder enters the value only through the method that inserts one" stands |
-| R14's second bullet (`:989` to `:990`) | a placeholder inside a replaced range is gone | it stays when the write holds as many U+FFFC as its range, and is gone otherwise |
-| R14's acceptance (`:1012`) | `pasting_an_object_replacement_character_adds_no_placeholder` over paste, `set_text` and an IME commit | the test keeps its name, which is still true, and its table expects the character in the text; `a_write_that_hands_a_chips_character_back_keeps_the_chip`, `an_id_only_change_reaches_on_changed_and_not_the_platform` and `a_value_set_by_assistive_technology_never_removes_a_chip` join the list |
-| R13's acceptance (`:950`) and its #35869 row (`:970`) | `harness_paragraph_places_a_child_after_a_truncated_one`, a paragraph whose first placeholder has no box and whose second has one | `harness_paragraph_places_a_child_after_a_fixed_placeholder`: truncation cuts at one byte offset (`shape.rs:948`), so a cut placeholder is never before a kept one, and the case that indexes past a missing box is a fixed placeholder before a measured one. The truncated row stays |
+| `requirements.md`, R14's third bullet (`:990` to `:993`) | a U+FFFC in pasted, composed or programmatically replaced text is removed from the incoming text | it stays in the text. It is a character, unless the stretch a write changes holds as many U+FFFC as before, where each stays what it was (§9). "A placeholder enters the value only through the method that inserts one" stands, with `duplicate` beside it |
+| R14's second bullet (`:986` to `:989`) | a placeholder inside a replaced range is gone | it stays where the write hands its character back, and is gone otherwise (§9) |
+| R14's acceptance (`:1011`) | `pasting_an_object_replacement_character_adds_no_placeholder` over paste, `set_text` and an IME commit | the test keeps its name, which is still true, and its table expects the character in the text; `a_write_that_hands_a_chips_character_back_keeps_the_chip`, `a_whole_value_write_removes_only_the_chips_it_leaves_out`, `an_id_only_change_reaches_on_changed_and_not_the_platform` and `undoing_a_deleted_chip_restores_its_id` join the list |
+| R13's acceptance (`:949`) and its #35869 row (`:969`) | `harness_paragraph_places_a_child_after_a_truncated_one`, a paragraph whose first placeholder has no box and whose second has one | the row stands, and its paragraph is one a start ellipsis cuts: ADR-0503 hides a range at the start of a line, so a hidden placeholder stands before a kept one. `harness_paragraph_places_a_child_after_a_fixed_placeholder` joins it |
 | `design.md`, decision 18 (`:880` to `:887`) and the ADR's row (`:746`) | one id per U+FFFC; the alternative fails because a session write carries the whole value | one id per placeholder position and §9's rule; the alternative's reason is corrected, since a session's edits are range replacements (`text_store.rs:193`), and it fails for the reasons option 6 gives below |
-| `design.md`, "Unverified" (`:973`) and `design-parity.md` W14 (`:1089`, `:1091`) | Parley 0.13.0; `parley_text/shape.rs` drops the placed box | 0.14.0 (`Cargo.toml:556`); `parley_text/shape/display.rs:50` |
-| W14, the span tree (`:1105`) and `tasks.md` RC20 (`:323`) | `PlaceholderSpan` keeps its `serde` form | it keeps the derive, and the form changes with its fields (§1) |
+| `design.md`, "Unverified" (`:971`) and `design-parity.md` W14 (`:1089`, `:1091`) | Parley 0.13.0; `parley_text/shape.rs` drops the placed box | 0.14.0 (`Cargo.toml:583`); the three readers that pass a box over (`kept_line.rs:105`, `line_ends.rs:631`, `shape.rs:1257`) |
+| W14, the span tree (`:1105`) and `tasks.md`, the painting task (`:296`) | `PlaceholderSpan` keeps its `serde` form | it keeps the derive; its form and that of a `TextSpan` with children change (§1) |
 | W14, the count (`:1112`) | the paragraph refuses a count that differs | the painter checks it once for both objects (§4) |
-| W14, `InlineBoxes` (`:1127`, `:1160`) and `tasks.md` RC21 (`:346`, `:350`), RC22 (`:360`) | `InlineBoxes` in `text/inline_boxes.rs`, committing to a `SliverParts` | `shown::InlineParts` (§5): a `SliverParts` begins from sliver constraints |
+| W14, `InlineBoxes` (`:1127`, `:1160`) and `tasks.md`, the paragraph and field tasks (`:319`, `:323`, `:333`) | `InlineBoxes` in `text/inline_boxes.rs`, committing to a `SliverParts` | §5: the dropped `Laid` of ADR-0521, or `shown::InlineParts` while the text family has the form of `main`; a `SliverParts` begins from sliver constraints |
+| W14, layout (`:1133` to `:1136`) and intrinsics (`:1140`) | `Arity` becomes `Variable`; two passes inside one `perform_layout`; children measured by `compute_dry_layout` | §5: one sequence, which is one body under ADR-0521 |
 | W14, semantics (`:1146`) | children take their place by ADR-0226's reading order | by `SemanticsRegions::among_children` (§6): a parent cannot key a child |
-| W14, the value (`:1170` to `:1174`), `tasks.md` RC19 (`:308`) and RC22 (`:362`) | one `PlaceholderId` per U+FFFC in order; ids from the controller's own `IdMint`; `replace` removes U+FFFC from the incoming text | the position list, the module's process mint and §9's rule |
-| W14, the rejected alternative (`:1203`) | a session write is the whole value | corrected as in decision 18 |
-| `tasks.md` RC20's tests (`:332`) | `a_truncated_placeholder_has_no_box_and_a_later_one_keeps_its_own` | `a_cut_placeholder_has_no_rect_and_the_ones_before_it_keep_theirs` and `a_measured_placeholder_after_a_fixed_one_is_found_at_its_own_ordinal` |
+| W14, widgets (`:1158`) | `RichText` mounts a multi-child element | `Text` mounts the children too, through the `children` hook of a render view with state (§8) |
+| W14, the value (`:1170` to `:1174`), `tasks.md`, the record's task (`:281`) and the field task (`:335`) | one `PlaceholderId` per U+FFFC in order; ids from the controller's own `IdMint`; `replace` removes U+FFFC from the incoming text | the position list, the module's process mint, §9's three steps, and a value that is not `Clone` |
+| W14, the holders (`:1176` to `:1184`) | the controller's text and the session's document are `String`s; `insert_str`, `insert_str_at`, `set_text` and `backspace` become calls of `replace` | the holders share one handle (§10), and the writes of `main` are range replaces already |
+| W14, the history (`:1191`) | "The undo history keeps text alone today; it restores values then" | it restores values: a step holds the ids of its stretches (§10) |
+| W14, the rejected alternative (`:1202`) | a session write is the whole value | corrected as in decision 18 |
+| `tasks.md`, the painting task's tests (`:305`) | `a_truncated_placeholder_has_no_box_and_a_later_one_keeps_its_own` | `a_hidden_placeholder_has_no_rect_and_the_others_keep_theirs` and `a_measured_placeholder_after_a_fixed_one_is_found_at_its_own_ordinal` |
 
-Accepting it adds one bullet for each of the three changes below under "Accepted ADR sections
-not built yet" of [gaps.md](../gaps.md). The changes rewrite these records, which state what
-`main` does today:
+**The records each change makes untrue and rewrites.** They state what `main` does today:
 
 | Record | What it states | Rewritten by |
 |---|---|---|
 | `crates/flui-painting/src/typography/README.md:14` | lists `PlaceholderDimensions` with no account of what it carries | the painting change |
-| `crates/flui-painting/src/text_painter/measure.rs:489` | "The shaper gives it a glyph; the caller tracks placeholder positions separately" | the painting change |
-| `crates/flui-painting/ARCHITECTURE.md`, "Text" (`:139`) | a measurement's inputs are the context and the sizing | the painting change, which adds the boxes |
-| `crates/flui-painting/src/text_boundaries.rs:1` and `crates/flui-painting/ARCHITECTURE.md:26` | the boundaries are those of ICU4X's segmenters, which Parley clusters with | the painting change, which adds the tailoring and the shaping split that keeps the shaper in step |
-| `crates/flui-painting/src/text_painter.rs:170` | `resize`'s caller asserts that only the widths changed | the painting change: the widths and the boxes' sizes |
-| `crates/flui-semantics/src/regions.rs:52` | regions are contributions before or after the children | the paragraph change |
-| `crates/flui-objects/src/shown.rs:1` and `crates/flui-objects/ARCHITECTURE.md:1314` | three shown records | the paragraph change, which adds `InlineParts` |
-| `crates/flui-objects/src/text/paragraph.rs:19` and `:958` | inline children are out of scope; the label covers "the plain-text case" | the paragraph change |
-| `crates/flui-objects/ARCHITECTURE.md`, "Spoken span labels preserve rendered text and child content" (`:131`) | the label retains a span's children; nothing on a placeholder | the paragraph change, with a "Mapping decisions" entry for the record of §5 |
-| `crates/flui-widgets/src/text/rich_text.rs:17` | `RichText` lays out a tree of spans | the paragraph change |
-| `AGENTS.md`, "Current forms" | no row for a widget inside text | the paragraph change adds one: `InlineContentBuilder::widget`, not a measured placeholder paired with children by hand; the field change adds `insert_placeholder` and `segments`, not a scan of a value for U+FFFC |
-| `crates/flui-objects/src/text/editable.rs:1` | the editable is a single line of text with no children | the field change |
-| `crates/flui-widgets/src/text/controller.rs:1`, `:97` and `:456` | the controller owns a text buffer; `selected_text` is the selected text | the field change |
-| `crates/flui-widgets/src/text/text_store.rs:107` | the document is the controller's fields in UTF-8 bytes | the field change |
-| `crates/flui-native/src/text/linux/text_input.rs:444` | one `done`'s edits are applied in the protocol's order | the field change: as one write |
+| `crates/flui-painting/src/text_painter/measure.rs:361` and `:431` | "the caller tracks placeholder positions separately"; the shaper gives the character a glyph | the painting change |
+| `crates/flui-painting/ARCHITECTURE.md`, "Text" (`:202`) | a measurement combines the shaping scratch and the sizing | the painting change, which adds the boxes |
+| `crates/flui-painting/src/text_boundaries.rs:1` and `crates/flui-painting/ARCHITECTURE.md:27` | the boundaries are those of ICU4X's segmenters, which Parley clusters with | the painting change, which adds the tailoring and the shaping split that keeps the shaper in step |
+| `crates/flui-painting/src/text_painter/measurement.rs:53` | "only the box can have changed here" | the painting change: the box and the boxes' sizes |
+| `crates/flui-painting/src/parley_text/line_ends.rs:623` | a line is as tall as the boxes of the spans on it | the painting change: and as an inline box on it |
+| `crates/flui-painting/src/text_painter/long_text.rs:51` | a text with placeholders is a `TextPainter`'s | the painting change |
+| `crates/flui-semantics/src/regions.rs:51` | regions are contributions around the children, in two lists | the paragraph change |
+| `crates/flui-objects/src/shown.rs:1` and `crates/flui-objects/ARCHITECTURE.md`, "An overflow clip is one answer, written when layout commits" (`:608`) | three shown records | the paragraph change, where it adds `InlineParts` (§5) |
+| `crates/flui-objects/src/text/paragraph.rs:19` and `:1208` | inline children are out of scope; the label covers "the plain-text case" | the paragraph change |
+| `crates/flui-objects/ARCHITECTURE.md`, "Spoken span labels preserve rendered text and child content" (`:132`) | the label retains a span's children; nothing on a placeholder | the paragraph change, with a "Mapping decisions" entry for what §5 shows |
+| `crates/flui-widgets/src/text/rich_text.rs:1` | `RichText` lays out a tree of spans | the paragraph change |
+| `crates/flui-view/src/view/stateful_render.rs:129` | a render view with state builds the render object's child | the paragraph change: or its children |
+| `docs/agents/views.md`, "Current forms" | no row for a widget inside text | the paragraph change adds one: `InlineContentBuilder::widget`, not a measured placeholder paired with children by hand; the field change adds `insert_placeholder`, `segments` and `duplicate`, not a scan of a value for U+FFFC or a copy of a value's ids |
+| `crates/flui-objects/src/text/editable.rs:1` | the editable is text with no children | the field change |
+| `crates/flui-widgets/src/text/controller.rs:1`, `:136` and `:539` | the controller owns a text buffer; `selected_text` is the selected text | the field change |
+| `crates/flui-widgets/src/text/shared_text.rs:10` and `crates/flui-widgets/src/text/text_store.rs:108` | the handle shares a text; the document is the controller's fields in UTF-8 bytes | the field change |
+| `crates/flui-widgets/src/text/editable_text/clipboard.rs:102` and `:254` | a cut deletes what the clipboard took; a claim follows the selection | the field change: a selection of placeholders alone (§11) |
+| `crates/flui-native/src/text/linux/text_input.rs:528` | one `done`'s edits are applied in the protocol's order | the field change: as one write |
 
 ### What each change builds
 
 - **The painting change** builds §1 to §4 in `flui-painting`, with every user of the forms §1
   lists, and the boundary rule of §9 in `text_boundaries` with the shaping split of §3. It
-  carries this record as its pipeline decision.
-- **The paragraph change** builds §5 to §8 for `RenderParagraph`, `RichText` and `Text::rich`:
-  `InlineParts`, `SemanticsRegions::among_children` in `flui-semantics` with its walk in
-  `flui-rendering`, the selection area's copy, and the gallery story.
+  carries this record as its pipeline decision, and says in its body that it builds accepted
+  sections of it.
+- **The paragraph change** builds §5 to §8 for `RenderParagraph`, `Text` and `RichText`: the
+  children and what the layout shows of them in the form the text family then has,
+  `SemanticsRegions::among_children` in `flui-semantics` with its walk in `flui-rendering`,
+  the `children` hook in `flui-view`, the selection area's copy, and the gallery story.
 - **The field change** builds §5 for `RenderEditable`, §9 to §11, the field's part of §6 and
   the Linux host's one write for a `done` (§10), with the gallery story and the
   `coverage.toml` rows. It owes runs on each host as rows of
   `crates/flui-native/platform-parity.toml`: composing and deleting beside a placeholder; a
   reconversion over a selection that holds one, committed unchanged, committed as another
-  candidate and cancelled; and what the host's screen reader reads at a chip in a field and
-  in a paragraph.
+  candidate and cancelled; an undo after a deleted chip, by the chord and by the platform's
+  edit menu, on the web above all; and what the host's screen reader reads at a chip in a
+  field and in a paragraph, and what it writes when it sets the value.
 
 Each change carries its `changelog.d` fragment (§8).
 
@@ -1276,33 +1309,42 @@ Each change carries its `changelog.d` fragment (§8).
   placeholder and one count check, so no reader meets lists of different lengths: Flutter's
   #35869 and #69787 have no place to happen.
 - Good, because a field's spans are built from its value, so the two texts of #107432 are one.
-- Good, because a child's size change breaks lines again and shapes nothing where the layout
-  holds its whole text.
+- Good, because a child's size change breaks lines again and shapes nothing, in a paragraph
+  an ellipsis cuts too, and in a long field lays out one block.
 - Good, because the shaper, not a second pass of FLUI's, places a box under bidirectional
   reordering and justification.
 - Good, because a store never changes text an input method wrote, and a chip stays through a
-  write that hands its character back.
-- Good, because `text()`, edited and written back with `set_text`, keeps the chips as long as
-  the edit keeps their characters.
+  write that hands its character back, by the same rule for a host, an application and
+  assistive technology.
+- Good, because `text()`, edited and written back with `set_text`, removes only the chips
+  whose characters the edit removed.
+- Good, because an undo puts a chip back under its id.
+- Good, because two values cannot hold one id, by the compiler.
 - Bad, because `TextSpan.children` and `PlaceholderSpan`'s fields change, and every constructor
   of either in the workspace moves in one change.
-- Bad, because an ellipsized paragraph, the usual row of a list, is shaped again when a child
-  in it changes its size.
-- Bad, because an intrinsic width of a paragraph with children is a shaping of its own for
-  each new set of boxes, where a paragraph of text reads both widths from its layout.
+- Bad, because a paragraph that holds a box has neither a label nor a table of line ends, so
+  Parley breaks its lines at each width that moves them.
+- Bad, because an intrinsic width of a paragraph with children copies the shaping the first
+  time it is asked with other boxes than the layout's, where a paragraph of text reads both
+  widths from its layout.
+- Bad, because a child inserted into a paragraph that reads by regions renumbers the text
+  stretches after it, so their nodes are new ones, as after an inserted link.
 - Bad, because a U+FFFC pasted into a field shows as its font draws it. Removing it is a
-  formatter's work, and the controller has none (`controller.rs:227`).
-- Bad, because a write that changes the number of U+FFFC in its range removes every chip of
-  the range, also one whose character it wrote back.
-- Bad, because a write that holds as many U+FFFC as its range keeps the range's chips also
-  when it did not copy their characters: a paste of one U+FFFC over one selected chip leaves
-  the chip.
+  formatter's work, and the controller has none (`controller.rs:291`).
+- Bad, because a stretch that changes its number of U+FFFC loses every chip in it, also one
+  whose character it wrote back, and a whole value written without a caret inside a run of
+  chips loses every chip of the run that either reading covers.
+- Bad, because a stretch that holds as many U+FFFC as before keeps its chips also when the
+  writer did not copy their characters: a paste of text with one U+FFFC over a selection that
+  holds one chip leaves the chip.
 - Bad, because a chip that is cut and pasted, or removed by one write of an input method and
-  written back by a later one, returns as a character. A clipboard format of the field's own,
-  an undo stack that restores values, or an origin that carries ids is what brings it back
-  with its id.
-- Bad, because assistive technology cannot set the whole value of a field that holds chips to
-  a text without their characters.
+  written back by a later one, returns as a character; the field's undo is what brings it
+  back. A clipboard format of the field's own or an origin that carries ids would bring it
+  back without one.
+- Bad, because the web host's element has an undo history of its own, which puts back a
+  character and not a chip.
+- Bad, because a copy of a value has new ids, so an application that keeps data by id maps it
+  by position after a `duplicate`.
 - Bad, because the mint of `PlaceholderId` is a process counter, so a test must not assert an
   id's number.
 - Bad, because `Middle` is not where Flutter puts it: a catalog that copies a Flutter layout
@@ -1310,15 +1352,19 @@ Each change carries its `changelog.d` fragment (§8).
   ascent less the descent.
 - Neutral, because `PlaceholderSize::Fixed` keeps a box with no child, which a paragraph
   reserves and nothing fills.
+- Neutral, because the record `InlineParts` lives only as long as the text family has the
+  form of `main`.
 
 ### Confirmation
 
 - **The compiler.** `EditingText` has no public field, so no crate writes its text or its list
   outside `replace` and `insert_placeholder`. `PlaceholderId` has no public constructor.
-  `TextSpan.children` is `Vec<InlineSpan>`, so a walker that reads only text spans does not
-  compile. `ShapeKey::of` names every field of `ParagraphSpec`, so the boxes are in the key or
-  the crate does not build. `PlaceholderSize` and `InlineSpan` are matched with no wildcard.
-  `InlineContent` has no constructor that takes a child list.
+  `EditingText` is not `Clone`: a case of `crates/flui-widgets/tests/ui/`, run by
+  `compiler_guards.rs`, clones one and pins the diagnostic. `TextSpan.children` is
+  `Vec<InlineSpan>`, so a walker that reads only text spans does not compile. `TextKey::of`
+  names every field of `ParagraphSpec`, so the boxes are in the key or the crate does not
+  build. `PlaceholderSize` and `InlineSpan` are matched with no wildcard. `InlineContent` has
+  no constructor that takes a child list.
 - **§1 to §4**, in `crates/flui-painting/tests/`: `a_placeholder_takes_one_text_position`,
   `a_nested_placeholder_reserves_its_box_on_the_line`,
   `a_nested_placeholder_is_aligned_against_the_span_that_holds_it` (a box in a span of another
@@ -1326,34 +1372,48 @@ Each change carries its `changelog.d` fragment (§8).
   `an_object_replacement_character_in_a_spans_text_is_shaped_as_text`,
   `a_span_tree_rebuilt_with_the_same_shape_names_the_same_ordinals`,
   `a_measured_placeholder_after_a_fixed_one_is_found_at_its_own_ordinal`,
-  `a_cut_placeholder_has_no_rect_and_the_ones_before_it_keep_theirs` (under `max_lines` and
-  under an ellipsis), `every_placeholder_alignment_places_its_box_against_its_span` (one row
-  for each of the six), `a_baseline_placeholder_sits_on_the_baseline`,
+  `a_hidden_placeholder_has_no_rect_and_the_others_keep_theirs` (under `max_lines`, and under
+  an ellipsis at the end, at the start and in the middle: the start row has a `None` before a
+  rectangle, and the kept box stands after the ellipsis),
+  `a_line_is_as_tall_as_the_boxes_it_shows` (a tall box the ellipsis hides),
+  `every_placeholder_alignment_places_its_box_against_its_span` (one row for each of the six),
+  `a_baseline_placeholder_sits_on_the_baseline`,
   `placeholders_in_right_to_left_text_are_ordered_with_their_runs`,
   `a_justified_line_moves_its_placeholders`,
+  `a_box_in_a_text_with_a_synthesized_weight_is_placed_once` (the box and a shaping split are
+  in the layout the second build leaves),
+  `a_text_with_a_box_is_no_label_and_has_no_table_of_line_ends`,
   `a_painter_without_a_placeholders_dimensions_returns_an_error` (too few and too many, each
   naming both numbers), `a_placeholder_size_that_is_not_finite_is_refused`,
-  `a_changed_placeholder_size_breaks_lines_again_without_shaping` (the two rows of its target),
-  `a_layout_asked_again_with_other_boxes_is_laid_out_again` (the same widths, fonts and
-  sizing), `a_placeholder_that_became_a_character_is_shaped_again`,
-  `an_intrinsic_width_asked_twice_with_the_same_boxes_shapes_once`,
+  `a_changed_placeholder_size_breaks_lines_again_without_shaping` (the three rows of its
+  target), `a_changed_placeholder_size_lays_out_its_block_alone`,
+  `a_long_text_places_a_box_in_the_block_that_holds_it` (a box in the first, a middle and the
+  last block, and an edit that moves it to another),
+  `a_layout_asked_again_with_other_boxes_is_laid_out_again` (the same box, fonts and sizing),
+  `a_placeholder_that_became_a_character_is_shaped_again`,
+  `an_intrinsic_width_asked_with_other_boxes_shapes_nothing`,
+  `an_intrinsic_width_asked_first_shapes_once`,
   `an_intrinsic_width_reads_the_boxes_it_is_asked_with` (other boxes than the committed
-  layout's), `a_paragraph_with_other_boxes_is_not_the_kept_one` and
-  `text_without_placeholders_shapes_as_before`, whose existing snapshots do not change.
+  layout's, and the committed layout unchanged after it),
+  `a_shared_shaping_is_copied_before_a_box_is_edited` (two paragraphs of one text and other
+  box sizes, each with its own rectangles) and `text_without_placeholders_shapes_as_before`,
+  whose existing snapshots do not change.
 - **§9's boundary rule**, in `crates/flui-painting/tests/text_boundaries.rs`:
   `an_object_replacement_character_is_a_grapheme_and_a_word_of_its_own`, with a combining mark
   and a joiner after the character and a prepended mark before it; and
   `the_editor_steps_the_graphemes_the_painter_snaps_to` (ADR-0416 §6's test, in
   `crates/flui-widgets/tests/editable_text.rs`) gains a row for a box and one for a U+FFFC
-  with no box, each followed by a combining mark.
+  with no box, each followed by a combining mark. The second row is what holds the shaping
+  split's boundary, which Parley documents as its behaviour "currently".
 - **§5**, as harness rows in `crates/flui-objects/tests/`:
   `hits_and_publishes_a_child_only_where_it_paints` for `RenderParagraph` and for
-  `RenderEditable`, which `every_keeper_of_a_shown_record_runs_the_shared_row` requires once
+  `RenderEditable`, which `every_keeper_of_a_shown_record_runs_the_shared_row` requires where
   `InlineParts` is in `RECORD_TYPES`;
   `harness_paragraph_places_an_inline_child_on_its_line`,
   `harness_paragraph_aligns_an_inline_child_to_the_baseline`,
   `harness_paragraph_lays_each_inline_child_out_once`,
   `harness_paragraph_drops_a_truncated_inline_child_from_paint_hits_and_semantics`,
+  `harness_paragraph_places_a_child_after_a_truncated_one` (a start ellipsis),
   `harness_paragraph_places_a_child_after_a_fixed_placeholder`,
   `harness_paragraph_orders_inline_children_right_to_left_in_rtl`,
   `harness_paragraph_places_inline_children_in_mixed_direction_text`,
@@ -1374,23 +1434,30 @@ Each change carries its `changelog.d` fragment (§8).
   `harness_editable_backspace_removes_an_inline_child_whole`,
   `harness_editable_offsets_agree_beside_a_multi_unit_character`,
   `harness_editable_moves_and_clips_an_inline_child_with_its_scroll` (paint, hit test and the
-  semantics clip of a child scrolled out) and
+  semantics clip of a child scrolled out, along the line and down the lines),
+  `harness_editable_places_an_inline_child_in_a_field_of_many_lines` and
   `harness_editable_bounds_an_expanding_child_by_the_fields_width`.
 - **§6**, in `flui-rendering`'s tests: `regions_among_children_are_read_between_them` (a
-  region before a child that is not visited, entries out of slot order, a slot past the last
-  child). As modules of `crates/flui-widgets/tests/main.rs`:
-  `an_inline_widget_is_read_where_it_stands`,
+  region before a child that is not visited; entries out of slot order; a slot past the last
+  child; a host whose paint is poisoned and a host that excludes its subtree, each of which
+  reads every entry in list order and no child). As modules of
+  `crates/flui-widgets/tests/main.rs`: `an_inline_widget_is_read_where_it_stands`,
   `an_inline_widget_without_semantics_leaves_the_others_nodes_in_place`,
+  `a_first_inline_widget_keeps_the_identity_of_the_regions_before_it` (a paragraph with a link
+  gains a child after it),
   `a_selectable_paragraph_hosts_a_placeholders_run_in_a_region`,
   `a_selection_crosses_an_inline_widget_as_one_position`,
   `text_copied_across_an_inline_widget_leaves_it_out` (a placeholder left out, a U+FFFC of a
   span's own text copied), `a_chip_in_a_field_is_a_node_under_the_fields_node` and
-  `a_value_set_by_assistive_technology_never_removes_a_chip` (a set with the same number of
-  U+FFFC keeps each id; one with another number changes nothing).
+  `a_value_set_by_assistive_technology_removes_only_the_chips_it_leaves_out` (the old value
+  less a word keeps every id; one chip's character left out removes that chip; no U+FFFC
+  removes all; each set is performed).
 - **§7 and §8**, in the same place:
-  `a_widget_nested_in_a_styled_span_is_laid_out_in_the_text`,
-  `text_inside_an_inline_widget_is_scaled_once`,
-  `an_inline_widget_keeps_its_state_when_the_text_around_it_changes` and
+  `a_widget_nested_in_a_styled_span_is_laid_out_in_the_text` (through `Text::rich` and through
+  `RichText`), `text_inside_an_inline_widget_is_scaled_once`,
+  `an_inline_widget_keeps_its_state_when_the_text_around_it_changes`,
+  `a_text_with_inline_children_is_rebuilt_when_its_children_are_built_anew`,
+  `a_text_without_inline_children_is_compared_as_before` and
   `a_measured_placeholder_appended_as_a_span_is_a_layout_error`; and the gallery's
   `every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles`
   over the two stories.
@@ -1398,26 +1465,39 @@ Each change carries its `changelog.d` fragment (§8).
   `an_editing_text_keeps_its_placeholders_through_every_replace` (a table of ranges before,
   after, across and beside a placeholder and of texts with as many, fewer and more U+FFFC than
   the range, checking the invariant and the text after each),
-  `an_edit_of_a_value_without_placeholders_allocates_as_a_string_does`,
+  `a_replace_reaches_only_the_stretch_it_changes` (a whole-range write that changes one word,
+  one that leaves one chip's character out, one that changes nothing),
+  `a_write_inside_a_run_of_chips_removes_what_the_text_cannot_place` (two and three adjacent
+  chips less one U+FFFC over the whole range; a chip and the text up to the next chip
+  removed; the same deletions over the one character's range, which remove one chip),
+  `an_edit_of_a_value_without_placeholders_allocates_as_shared_text_does`,
   `an_edit_of_a_value_with_placeholders_allocates_only_for_its_text` and
-  `a_value_moved_to_another_controller_keeps_distinct_ids`; in `tests/`,
+  `a_duplicated_value_has_new_ids_in_the_same_order`; in `tests/`,
   `a_field_builds_one_inline_child_per_placeholder_in_its_value`,
   `pasting_an_object_replacement_character_adds_no_placeholder` (a paste, `set_text` and an
   input method's commit, one table: the character is text and the store holds what was sent),
   `a_write_that_hands_a_chips_character_back_keeps_the_chip` (the table of its target; the
   session rows start, update and end a composition over a selection that holds the chip),
-  `a_write_with_another_number_of_object_characters_removes_the_ranges_chips`,
+  `a_whole_value_write_removes_only_the_chips_it_leaves_out` (`set_text`, a journal replay's
+  whole replace and the semantics action),
+  `a_write_that_changes_its_count_of_object_characters_removes_its_chips`,
   `an_id_only_change_reaches_on_changed_and_not_the_platform` (the store's observer hears no
   `text_changed`, and the next report diffs against the new document),
   `composing_beside_a_chip_keeps_the_chip` (a composition started, updated and committed
   through the input session), `deleting_the_first_of_two_chips_keeps_the_seconds_state`,
+  `undoing_a_deleted_chip_restores_its_id` (a backspace, a cut and a typed replacement, each
+  undone and redone; the child's state is the one it had),
   `an_edit_through_any_controller_method_keeps_text_and_placeholders_in_step` (the controller's
-  write methods and a session write, one table),
+  write methods, undo, redo and a session write, one table),
   `a_session_that_ends_after_an_inserted_placeholder_is_dropped`,
   `copying_across_a_chip_leaves_it_out` (the clipboard and the primary selection),
+  `a_cut_removes_the_chips_of_its_selection` (text and chips; chips alone, which writes
+  nothing; a chip swapped for another while the clipboard's answer is awaited, which deletes
+  nothing), `a_selection_of_chips_alone_claims_no_primary_selection`,
   `the_inline_child_builder_runs_with_the_controller_released` (a builder that edits the
-  controller) and `an_obscured_field_masks_a_placeholder_and_builds_no_child`. In
-  `flui-native`, beside the Linux host's model
+  controller) and `an_obscured_field_masks_a_placeholder_and_builds_no_child`. The scenario
+  `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` keeps its baselines.
+  In `flui-native`, beside the Linux host's model
   (`crates/flui-native/src/text/linux/text_input/tests.rs`):
   `a_done_that_deletes_around_the_cursor_and_commits_is_one_write`.
 - **Runs owed on devices** are the rows the field change adds to
