@@ -84,7 +84,8 @@ inside a shape twice is being inside it once, so the chain keeps its form (`Clip
 the run's pass cannot read it: a run that isolates its coverage (ADR-0103), which mixes by the mask, but
 for the fills of images and programs, which fold the slot into the coverage they write
 ([ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md) §3).
-Scissors and slots are in root pixels, as every attachment is (ADR-0102 §3). The early-Z pass, the
+Scissors and slots are in the pixels of the target their draws are recorded for, and an attachment
+is a cut of it (ADR-0102 §3). The early-Z pass, the
 ordered pass, its passes of four samples and the runs between coverage operations all ask this
 function. Only runs of the form `Mask` resolve one, over the pixels those runs write.
 
