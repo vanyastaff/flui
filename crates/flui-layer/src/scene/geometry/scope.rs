@@ -34,6 +34,9 @@ pub(crate) struct Scope {
     pub(crate) turned: f64,
 }
 
+/// Every node, effect and block of siblings holds one, in the size of a cache line.
+const _: () = assert!(size_of::<Scope>() <= 64);
+
 impl Scope {
     pub(crate) const EMPTY: Self = Self {
         local: Reach::Nothing,
@@ -68,8 +71,8 @@ impl Scope {
         Some(self.through(&links, ToSurface::STORED))
     }
 
-    /// Both scopes, side by side: the union of what they draw, the larger blur, the larger
-    /// kernel and the farther of what a turned pixel stands beside them.
+    /// Both scopes, side by side: the union of what they draw, and the larger blur, kernel and
+    /// distance of a turned pixel of the two.
     pub(crate) fn join(self, other: Self) -> Self {
         Self {
             local: self.local.union(other.local),
@@ -234,9 +237,9 @@ impl Scope {
     /// What `filter` draws of the scope, in the space the filter is in: moved by its
     /// transforms, and grown by its reach there ([`ImageFilter::local_reach`]), which any map
     /// further out scales with the rest. Only the device pixels of it join the kernel, and a
-    /// magnifier scales the kernel, the turned pixels and the blurs it takes. What a filter no length bounds draws
-    /// has no bound but the nearest clip outside it, and so has what magnifiers past an `f64`
-    /// make of a blur.
+    /// magnifier scales the kernel, the distance of a turned pixel and the blurs it takes. What a
+    /// filter no length bounds draws has no bound but the nearest clip outside it, and so has what
+    /// magnifiers past an `f64` make of a blur.
     pub(super) fn filtered(self, filter: &ImageFilter) -> Self {
         let bounded = filter.local_reach().and_then(|reach| {
             let spread = self.spread * reach.magnification();
