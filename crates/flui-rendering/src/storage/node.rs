@@ -458,6 +458,14 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object().is_paint_anchor())
     }
 
+    /// Whether this node's subtree is shown on a popup's surface
+    /// (`RenderObject::is_popup_boundary`). Only a repaint boundary is asked, so the walks that
+    /// ask each node pay a flag read for the others.
+    pub(crate) fn is_popup_boundary(&self) -> bool {
+        self.is_repaint_boundary_flag()
+            && with_entry!(self, entry => entry.render_object().is_popup_boundary())
+    }
+
     /// Reads the `IS_REPAINT_BOUNDARY` storage flag.
     ///
     /// The flag is bootstrapped on insert from the trait answer via

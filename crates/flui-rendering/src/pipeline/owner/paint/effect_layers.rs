@@ -5,7 +5,7 @@ use flui_foundation::geometry::{Matrix4, Offset};
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
     ClipSuperellipseLayer, Effect, EntryIndex, LeaderLayer, MeshSurfaceLayer, OpacityLayer,
-    ShaderMaskLayer, TransformLayer,
+    PopupLayer, ShaderMaskLayer, TransformLayer,
 };
 use smallvec::SmallVec;
 
@@ -184,6 +184,9 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
             bounds.translate_offset(origin),
             viewport.translate_offset(origin),
         )),
+        FragmentScope::Popup { id, page } => {
+            Effect::from(PopupLayer::new(id, page.translate_offset(origin)))
+        }
     }
 }
 

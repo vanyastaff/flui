@@ -37,7 +37,8 @@ pub struct PresentedPlacement {
     /// node, it is narrower than the clip the scene cuts the node's pixels with: the viewport
     /// paints its children inside its whole rect and leaves out of this clip the extent the
     /// pinned sliver paints over, as Flutter's `RenderViewportBase.describeApproximatePaintClip`
-    /// does. A `LeaderWatch` reports the paint clip.
+    /// does. A `LeaderWatch` reports the paint clip. Under a popup boundary it is the popup's
+    /// page, cut by the clips below it alone, and may lie past the window.
     pub clip: Rect,
 }
 
@@ -199,6 +200,7 @@ impl PipelineOwner {
     /// limit), then the parent's paint transform for the slot and the child's follower
     /// placement. `tracked` stands in for the parent's paint transform where a motion track
     /// moves its content and the caller reads it at a time of its own; without it a track is
+    /// read at rest. A popup is shown whole on its own surface, so it takes its page for its clip.
     /// read at rest. `None` when the parent has no laid-out size, did not place the child in
     /// its current layout, or the mapping is not finite.
     pub(super) fn child_placement(
@@ -233,6 +235,10 @@ impl PipelineOwner {
             .any(|value| !value.is_finite())
         {
             return None;
+        }
+        if child.is_popup_boundary() {
+            let page = Rect::from_origin_size(Point::ZERO, child.laid_out_size()?);
+            clip = map_rect(&transform, page).unwrap_or(Rect::ZERO);
         }
         Some(PresentedPlacement { transform, clip })
     }

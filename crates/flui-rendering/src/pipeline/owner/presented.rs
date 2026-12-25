@@ -203,7 +203,12 @@ impl PipelineOwner {
                     parent: Some(id),
                     slot,
                     placement,
-                    opacity: opacity * scope_opacity,
+                    // The ancestors of a popup fade nothing on its surface.
+                    opacity: if child.is_popup_boundary() {
+                        1.0
+                    } else {
+                        opacity * scope_opacity
+                    },
                     at: inherited.at,
                 },
                 out,

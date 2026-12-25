@@ -1,0 +1,214 @@
+//! Rows of [`RenderPopup`]: the page of a popup, laid out past its window's edge under ancestors
+//! that clip and fade it (ADR-0536 §5, §6).
+
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::{IdMint, PopupId, RenderId};
+use flui_interaction::events::PointerKind;
+use flui_interaction::pointer::HitTestResult;
+use flui_layer::{Layer, LayerNode, LayerTree, TrackTime};
+use flui_objects::{
+    RenderClipRect, RenderColoredBox, RenderInputRegion, RenderOpacity, RenderPopup,
+    RenderSemanticsAnnotations, RenderStack,
+};
+use flui_painting::DrawOp;
+use flui_painting::paint::Clip;
+use flui_painting::styling::Color;
+use flui_rendering::input_regions::InputRegionKind;
+use flui_rendering::layout::Mounted;
+use flui_rendering::parent_data::StackParentData;
+use flui_rendering::testing::{FrameRun, Probe, RenderTester, TreeNode, box_node};
+
+use super::{annotated, labelled};
+
+/// The window.
+const WINDOW: Size = Size::new(200.0, 200.0);
+/// Where the page lies in the window: from its corner past its edge.
+const PAGE: Rect = Rect::from_ltrb(150.0, 120.0, 270.0, 240.0);
+
+fn popup_id() -> PopupId {
+    IdMint::new().next().expect("a fresh mint issues")
+}
+
+/// `child` placed at the top left of [`PAGE`].
+fn at_page(child: TreeNode) -> TreeNode {
+    child.with_stack_parent_data(
+        StackParentData::new()
+            .with_left(PAGE.left())
+            .with_top(PAGE.top()),
+    )
+}
+
+/// The page: a labelled box that reports a region of the window's chrome.
+fn page() -> TreeNode {
+    annotated(RenderSemanticsAnnotations::from_configuration(labelled("page")).with_container(true))
+        .label("page")
+        .child(
+            box_node(Mounted::new(RenderInputRegion::new(
+                InputRegionKind::WindowMove,
+            )))
+            .child(box_node(RenderColoredBox::red(PAGE.width(), PAGE.height())).label("ink")),
+        )
+}
+
+/// The window's content under [`page`], whose popup stands under a clip to the window, at half
+/// opacity. The clip is a semantics node of its own.
+fn window() -> TreeNode {
+    box_node(RenderStack::new())
+        .child(
+            box_node(RenderColoredBox::green(WINDOW.width, WINDOW.height))
+                .label("content")
+                .with_stack_parent_data(StackParentData::new().with_left(0.0).with_top(0.0)),
+        )
+        .child(
+            annotated(
+                RenderSemanticsAnnotations::from_configuration(labelled("route"))
+                    .with_container(true),
+            )
+            .label("route")
+            .with_stack_parent_data(
+                StackParentData::new()
+                    .with_left(0.0)
+                    .with_top(0.0)
+                    .with_right(0.0)
+                    .with_bottom(0.0),
+            )
+            .child(
+                box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
+                    box_node(Mounted::new(RenderOpacity::new(0.5))).child(
+                        box_node(RenderStack::new()).child(at_page(
+                            box_node(Mounted::new(RenderPopup::new(popup_id())))
+                                .label("popup")
+                                .child(page()),
+                        )),
+                    ),
+                ),
+            ),
+        )
+}
+
+fn run() -> FrameRun {
+    RenderTester::mount(window())
+        .with_size(WINDOW)
+        .with_semantics_enabled()
+        .run_frame()
+}
+
+/// The popup layer of the frame's scene, and what is painted inside it in the layer's space.
+fn popup_layer(tree: &LayerTree) -> (Rect, Vec<(Rect, Color)>) {
+    let (id, layer) = tree
+        .iter()
+        .find_map(|(id, node)| match node.layer() {
+            Layer::Popup(layer) => Some((id, **layer)),
+            _ => None,
+        })
+        .expect("the popup has a layer");
+    let mut ink = Vec::new();
+    let mut open = vec![(id, Offset::ZERO)];
+    while let Some((id, origin)) = open.pop() {
+        let node: &LayerNode = tree.get(id).expect("a layer of the frame");
+        let origin = origin + node.layer().local_translation();
+        if let Layer::Picture(picture) = node.layer() {
+            for command in picture.picture() {
+                if let DrawOp::Rect { rect, paint } = &command.op {
+                    let (x, y) = command.transform.transform_point(rect.left(), rect.top());
+                    let rect = Rect::from_origin_size(
+                        Point::new(x + origin.dx, y + origin.dy),
+                        rect.size(),
+                    );
+                    ink.push((rect, paint.color));
+                }
+            }
+        }
+        open.extend(node.children().iter().map(|&child| (child, origin)));
+    }
+    (layer.page(), ink)
+}
+
+/// The page is drawn under its popup's layer from the layer's origin, though it lies past a clip
+/// to the window; a change of the page past that clip is drawn too.
+#[test]
+fn a_popup_boundary_paints_at_the_origin() {
+    let mut run = run();
+    let whole = Rect::from_origin_size(Point::ZERO, PAGE.size());
+    assert_eq!(
+        popup_layer(run.layer_tree().expect("a painted frame")),
+        (whole, vec![(whole, Color::RED)])
+    );
+
+    let ink = run.id("ink");
+    flui_rendering::testing::update_render_object::<RenderColoredBox>(
+        run.owner_mut(),
+        ink,
+        |ink| ink.set_color([0.0, 0.0, 1.0, 1.0]),
+    );
+    run.pump();
+    let (_, painted) = popup_layer(run.layer_tree().expect("a painted frame"));
+    assert_eq!(painted, [(whole, Color::BLUE)]);
+}
+
+/// A position on the window meets what lies under the page; one on the popup's surface is tested
+/// from the boundary in the page's own coordinates, past the window's edge too.
+#[test]
+fn a_popup_is_hit_on_its_own_surface_alone() {
+    let run = run();
+    let on_window = |x, y| run.hit_first(x, y);
+    assert_eq!(on_window(160.0, 130.0), Some(run.id("content")));
+
+    let on_popup = |x, y| -> Vec<RenderId> {
+        let mut result = HitTestResult::new();
+        run.owner().hit_test_from(
+            run.id("popup"),
+            Offset::new(x, y),
+            PointerKind::Mouse,
+            &mut result,
+        );
+        result.path().iter().map(|entry| entry.target).collect()
+    };
+    // (110, 110) of the page is (260, 230) of the window.
+    assert_eq!(on_popup(110.0, 110.0).first(), Some(&run.id("ink")));
+    assert!(on_popup(130.0, 10.0).is_empty(), "past the page");
+}
+
+/// The page stays in the window's tree as a node of its own, its bounds uncut by the clip above
+/// it, and no node above it clips its children, which would leave it out for a screen reader.
+#[test]
+fn a_popup_page_is_published_whole_past_the_window() {
+    let run = run();
+    let tree = run
+        .owner()
+        .semantics_owner()
+        .expect("semantics is enabled")
+        .tree();
+    let node = |name| {
+        tree.find_by_accessibility_id(run.id(name).into())
+            .unwrap_or_else(|| panic!("{name} has a semantics node"))
+    };
+    let popup = node("popup");
+    assert_eq!(tree.window_rect(popup), Some(PAGE));
+    assert_eq!(tree.window_rect(node("page")), Some(PAGE));
+    assert!(!tree.get(node("page")).expect("live").config().is_hidden());
+    let route = tree.get(node("route")).expect("live");
+    assert!(route.children().contains(&popup));
+    assert!(!route.clips_children(), "the page lies past the route");
+}
+
+/// What the window says of the page's place: it is shown whole and at full opacity past the
+/// clip and the fade above it, and no region of it is the window's chrome.
+#[test]
+fn a_popup_page_is_presented_whole_and_is_no_chrome_of_its_window() {
+    let run = run();
+    let nodes = run.owner().presented_nodes(TrackTime::ZERO);
+    let ink = run.id("ink");
+    let ink = nodes.iter().find(|node| node.id == ink).expect("drawn");
+    assert_eq!((ink.visible, ink.opacity), (Some(PAGE), 1.0));
+
+    let placed = run.owner().presented_placement(run.id("ink"));
+    let placed = placed.expect("the page is drawn");
+    assert_eq!(placed.clip, PAGE);
+    assert_eq!(
+        placed.transform,
+        Matrix4::translation(PAGE.left(), PAGE.top(), 0.0)
+    );
+
+    assert!(run.owner().input_regions().is_empty());
+}

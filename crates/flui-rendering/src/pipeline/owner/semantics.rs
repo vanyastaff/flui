@@ -398,8 +398,9 @@ struct PendingSemanticsNode<'f> {
     clip_inside: bool,
     children: FrameVec<'f, SemanticsChild<'f>>,
     /// The content merged into the node, which has no node of its own, lies
-    /// inside its rect.
-    absorbed_inside: bool,
+    /// inside its rect, and the node is no popup's: a popup is shown past
+    /// whatever holds it, so no node above it may clip its children.
+    holds_inside: bool,
     /// The clips hide this node's own rect. The hidden flag belongs to the
     /// node it forms, not to its configuration: merged into an ancestor, it
     /// says nothing about the ancestor, whose own rect decides.
@@ -437,7 +438,7 @@ impl<'f> PendingSemanticsNode<'f> {
         if self.hidden_by_clip {
             self.config.set_hidden(true);
         }
-        let contained = self.absorbed_inside
+        let contained = self.holds_inside
             && self.children.iter().all(|child| {
                 !is_nothing(child.rect())
                     && is_inside(child.rect(), &self.rect)
@@ -818,6 +819,17 @@ fn present_child<'a>(
         return None;
     }
     let child_transform = child_transform(node, child, child_slot, transform)?;
+    // A popup is shown whole on a surface of its own: no clip above it takes anything from it
+    // (ADR-0536 §6).
+    if child.is_popup_boundary() {
+        return Some(PresentedChild {
+            node: child,
+            transform: child_transform,
+            clips: SemanticsClips::default(),
+            slot_paint: None,
+            slot_semantics: None,
+        });
+    }
     let (slot_paint, slot_semantics) = child_clips_of(node, transform, child_slot);
     Some(PresentedChild {
         node: child,
@@ -1162,7 +1174,7 @@ fn build_semantics_fragments_impl<'f>(
         reveal_rect,
         clip_inside,
         children,
-        absorbed_inside,
+        holds_inside: absorbed_inside && !node.is_popup_boundary(),
         hidden_by_clip: clipped.hidden,
     };
 
@@ -1338,7 +1350,7 @@ fn append_region_fragments<'f>(
                 .paint
                 .is_some_and(|clip| lies_in(&clip, &clipped.rect)),
             children: Vec::new_in(regions.built),
-            absorbed_inside: true,
+            holds_inside: true,
             hidden_by_clip: clipped.hidden,
         };
         fragments.push(if decisions.forms_node {
@@ -1415,7 +1427,7 @@ fn merge_child_fragments<'f>(
             }
             SemanticsFragment::Pending(pending) => {
                 fold.absorb(&pending.config);
-                absorbed_inside &= pending.absorbed_inside && is_inside(&pending.rect, host);
+                absorbed_inside &= pending.holds_inside && is_inside(&pending.rect, host);
                 if children.capacity() == 0 {
                     // Nothing is listed yet, so `children` holds no memory: take this list over
                     // with room for the fragments still to come.

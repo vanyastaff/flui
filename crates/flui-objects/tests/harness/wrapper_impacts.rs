@@ -23,9 +23,9 @@ use flui_objects::{
     RenderExcludeSemantics, RenderFollowerLayer, RenderHitSlop, RenderIgnoreBaseline,
     RenderIgnorePointer, RenderImageFiltered, RenderIndexedSemantics, RenderInputRegion,
     RenderLeaderLayer, RenderListener, RenderMergeSemantics, RenderMetadata, RenderMouseRegion,
-    RenderPaintAnchor, RenderPressPassThrough, RenderRepaintBoundary, RenderSemanticsAnnotations,
-    RenderShaderMask, RenderSliverSemanticsAnnotations, RenderSubtreeAnchor, RenderTapRegion,
-    RenderTapRegionScope, RenderVisibility, SubtreeAnchor,
+    RenderPaintAnchor, RenderPopup, RenderPressPassThrough, RenderRepaintBoundary,
+    RenderSemanticsAnnotations, RenderShaderMask, RenderSliverSemanticsAnnotations,
+    RenderSubtreeAnchor, RenderTapRegion, RenderTapRegionScope, RenderVisibility, SubtreeAnchor,
 };
 use flui_painting::Alignment;
 use flui_painting::paint::{BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Path, Shader};
@@ -129,6 +129,8 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     };
 
     let (first, second) = (LayerLink::new(), LayerLink::new());
+    let mut mint = flui_foundation::IdMint::<flui_foundation::PopupId>::new();
+    let popups = [(); 2].map(|()| mint.next().expect("a fresh mint issues"));
     let follower = || RenderFollowerLayer::new(first);
     let (blurred, group) = (
         |sigma| ImageFilter::blur(FilterLength::new(sigma)),
@@ -147,7 +149,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let tapped_named_in =
         |anchor: &SubtreeAnchor| RenderTapRegion::new(tapped.id(), anchor.clone());
 
-    let table: [(&str, [Impact; 4], Impact); 63] = [
+    let table: [(&str, [Impact; 4], Impact); 64] = [
         (
             "RenderAbsorbPointer",
             marks!(RenderAbsorbPointer::new, false, true),
@@ -298,6 +300,11 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
         (
             "RenderLeaderLayer",
             marks!(RenderLeaderLayer::new, first, second),
+            PAINT,
+        ),
+        (
+            "RenderPopup",
+            marks!(RenderPopup::new, popups[0], popups[1]),
             PAINT,
         ),
         (
