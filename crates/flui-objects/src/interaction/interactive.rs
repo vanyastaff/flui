@@ -120,9 +120,8 @@ impl RenderInteractive {
                 RenderUpdateImpact::SEMANTICS
             }
             (shown @ Some(_), None) => {
-                if let Some(mut previous) = shown.take() {
-                    RenderObject::<BoxProtocol>::detach(&mut *previous);
-                }
+                // The part ends its subscriptions with itself.
+                *shown = None;
                 RenderUpdateImpact::SEMANTICS
             }
             (None, None) => RenderUpdateImpact::NONE,

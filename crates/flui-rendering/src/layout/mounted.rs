@@ -56,7 +56,8 @@ impl<T: Render> Mounted<T> {
     /// render tree is no longer borrowed and the impact is applied.
     pub fn update(&mut self, next: &mut T) -> RenderUpdateImpact {
         // A comparison is user code. Where one panics after the anchor was replaced, the node is
-        // still named in the anchor its configuration holds by then.
+        // still named in the anchor its configuration holds by then. A source brought by such an
+        // update is not listened to until the next one: listening runs code of the source.
         let update = Renaming {
             from: self.node.as_ref().and_then(|_| self.anchor().cloned()),
             mounted: self,

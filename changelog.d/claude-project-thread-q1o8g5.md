@@ -102,6 +102,7 @@
   `with_refresh_sources`, `with_scroll_source` and `with_action_route` stand in place of its setters,
   and `RenderInteractive::set_semantics` takes the next part whole, in place of `semantics_mut`, and
   answers the impact alone. A new refresh source describes the node again.
+  The getters of its four switches are gone, and so is the `Clone` of `RenderInteractive`.
 - **`flui-widgets`**: `ClipOval::clipper` takes the `Rect` the ellipse is inscribed in, in place of an
   `Oval`.
 - **`flui-objects`**: `RenderPhysicalShape` takes its path as one `PathClip`, by `with_path_clip` and

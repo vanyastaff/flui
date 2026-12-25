@@ -246,10 +246,10 @@ use flui_animation::SharedCurve;
 use flui_animation::{
     Animation, AnimationController, MotionClock, MotionSpec, ProxyAnimation, curves,
 };
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect, OwnedValue, Rgba, Variant};
+use flui_foundation::{ChangeNotifier, TextDirection};
 use flui_interaction::pointer::{
     HitMetadata, HitTestBehavior, HitTestResult, MouseRegionCallbacks,
 };
@@ -1700,6 +1700,41 @@ fn harness_interactive_describes_one_semantics_configuration() {
         trees[0], trees[1],
         "a control with no semantics leaves its child's tree as it is",
     );
+}
+
+/// A semantics part set on a mounted object listens to its source, and one removed does not.
+fn harness_interactive_listens_for_the_part_it_has() {
+    let changed = ChangeNotifier::new();
+    let mut run = RenderTester::mount(
+        box_node(RenderInteractive::new(RenderListener::new(
+            HitTestBehavior::Opaque,
+        )))
+        .label("interactive")
+        .child(box_node(RenderSizedBox::new(Some(40.0), Some(20.0)))),
+    )
+    .with_constraints(loose(200.0))
+    .with_semantics_enabled()
+    .run_frame();
+    let node = run.id("interactive");
+    let mut marks_with = |part: Option<RenderSemanticsAnnotations>| {
+        update_render_object::<RenderInteractive>(run.owner_mut(), node, |interactive| {
+            interactive.set_semantics(part)
+        });
+        run.pump();
+        assert!(!run.owner().has_dirty_nodes(), "at rest");
+        changed.notify_listeners();
+        let marked = run.owner().has_dirty_nodes();
+        run.pump();
+        marked
+    };
+    let part = || {
+        RenderSemanticsAnnotations::from_configuration(labelled("Submit"))
+            .with_refresh_sources([changed.clone()])
+    };
+    assert!(marks_with(Some(part())), "set");
+    assert!(marks_with(Some(part())), "kept");
+    assert!(!marks_with(None), "removed");
+    assert!(!changed.has_listeners());
 }
 
 /// The ring is the last thing painted, inside the box, and only while shown.
@@ -18739,6 +18774,10 @@ fn family_pointer() {
             (
                 "interactive_describes_one_semantics_configuration",
                 harness_interactive_describes_one_semantics_configuration,
+            ),
+            (
+                "interactive_listens_for_the_part_it_has",
+                harness_interactive_listens_for_the_part_it_has,
             ),
             (
                 "interactive_paints_the_focus_ring_over_its_child",
