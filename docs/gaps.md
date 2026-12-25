@@ -1399,13 +1399,6 @@ What ADR-0511's pages of tiles leave open:
 - The goldens cover SDF cards, the blend modes, the backdrop blur, distance-field and `COLRv1` text, one PBR scene with weighted blended transparency, image draws and non-blur image filters, colour filters and shader masks, path strokes/dashes and mask-filter blur styles, Oklab gradients, and a partial-repaint scene with damage (`every_draw_op_and_layer_kind_is_covered_by_goldens` pins every renderable `DrawOp` and `Layer` variant), on Vulkan alone; there is no separate GL golden set. The comparison is exact per channel; no SSIM or other perceptual metric is built, and ADR-0400 §6 weighs a tolerance only as one measured for an adapter.
 - A frame `Settled::golden` or `Settled::screenshot` holds is drawn from its layer tree alone: the external textures a `TextureLayer` names (a video, a platform view), which the headless sink's texture registries carry, are not handed to the renderer, so such a frame differs from the window's.
 
-### No engine test presents to a surface
-
-> **Environments:** all · **Who it hurts:** Contributors, whose change to what a window frame does with its surface's own texture is held by no test of the engine · **Parity:** none (a test tier)
-
-- `flui-engine`'s window slot tests run on wgpu's no-op backend, whose surface answers every acquisition `Timeout`, and no test can make a `wgpu::SurfaceTexture`. A scripted acquisition (`testing::AcquireScript`) hands the slot an offscreen texture in its place, so those tests run a window frame through its plans, its passes, the notification before the present, the configure a suboptimal texture is owed and the pass after it, and read the frame's answer, the presents announced, the counters and each call wgpu refuses. Three things run in no engine test: the surface's own texture (the two answers of wgpu that carry one, `SwapchainTexture::Surface` and the `Queue::present` that shows it), the order of the notification and the present, which a scripted texture's present cannot show, and the pixels and the GPU time (ADR-0388) of a window frame, since the no-op backend executes nothing. The frame protocol's pixels are held by the headless suites, which present to no surface.
-- The entry closes when an engine test presents to a real surface and reads it back, on a software adapter CI can run.
-
 ### Desktop probes drive the desktop the user works on
 
 > **Environments:** Windows · **Who it hurts:** Contributors whose machine runs the probes, and the probes, which fail when the user moves the mouse · **Parity:** none (test infrastructure)

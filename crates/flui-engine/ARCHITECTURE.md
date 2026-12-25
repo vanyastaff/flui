@@ -546,7 +546,8 @@ what is still held stays counted.
 |---|---|
 | Unit tests beside a module | a model without a device: damage, plans, ledger, admission, geometry |
 | The executor over `testing::ScriptedSlots` | orders of commands, settlements, rebuilds and panics, without a GPU |
-| Slots on wgpu's no-op backend, with scripted acquisitions | a window's frame up to its present; no test presents to a real surface ([gap](../../docs/gaps.md#no-engine-test-presents-to-a-surface)) |
+| Slots on wgpu's no-op backend, with scripted acquisitions | a window's frame up to its present, and what each answer of its surface does to it |
+| `tests/window_present.rs`, on an X server of its own | what a window shows after a frame, over the driver's own swap chain: its pixels, its size, that it hears of a present before it, and the frame's time on the GPU (Linux) |
 | `src/tests`, with `testing` | pixels read back from a local adapter, against the exact area, a reference drawing or the general route |
 | The `golden` target | a frame of each render domain, on the one adapter `goldens.toml` names |
 | `painter_warm_path_allocation`, `warm_frame_allocations` | that recording, graph and tick of a warm frame allocate nothing outside wgpu |

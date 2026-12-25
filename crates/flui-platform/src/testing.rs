@@ -27,6 +27,8 @@
 //! scenario's ledger; and [`MemoryStorage`] is a store,
 //! not a script, behind the `Send + Sync` storage contract, with nothing a
 //! request could be unexpected against.
+//!
+//! `xvfb` is no double: on Linux it starts an X server, for a test that opens a window on a real one.
 
 mod assets;
 

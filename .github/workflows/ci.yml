@@ -695,12 +695,14 @@ jobs:
       TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde,flui/golden,flui-showcase/golden
       # What the GPU steps run, as nextest filtersets, and the workspace step leaves to them
       # (nightly-platforms.yml names the suites of GPU_SUITES by package):
-      # the engine's readbacks and unit tests with its path-recording allocations, and the
+      # the engine's readbacks and unit tests with its path-recording allocations, the frames it
+      # presents to a window of an X server of their own, and the
       # facade's readbacks, which need the render pipeline and the headless renderer together
       # and are `#[ignore]`d in runs without an adapter; the readbacks of shapes thinner than a
       # pixel against their area, on Vulkan alone; the goldens.
       GPU_SUITES: >-
         binary_id(flui-engine) | binary_id(flui-engine::painter_warm_path_allocation)
+        | (binary_id(flui-engine::engine_it) & test(/^window_present::/))
         | (binary_id(flui::facade_it)
         & test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/))
       GPU_COVERAGE: binary_id(flui-engine::engine_it) & test(/^thin_shape_coverage::/)
