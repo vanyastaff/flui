@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 use std::process::Child;
 use std::ptr::NonNull;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use flui_foundation::FrameStamp;
@@ -34,6 +35,9 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// How long a window is watched for a present that must not have been made yet: far past what a
 /// software present takes.
 const WATCHED: Duration = Duration::from_millis(40);
+
+/// What the host's part of a present panics with where a case asks it to.
+pub(super) const UNWOUND: &str = "the window's host panics before a present";
 
 /// The X server, ended as it drops.
 struct Server(Child);
@@ -160,6 +164,8 @@ pub(super) struct Window {
     visual: Option<NonZeroU32>,
     /// The presents announced since they were last taken, once [`Window::listen`] was called.
     announced: CrossThreadMutex<Option<Vec<Announced>>>,
+    /// The next present announced unwinds, once [`Window::unwind_next_present`] asked for it.
+    unwinds: AtomicBool,
 }
 
 impl Window {
@@ -224,6 +230,7 @@ impl Window {
             xid: NonZeroU32::new(xid).expect("an id is not zero"),
             visual,
             announced: CrossThreadMutex::default(),
+            unwinds: AtomicBool::new(false),
         });
         until("the window is viewable", || {
             let state = (window.reader.get_window_attributes(xid))
@@ -307,6 +314,11 @@ impl Window {
         *self.announced.lock() = Some(Vec::new());
     }
 
+    /// Have the host's part of the next present panic, between the frame and its present.
+    pub(super) fn unwind_next_present(&self) {
+        self.unwinds.store(true, Ordering::Relaxed);
+    }
+
     /// The presents announced since the last question.
     pub(super) fn take_announced(&self) -> Vec<Announced> {
         let mut announced = self.announced.lock();
@@ -349,6 +361,7 @@ impl SurfaceTarget for Window {
     /// On a window that listens, watches it a while, so that a present made before this call has
     /// been shown, and keeps what it shows.
     fn pre_present_notify(&self, frame: Option<FrameStamp>, _: SwapChainStatistics) {
+        assert!(!self.unwinds.swap(false, Ordering::Relaxed), "{UNWOUND}");
         if self.announced.lock().is_none() {
             return;
         }
