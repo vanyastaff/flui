@@ -112,7 +112,7 @@ pub(crate) fn a_panicking_semantics_callback_leaves_the_phase() {
 /// panics: the transition is already committed, so the root's first assembly
 /// is queued and announced, and the panic reaches the caller.
 pub(crate) fn a_failing_semantics_transition_keeps_it() {
-    use parking_lot::Mutex;
+    use std::cell::RefCell;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// Panics as it is destroyed while armed.
@@ -163,13 +163,13 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
     fn painted(
         teardown: &Arc<AtomicBool>,
         scene: &mut SceneHost,
-    ) -> (flui_rendering::PipelineOwner, Arc<Mutex<Vec<usize>>>) {
-        let published = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&published);
+    ) -> (flui_rendering::PipelineOwner, Rc<RefCell<Vec<usize>>>) {
+        let published = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&published);
         let mut owner =
             flui_rendering::PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         owner.set_semantics_update_callback(Rc::new(move |update: &flui_semantics::TreeUpdate| {
-            sink.lock().push(update.nodes.len());
+            sink.borrow_mut().push(update.nodes.len());
         }));
         owner.set_root_render_object(Box::new(ActionLeaf(Arc::clone(teardown))));
         owner.set_root_constraints(Some(constraints()));
@@ -228,7 +228,7 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
         let frame = scene.run_frame(&mut owner);
         frame.expect("the next frame runs");
         assert!(
-            published.lock().last().is_some_and(|nodes| *nodes > 0),
+            published.borrow().last().is_some_and(|nodes| *nodes > 0),
             "the next frame publishes the first semantics tree"
         );
     }
