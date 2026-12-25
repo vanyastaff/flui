@@ -96,8 +96,8 @@ impl Lent {
 /// after them presents, and which is what the surface said of it: a suboptimal
 /// one is followed by the configure its episode is owed, once.
 ///
-/// Red-check: drop `HeldSurface::unshown` in `acquire` before it is looked at
-/// and the second failing frame times out.
+/// Red-check: forget `HeldSurface::unshown` at the start of `acquire` and the
+/// failed frames use up the images: the frame that is to present times out.
 #[test]
 fn a_frame_presents_the_image_the_failed_ones_before_it_left() {
     use ScriptedAcquire::{Suboptimal, Success};
