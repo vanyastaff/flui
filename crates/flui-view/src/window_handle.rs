@@ -19,8 +19,11 @@ use flui_platform::{
 
 use crate::observation::{Observation, Phase, Subscription, WeakObservation};
 
+mod popup;
 mod screen_hold;
 
+use popup::Popups;
+pub use popup::{ShowPopupError, WindowPopup};
 pub use screen_hold::ScreenHold;
 use screen_hold::ScreenHolds;
 
@@ -64,6 +67,7 @@ struct Shared {
     /// the UI runtime's request for a frame.
     on_present_change: RefCell<Option<Rc<dyn Fn()>>>,
     screen: ScreenHolds,
+    popups: Popups,
 }
 
 impl Shared {
@@ -535,6 +539,7 @@ impl WindowSource {
                 frame_latency: Cell::new(None),
                 on_present_change: RefCell::new(None),
                 screen: ScreenHolds::default(),
+                popups: Popups::default(),
             }),
             states: Observation::transient(),
             published: Cell::new(None),
