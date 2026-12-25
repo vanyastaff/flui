@@ -1972,7 +1972,8 @@ pub(crate) fn paint_fingerprint_distinguishes_extended_colours() {
 /// a command draws with, a payload's content included, reads apart.
 pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
     use flui_painting::paint::{
-        GainMap, GainMapChannels, GainMapMetadata, GainMapPixels, Image, ImageRange,
+        BlendMode, ColorFilter, ColorMatrix, GainMap, GainMapChannels, GainMapMetadata,
+        GainMapPixels, Image, ImageRange,
     };
 
     let (card, curve) = sample_paths();
@@ -2077,6 +2078,37 @@ pub(crate) fn a_fingerprint_reads_what_the_commands_draw() {
                 "{what} reads apart from {other}"
             );
         }
+    }
+
+    // An image drawn through a blend and then a matrix reads apart by each of the three.
+    let filtered = |color: Color, blend_mode: BlendMode, matrix: ColorMatrix| {
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_image_filtered(
+                pixel(10),
+                Rect::from_ltrb(0.0, 0.0, 1.0, 1.0),
+                ColorFilter::mode_then_matrix(color, blend_mode, matrix),
+                None,
+            );
+        })
+        .fingerprint()
+    };
+    let invert = ColorMatrix::invert();
+    let inverted_tint = filtered(Color::RED, BlendMode::SrcIn, invert);
+    for (what, fingerprint) in [
+        (
+            "the filter's colour",
+            filtered(Color::BLUE, BlendMode::SrcIn, invert),
+        ),
+        (
+            "the filter's mode",
+            filtered(Color::RED, BlendMode::Modulate, invert),
+        ),
+        (
+            "the filter's matrix",
+            filtered(Color::RED, BlendMode::SrcIn, ColorMatrix::identity()),
+        ),
+    ] {
+        assert_ne!(fingerprint, inverted_tint, "a change of {what} reads apart");
     }
     assert_eq!(
         ranges[2].1,
