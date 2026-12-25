@@ -229,6 +229,7 @@ mod navigator_public;
 mod nested_router;
 #[path = "outlet.rs"]
 mod outlet;
+mod outlet_pages;
 #[path = "overflow_bar.rs"]
 mod overflow_bar;
 #[path = "overflow_probe.rs"]

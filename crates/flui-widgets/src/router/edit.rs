@@ -117,7 +117,6 @@ impl<R: Routable> RouterShared<R> {
             } else {
                 None
             };
-            started.clear();
             entry.runs = if let Some(Within { run, .. }) = within {
                 smallvec![run]
             } else {
