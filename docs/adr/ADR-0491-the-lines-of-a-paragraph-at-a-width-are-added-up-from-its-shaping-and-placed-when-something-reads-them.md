@@ -6,7 +6,9 @@
   §1's clause that one Parley layout answers a paragraph's size: the size at a new width comes from sums
   over its shaping, and a layout holds its lines once something reads where they stand
 - **Superseded-by:** [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
-  for §2's clause that a paragraph an ellipsis cuts at the new width is shaped again
+  for §2's clause that a paragraph an ellipsis cuts at the new width is shaped again;
+  [ADR-0533](ADR-0533-a-text-on-one-line-is-kept-as-its-glyphs-until-a-narrower-box-asks-of-it.md)
+  for a text on one line, held as its glyphs: the first width that ends the line shapes it once more
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
   (what is painted is what was measured),
   [ADR-0114](ADR-0114-paragraph-allocation-line-alignment.md) (lines align in the allocated box),
@@ -131,7 +133,7 @@ sum of the breaker's: `lines_reach` rounds it up by 2⁻¹⁴ of itself, no furt
 
 ### §3 The lines are placed at the first read
 
-A paragraph whose lines were counted holds the count and not a layout. `ParagraphLayout::layout` is the one
+A paragraph whose lines were counted holds the count and not a layout. `ParagraphLayout::parley_lines` is the one
 way to the lines' places, for a painting, a caret, a hit test, a line's metrics; it breaks a copy of the
 shaping's layout into the counted lines (`BreakLines::break_next_with_length`, and `break_next` for a
 line that ends the text or at a hard break) and keeps it.

@@ -233,7 +233,7 @@ pub(super) fn harness_editable_lines_show_a_caret_in_the_frame_that_moves_it() {
     put_caret(&mut run, text.find("line 7").expect("a line"));
     let root = run.root();
     update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
-        editable.set_lines(FieldLines::many(1..=1), None)
+        editable.line_layout(FieldLines::many(1..=1), None)
     });
     run.pump();
     assert!((position.pixels() - 7.0 * line).abs() < EPS);
@@ -344,7 +344,7 @@ pub(super) fn harness_editable_lines_change_while_mounted() {
     let (position, writer) = ScrollPosition::with_writer(0.0);
     let shared = position.clone();
     update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
-        editable.set_lines(FieldLines::many(2..=2), Some(shared))
+        editable.line_layout(FieldLines::many(2..=2), Some(shared))
     });
     run.pump();
     assert!((height(&run) - 2.0 * line).abs() < EPS);
@@ -355,7 +355,7 @@ pub(super) fn harness_editable_lines_change_while_mounted() {
     let (other, other_writer) = ScrollPosition::with_writer(0.0);
     let shared = other.clone();
     update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
-        editable.set_lines(FieldLines::many(2..=2), Some(shared))
+        editable.line_layout(FieldLines::many(2..=2), Some(shared))
     });
     run.pump();
     assert!((other.max_scroll_extent() - 4.0 * line).abs() < EPS);
@@ -369,7 +369,7 @@ pub(super) fn harness_editable_lines_change_while_mounted() {
     );
 
     update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
-        editable.set_lines(FieldLines::ONE, None)
+        editable.line_layout(FieldLines::ONE, None)
     });
     run.pump();
     assert!((height(&run) - line).abs() < EPS);
@@ -872,7 +872,7 @@ pub(super) fn harness_editable_lines_take_the_settings_of_one_line() {
                 FieldLines::ONE
             };
             update_render_object::<RenderEditable>(run.owner_mut(), root, |editable| {
-                editable.set_lines(other, None)
+                editable.line_layout(other, None)
             });
             run.pump();
             let after = at(&run);

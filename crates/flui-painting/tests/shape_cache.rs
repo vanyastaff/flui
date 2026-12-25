@@ -12,7 +12,10 @@ use flui_painting::testing::{
 };
 use flui_painting::typography::{FontWeight, TextAlign, TextOverflow, TextSpan, TextStyle};
 
-use flui_painting::{FontCollection, PlacedGradient, TextContext, TextLayoutResult, TextPainter};
+use flui_painting::{
+    FontCollection, PlacedGradient, TextConstraints, TextContext, TextLayoutResult,
+    TextMeasurement, TextPainter, TextSizing,
+};
 
 use crate::text_overflow::in_box;
 use crate::text_rewrap::{edge_cases, everything, keeping_nothing, painted};
@@ -661,20 +664,20 @@ pub(crate) fn a_relayout_builds_into_the_layout_it_replaces() {
             .with_text_direction(TextDirection::Ltr)
     };
     let mut warm = painter("Warms the context's fonts and scratch.");
-    warm.layout(&mut context, 0.0, 400.0)
+    warm.layout(&mut context, 0.0, 100.0)
         .expect("the fixture lays out");
-    let mut subject = painter("First text, laid out into a new layout.");
+    let mut subject = painter("First text, laid out into a new layout, on several lines.");
     let (fresh, ()) = crate::foreign_image::allocations_during(|| {
         subject
-            .layout(&mut context, 0.0, 400.0)
+            .layout(&mut context, 0.0, 100.0)
             .expect("the fixture lays out");
     });
     subject.set_text(Some(
-        TextSpan::new("Second text, into the first one's.").into(),
+        TextSpan::new("Second text, into the first one's, on as many lines.").into(),
     ));
     let (reused, ()) = crate::foreign_image::allocations_during(|| {
         subject
-            .layout(&mut context, 0.0, 400.0)
+            .layout(&mut context, 0.0, 100.0)
             .expect("the fixture lays out");
     });
     assert!(
@@ -960,7 +963,7 @@ pub(crate) fn a_text_in_a_new_box_shares_the_layout_it_fits() {
 
 /// A text is kept in sixteen boxes at the most, however many it is shown in, and shaped for none of
 /// the others: where painters hold them all its layout in one more is each painter's own, and the one
-/// kept first goes for it once none holds that.
+/// kept first goes for it once none holds that, after the one it was laid out from.
 pub(crate) fn a_text_is_kept_in_so_many_boxes() {
     const KEPT: usize = 16;
     let mut context = TextContext::new(&fonts());
@@ -1005,11 +1008,63 @@ pub(crate) fn a_text_is_kept_in_so_many_boxes() {
             "{column}: the last"
         );
         assert_eq!(kept_text_bytes(&context), kept, "{column}: in one's place");
-        if column == 2 * KEPT - 2 {
+        if column == 2 * KEPT - 3 {
             break;
         }
     }
     assert_eq!(text_context_shapings(&context), shapings, "nothing shapes");
+}
+
+/// The lines of a text are kept though painters hold it as a label in as many boxes as one is kept in:
+/// of the painters that break it the first shapes it, and none after.
+pub(crate) fn the_lines_of_a_label_are_kept_whoever_holds_it() {
+    const KEPT: usize = 16;
+    let mut context = TextContext::new(&fonts());
+    let in_box = |context: &mut TextContext, width: f64| {
+        let mut painter = TextPainter::new()
+            .with_text(TextSpan::new("Paid in full"))
+            .with_text_align(TextAlign::Right)
+            .with_text_direction(TextDirection::Ltr);
+        painter.layout(context, width, width).expect("lays out");
+        painter
+    };
+    let _on_screen: Vec<TextPainter> = (0..3 * KEPT)
+        .map(|at| in_box(&mut context, 200.0 + 10.0 * (at / 3) as f64))
+        .collect();
+    let shapings = text_context_shapings(&context);
+    let broken = [40.0, 40.0, 50.0, 60.0].map(|width| in_box(&mut context, width));
+    assert_eq!(text_context_shapings(&context), shapings + 1);
+    // Nor do labels in further boxes push them out once no painter holds them.
+    drop(broken);
+    for width in [500.0, 500.0, 510.0, 510.0, 40.0] {
+        in_box(&mut context, width);
+    }
+    assert_eq!(text_context_shapings(&context), shapings + 1);
+}
+
+/// A label lent to a measurement is kept in the box it is laid out in, as one never measured is.
+pub(crate) fn a_measured_label_is_kept_where_it_is_laid_out() {
+    let mut context = TextContext::new(&fonts());
+    let mut painted_in = |width: f64, is_measured: bool| {
+        let mut painter = TextPainter::new()
+            .with_text(TextSpan::new("Paid in full"))
+            .with_text_align(TextAlign::Right)
+            .with_text_direction(TextDirection::Ltr);
+        if is_measured {
+            TextMeasurement::new(&mut context, &TextSizing::fixed())
+                .dry_size(&painter, TextConstraints::of_width(200.0, 200.0))
+                .expect("measures");
+        }
+        painter
+            .layout(&mut context, width, width)
+            .expect("lays out");
+        painted(&painter)
+    };
+    for _ in 0..2 {
+        painted_in(200.0, false);
+    }
+    let [_, second, third] = [300.0; 3].map(|width| painted_in(width, true));
+    assert!(Arc::ptr_eq(&second, &third));
 }
 
 /// What a painting holds of gradients is counted for each box a text is kept in, beside those of the

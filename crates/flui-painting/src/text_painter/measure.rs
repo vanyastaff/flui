@@ -13,7 +13,7 @@ use super::constraints::ShapedBox;
 use super::decor::SpanDecor;
 use super::probe::NextShaping;
 use super::{LayoutMetrics, TextBaseline, TextConstraints, TextLayoutCache, TextPainter};
-use crate::parley_text::{Dropped, GlyphFills};
+use crate::parley_text::{Dropped, GlyphFills, Purpose};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult};
 
 impl TextPainter {
@@ -55,14 +55,21 @@ impl TextPainter {
         let before = match self.layout_cache.take() {
             // Another box alone: its shaping is broken into lines again.
             Some(cache) if cache.fonts.matches(&fonts) && cache.sizing.matches(&sizing) => {
-                Some(Dropped::Shaping(cache.layout))
+                // A label's lines are those a measurement left, where one asked for them.
+                let measured = cache
+                    .layout
+                    .is_label()
+                    .then(|| self.next_shaping.take_measured(&fonts, &sizing))
+                    .flatten();
+                let layout = measured.map_or(cache.layout, |probe| probe.layout);
+                Some(Dropped::Shaping(layout))
             }
             _ => self.next_shaping.take(&fonts, &sizing),
         };
         self.next_shaping = NextShaping::default();
 
         let spec = self.paragraph_spec(&resolved, shaped);
-        let layout = text_ctx.relayout(&spec, before)?;
+        let layout = text_ctx.relayout(&spec, before, Purpose::Commit)?;
         let metrics = Self::metrics_from(&layout.metrics(), constraints.min_width);
         let fills = self.text.as_ref().map_or_default(GlyphFills::of);
         let decor = SpanDecor::of(

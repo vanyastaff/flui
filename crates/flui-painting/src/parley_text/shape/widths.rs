@@ -77,8 +77,9 @@ impl ParagraphLayout {
         let alignment_width = self.allocated(min_width, box_width, self.lines.reach);
         let height = self.lines.height;
         let as_high = self.cutting.as_mut().is_none_or(|cutting| {
-            let layout = &self.shaping.layout;
-            cutting.move_to_height(max_height, layout, self.max_lines, height, truncated)
+            self.shaping.layout().is_some_and(|layout| {
+                cutting.move_to_height(max_height, layout, self.max_lines, height, truncated)
+            })
         });
         let stand = as_high
             && (self.alignment.is_none()
@@ -92,6 +93,16 @@ impl ParagraphLayout {
             self.stable_widths = stable_widths;
             self.alignment_width = alignment_width;
             return Moved::Nothing;
+        }
+        if !stand && self.shaping.label().is_some() {
+            // Its box alone places the line of a label, which is one breaking as long as it fits.
+            let Some(stable_widths) = self.widths_it_fits(width) else {
+                return Moved::Unknown;
+            };
+            self.stable_widths = stable_widths;
+            self.alignment_width = alignment_width;
+            self.forget_lines();
+            return Moved::Lines;
         }
         if self.cut_again(min_width, box_width) {
             return Moved::Lines;
@@ -124,11 +135,16 @@ impl ParagraphLayout {
     /// The widths at which every line ends at a hard break as it does now, `width` among them;
     /// `None` where one does not fit it, or where that takes a breaking to tell.
     fn widths_it_fits(&self, width: f32) -> Option<StableWidths> {
+        if let Some(label) = self.shaping.label() {
+            let advance = label.line.advance;
+            return (advance <= width).then(|| StableWidths::around(width, advance, f32::INFINITY));
+        }
         // Counted lines stand in no layout: the one it has was broken at a width before theirs.
         let broken = self.cutting.is_none() && self.counted.is_none();
         broken
-            .then(|| StableWidths::of_lines_that_fit(&self.shaping.layout, width))
+            .then(|| self.shaping.layout())
             .flatten()
+            .and_then(|layout| StableWidths::of_lines_that_fit(layout, width))
             // The end of such a line is not the farthest its pen comes.
             .filter(|_| !self.shaping.steps_back())
     }
@@ -150,7 +166,10 @@ impl ParagraphLayout {
         let Some(cutting) = &mut self.cutting else {
             return false;
         };
-        let (layout, text) = (&self.shaping.layout, &self.shaping.text);
+        let Some(layout) = self.shaping.layout() else {
+            return false;
+        };
+        let text = &self.shaping.text;
         let Some(lines) = cutting.cut_hard_lines(layout, text, box_width, self.max_lines) else {
             return false;
         };
@@ -173,8 +192,10 @@ impl ParagraphLayout {
         };
         let lines = match &mut self.cutting {
             Some(cutting) => {
-                let (layout, text) = (&self.shaping.layout, &self.shaping.text);
-                cutting.count_lines(&ends, layout, text, width, self.max_lines)
+                let text = &self.shaping.text;
+                self.shaping.layout().and_then(|layout| {
+                    cutting.count_lines(&ends, layout, text, width, self.max_lines)
+                })
             }
             None => ends.lines_at(width, self.max_lines.map_or(usize::MAX, NonZeroUsize::get)),
         };
@@ -229,9 +250,10 @@ impl ParagraphLayout {
     /// breakings of a copy, which a text laid out at two widths and left there does not
     /// earn back.
     fn line_ends(&self) -> Option<Arc<LineEnds>> {
+        let layout = self.shaping.layout()?;
         let read = || {
             let text = one_break_per_crlf(&self.shaping.text);
-            LineEnds::read(self.shaping.layout.clone(), &text, self.cutting.is_some()).map(Arc::new)
+            LineEnds::read(layout.clone(), &text, self.cutting.is_some()).map(Arc::new)
         };
         let ends = &self.shaping.ends;
         if ends.get().is_none() && self.shaping.moved.set(()).is_ok() {
@@ -271,12 +293,12 @@ impl ParagraphLayout {
         let parted = shaping.words_parted();
         shaping.ink = OnceLock::new();
         if let Some(placed) = placed {
-            shaping.layout = *placed;
+            *shaping.layout_mut() = *placed;
         } else {
             let (width, above) = (counted.width, counted.above);
             counted
                 .ends
-                .place(width, above, &mut shaping.layout, aligned);
+                .place(width, above, shaping.layout_mut(), aligned);
         }
         shaping.lines_moved(parted);
         self.counted = None;
@@ -285,20 +307,28 @@ impl ParagraphLayout {
     }
 
     /// The layout that holds the paragraph's lines, for what reads where they
-    /// stand: a painting, a caret, a hit test. Read from now on, they are placed
-    /// as the paragraph moves to its next widths.
-    pub(in crate::parley_text) fn layout(&self) -> &Layout<Unpainted> {
+    /// stand: a painting, a caret, a hit test; `None` where a [`Label`](super::Label) does. Read
+    /// from now on, they are placed as the paragraph moves to its next widths.
+    pub(in crate::parley_text) fn parley_lines(&self) -> Option<&Layout<Unpainted>> {
+        let layout = self.shaping.layout()?;
         self.read.store(true, Ordering::Relaxed);
         let Some(counted) = &self.counted else {
-            return &self.shaping.layout;
+            return Some(layout);
         };
-        counted.placed.get_or_init(|| {
-            let mut layout = Box::new(self.shaping.layout.clone());
+        let placed = counted.placed.get_or_init(|| {
+            let mut layout = Box::new(layout.clone());
             counted
                 .ends
                 .place(counted.width, counted.above, &mut layout, self.aligned());
             layout
-        })
+        });
+        Some(placed)
+    }
+
+    /// Whether no line the box ends is left out of the kept ones.
+    pub(in crate::parley_text) fn keeps_every_line(&self) -> bool {
+        self.parley_lines()
+            .is_none_or(|layout| self.kept() == layout.len())
     }
 
     /// How the box's width places the lines, and that width, where it does.
