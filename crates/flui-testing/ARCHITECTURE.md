@@ -289,7 +289,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   `work_left_pending_fails_the_settle_of_a_test_whose_window_closed`.
 - **A clock the test moves is a bound.** `pump`, `pump_for`, `settle`,
   `try_settle` and `freeze_at` exist on a `Tester<C>` whose target is a
-  `VirtualClock` (`src/scenario/clock.rs`), as `Headless` is, so a
+  `VirtualClock` (`flui_protocol::client`), as `Headless` is, so a
   scenario over a generic `Connection`, which a device on the wall's clock
   runs too, that settles or freezes a frame does not compile
   (`scenario_ui`'s `settle_on_a_connection`).

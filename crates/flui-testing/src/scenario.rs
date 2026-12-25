@@ -36,7 +36,6 @@
 
 mod attach;
 pub(crate) mod capture;
-mod clock;
 mod error;
 pub mod find;
 pub mod gesture;
@@ -61,7 +60,7 @@ pub(crate) use headless::Windows;
 pub(crate) use tester::Step;
 
 pub use capture::{MissingName, StepCapture};
-pub use clock::{Advanced, VirtualClock};
+
 pub use error::{Diagnosis, TestError};
 pub use find::Find;
 /// The device pixels of a logical one, as [`WindowSpec::scale`] takes them.
@@ -71,8 +70,9 @@ pub use flui_foundation::geometry::DevicePixelRatio;
 pub use flui_platform::testing::MemoryStorage;
 /// A command by its label, with arguments where it takes some: what [`Tester::command`] is asked for.
 pub use flui_protocol::arguments::{ArgumentValue, ArgumentValues, CommandCall};
-/// The connection a scenario for every target is written over (`fn name<C: Connection>`).
-pub use flui_protocol::client::Connection;
+/// The connection a scenario for every target is written over (`fn name<C: Connection>`), and the
+/// clock one that moves time asks for as well.
+pub use flui_protocol::client::{Advanced, Connection, FRAME, VirtualClock};
 /// What a verb of [`Tester`] takes beside an element: where a swipe goes, and what typing does with
 /// the text a field holds.
 pub use flui_protocol::input::{Direction, TypeMode};
@@ -82,7 +82,7 @@ pub use flui_protocol::locator::{Locator, Pick, TextMatch};
 /// What [`find::role`] looks for, and what [`Tester::semantics_action`] asks an element for.
 pub use flui_protocol::wire::{ActionName, Role};
 pub use gesture::Gesture;
-pub use headless::{FRAME, Headless, Observed, Unobserved};
+pub use headless::{Headless, Observed, Unobserved};
 pub use held_pointer::HeldPointer;
 pub use matcher::Matcher;
 pub use platform::TestPlatform;

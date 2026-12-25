@@ -540,3 +540,66 @@ fn runner_open() {
         ],
     );
 }
+
+// A whole application through a `Tester`, on the virtual clock of its run.
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "app_run.rs"]
+mod app_run;
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[test]
+fn app_run() {
+    run_table(
+        "app_run",
+        &[
+            (
+                "app_run::app_run_waits_in_virtual_time",
+                app_run::app_run_waits_in_virtual_time as fn(),
+            ),
+            (
+                "app_run::an_animation_has_a_frame_at_each_refresh",
+                app_run::an_animation_has_a_frame_at_each_refresh as fn(),
+            ),
+            (
+                "app_run::a_window_opened_later_has_a_tester_of_its_own",
+                app_run::a_window_opened_later_has_a_tester_of_its_own as fn(),
+            ),
+            (
+                "app_run::a_window_nobody_opens_is_not_waited_for_long",
+                app_run::a_window_nobody_opens_is_not_waited_for_long as fn(),
+            ),
+            (
+                "app_run::a_window_the_user_closes_ends_the_application",
+                app_run::a_window_the_user_closes_ends_the_application as fn(),
+            ),
+            (
+                "app_run::an_application_that_quits_ends_the_test_clean",
+                app_run::an_application_that_quits_ends_the_test_clean as fn(),
+            ),
+            (
+                "app_run::a_panic_after_the_last_step_fails_the_end",
+                app_run::a_panic_after_the_last_step_fails_the_end as fn(),
+            ),
+            (
+                "app_run::a_panic_the_application_survives_fails_its_step",
+                app_run::a_panic_the_application_survives_fails_its_step as fn(),
+            ),
+            (
+                "app_run::an_application_that_does_not_start_says_why",
+                app_run::an_application_that_does_not_start_says_why as fn(),
+            ),
+            (
+                "app_run::a_run_ends_with_its_last_connection",
+                app_run::a_run_ends_with_its_last_connection as fn(),
+            ),
+        ],
+    );
+}

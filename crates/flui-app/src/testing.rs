@@ -46,6 +46,8 @@ use crate::app::{AppHandle, Application, LaunchError};
 
 pub use crate::app::runner::{StandInRenderer, TeardownStep};
 
+mod app_run;
+pub use app_run::AppRun;
 mod reload;
 pub use reload::{RestartReason, ScriptedOutcome, ScriptedReload};
 
@@ -289,6 +291,16 @@ impl HeadlessRunHandle {
     pub fn run_owner_turn_at(&self, now: std::time::Instant) {
         self.turns.drive_at(now);
         self.exit_reevaluation.drive();
+    }
+
+    /// Refresh the screen of a run on a platform with
+    /// [paced frames](HeadlessPlatform::with_paced_frames), at `vsync`: each
+    /// window that asked for a frame since the last refresh is given one. On a
+    /// manual clock `vsync` is the time the clock has
+    /// [counted](flui_foundation::ManualClock::elapsed), which event times are
+    /// read on there.
+    pub fn refresh(&self, vsync: flui_platform::EventTime) {
+        self.windows.refresh(vsync);
     }
 
     /// Every window the application holds open, in the order it opened: a
