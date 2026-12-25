@@ -5,14 +5,14 @@
 <h1 align="center">FLUI</h1>
 
 <p align="center">
-  <strong>Declarative UI for Rust.</strong> Flutter's widget model, native hosts on every
-  platform, one GPU renderer, and tests and AI agents built in.
+  <strong>Declarative UI for Rust.</strong><br>
+  Flutter's widget model, one GPU renderer, native hosts, and tests and AI agents built in.
 </p>
 
 <p align="center">
   <a href="https://github.com/vanyastaff/flui/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/vanyastaff/flui/actions/workflows/ci.yml/badge.svg?branch=main&event=schedule"></a>
   <img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-bf8700.svg">
-  <a href="#minimum-supported-rust-version"><img alt="MSRV 1.101" src="https://img.shields.io/badge/MSRV-1.101-e16f24.svg"></a>
+  <a href="docs/getting-started.md#msrv-policy"><img alt="MSRV 1.101" src="https://img.shields.io/badge/MSRV-1.101-e16f24.svg"></a>
   <a href="#license"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-0969da.svg"></a>
   <a href="https://vanyastaff.github.io/flui/"><img alt="Book" src="https://img.shields.io/badge/book-read-6e7781.svg"></a>
 </p>
@@ -28,24 +28,63 @@
 </p>
 
 <p align="center">
-  <img alt="Three FLUI apps on one picture: Pulse, a dark desktop dashboard with activity rings and a workout table; Trips, a Material travel screen with a carousel; Home, a Cupertino smart-home remote with a lit 3D speaker and lamp" src="examples/showcase/tests/goldens/hero.png" width="100%">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="examples/showcase/tests/goldens/hero.png">
+    <img alt="Three FLUI apps being used: Pulse, a dark desktop dashboard, switches between two weeks; the carousel of Trips, a Material travel screen, is swiped; and Home, a Cupertino remote, turns the ceiling lights off and dims its 3D speaker and lamp" src="examples/showcase/hero.webp" width="100%">
+  </picture>
 </p>
 
 <p align="center"><sub>
-  Every pixel above is a FLUI frame: screens of
-  <a href="examples/showcase"><code>examples/showcase</code></a>, drawn by the engine's
-  headless renderer and held as goldens by CI, so the pictures are what the current code draws.
+  Not a mockup: <a href="examples/showcase/tests/film.rs">a test</a> taps and swipes three running
+  apps, and FLUI's renderer draws every frame.<br>
+  Run them: <code>cargo run --locked -p flui-showcase -- hero</code>
 </sub></p>
 
 > [!WARNING]
-> FLUI is pre-release. The framework crates are not on crates.io yet, APIs change between
-> commits, and mobile and Web are early ([Status](#status)). Try it, build prototypes and
-> file issues; don't ship a product on it yet.
+> FLUI is pre-release: the framework crates are not on crates.io yet, APIs change between commits,
+> and mobile and Web are early ([Status](#status)). Build prototypes and file issues; don't ship a
+> product on it yet.
+
+## Why FLUI
+
+- **Widgets you already know.** Structs with `build`, state, keys, constraints down and sizes up:
+  the Flutter model in Rust, with `material` and `cupertino` catalogs. One binary, no VM.
+- **One renderer.** Everything on screen is drawn through `wgpu` on D3D12, Metal, Vulkan, GLES and
+  WebGPU, with 3D scenes in the same frame as the text around them.
+- **Native hosts.** Win32, AppKit, Wayland, X11, UIKit, Android and the browser, each a host of
+  FLUI's own. No winit, no webview.
+- **Hot reload that keeps state.** `flui run` reloads an edit and keeps the state of every widget
+  whose shape the edit left alone.
+- **Tests built in.** `flui::testing` runs a whole application headless, finds controls by text and
+  role, moves the clock by hand and holds frames as goldens.
+- **Agents built in.** `flui mcp` lets an AI agent see and use a running application.
+- **Accessible.** The semantics tree reaches Narrator, VoiceOver and Orca through AccessKit.
+
+## Try it
+
+You need Rust 1.101 (`rust-toolchain.toml` selects it) and a GPU driver for Vulkan, Metal or D3D12:
+
+```bash
+git clone https://github.com/vanyastaff/flui && cd flui
+cargo run --locked -p flui-gallery                       # every widget, page by page
+cargo run --locked -p flui-showcase -- hero              # the picture above; or pulse, trips, home
+```
+
+Your own application starts from the CLI:
+
+```bash
+cargo install flui-cli --locked
+flui create my_app && cd my_app
+flui run            # hot reload: edit, save, and the window keeps its state
+```
+
+[Getting started](docs/getting-started.md) covers the `flui` features, the Web and Android targets
+and troubleshooting; [the book](https://vanyastaff.github.io/flui/) builds a notes app step by step.
 
 ## Hello, FLUI
 
-A piece of state and a button that updates it, the shape `flui create`'s `counter` template
-generates. The count is a `Signal`, read in `build` and written by the button's press:
+A piece of state and a button that updates it. The count is a `Signal`: `build` reads it, the press
+writes it, and only the widgets that read it rebuild.
 
 ```rust
 // examples/counter.rs
@@ -94,42 +133,24 @@ fn main() -> Result<(), LaunchError> {
 }
 ```
 
-This is [`examples/counter.rs`](examples/counter.rs) without its module comment. You need Rust 1.101
-(`rust-toolchain.toml` selects it) and a GPU driver for Vulkan, Metal or D3D12:
+A test uses an application as a person does, with no window and no sleeps. This one runs the
+dashboard in the picture:
 
-```bash
-git clone https://github.com/vanyastaff/flui && cd flui
-cargo run --locked --example counter                     # the counter
-cargo run --locked -p flui-gallery                       # every widget, page by page
-cargo run --locked -p flui-showcase -- hero              # the picture above; or pulse, trips, home
+```rust
+// examples/showcase/tests/works.rs
+#[test]
+fn last_week_shows_its_own_workouts() {
+    let mut t = open(Pulse, pulse::SIZE);
+    t.expect(&find::text("48 210"), matcher::visible());
+
+    t.tap(&find::button("Last week"));
+
+    t.expect(&find::text("59 460"), matcher::visible());
+    t.expect(&find::text("Long run"), matcher::visible());
+    t.expect(&find::text("Morning run"), matcher::gone());
+    t.finish();
+}
 ```
-
-Your own application starts from the CLI:
-
-```bash
-cargo install flui-cli --locked
-flui create my_app && cd my_app
-flui run            # hot reload: edit, save, and the window keeps its state
-```
-
-[`docs/getting-started.md`](docs/getting-started.md) covers building against a checkout, the
-`flui` features (`material`, `cupertino`, `testing`, …), the Web and Android targets and
-troubleshooting.
-
-## Why FLUI
-
-- **Widgets you already know.** Structs with `build`, stateful views, keys, constraints down and
-  sizes up: the Flutter model, written in Rust, with the `material` and `cupertino` catalogs.
-- **Native on every platform.** Win32, AppKit, Wayland, X11, UIKit, Android and the browser,
-  each a host of FLUI's own. No winit, no webview, no VM.
-- **One renderer.** `wgpu` on D3D12, Metal, Vulkan, GLES and WebGPU, text shaped with Parley,
-  3D scenes in the same frame, and a surface rebuilt after a GPU device loss.
-- **Hot reload that keeps state.** `flui run` reloads an edit and keeps the state of every
-  widget whose shape the edit left alone.
-- **Tests and agents built in.** `flui::testing` drives a real application headless by text and
-  role, holds frames as goldens, and `flui mcp` lets an AI agent see and use a running app.
-- **Accessible.** The semantics tree is built beside the render tree and reaches Narrator,
-  VoiceOver and Orca through AccessKit.
 
 ## Status
 
@@ -187,13 +208,6 @@ flowchart LR
   count is part of its type, so a mismatch does not compile.
 - **Layers** are composited by `flui-engine` into `wgpu` draws; text is shaped with Parley.
 - **Semantics** are built beside the render tree and reach the screen reader through AccessKit.
-
-The crates form tiers that depend only downward: foundation, platform contracts, the render
-core, the framework and the application layer. Official packages (`flui-material`,
-`flui-cupertino`, `flui-devtools`, `flui-hot-reload`) build on `flui-sdk` alone, as a
-third-party package would, and an application depends on the `flui` facade only. `unsafe` sits
-at the FFI and ABI boundaries, most of it in `flui-native`
-([where it is](docs/architecture.md#confinement-of-unsafe)).
 
 More: [`docs/architecture.md`](docs/architecture.md) (the pipeline as built),
 [`docs/crates.md`](docs/crates.md) (every crate and its tier) and [`docs/adr/`](docs/adr/) (the
@@ -270,12 +284,8 @@ the author answers in the pull request before it merges. People follow the same 
   ([`SECURITY.md`](SECURITY.md)).
 - **Support policy:** before the first release only `main` is supported; a fix lands there and
   is not backported to the `v0.1.0` tag.
-
-## Minimum Supported Rust Version
-
-The MSRV is **Rust 1.101**, the `rust-version` of the workspace manifest. Before 1.0 it tracks
-the latest stable release and moves within a week of each new one; after 1.0 it follows N-2
-([MSRV policy](docs/getting-started.md#msrv-policy)).
+- **Minimum Rust version:** 1.101, the workspace's `rust-version`; before 1.0 it tracks the latest
+  stable ([MSRV policy](docs/getting-started.md#msrv-policy)).
 
 ## Contributing
 
