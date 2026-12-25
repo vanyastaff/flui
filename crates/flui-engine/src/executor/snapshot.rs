@@ -40,18 +40,6 @@ impl SnapshotTicket {
     pub const fn new(raw: NonZeroU64) -> Self {
         Self(raw)
     }
-
-    /// The underlying non-zero value.
-    #[must_use]
-    pub const fn raw(self) -> NonZeroU64 {
-        self.0
-    }
-
-    /// The ticket's integer value.
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0.get()
-    }
 }
 
 impl fmt::Display for SnapshotTicket {
@@ -107,93 +95,6 @@ impl SnapshotPixels {
             height,
             bytes,
             frame,
-        }
-    }
-
-    /// Converts the copied working pixels into tightly packed 8-bit sRGB RGBA
-    /// (`width * height * 4` bytes), clipping extended channels to `[0.0, 1.0]`
-    /// as ADR-0470 specifies for a narrow target (ADR-0472 §4).
-    ///
-    /// Returns `None` if `format` is not a supported colour format or if
-    /// `bytes` does not match `width * height * bytes_per_pixel`.
-    #[must_use]
-    pub fn to_rgba8_srgb(&self) -> Option<Vec<u8>> {
-        let pixels = usize::try_from(self.width)
-            .ok()?
-            .checked_mul(usize::try_from(self.height).ok()?)?;
-        let out_len = pixels.checked_mul(4)?;
-        match self.format {
-            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => {
-                if self.bytes.len() != out_len {
-                    return None;
-                }
-                Some(self.bytes.clone())
-            }
-            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => {
-                if self.bytes.len() != out_len {
-                    return None;
-                }
-                let mut out = vec![0u8; out_len];
-                for (src, dst) in self
-                    .bytes
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(out.as_chunks_mut::<4>().0.iter_mut())
-                {
-                    dst[0] = src[2];
-                    dst[1] = src[1];
-                    dst[2] = src[0];
-                    dst[3] = src[3];
-                }
-                Some(out)
-            }
-            wgpu::TextureFormat::Rgba16Float => {
-                let expected = pixels.checked_mul(8)?;
-                if self.bytes.len() != expected {
-                    return None;
-                }
-                let mut out = vec![0u8; out_len];
-                for (src, dst) in self
-                    .bytes
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .zip(out.as_chunks_mut::<4>().0.iter_mut())
-                {
-                    for channel in 0..4 {
-                        let bits = u16::from_le_bytes([src[channel * 2], src[channel * 2 + 1]]);
-                        dst[channel] =
-                            quantize_srgb_channel(flui_foundation::half_float::decode(bits));
-                    }
-                }
-                Some(out)
-            }
-            wgpu::TextureFormat::Rgb10a2Unorm => {
-                if self.bytes.len() != out_len {
-                    return None;
-                }
-                let mut out = vec![0u8; out_len];
-                for (src, dst) in self
-                    .bytes
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(out.as_chunks_mut::<4>().0.iter_mut())
-                {
-                    let packed = u32::from_le_bytes(*src);
-                    let r10 = packed & 0x3FF;
-                    let g10 = (packed >> 10) & 0x3FF;
-                    let b10 = (packed >> 20) & 0x3FF;
-                    let a2 = (packed >> 30) & 0x3;
-                    dst[0] = ((r10 * 255 + 511) / 1023) as u8;
-                    dst[1] = ((g10 * 255 + 511) / 1023) as u8;
-                    dst[2] = ((b10 * 255 + 511) / 1023) as u8;
-                    dst[3] = (a2 * 85) as u8;
-                }
-                Some(out)
-            }
-            _ => None,
         }
     }
 }
@@ -354,78 +255,9 @@ pub(crate) fn unpack_mapped_rows(
     out
 }
 
-/// Clips an extended-range sRGB channel to `[0.0, 1.0]` (NaN to `0.0`) and
-/// quantizes it to 8-bit unsigned normalized (ADR-0470, ADR-0472 §4).
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "clamped to [0.0, 1.0] before scaling by 255.0 and rounding"
-)]
-fn quantize_srgb_channel(value: f32) -> u8 {
-    if !value.is_finite() {
-        return if value.is_sign_positive() && value.is_infinite() {
-            255
-        } else {
-            0
-        };
-    }
-    (value.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use flui_foundation::{
-        FrameEpoch, PresentationAddress, PresentationId, SurfaceGeneration, UiRuntimeId,
-    };
-
-    fn test_stamp() -> FrameStamp {
-        FrameStamp::new(
-            PresentationAddress {
-                ui_runtime_id: UiRuntimeId::new(1),
-                presentation_id: PresentationId::new(1),
-            },
-            FrameEpoch::ZERO.next(),
-            SurfaceGeneration::ZERO.next(),
-        )
-    }
-
-    #[test]
-    fn to_rgba8_srgb_converts_bgra8_rgba16f_and_rgb10a2() {
-        let bgra = SnapshotPixels::new(
-            wgpu::TextureFormat::Bgra8Unorm,
-            1,
-            1,
-            vec![10, 20, 30, 255],
-            test_stamp(),
-        );
-        assert_eq!(bgra.to_rgba8_srgb(), Some(vec![30, 20, 10, 255]));
-
-        let mut f16_bytes = Vec::with_capacity(8);
-        for channel in [-0.25_f32, 0.5_f32, 1.75_f32, 1.0_f32] {
-            f16_bytes
-                .extend_from_slice(&flui_foundation::half_float::encode(channel).to_le_bytes());
-        }
-        let wide = SnapshotPixels::new(
-            wgpu::TextureFormat::Rgba16Float,
-            1,
-            1,
-            f16_bytes,
-            test_stamp(),
-        );
-        assert_eq!(wide.to_rgba8_srgb(), Some(vec![0, 128, 255, 255]));
-
-        // R=1023 (255), G=512 (128), B=0 (0), A=2 (170)
-        let packed: u32 = 1023 | (512 << 10) | (2 << 30);
-        let rgb10 = SnapshotPixels::new(
-            wgpu::TextureFormat::Rgb10a2Unorm,
-            1,
-            1,
-            packed.to_le_bytes().to_vec(),
-            test_stamp(),
-        );
-        assert_eq!(rgb10.to_rgba8_srgb(), Some(vec![255, 128, 0, 170]));
-    }
+    use super::unpack_mapped_rows;
 
     #[test]
     fn unpack_mapped_rows_strips_padding_in_bulk() {

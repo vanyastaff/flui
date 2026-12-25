@@ -13,7 +13,7 @@
 //! [`Application::run`](crate::Application::run) takes it.
 //!
 //! Under `cfg(flui_dev_reload)`, which `flui run` passes to a development
-//! build, or with this crate's `testing` feature, on Linux, macOS and Windows,
+//! build, on Linux, macOS and Windows,
 //! the attribute also writes the two symbols a development loader resolves in
 //! the application's image ([`image_exports!`](crate::__image_exports)): its
 //! entry, which `image` runs inside a restart's hand-over, and its adopter
@@ -236,7 +236,7 @@ pub use flui_view::{__adopter_table as adopter_table, dev_reload::AdopterEntry};
 ))]
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __image_exports {
+macro_rules! __image_symbols {
     ($entry:path) => {
         /// Run the application's entry for a development restart.
         #[allow(
@@ -300,9 +300,24 @@ macro_rules! __image_links {
 #[doc(hidden)]
 pub use crate::__image_links;
 
+/// The symbols of `#[flui::main]`'s function, in a build that `flui run` loads images of. A build with
+/// `testing` alone has [`image_symbols!`](crate::__image_symbols) for a test to name, and the attribute
+/// writes nothing there: an application's tests turn the feature on, and may link more than one entry.
+#[cfg(all(
+    flui_dev_reload,
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __image_exports {
+    ($entry:path) => {
+        $crate::__entry::image_symbols!($entry);
+    };
+}
+
 /// A build that loads no image exports nothing.
 #[cfg(not(all(
-    any(flui_dev_reload, feature = "testing"),
+    flui_dev_reload,
     any(target_os = "linux", target_os = "macos", windows)
 )))]
 #[doc(hidden)]
@@ -312,6 +327,11 @@ macro_rules! __image_exports {
 }
 
 pub use crate::__image_exports as image_exports;
+#[cfg(all(
+    any(flui_dev_reload, feature = "testing"),
+    any(target_os = "linux", target_os = "macos", windows)
+))]
+pub use crate::__image_symbols as image_symbols;
 
 /// The `main` of a development launcher (ADR-0394 §1): run the entry of the
 /// first image `hook` loaded through a restart's hand-over, and run the

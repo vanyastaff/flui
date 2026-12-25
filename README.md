@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/vanyastaff/flui/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/vanyastaff/flui/actions/workflows/ci.yml/badge.svg?branch=main&event=schedule"></a>
   <img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-bf8700.svg">
-  <a href="docs/getting-started.md#msrv-policy"><img alt="MSRV 1.100" src="https://img.shields.io/badge/MSRV-1.100-e16f24.svg"></a>
+  <a href="docs/getting-started.md#msrv-policy"><img alt="MSRV 1.101" src="https://img.shields.io/badge/MSRV-1.101-e16f24.svg"></a>
   <a href="#license"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-0969da.svg"></a>
   <a href="https://vanyastaff.github.io/flui/"><img alt="Book" src="https://img.shields.io/badge/book-read-6e7781.svg"></a>
 </p>
@@ -62,7 +62,7 @@
 
 ## Try it
 
-You need Rust 1.100 (`rust-toolchain.toml` selects it) and a GPU driver for Vulkan, Metal or D3D12:
+You need Rust 1.101 (`rust-toolchain.toml` selects it) and a GPU driver for Vulkan, Metal or D3D12:
 
 ```bash
 git clone https://github.com/vanyastaff/flui && cd flui
@@ -284,7 +284,7 @@ the author answers in the pull request before it merges. People follow the same 
   ([`SECURITY.md`](SECURITY.md)).
 - **Support policy:** before the first release only `main` is supported; a fix lands there and
   is not backported to the `v0.1.0` tag.
-- **Minimum Rust version:** 1.100, the workspace's `rust-version`; before 1.0 it tracks the latest
+- **Minimum Rust version:** 1.101, the workspace's `rust-version`; before 1.0 it tracks the latest
   stable ([MSRV policy](docs/getting-started.md#msrv-policy)).
 
 ## Contributing

@@ -507,7 +507,7 @@ pub(crate) struct CachedImageDraw {
 ///
 /// `Clone` is derived because every field is plain CPU data. What the derive
 /// enforces is narrower than "no GPU handle": raw `wgpu::Texture` /
-/// `TextureView` / `Buffer` are `Clone` in wgpu 30 (ref-counted handles), so
+/// `TextureView` / `Buffer` are `Clone` (ref-counted handles), so
 /// only a `PooledTexture` — this crate's owned texture, `!Clone` because it
 /// returns its slot on `Drop` — is barred by the derive. Textures are acquired
 /// at replay, never stored here. No test checks at run time that replay

@@ -341,7 +341,7 @@ impl ViewKey for SaltedKey {
 
     fn key_hash(&self) -> u64 {
         // A fixed salt keeps a wrapper's hash apart from its item's, so the
-        // reconciler's hash pre-check never pairs the two.
+        // reconciler's key index never puts the two in one bucket.
         const SALT: u64 = 0x5a17_ed4b_1e9c_7f03;
         self.inner.key_hash() ^ SALT
     }

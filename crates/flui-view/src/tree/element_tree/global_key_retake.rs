@@ -377,7 +377,7 @@ fn settle_retaken(
             new_slot,
             "ElementTree::insert retook the element of a GlobalKey"
         );
-        super::super::reconcile_event::emit(&super::super::reconcile_event::ReconcileEvent {
+        super::super::reconcile_event::emit(|| super::super::reconcile_event::ReconcileEvent {
             kind: super::super::reconcile_event::ReconcileEventKind::Reparent,
             parent: new_parent,
             child_key: Some(key.key_hash()),

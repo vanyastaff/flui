@@ -560,7 +560,7 @@ impl Virtualizer {
     /// the very first pass.
     #[must_use]
     pub fn measured_mean(&self) -> Option<f64> {
-        (self.measured > 0).then(|| self.measured_total / self.measured as f64)
+        (self.measured > 0).then_some(self.measured_total / self.measured as f64)
     }
     /// The mean of the measured, non-zero extents among the items in `range`,
     /// or `None` when there is no such item.
@@ -587,7 +587,7 @@ impl Virtualizer {
                 count += 1;
             }
         }
-        (count > 0).then(|| total / count as f64)
+        (count > 0).then_some(total / count as f64)
     }
     /// Re-hint every unmeasured item with `estimate` while keeping `anchor`'s
     /// content pixel-stationary.

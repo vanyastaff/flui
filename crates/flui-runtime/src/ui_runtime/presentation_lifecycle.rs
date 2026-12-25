@@ -963,6 +963,19 @@ impl UiRuntime {
     }
 }
 
+/// What [`UiRuntime::settle_close_guards`] hands the host.
+#[derive(Debug, Default)]
+#[must_use = "a due close is carried out by the host"]
+#[non_exhaustive]
+pub struct SettledCloses {
+    /// The closes now due, each for its presentation and with the reason it
+    /// was recorded for.
+    pub due: Vec<(PresentationId, flui_view::CloseReason)>,
+    /// The recorded closes the application resolved by keeping the
+    /// presentation open (`PendingClose::stay_open`).
+    pub declined: Vec<(PresentationId, flui_view::CloseReason)>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1373,17 +1386,4 @@ mod tests {
             ],
         );
     }
-}
-
-/// What [`UiRuntime::settle_close_guards`] hands the host.
-#[derive(Debug, Default)]
-#[must_use = "a due close is carried out by the host"]
-#[non_exhaustive]
-pub struct SettledCloses {
-    /// The closes now due, each for its presentation and with the reason it
-    /// was recorded for.
-    pub due: Vec<(PresentationId, flui_view::CloseReason)>,
-    /// The recorded closes the application resolved by keeping the
-    /// presentation open (`PendingClose::stay_open`).
-    pub declined: Vec<(PresentationId, flui_view::CloseReason)>,
 }

@@ -306,10 +306,8 @@ impl Objects {
             self.shapes.is_some()
         } else if interface == ZwpPointerConstraintsV1::interface().name {
             self.constraints.is_some()
-        } else if interface == ZwpRelativePointerManagerV1::interface().name {
-            self.relative.is_some()
         } else {
-            false
+            interface == ZwpRelativePointerManagerV1::interface().name && self.relative.is_some()
         }
     }
 

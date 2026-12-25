@@ -1169,23 +1169,26 @@ impl ScrollableState {
             gestures = gestures.admission(admission);
         }
         gestures
-                .recognizer_owner(Rc::clone(&self.recognizer_owner))
-                // An anchored drag is hit where its moved child is painted,
-                // which its content makes opaque; a scroll view over its
-                // whole box.
-                .behavior(if anchored {
-                    HitTestBehavior::DeferToChild
-                } else {
-                    HitTestBehavior::Opaque
-                })
-                // The drag claims a contact only past its own axis's slop, so
-                // a scrollable inside one on the other axis shares the
-                // contact's motion by axis.
-                .drag(match scroll_direction {
+            .recognizer_owner(Rc::clone(&self.recognizer_owner))
+            // An anchored drag is hit where its moved child is painted,
+            // which its content makes opaque; a scroll view over its
+            // whole box.
+            .behavior(if anchored {
+                HitTestBehavior::DeferToChild
+            } else {
+                HitTestBehavior::Opaque
+            })
+            // The drag claims a contact only past its own axis's slop, so
+            // a scrollable inside one on the other axis shares the
+            // contact's motion by axis.
+            .drag(
+                match scroll_direction {
                     Axis::Vertical => DragSlot::vertical(),
                     Axis::Horizontal => DragSlot::horizontal(),
                 }
-                .pointer_strategy(flui_interaction::gesture::DragPointerStrategy::ContinueWithRemaining)
+                .pointer_strategy(
+                    flui_interaction::gesture::DragPointerStrategy::ContinueWithRemaining,
+                )
                 // The contact a touchpad pan opens is the scroll target's to
                 // contest, not a drag of its own beside it (ADR-0251 §2).
                 .allowed_devices({
@@ -1229,7 +1232,8 @@ impl ScrollableState {
                     // Pointer velocity is in "screen coordinates": positive
                     // dy/dx = finger moving down/right; the content follows the
                     // finger, so the offset moves against it.
-                    let completed = details.reason != flui_interaction::gesture::GestureEndReason::Cancelled;
+                    let completed =
+                        details.reason != flui_interaction::gesture::GestureEndReason::Cancelled;
                     let finger = if completed {
                         match scroll_direction {
                             Axis::Vertical => details.fling_velocity().pixels_per_second.dy,
@@ -1250,7 +1254,8 @@ impl ScrollableState {
                         cancelled();
                     }
                 })
-                .on_cancel(move |_ctx| owner_lost.drag_lost()))
+                .on_cancel(move |_ctx| owner_lost.drag_lost()),
+            )
             .child(content)
     }
 

@@ -1,7 +1,7 @@
 //! Partial frames on the GPU: the damage a `LayerDiffer` produces, rendered
 //! through the retained target, read back.
 //!
-//! Every test drives [`RetainedCapture`](crate::headless::RetainedCapture),
+//! Every test drives [`RetainedCapture`](crate::tests::retained_capture::RetainedCapture),
 //! which runs each frame through the windowed renderer's own
 //! `FrameProtocol` (plan, target selection, clear, commit, the unmanaged
 //! frame's bookkeeping) and `record_frame_content`. The sample points are chosen so
@@ -23,7 +23,7 @@ use flui_painting::{Canvas, TextPainter, paint::Paint};
 
 use crate::frame::damage::FramePlan;
 use crate::frame::region_cost::RegionShape;
-use crate::headless::RetainedCapture;
+use crate::tests::retained_capture::RetainedCapture;
 
 const SIDE: u32 = 128;
 
