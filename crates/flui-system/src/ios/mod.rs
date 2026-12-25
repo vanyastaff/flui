@@ -106,6 +106,7 @@ mod uikit {
                 Ok::<_, Unsupported>(UserDirs::new(AppleUserDirs::new(OffOwner::of(ctx)), ctx))
             }),
             notifications: crate::apple::notifications::provision(links),
+            status_icons: Provision::Refused(flui_platform::UnsupportedReason::NotOnThisPlatform),
             secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
                 // The system tells one application's items from another's.
                 Ok::<_, Unsupported>(Secrets::new(

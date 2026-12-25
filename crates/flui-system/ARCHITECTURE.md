@@ -37,6 +37,7 @@ the place of a request past its deadline; on Linux it is the portal's.
 | User folders | `UserDirs` | `UserDirBackend` | `Completion` |
 | Grants | `Grants` | `GrantBackend` | `Completion` |
 | Jump list | `JumpList` | `JumpListBackend` | `Completion` |
+| Status icons | `StatusIcons` | `StatusArea` | a `StatusItem`'s events |
 | The OS | `Os` | `OsBackend` | a value |
 | Secrets | `Secrets` | `SecretBackend` | `Completion` |
 | Notifications | `Notifications` | `NotificationBackend` | `Completion` |
@@ -175,6 +176,32 @@ application withdraws what an earlier one posted, a page's reload excepted.
 | Android | the system starts the application's Activity with an `Intent` of the link, from which the host takes the notification down, as Android does not after a button | starts it |
 | macOS, iOS | the system calls the listener `SystemPlugin` puts on the notification centre as it registers, before the launch ends; it opens the link with the run's `AppLinks` (`CapabilityRegistrar::app_links`) | starts it, and then the same |
 | Web | the browser calls a function of the page, which opens the link with `AppLinks` | nothing |
+
+## Status icons (`status_icon`)
+
+[ADR-0534](../../docs/adr/ADR-0534-a-native-menu-is-a-value-and-a-status-icon-is-a-menu-with-a-picture.md)
+decides what an application writes and hears. The rules of the code:
+
+- **The backend holds a picture and never a command.** `StatusArea::show` and `StatusHold::update` hand over a
+  `StatusDrawing`, plain data that crosses threads; the backend answers through a `StatusFeed`, from any thread,
+  with an id. `StatusItem` keeps the `MenuTable` that turns ids into commands, on the owner thread.
+- **No call waits.** A feed locks for the length of a push and wakes with the lock released. Changes are not
+  queued: a backend on a thread of its own compares the newest picture with what it shows.
+- **Linux (`portal/status_item.rs`):** each icon has a bus connection of its own, since a panel knows an item by
+  its connection and two of one process would share the object path `/StatusNotifierItem`. The item answers from the
+  last picture on the bus's executor. It registers again with each `StatusNotifierWatcher` that appears and tells
+  `Shown` while the watcher has a host. A stencil follows the portal's colour scheme, and is light on GNOME, whose
+  panel is dark in both.
+- **Windows (`win32/status_icons`):** one thread with a hidden top-level window for the icons of a runtime,
+  started by the first. `Wanted` is what the application wants, written by its thread; `Shelf` is what the shell was
+  given, and follows it. What is sent to the window is posted on, so nothing runs inside a call of the shell, and
+  nothing is borrowed while a menu runs the thread's messages. The shell keeps the user's place for an icon by the
+  executable and a number, so the number comes from the icon's name. `TaskbarCreated` puts the icons back; a shell
+  that refuses one is asked again after 1, 2, 4 up to 32 seconds. A stencil is filled by `SystemUsesLightTheme`,
+  or by the window text colour of a contrast theme.
+- **macOS (`macos/status_icons.rs`):** an `NSStatusItem` that always has its menu, on the main thread. A menu that
+  is open stays as it is, and the next one is set after the run loop handed out its choice. The place is kept by
+  the item's `autosaveName`. `Unconfirmed` is all macOS lets an application know.
 
 ## Windows (`win32`)
 

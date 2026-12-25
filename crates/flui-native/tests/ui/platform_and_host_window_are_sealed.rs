@@ -92,6 +92,8 @@ impl Platform for OutsidePlatform {
     fn answers_the_desktop(&self) -> bool {
         true
     }
+
+    fn keep_way_back(&self, _: flui_platform::capability::WayBack) {}
 }
 
 struct OutsideWindow;

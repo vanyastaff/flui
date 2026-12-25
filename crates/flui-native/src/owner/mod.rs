@@ -154,6 +154,7 @@ use std::sync::Arc;
 use std::thread::ThreadId;
 
 use flui_foundation::{ClaimHandle, ClaimOutcome};
+use flui_platform::capability::WayBack;
 use flui_platform::text::store::TextStoreHost;
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 
@@ -395,6 +396,13 @@ impl OwnerPlatform {
     #[must_use]
     pub fn answers_the_desktop(&self) -> bool {
         self.platform.answers_the_desktop()
+    }
+
+    /// Bring windows to the front with what `way_back` holds: where the user chose
+    /// something of the application's outside its windows, the desktop gave a right
+    /// to come forward, which the next window activated or shown spends.
+    pub fn keep_way_back(&self, way_back: WayBack) {
+        self.platform.keep_way_back(way_back);
     }
 
     /// Where the application `app` keeps its data on this platform.

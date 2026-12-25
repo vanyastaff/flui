@@ -50,6 +50,7 @@ mod cases {
     };
     use flui_native::{HostWindow, Platform as _, WaylandPlatform};
     use flui_platform::PortalParent;
+    use flui_platform::capability::{ForwardToken, WayBack};
     use flui_platform::input::keyboard::{KeyPress, KeyState};
     use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
     use flui_platform::{
@@ -238,6 +239,10 @@ mod cases {
             (
                 "a_window_hidden_and_shown_in_one_turn_stays_as_it_is",
                 a_window_hidden_and_shown_in_one_turn_stays_as_it_is,
+            ),
+            (
+                "a_window_shown_for_a_choice_comes_forward_with_the_token_of_it",
+                a_window_shown_for_a_choice_comes_forward_with_the_token_of_it,
             ),
             (
                 "a_window_keeps_its_output_from_idling",
@@ -1106,6 +1111,54 @@ mod cases {
         hears("the activation alone", &[false, false, true]);
         ask(WindowCommand::Activate);
         hears("nothing between the two", &[false, false, true, true]);
+    }
+
+    /// A window shown as the user chose something beside the clock comes to the front
+    /// with the token the desktop gave for that, once: the application is told to show
+    /// it and to activate it, and asks for no token of its own.
+    ///
+    /// Red-check: drop `come_forward` from the show or from the activation; spend the
+    /// token without the show.
+    fn a_window_shown_for_a_choice_comes_forward_with_the_token_of_it() {
+        let session = Session::open(
+            Offer::default()
+                .activation()
+                .first_configure(Some(Configure::default())),
+            WindowOptions::default().title("in the background"),
+        );
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let way_back = WayBack::default();
+        session.platform.keep_way_back(way_back.clone());
+        let choose = |token: &str| {
+            let until = web_time::Instant::now() + Duration::from_secs(10);
+            way_back.may_come_forward(ForwardToken::Activation(token.to_owned()), until);
+        };
+        apply(&session, WindowCommand::Hide);
+        session.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        choose("chosen");
+        apply(&session, WindowCommand::Show);
+        apply(&session, WindowCommand::Activate);
+        // Handed back with the first frame the compositor shows.
+        session.turn_until("the token of the choice", |session| {
+            session.compositor.heard().given_tokens == ["chosen"]
+        });
+        assert_eq!(session.compositor.heard().activations, [false; 0]);
+
+        // Of a window that is shown already.
+        choose("again");
+        apply(&session, WindowCommand::Activate);
+        session.heard_until("the token of the next choice", |heard| {
+            heard.given_tokens == ["chosen", "again"]
+        });
+        apply(&session, WindowCommand::Activate);
+        session.heard_until("a request of its own", |heard| heard.activations == [false]);
+        assert_eq!(
+            session.compositor.heard().given_tokens.len(),
+            2,
+            "once each"
+        );
     }
 
     /// A window keeps its screen on by one inhibitor on its surface, however

@@ -91,6 +91,7 @@ fn the_portal_on_a_bus_answers_every_service_as_the_linux_plugin_does() {
         same::<GrantCapability>(&on_bus),
         same::<SecretCapability>(&on_bus),
         same::<flui_system::notifications::NotificationCapability>(&on_bus),
+        same::<flui_system::status_icon::StatusIconCapability>(&on_bus),
     ];
     for (service, on_bus, platform) in answers {
         assert_eq!(on_bus, platform, "{service}");

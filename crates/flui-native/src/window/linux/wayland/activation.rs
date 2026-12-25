@@ -95,6 +95,11 @@ impl Tokens {
         self.held.push(token);
     }
 
+    /// Whether the window holds a token to come forward with.
+    pub(crate) fn are_held(&self) -> bool {
+        !self.held.is_empty()
+    }
+
     /// The compositor answered a request of `purpose` with `token`. One for
     /// an attention the window asks for no longer is dropped: the compositor
     /// marks a window by the token handed back, not by the one it gave.

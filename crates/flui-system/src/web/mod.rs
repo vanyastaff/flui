@@ -127,6 +127,7 @@ mod services {
             grants: Provision::Refused(UnsupportedReason::NotYetOnThisHost),
             // A page has no store of its own that its scripts cannot read: what
             // must stay secret stays on the server, behind an `HttpOnly` cookie.
+            status_icons: Provision::Refused(flui_platform::UnsupportedReason::NotOnThisPlatform),
             secrets: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
         }
     }

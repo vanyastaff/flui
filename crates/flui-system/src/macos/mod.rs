@@ -29,6 +29,9 @@ mod launcher;
 mod message_box;
 mod share;
 mod shortcuts;
+#[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "the menu bar's items and their delegate")]
+mod status_icons;
 mod taskbar;
 
 #[cfg(target_os = "macos")]
@@ -63,6 +66,7 @@ mod appkit {
     use crate::secrets::lane::{LaneSecrets, blocking};
     use crate::share::{Share, ShareCapability};
     use crate::shortcuts::{GlobalShortcutCapability, GlobalShortcuts};
+    use crate::status_icon::{StatusIconCapability, StatusIcons};
     use crate::taskbar::{TaskbarCapability, TaskbarEntry};
     use crate::user_dirs::UserDirs;
 
@@ -150,6 +154,13 @@ mod appkit {
                 Ok::<_, Unsupported>(Os::new(AppleOs::new("macOS", version.components()), ctx))
             }),
             notifications: crate::apple::notifications::provision(links),
+            status_icons: Provision::provided(|ctx: &ProviderContext<'_>| {
+                let mtm = main_thread::<StatusIconCapability>()?;
+                Ok::<_, Unsupported>(StatusIcons::new(
+                    super::status_icons::MenuBar::new(mtm),
+                    ctx,
+                ))
+            }),
             secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
                 let app = ctx.app_id().ok_or(Unsupported::new(NO_APP_ID))?;
                 let service = app.as_str().to_owned();

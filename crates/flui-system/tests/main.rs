@@ -31,6 +31,13 @@ mod secret_service;
 mod secrets;
 mod services;
 mod shell_services;
+mod status_icon;
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::disallowed_types,
+    reason = "std `HashMap` in the `a{sv}` dictionaries the D-Bus peer sends, and in the expansion of zbus's `interface`"
+)]
+mod status_notifier;
 
 use std::cell::RefCell;
 use std::marker::PhantomData;

@@ -1319,6 +1319,10 @@ impl AppRuntime {
             .raster_host
             .try_read(super::runner::raster_host::RasterHost::turn_deadline)
             .flatten();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let way_back = self.installed_host.out_of_reach().next_due();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let way_back = None;
         // The timers and tasks of the runtimes whose windows get no frame
         // (`serve_unseen_runtimes`), at the pace of their turns. No deadline
         // while an owner turn runs: the loop asks again after it.
@@ -1331,7 +1335,7 @@ impl AppRuntime {
         );
         desktop
             .into_iter()
-            .chain([clipboard, raster_turn, background])
+            .chain([clipboard, raster_turn, way_back, background])
             .flatten()
             .min()
     }

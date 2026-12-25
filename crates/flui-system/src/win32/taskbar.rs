@@ -22,10 +22,6 @@ use flui_platform::WindowId;
 use flui_platform::capability::{WindowCloseWatch, WindowRef};
 use rustc_hash::FxHashMap;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteObject, HGDIOBJ,
-};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
@@ -36,11 +32,11 @@ use windows::Win32::UI::Shell::{
     TaskbarList,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, CreateIconIndirect, DestroyIcon, HICON, ICONINFO, MSGFLT_ALLOW,
-    RegisterWindowMessageW, SM_CXSMICON, WM_NCDESTROY,
+    ChangeWindowMessageFilterEx, MSGFLT_ALLOW, RegisterWindowMessageW, SM_CXSMICON, WM_NCDESTROY,
 };
 use windows::core::{BOOL, HSTRING, PCSTR, w};
 
+use super::icon::Icon;
 use super::{Owner, os_code};
 use crate::taskbar::{EntryState, Fraction, Honoured, Progress, TaskbarBackend};
 use flui_foundation::panic::{AfterPanic, os_entry};
@@ -442,96 +438,15 @@ impl Subclassing {
     }
 }
 
-/// An icon destroyed when dropped.
-struct Icon(HICON);
-
-impl Drop for Icon {
-    fn drop(&mut self) {
-        // SAFETY: an icon `badge_icon` made and nothing else holds; the
-        // taskbar copies the icon it is given.
-        let _ = unsafe { DestroyIcon(self.0) };
-    }
-}
-
-/// A GDI object deleted when dropped.
-struct GdiObject(HGDIOBJ);
-
-impl Drop for GdiObject {
-    fn drop(&mut self) {
-        // SAFETY: an object made here and selected into no device context.
-        let _ = unsafe { DeleteObject(self.0) };
-    }
-}
-
 /// The icon of `label` at the size of a small icon for `owner`'s scale.
 fn badge_icon(owner: Owner, label: Option<&str>) -> Result<Icon, i32> {
-    let failed = || os_code(windows::core::Error::from_thread().code());
     // SAFETY: plain values; the window is the owner thread's.
     let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(owner.hwnd())) };
-    let size = u32::try_from(size)
+    let side = u16::try_from(size)
         .ok()
-        .filter(|size| *size > 0)
+        .filter(|side| *side > 0)
         .unwrap_or(16);
-    let pixels = badge_pixels(size, label);
-    let side = i32::try_from(size).unwrap_or(16);
-    let header = BITMAPINFOHEADER {
-        biSize: u32::try_from(std::mem::size_of::<BITMAPINFOHEADER>())
-            .expect("BUG: BITMAPINFOHEADER is 40 bytes"),
-        biWidth: side,
-        // Negative: top row first, as the pixels are.
-        biHeight: -side,
-        biPlanes: 1,
-        biBitCount: 32,
-        biCompression: BI_RGB.0,
-        ..Default::default()
-    };
-    let info = BITMAPINFO {
-        bmiHeader: header,
-        ..Default::default()
-    };
-    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    // SAFETY: `info` describes a 32-bit top-down bitmap of `size` squared
-    // pixels; the call writes the address of its own pixel memory to `bits`.
-    let color = unsafe {
-        CreateDIBSection(
-            None,
-            &raw const info,
-            DIB_RGB_COLORS,
-            &raw mut bits,
-            None,
-            0,
-        )
-    }
-    .map_err(|error| os_code(error.code()))?;
-    let color = GdiObject(color.into());
-    if bits.is_null() {
-        return Err(failed());
-    }
-    // SAFETY: `bits` is the section's memory, `size` squared 32-bit pixels,
-    // which `pixels` holds exactly; nothing else writes it.
-    unsafe {
-        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u32>(), pixels.len());
-    }
-    // A monochrome mask of zeros, rows padded to 16 bits: the color's
-    // alpha decides what shows.
-    let row = size.div_ceil(16) as usize * 2;
-    let zeros = vec![0_u8; row * size as usize];
-    // SAFETY: `zeros` holds the mask's rows and outlives the call.
-    let mask = unsafe { CreateBitmap(side, side, 1, 1, Some(zeros.as_ptr().cast())) };
-    if mask.is_invalid() {
-        return Err(failed());
-    }
-    let mask = GdiObject(mask.into());
-    let icon = ICONINFO {
-        fIcon: true.into(),
-        hbmMask: windows::Win32::Graphics::Gdi::HBITMAP(mask.0.0),
-        hbmColor: windows::Win32::Graphics::Gdi::HBITMAP(color.0.0),
-        ..Default::default()
-    };
-    // SAFETY: `icon` names the two live bitmaps above, which the call copies.
-    unsafe { CreateIconIndirect(&raw const icon) }
-        .map(Icon)
-        .map_err(|error| os_code(error.code()))
+    Icon::try_new(side, &badge_pixels(u32::from(side), label))
 }
 
 impl TaskbarSystem for ComTaskbar {
@@ -562,7 +477,7 @@ impl TaskbarSystem for ComTaskbar {
         unsafe {
             self.taskbar.SetOverlayIcon(
                 owner.hwnd(),
-                icon.as_ref().map_or_default(|icon| icon.0),
+                icon.as_ref().map_or_default(Icon::handle),
                 &description,
             )
         }
