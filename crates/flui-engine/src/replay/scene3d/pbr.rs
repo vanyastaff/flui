@@ -776,7 +776,7 @@ impl GpuReplay {
             // The live surfaces stay out of the pool until the recording that
             // samples them is ordered in the frame (ADR-0432).
             let s3d = replay_resources.scene3d_mut();
-            s3d.held_live.extend(live_textures.drain(..));
+            s3d.held_live.append(&mut live_textures);
             s3d.mat_views = mat_views;
             s3d.live_textures = live_textures;
         }
