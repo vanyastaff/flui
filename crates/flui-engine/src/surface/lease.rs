@@ -133,7 +133,7 @@ impl<S> SurfaceLease<S> {
 /// This duplicates the call wgpu's own `Instance::create_surface` makes
 /// internally — it exists ONLY because wgpu's `CreateSurfaceError` hides the
 /// `HandleError` it wraps. Verified against
-/// `wgpu-30.0.1/src/api/surface.rs`'s `CreateSurfaceError::source()`: its
+/// `wgpu-31.0.1/src/api/surface.rs`'s `CreateSurfaceError::source()`: its
 /// `CreateSurfaceErrorKind::RawHandle` arm returns `None` directly when
 /// wgpu's own `std` feature is off (this workspace's resolved feature set);
 /// with that feature on it forwards to `HandleError::source()`, which is

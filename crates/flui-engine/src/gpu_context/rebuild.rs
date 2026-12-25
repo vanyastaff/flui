@@ -7,7 +7,7 @@ use flui_foundation::panic::contain_os_entry;
 
 use crate::{
     device::{domain::DeviceDomain, recipe::GpuDevice},
-    error::{Error, Result},
+    error::{DeviceRequestRefusal, Error, Result},
     executor::{DeviceRequestId, DeviceWaker, SlotId},
     frame::painter_reports::PainterReports,
     gpu_context::{GpuContext, offscreen_texture, slot_device, slots::ContextSlot},
@@ -21,7 +21,9 @@ fn block_on<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<
 #[cfg(target_arch = "wasm32")]
 fn block_on<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<T> {
     drop(request);
-    Err(Error::GpuUnavailable)
+    Err(Error::DeviceRequestRefused {
+        cause: DeviceRequestRefusal::NotOnThisBackend,
+    })
 }
 
 /// Mark the domain lost when the driver reports the device gone, so the next
@@ -84,7 +86,7 @@ impl GpuContext {
         self.warmup = None;
         #[cfg(test)]
         if self.faults.consume_failing_rebuild() {
-            return Err(Error::GpuUnavailable);
+            return Err(Error::NoSupportedGpu { tried: Vec::new() });
         }
         let compatible = self
             .slots
@@ -116,7 +118,9 @@ impl GpuContext {
         #[cfg(target_arch = "wasm32")]
         {
             let _unanswered = (adapter, ticket, answered);
-            Err(Error::GpuUnavailable)
+            Err(Error::DeviceRequestRefused {
+                cause: DeviceRequestRefusal::NotOnThisBackend,
+            })
         }
     }
 
@@ -140,10 +144,14 @@ impl GpuContext {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let Some(mut worker) = self.requested.take() else {
-                return Some(Err(Error::GpuUnavailable));
+                return Some(Err(Error::DeviceRequestRefused {
+                    cause: DeviceRequestRefusal::NoRequestWaiting,
+                }));
             };
             if worker.request_id() != ticket {
-                return Some(Err(Error::GpuUnavailable));
+                return Some(Err(Error::DeviceRequestRefused {
+                    cause: DeviceRequestRefusal::NoRequestWaiting,
+                }));
             }
             let Some(answer) = worker.try_answer() else {
                 self.requested = Some(worker);
@@ -154,7 +162,9 @@ impl GpuContext {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = ticket;
-            Some(Err(Error::GpuUnavailable))
+            Some(Err(Error::DeviceRequestRefused {
+                cause: DeviceRequestRefusal::NotOnThisBackend,
+            }))
         }
     }
 

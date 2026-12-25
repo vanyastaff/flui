@@ -60,7 +60,7 @@ impl SurfaceBlitter {
         transform: OutputTransform,
         encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
-        self.domain.poll()?;
+        self.domain.poll();
         let permit = self.domain.reserve(PreparedCost::objects(1))?;
         let queue = Arc::clone(self.domain.queue());
         let device = Arc::clone(&self.device);

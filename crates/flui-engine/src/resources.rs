@@ -507,12 +507,12 @@ impl GpuResources {
     ///
     /// [`Error::PreparedResourceLimit`] past the hard limit or the device's
     /// objects, [`Error::PreparedResourceOverflow`], and the device domain's
-    /// [`Error::GpuBackpressure`] and [`Error::GpuUnavailable`].
+    /// [`Error::GpuBackpressure`] and [`Error::DeviceLost`].
     ///
     /// [`Error::PreparedResourceLimit`]: crate::error::Error::PreparedResourceLimit
     /// [`Error::PreparedResourceOverflow`]: crate::error::Error::PreparedResourceOverflow
     /// [`Error::GpuBackpressure`]: crate::error::Error::GpuBackpressure
-    /// [`Error::GpuUnavailable`]: crate::error::Error::GpuUnavailable
+    /// [`Error::DeviceLost`]: crate::error::Error::DeviceLost
     pub(crate) fn admit_seed_scratch(
         &mut self,
         width: u32,
