@@ -18,11 +18,7 @@ use crate::{
         tiles::MaskTiles,
     },
     replay::pipeline_set::PipelineSet,
-    resources::{
-        GpuResources,
-        small_lru::SmallLru,
-        texture_pool::{PooledTexture, TexturePool},
-    },
+    resources::{GpuResources, small_lru::SmallLru, texture_pool::PooledTexture},
 };
 use flui_foundation::geometry::Rect;
 

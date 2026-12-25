@@ -22,7 +22,6 @@ use crate::{
     error::Result,
     record::command_ir::DrawItem,
     replay::{GpuReplay, ReplayContext},
-    resources::GpuResources,
 };
 
 use super::{ResolvedImage, SpatialPayload};

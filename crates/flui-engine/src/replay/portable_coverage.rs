@@ -94,7 +94,7 @@ pub(crate) struct PreparedCoverage<'t> {
     /// Held while the views below are drawn: their drop gives them back.
     _source_tex: PooledTexture,
     _coverage_tex: PooledTexture,
-    destination_tex: PooledTexture,
+    _destination_tex: PooledTexture,
     source: wgpu::TextureView,
     coverage: wgpu::TextureView,
     destination: wgpu::TextureView,
@@ -186,7 +186,7 @@ impl<'t> PreparedCoverage<'t> {
             destination: destination.view().clone(),
             _source_tex: source,
             _coverage_tex: coverage,
-            destination_tex: destination,
+            _destination_tex: destination,
             size,
             origin,
             target_size,

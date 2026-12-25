@@ -634,8 +634,6 @@ mod tests {
         let pipelines =
             crate::tests::support::pipeline_set(&device, wgpu::TextureFormat::Rgba8Unorm);
         let mut replay = GpuReplay::new(&device, &pipelines, 64, 64);
-        let mut pool =
-            crate::resources::texture_pool::TexturePool::with_capacity(Arc::clone(&device), 8);
 
         let atlas = crate::resources::glyph_atlas::GlyphAtlas::new(
             Arc::clone(&device),
