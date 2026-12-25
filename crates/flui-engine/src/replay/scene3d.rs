@@ -13,7 +13,10 @@ pub(crate) use dfg::sample_dfg;
 mod cards;
 mod frame_data;
 mod kept;
+mod kept_targets;
 mod lighting;
+mod materials;
+mod passes;
 mod pbr;
 mod pipelines;
 mod recording;
@@ -30,7 +33,7 @@ use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlendMode, Image};
 
 use crate::{
-    device::{RenderTarget, encode_worker::SideRecording},
+    device::{RenderTarget, encode_worker::SideRecording, encoder::FrameEncoder},
     error::Result,
     record::instancing::TextureInstance,
     replay::{GpuReplay, GroupCompositeSpec, ReplayContext},
@@ -65,6 +68,18 @@ pub(crate) struct PreparedScene3d {
 pub(super) struct SpatialViewport {
     pub(super) px: (u32, u32),
     pub(super) logical: (f64, f64),
+}
+
+impl SpatialViewport {
+    /// The width over the height the camera projects onto.
+    pub(super) fn aspect(&self) -> f64 {
+        let (width, height) = self.logical;
+        if height > 1e-4 {
+            width / height
+        } else {
+            f64::from(self.px.0) / f64::from(self.px.1)
+        }
+    }
 }
 
 fn spatial_viewport(op: &SpatialOp) -> SpatialViewport {
@@ -274,6 +289,38 @@ impl GpuReplay {
         }
         Ok(())
     }
+}
+
+/// A pooled image of `px` pixels cleared to `clear`: what a scene shows on a
+/// device that draws no 3D.
+fn cleared_image(
+    label: &'static str,
+    px: (u32, u32),
+    format: wgpu::TextureFormat,
+    clear: wgpu::Color,
+    resources: &mut GpuResources,
+    encoder: &mut FrameEncoder,
+) -> PooledTexture {
+    let image = resources
+        .layer_texture_pool_mut()
+        .acquire(px.0, px.1, format);
+    let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: image.view(),
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(clear),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    image
 }
 
 /// Counts `textures` of a drawn op recorded at the size limit; the first of the

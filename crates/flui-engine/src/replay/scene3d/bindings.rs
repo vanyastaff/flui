@@ -11,6 +11,8 @@
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
+use super::pipelines::Scene3dPipelines;
+
 /// Frames a material group may stay unused before it is dropped.
 const MAX_IDLE_FRAMES: u64 = 60;
 /// Material groups kept past a frame that used more: beyond it, a frame's
@@ -27,16 +29,53 @@ pub(super) struct MaterialBinding {
     pub(super) normal: wgpu::TextureView,
 }
 
-/// What a group's layout and sampler are for a scene of this painter: fixed
-/// for the life of the painter's pipeline set and resources.
+/// The samplers of the scenes' groups, which live as long as the painter.
+pub(super) struct SceneSamplers {
+    /// Compares against the shadow map.
+    shadow: wgpu::Sampler,
+    /// Trilinear and repeating: a material's textures.
+    material: wgpu::Sampler,
+    /// Bilinear and clamped to the edge: the DFG table.
+    dfg: wgpu::Sampler,
+}
+
+impl SceneSamplers {
+    pub(super) fn new(device: &wgpu::Device) -> Self {
+        Self {
+            shadow: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("FLUI Scene3d Shadow Comparison Sampler"),
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                compare: Some(wgpu::CompareFunction::LessEqual),
+                ..Default::default()
+            }),
+            material: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("FLUI Scene3d Trilinear Repeat Sampler"),
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::Repeat,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                ..Default::default()
+            }),
+            dfg: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("FLUI Scene3d Bilinear Clamp Sampler"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+        }
+    }
+}
+
+/// What a group is made with beside the resources it names: fixed for the life
+/// of the painter's pipeline set and resources.
+#[derive(Clone, Copy)]
 pub(super) struct GroupLayouts<'a> {
-    pub(super) shadow: &'a wgpu::BindGroupLayout,
-    pub(super) scene: &'a wgpu::BindGroupLayout,
-    pub(super) material: &'a wgpu::BindGroupLayout,
-    pub(super) wboit_resolve: &'a wgpu::BindGroupLayout,
-    pub(super) shadow_sampler: &'a wgpu::Sampler,
-    pub(super) material_sampler: &'a wgpu::Sampler,
-    pub(super) dfg_sampler: &'a wgpu::Sampler,
+    pub(super) pipelines: &'a Scene3dPipelines,
+    pub(super) samplers: &'a SceneSamplers,
 }
 
 struct CachedMaterial {
@@ -92,7 +131,7 @@ impl BindGroupCache {
             device,
             &wgpu::BindGroupDescriptor {
                 label: Some("FLUI Scene3d Shadow BG"),
-                layout: layouts.shadow,
+                layout: &layouts.pipelines.shadow_bgl,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
                     resource: region_binding(buffer, super::uniforms::SHADOW_UNIFORMS_SIZE),
@@ -125,7 +164,7 @@ impl BindGroupCache {
             device,
             &wgpu::BindGroupDescriptor {
                 label: Some("FLUI Scene3d Scene BG"),
-                layout: layouts.scene,
+                layout: &layouts.pipelines.pbr_scene_bgl,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -140,7 +179,7 @@ impl BindGroupCache {
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::Sampler(layouts.shadow_sampler),
+                        resource: wgpu::BindingResource::Sampler(&layouts.samplers.shadow),
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
@@ -148,7 +187,7 @@ impl BindGroupCache {
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,
-                        resource: wgpu::BindingResource::Sampler(layouts.dfg_sampler),
+                        resource: wgpu::BindingResource::Sampler(&layouts.samplers.dfg),
                     },
                 ],
             },
@@ -191,11 +230,11 @@ impl BindGroupCache {
             device,
             &wgpu::BindGroupDescriptor {
                 label: Some("FLUI Scene3d Material BG"),
-                layout: layouts.material,
+                layout: &layouts.pipelines.pbr_material_bgl,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::Sampler(layouts.material_sampler),
+                        resource: wgpu::BindingResource::Sampler(&layouts.samplers.material),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -229,8 +268,7 @@ impl BindGroupCache {
         &mut self,
         device: &wgpu::Device,
         layouts: &GroupLayouts<'_>,
-        accum: &wgpu::TextureView,
-        weight: &wgpu::TextureView,
+        [accum, weight]: [&wgpu::TextureView; 2],
     ) -> wgpu::BindGroup {
         if let Some((cached_accum, cached_weight, group)) = &self.wboit_resolve
             && cached_accum == accum
@@ -242,7 +280,7 @@ impl BindGroupCache {
             device,
             &wgpu::BindGroupDescriptor {
                 label: Some("FLUI Scene3d WBOIT Resolve BG"),
-                layout: layouts.wboit_resolve,
+                layout: &layouts.pipelines.wboit_resolve_bgl,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,

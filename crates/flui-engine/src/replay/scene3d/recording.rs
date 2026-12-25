@@ -2,15 +2,14 @@
 //! or on the replaying thread (ADR-0432).
 //!
 //! The replaying thread prepares everything that needs the painter's state
-//! (the scene's graph compiled, meshes resident, instances batched and
-//! written into the frame buffer, bind groups taken from the cache,
-//! attachments sized, timestamps reserved) and fills a
-//! [`Scene3dRecording`] with clones of the handles. [`Scene3dRecording::record`]
-//! then encodes the passes in the order the scene's compiled schedule gave,
-//! creating nothing and reading nothing else: each batch is one
-//! `draw_indexed` over its range of the instance buffer (ADR-0434).
+//! (meshes resident, instances batched and written into the frame buffer,
+//! bind groups taken from the cache, the targets of each pass taken,
+//! timestamps reserved) and fills a [`Scene3dRecording`] with clones of the
+//! handles. [`Scene3dRecording::record`] then encodes the passes in the order
+//! they were prepared, creating nothing and reading nothing else: each batch
+//! is one `draw_indexed` over its range of the instance buffer (ADR-0434).
 
-use std::ops::Range;
+use std::{num::NonZeroU64, ops::Range};
 
 use crate::device::{
     encode_worker::SideRecording,
@@ -18,7 +17,11 @@ use crate::device::{
     timestamps::PassStamp,
 };
 
-use super::uniforms::MESH_INSTANCE_SIZE;
+use super::{
+    batches::InstanceBatcher,
+    passes::{ScenePass, draw_composite},
+    uniforms::MESH_INSTANCE_SIZE,
+};
 
 /// A mesh's buffers, cloned from the scene cache for one frame.
 pub(super) struct MeshBuffers {
@@ -44,85 +47,30 @@ pub(super) struct MeshBatch {
     pub(super) instances: Range<u32>,
 }
 
-/// A colour attachment: the MSAA target when `resolve` is set, the
-/// single-sampled target otherwise.
-pub(super) struct ColorTarget {
-    pub(super) view: wgpu::TextureView,
-    pub(super) resolve: Option<wgpu::TextureView>,
-    pub(super) ops: wgpu::Operations<wgpu::Color>,
+/// What a pass of a recording draws, and with which pipelines.
+pub(super) enum SceneDraws {
+    /// The meshes' depths into a directional light's shadow map.
+    Shadow { pipeline: wgpu::RenderPipeline },
+    /// The lit colour of the opaque batches.
+    Opaque {
+        cull: wgpu::RenderPipeline,
+        twosided: wgpu::RenderPipeline,
+    },
+    /// The translucent batches into the accumulation and weight targets,
+    /// tested against the opaque batches' depth.
+    Translucent { pipeline: wgpu::RenderPipeline },
+    /// The accumulated colour over the scene's image.
+    Composite {
+        pipeline: wgpu::RenderPipeline,
+        group: wgpu::BindGroup,
+    },
 }
 
-impl ColorTarget {
-    fn attachment(&self) -> wgpu::RenderPassColorAttachment<'_> {
-        wgpu::RenderPassColorAttachment {
-            view: &self.view,
-            resolve_target: self.resolve.as_ref(),
-            depth_slice: None,
-            ops: self.ops,
-        }
-    }
-}
-
-/// The scene's depth attachment as one pass uses it.
-pub(super) struct DepthTarget {
-    pub(super) view: wgpu::TextureView,
-    pub(super) ops: wgpu::Operations<f32>,
-}
-
-impl DepthTarget {
-    fn attachment(&self) -> wgpu::RenderPassDepthStencilAttachment<'_> {
-        wgpu::RenderPassDepthStencilAttachment {
-            view: &self.view,
-            depth_ops: Some(self.ops),
-            stencil_ops: None,
-        }
-    }
-}
-
-/// The directional light's depth-only pass.
-pub(super) struct ShadowPass {
-    pub(super) label: &'static str,
-    pub(super) depth: DepthTarget,
-    pub(super) pipeline: wgpu::RenderPipeline,
-    pub(super) stamp: Option<PassStamp>,
-}
-
-/// The lit colour pass of the opaque batches.
-pub(super) struct PbrPass {
-    pub(super) label: &'static str,
-    pub(super) color: ColorTarget,
-    pub(super) depth: DepthTarget,
-    pub(super) cull: wgpu::RenderPipeline,
-    pub(super) twosided: wgpu::RenderPipeline,
-    pub(super) stamp: Option<PassStamp>,
-}
-
-/// The translucent batches into the WBOIT accumulation and weight
-/// targets, depth-tested against the opaque batches.
-pub(super) struct WboitAccumPass {
-    pub(super) label: &'static str,
-    pub(super) accum: ColorTarget,
-    pub(super) weight: ColorTarget,
-    pub(super) depth: DepthTarget,
-    pub(super) pipeline: wgpu::RenderPipeline,
-    pub(super) stamp: Option<PassStamp>,
-}
-
-/// The WBOIT targets composited over the resolved colour.
-pub(super) struct WboitResolvePass {
-    pub(super) label: &'static str,
-    pub(super) color: ColorTarget,
-    pub(super) pipeline: wgpu::RenderPipeline,
-    pub(super) group: wgpu::BindGroup,
-    pub(super) stamp: Option<PassStamp>,
-}
-
-/// A scene pass, in the order of the scene's compiled schedule.
-pub(super) enum Scene3dPass {
-    Shadow(ShadowPass),
-    Pbr(Box<PbrPass>),
-    WboitAccum(Box<WboitAccumPass>),
-    WboitResolve(Box<WboitResolvePass>),
+/// A pass of a recording: what it draws into, its reserved stamp, its draws.
+struct RecordedPass {
+    pass: ScenePass,
+    stamp: Option<PassStamp>,
+    draws: SceneDraws,
 }
 
 /// A prepared `Scene3d` whose passes have not been encoded yet. Its vectors
@@ -130,7 +78,8 @@ pub(super) enum Scene3dPass {
 /// fills it, and gets it back once it is recorded.
 #[derive(Default)]
 pub(crate) struct Scene3dRecording {
-    pub(super) passes: smallvec::SmallVec<[Scene3dPass; 4]>,
+    /// In the order they run.
+    passes: Vec<RecordedPass>,
     /// The frame buffer holding the scene's region.
     pub(super) frame_buffer: Option<wgpu::Buffer>,
     /// The region's first byte: the dynamic offset of the scene uniforms.
@@ -161,82 +110,72 @@ impl Scene3dRecording {
         self.translucent_batches.clear();
     }
 
-    fn record_shadow(&self, pass: &ShadowPass, encoder: &mut FrameEncoder) {
-        let mut render = encoder.begin_reserved_pass(
-            pass.stamp.clone(),
-            &wgpu::RenderPassDescriptor {
-                label: Some(pass.label),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(pass.depth.attachment()),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            },
-        );
-        render.set_pipeline(&pass.pipeline);
+    /// Adds `pass`, which draws `draws` after the passes added before it.
+    /// `encoder` reserves its stamp, so the passes of a frame are timed in the
+    /// order they run whichever encoder records them.
+    pub(super) fn push_pass(
+        &mut self,
+        pass: ScenePass,
+        draws: SceneDraws,
+        encoder: &mut FrameEncoder,
+    ) {
+        let stamp = encoder.reserve_pass(pass.label());
+        self.passes.push(RecordedPass { pass, stamp, draws });
+    }
+
+    /// Fills the batches from what `batcher` arranged, with the buffers
+    /// `mesh_buffers` finds for a mesh; the shadow batches too where the scene
+    /// `casts_shadow`.
+    pub(super) fn fill_batches(
+        &mut self,
+        batcher: &InstanceBatcher,
+        casts_shadow: bool,
+        mesh_buffers: impl Fn(&NonZeroU64) -> MeshBuffers,
+    ) {
+        let mut shadow_mesh = None;
+        for (key, positions) in batcher.batches() {
+            if casts_shadow {
+                // A mesh's batches are adjacent, so its instances form one run.
+                match self.shadow_batches.last_mut() {
+                    Some(last) if shadow_mesh == Some(key.mesh) => {
+                        last.instances.end = positions.end;
+                    }
+                    _ => self.shadow_batches.push(ShadowBatch {
+                        mesh: mesh_buffers(&key.mesh),
+                        instances: positions.clone(),
+                    }),
+                }
+                shadow_mesh = Some(key.mesh);
+            }
+            let batches = if key.translucent {
+                &mut self.translucent_batches
+            } else {
+                &mut self.opaque_batches
+            };
+            batches.push(MeshBatch {
+                mesh: mesh_buffers(&key.mesh),
+                material: key.material,
+                double_sided: key.double_sided,
+                instances: positions,
+            });
+        }
+    }
+
+    /// The passes prepared so far.
+    #[cfg(all(test, feature = "testing"))]
+    pub(super) fn pass_count(&self) -> usize {
+        self.passes.len()
+    }
+
+    fn draw_shadow(&self, render: &mut CountedPass<'_>, pipeline: &wgpu::RenderPipeline) {
+        render.set_pipeline(pipeline);
         let (Some(buffer), Some(group)) = (&self.frame_buffer, &self.shadow_group) else {
             return;
         };
         render.set_bind_group(0, group, &[self.scene_offset]);
         for batch in &self.shadow_batches {
-            self.draw(&mut render, buffer, &batch.mesh, &batch.instances);
+            self.draw(render, buffer, &batch.mesh, &batch.instances);
         }
-    }
-
-    fn record_pbr(&self, pass: &PbrPass, encoder: &mut FrameEncoder) {
-        let mut render = encoder.begin_reserved_pass(
-            pass.stamp.clone(),
-            &wgpu::RenderPassDescriptor {
-                label: Some(pass.label),
-                color_attachments: &[Some(pass.color.attachment())],
-                depth_stencil_attachment: Some(pass.depth.attachment()),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            },
-        );
-        self.draw_batches(&mut render, &self.opaque_batches, |batch| {
-            if batch.double_sided {
-                &pass.twosided
-            } else {
-                &pass.cull
-            }
-        });
-    }
-
-    fn record_wboit_accum(&self, pass: &WboitAccumPass, encoder: &mut FrameEncoder) {
-        let mut render = encoder.begin_reserved_pass(
-            pass.stamp.clone(),
-            &wgpu::RenderPassDescriptor {
-                label: Some(pass.label),
-                color_attachments: &[
-                    Some(pass.accum.attachment()),
-                    Some(pass.weight.attachment()),
-                ],
-                depth_stencil_attachment: Some(pass.depth.attachment()),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            },
-        );
-        self.draw_batches(&mut render, &self.translucent_batches, |_| &pass.pipeline);
-    }
-
-    fn record_wboit_resolve(pass: &WboitResolvePass, encoder: &mut FrameEncoder) {
-        let mut render = encoder.begin_reserved_pass(
-            pass.stamp.clone(),
-            &wgpu::RenderPassDescriptor {
-                label: Some(pass.label),
-                color_attachments: &[Some(pass.color.attachment())],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            },
-        );
-        render.set_pipeline(&pass.pipeline);
-        render.set_bind_group(0, &pass.group, &[]);
-        render.draw(0..3, 0..1);
     }
 
     /// Binds the scene group, then draws each batch, setting a pipeline or a
@@ -290,13 +229,20 @@ impl SideRecording for Scene3dRecording {
     fn record(&mut self, _device: &wgpu::Device, encoder: &mut FrameEncoder) {
         let passes = std::mem::take(&mut self.passes);
         encoder.with_debug_group("FLUI 3D Scene Passes", |encoder| {
-            for pass in &passes {
-                match pass {
-                    Scene3dPass::Shadow(shadow) => self.record_shadow(shadow, encoder),
-                    Scene3dPass::Pbr(pbr) => self.record_pbr(pbr, encoder),
-                    Scene3dPass::WboitAccum(accum) => self.record_wboit_accum(accum, encoder),
-                    Scene3dPass::WboitResolve(resolve) => {
-                        Self::record_wboit_resolve(resolve, encoder);
+            for RecordedPass { pass, stamp, draws } in &passes {
+                let mut render = pass.begin_reserved(stamp.clone(), encoder);
+                match draws {
+                    SceneDraws::Shadow { pipeline } => self.draw_shadow(&mut render, pipeline),
+                    SceneDraws::Opaque { cull, twosided } => {
+                        self.draw_batches(&mut render, &self.opaque_batches, |batch| {
+                            if batch.double_sided { twosided } else { cull }
+                        });
+                    }
+                    SceneDraws::Translucent { pipeline } => {
+                        self.draw_batches(&mut render, &self.translucent_batches, |_| pipeline);
+                    }
+                    SceneDraws::Composite { pipeline, group } => {
+                        draw_composite(&mut render, pipeline, group);
                     }
                 }
             }
