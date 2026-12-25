@@ -891,6 +891,35 @@ mod tests {
 
     use super::*;
 
+    /// A domain that admits nothing says whether it closes or is lost, and the
+    /// engine's error keeps the difference: a lost one is `DeviceLost`, a
+    /// closing one `DeviceClosing`.
+    #[test]
+    fn a_refusal_names_whether_the_domain_closes_or_is_lost() {
+        let limits = PreparedIrLimits {
+            cost: PreparedCost::objects(4),
+            submissions: 4,
+            frame_submissions: 4,
+        };
+        let cost = PreparedCost::objects(1);
+        let ledger = Ledger::new(limits);
+        ledger.state().lifecycle = Lifecycle::Closing;
+        assert!(matches!(ledger.reserve(cost), Err(DomainError::Closing)));
+        assert!(matches!(ledger.admits_frame(), Err(DomainError::Closing)));
+        let closing = ledger
+            .begin_frame()
+            .expect_err("a closing domain opens no frame");
+        assert!(matches!(Error::from(closing), Error::DeviceClosing));
+
+        ledger.state().lifecycle = Lifecycle::Lost;
+        assert!(matches!(ledger.reserve(cost), Err(DomainError::Lost)));
+        assert!(matches!(ledger.submission(), Err(DomainError::Lost)));
+        let lost = ledger
+            .begin_frame()
+            .expect_err("a lost domain opens no frame");
+        assert!(matches!(Error::from(lost), Error::DeviceLost));
+    }
+
     #[test]
     fn prepared_quota_failure_and_retirement() {
         let limits = PreparedIrLimits {
