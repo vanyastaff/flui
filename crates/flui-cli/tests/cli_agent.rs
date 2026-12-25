@@ -41,6 +41,20 @@ fn main() {
     if std::env::var_os("FIXTURE_ABORT").is_some() {
         // The default hook writes the panic's text and location to standard error.
         let _ = std::panic::catch_unwind(|| panic!("fixture panicked on purpose"));
+        // A child that outlives the app holds its standard error open past the exit, so the
+        // run reads the line left under way at the grace's end, not at the stream's.
+        let _ = std::process::Command::new("sleep")
+            .arg("5")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .spawn();
+        if std::env::var_os("FIXTURE_CUT_LINE").is_some() {
+            // A line as long as the run's line bound, less one byte, then the `\r` that may
+            // open its ending: the run hands it on as a piece and keeps the `\r` back.
+            eprint!("{}\r", "x".repeat(65535));
+        } else {
+            eprint!("fixture left this line open");
+        }
         std::process::abort();
     }
     let endpoint = std::env::var("FLUI_AGENT_ENDPOINT").expect("endpoint");
@@ -571,8 +585,10 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
 
 /// An app that aborts leaves its exit and its standard error with the `flui run --agent` that
 /// started it: `app_process` answers the signal and the panic's text after the process and its
-/// endpoint are gone. The run still forwards that standard error: as `run.app.log` with
-/// `--json`, and otherwise written on to its own standard error.
+/// endpoint are gone, and the line left under way while a child of the app holds its standard
+/// error open: an open line without `--json`, and with it a line cut at the run's bound just
+/// before its `\r`, whose `\r` is no line. The run still forwards that standard error: as
+/// `run.app.log` with `--json`, and otherwise written on to its own standard error.
 #[cfg(unix)]
 #[test]
 fn an_aborted_apps_exit_and_panic_are_read_through_the_run() {
@@ -588,6 +604,9 @@ fn an_aborted_apps_exit_and_panic_are_read_through_the_run() {
             .env("CARGO_TARGET_DIR", &target)
             .env("CARGO_NET_OFFLINE", "true")
             .env("FIXTURE_ABORT", "1");
+        if json {
+            run.env("FIXTURE_CUT_LINE", "1");
+        }
         if json {
             run.arg("--json");
         }
@@ -641,6 +660,20 @@ fn an_aborted_apps_exit_and_panic_are_read_through_the_run() {
             tail.contains(&json!("fixture panicked on purpose")),
             "the panic's text: {state}"
         );
+        if json {
+            // The piece is the tail's last line: the `\r` behind it is no line under way.
+            let last = tail.last().and_then(Value::as_str).unwrap_or_default();
+            assert!(
+                !last.is_empty() && last.bytes().all(|byte| byte == b'x'),
+                "the cut line's piece is the tail's last: {state}"
+            );
+        } else {
+            assert_eq!(
+                tail.last(),
+                Some(&json!("fixture left this line open")),
+                "a line under way when the grace ends is the tail's last: {state}"
+            );
+        }
 
         mcp.finish();
         run.kill().unwrap();
