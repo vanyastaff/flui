@@ -704,6 +704,35 @@ pub(crate) fn inset_shadow_paints_inside_padding_box_below_border() {
     assert!(matches!(cmds[3].op, DrawOp::DRRect { .. }));
 }
 
+/// A silhouette drawn by itself is a shape, whose corners are fitted to its sides; the one a
+/// border leaves is recorded with the corners of the border's hole
+/// (`overlapping_radii_are_fitted_once_for_every_edge`).
+pub(crate) fn an_inset_silhouette_drawn_by_itself_is_fitted_to_its_sides() {
+    let rect = Rect::from_ltrb(0.0, 0.0, 100.0, 40.0);
+    let (round, square) = (Radius::circular(50.0), Radius::circular(0.0));
+    let silhouette = RRect::from_rect_and_corners(rect, round, round, square, square);
+    let mut canvas = Canvas::new();
+    canvas.draw_box_shadow(
+        silhouette,
+        BoxShadowSide::Inset { spread: 1.0 },
+        Offset::ZERO,
+        flui_painting::BlurSigma::ZERO,
+        Color::BLACK,
+    );
+    let list = canvas.finish();
+    let commands: Vec<_> = list.iter().collect();
+    let [command] = &commands[..] else {
+        panic!("one shadow, not {}", commands.len());
+    };
+    let DrawOp::BoxShadow { silhouette, .. } = command.op else {
+        panic!("a box shadow, not {:?}", command.op);
+    };
+    let recorded = command.payload(*silhouette);
+    assert_eq!(recorded.rect, rect);
+    assert_eq!(recorded.top_left, Radius::circular(40.0));
+    assert_eq!(recorded.top_right, Radius::circular(40.0));
+}
+
 pub(crate) fn decoration_image_filter_quality_propagates_to_display_list() {
     use flui_painting::paint::{FilterQuality, Image};
     use flui_painting::styling::DecorationImage;

@@ -1880,6 +1880,10 @@ fn decoration_contract() {
                 decoration_unit::inset_shadow_paints_inside_padding_box_below_border,
             ),
             (
+                "an_inset_silhouette_drawn_by_itself_is_fitted_to_its_sides",
+                decoration_unit::an_inset_silhouette_drawn_by_itself_is_fitted_to_its_sides,
+            ),
+            (
                 "an_outer_shadow_keeps_its_offset_blur_and_color",
                 decoration_unit::an_outer_shadow_keeps_its_offset_blur_and_color,
             ),

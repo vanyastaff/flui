@@ -273,8 +273,27 @@ impl Canvas {
     ///
     /// Outside, `silhouette` is the shape the shadow is of, its spread already
     /// applied, and all of it is drawn, the part under the box included.
-    /// Inside, `silhouette` is the box that cuts the shadow: a padding box.
+    /// Inside, `silhouette` is the box that cuts the shadow: a padding box. Its corners are fitted
+    /// to its sides ([`RRect::normalized`]).
     pub fn draw_box_shadow(
+        &mut self,
+        silhouette: RRect,
+        side: BoxShadowSide,
+        offset: Offset<f64>,
+        sigma: BlurSigma,
+        color: Color,
+    ) {
+        // One that is not finite stays so, and is refused.
+        let silhouette = if side != BoxShadowSide::Outer && silhouette.is_finite() {
+            silhouette.normalized()
+        } else {
+            silhouette
+        };
+        self.draw_shadow_of(silhouette, side, offset, sigma, color);
+    }
+
+    /// [`Self::draw_box_shadow`] of a silhouette that has the corners it is drawn with.
+    pub(crate) fn draw_shadow_of(
         &mut self,
         silhouette: RRect,
         side: BoxShadowSide,
@@ -310,7 +329,12 @@ impl Canvas {
         });
     }
 
-    /// Draws difference between two rounded rectangles (ring/border).
+    /// Draws the difference between two rounded rectangles: a ring, or a border.
+    ///
+    /// The corners of both are fitted to their sides ([`RRect::normalized`]), but for a corner of
+    /// `inner` beside a square one, longer than a side of `inner` and no longer than the same
+    /// corner of `outer`: a band leaves such a corner of one as tall as its box, and the side cuts
+    /// its arc. So `inner` is derived from an `outer` whose corners are fitted.
     pub fn draw_drrect(&mut self, outer: RRect, inner: RRect, paint: &Paint) {
         let paint = self.intern_paint(paint);
         self.record_with(NestedRRects::new(outer, inner), |rrects| DrawOp::DRRect {

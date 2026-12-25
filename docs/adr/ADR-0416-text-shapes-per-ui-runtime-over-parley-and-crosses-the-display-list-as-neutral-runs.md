@@ -133,9 +133,9 @@ included, and a long text that is edited is cut into blocks with a layout each (
 records (§4), and answers every caret, selection, word-boundary and hit query
 (`parley_text/caret.rs`); a query never shapes. Another width keeps the shaping: the size there comes from
 the sums Parley's breaker would make of it, and Parley places the lines when something reads where they
-stand (ADR-0491). A text on one line is held as its glyphs and no layout, and shaped once more for the
-first box that breaks it (ADR-0533). No build feature selects another shaper or
-measurement.
+stand (ADR-0491). A label (a text on one line, in one style, left to right, at most 256 bytes long) is
+held as its glyphs and no layout, and shaped once more for the first box that breaks it (ADR-0533).
+No build feature selects another shaper or measurement.
 
 - A style's family is resolved by FLUI's rule (§7) before Parley sees it.
 - An overlong word breaks between glyphs (`OverflowWrap::BreakWord`).

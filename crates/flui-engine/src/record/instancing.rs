@@ -405,8 +405,9 @@ impl EllipticalRectInstance {
 
     /// Draws `bounds` less the box whose sides lie `insets` (`[left, top, right, bottom]`,
     /// in the units of `bounds`) inside it, whose corners are `x` and `y` in recorded
-    /// units, scaled by `radius_scale` and each cut to its side. The hole must nest in the
-    /// box: the shader takes the hole's coverage from the box's.
+    /// units, scaled by `radius_scale` and each cut to the side of `bounds`: one longer than the
+    /// hole's own side keeps its arc, which that side cuts. The hole must nest in the box: the
+    /// shader takes the hole's coverage from the box's.
     #[must_use]
     pub(crate) fn with_hole(
         mut self,
@@ -415,11 +416,10 @@ impl EllipticalRectInstance {
         x: [f64; 4],
         y: [f64; 4],
     ) -> Self {
-        let [left, top, right, bottom] = insets;
         let [_, _, width, height] = self.bounds;
         self.inner_insets = insets.map(|inset| inset as f32);
-        self.inner_radii_x = scaled_radii(x, radius_scale, width - (left + right) as f32);
-        self.inner_radii_y = scaled_radii(y, radius_scale, height - (top + bottom) as f32);
+        self.inner_radii_x = scaled_radii(x, radius_scale, width);
+        self.inner_radii_y = scaled_radii(y, radius_scale, height);
         self.shape_flags |= ELLIPTICAL_FLAG_RING;
         self
     }

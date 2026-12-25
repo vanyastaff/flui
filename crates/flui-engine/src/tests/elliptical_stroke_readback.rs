@@ -1235,6 +1235,15 @@ fn elliptical_strokes_and_nested_rings_draw_as_one_instance() {
     };
     let nested = SHAPE.inset([6.0, 4.0, 9.0, 5.0], [corner(10.0, 4.0); 4]);
     assert_eq!(ring(SHAPE, nested), (0, 1, 0));
+    // A hole whose corners are longer than its side, in a box whose corners take the whole of
+    // theirs: the border of a tab.
+    let (round, arc, square) = (corner(40.0, 40.0), corner(38.0, 38.0), corner(0.0, 0.0));
+    let tab = RoundedBox {
+        edges: [-40.0, -20.0, 40.0, 20.0],
+        corners: [round, round, square, square],
+    };
+    let hole = tab.inset([2.0; 4], [arc, arc, square, square]);
+    assert_eq!(ring(tab, hole), (0, 1, 0));
     // The inner box's square top right corner lies outside the outer box's
     // narrow arc there.
     let crossing = SHAPE.inset([6.0, 1.0, 1.0, 5.0], [corner(0.0, 0.0); 4]);
