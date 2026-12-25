@@ -76,7 +76,8 @@ not marked since the last pass that built or serviced something: that is progres
 ([ADR-0538](ADR-0538-a-tables-rows-are-lazy-children-of-its-page-and-its-columns-share-one-measured-content.md)
 §3, `PipelineCell::note_layout_marks`). Left for the frame's own layout, which runs after the last
 build, the mark would have a `LayoutBuilder` below the node paint what it built for the old
-constraints. A node marked again before anything is built waits for that layout, or for the next frame.
+constraints. A node marked again before anything is built waits for that layout, or for the next
+frame.
 
 §2. **Bounds.** `drive_fixpoint` stops after `MAX_CHARGED_PASSES` (10) charged passes, counted
 cumulatively, or `MAX_FIXPOINT_PASSES` (256) passes in all, and returns
@@ -108,8 +109,9 @@ The leftover work is not rescheduled by the fixpoint.
   in debug builds it is no longer throttled by frame-failure backoff. Gating that wake is a
   follow-up.
 - Bad, because content that nests build-during-layout 256 levels deep is cut off, with an error.
-- Neutral, because a frame whose layouts mark nobody does the same passes as before: the classification is one
-  set lookup per rebuilt scope, plus an ancestor walk for a scope that rebuilds again.
+- Neutral, because a frame whose layouts mark nobody does the same passes as before: the
+  classification is one set lookup per rebuilt scope, plus an ancestor walk for a scope that rebuilds
+  again.
 
 ### Confirmation
 

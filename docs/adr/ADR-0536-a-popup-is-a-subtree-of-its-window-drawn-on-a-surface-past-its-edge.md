@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-25)
 - **Date:** 2026-12-25
-- **Related:** [ADR-0207](ADR-0207-host-input-boundary-and-timeline.md) §5 (an embedded input surface, which a popup
+- **Related:** [ADR-0207](ADR-0207-host-input-boundary-and-timeline.md) §5 (input surfaces, of which a popup
   is); [ADR-0254](ADR-0254-window-contract.md) (a change to a window is a command, a report is a
   handler method); [ADR-0330](ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md) §2 (a menu
   and a context menu are a `PopupRoute`);
@@ -154,14 +154,17 @@ hands placement to the system.
    as a window's does. The surface is transparent and larger than the page by the shadow it casts; its
    input region is the page. This pipeline cannot show a popup without these rules, which is why this
    record touches it while ADR-0304, ADR-0305 and ADR-0306 have gap entries.
-6. **A popup is an embedded input surface (ADR-0207 §5).** The route mints it with
-   `UiRuntime::embed_surface` bound at its `RenderPopup` and releases it as its page is disposed; the
-   host delivers a press, a move, a wheel turn and a key on the popup's surface through
-   `UiRuntime::handle_input_on`, at the point in the page's coordinates (the host takes the shadow's
+6. **A popup is an input surface of its window, named by its `PopupId`: `InputSurface::Popup` (ADR-0207
+   §5).** It shows the page's subtree from the frame that commits the page to the one that commits a tree
+   without it: the runtime follows each committed tree, and refuses pointer input on a popup it holds no
+   page of. The popup's own id is its surface, not one minted by `UiRuntime::embed_surface`: a recorded
+   press names the popup, so a replay delivers it there whatever the replaying host embedded, and an
+   embedder can neither release nor rebind it. The host delivers a press, a move, a wheel turn and a key
+   on the popup's surface through `UiRuntime::handle_input_on`, at the point in the page's coordinates
+   (the host takes the shadow's
    inset off). So the hit test walks from the boundary (`PipelineOwner::hit_test_from`), a point past the
    window's edge is hit, the ancestors do not govern it, and hover, capture and latch are the popup
-   surface's own, as §5 keys them. The route holds both identities, its `PopupId` for the host and the
-   renderer and its embedded surface for input, and gives both up together. The keyboard moving to a
+   surface's own, as §5 keys them. The keyboard moving to a
    grabbing popup on Wayland, or to a grabbed X11 popup, is not the window losing focus: keys go to the
    window's focus tree, where the page's focus is. Semantics: `RenderPopup` is a semantics boundary whose
    nodes no ancestor's bounds cull, in the window's tree, with bounds past the window where the page is;
@@ -254,7 +257,8 @@ hands placement to the system.
   `a_removed_route_closes_its_surface_after_its_transition`. The headless host gets a verb that
   dismisses a popup as a system would.
 - `flui-runtime`: `a_placed_answer_of_an_older_generation_is_dropped`,
-  `a_released_popup_surface_takes_no_input`.
+  `a_queued_page_takes_input_once_its_frame_settles`.
+- `flui-testing`: `a_released_popup_surface_takes_no_input`, `a_press_on_a_popup_replays_to_its_page`.
 - `flui-engine` and `flui-layer`: `a_popup_layer_is_drawn_into_its_slot_and_left_out_of_the_window`,
   `a_popup_boundary_paints_at_the_origin`, `damage_under_a_popup_counts_toward_its_surface`.
 - `flui-native`: `a_wayland_menu_grabs_with_the_serial_of_its_press`, `popup_done_reaches_the_route`,

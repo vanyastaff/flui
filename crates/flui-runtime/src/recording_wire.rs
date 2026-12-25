@@ -63,7 +63,7 @@ use crate::owner::{InputOutcome, WindowObservation};
 #[cfg(feature = "testing")]
 use crate::{DeadlineRow, DecisionRow, InputRow, RecordedMember, RecordedSequence};
 use crate::{HostInput, InputRecord, PreferencesRow, RecordedSurface, RecordingStart};
-use flui_foundation::{FrameEpoch, SurfaceGeneration};
+use flui_foundation::{FrameEpoch, PopupId, SurfaceGeneration};
 
 /// A value the recording's wire form cannot convert in either direction.
 #[derive(Debug, thiserror::Error)]
@@ -205,8 +205,12 @@ impl TryConvert<&InputRecord> for rec::Row {
                     InputOutcome::Queued => rec::Outcome::Queued,
                 },
                 embedded_surface: match row.surface {
-                    RecordedSurface::Window => None,
+                    RecordedSurface::Window | RecordedSurface::Popup(_) => None,
                     RecordedSurface::Embedded(surface) => Some(surface.get()),
+                },
+                popup: match row.surface {
+                    RecordedSurface::Popup(popup) => Some(popup.get()),
+                    RecordedSurface::Window | RecordedSurface::Embedded(_) => None,
                 },
                 sequence: row.sequence.map(|sequence| sequence.get().get()),
                 redacted: false,
@@ -256,9 +260,17 @@ impl TryConvert<rec::Row> for InputRecord {
                         rec::Outcome::Queued => InputOutcome::Queued,
                     },
                 )
-                .on_surface(match row.embedded_surface {
-                    None => RecordedSurface::Window,
-                    Some(surface) => RecordedSurface::Embedded(nonzero(surface, "surface")?),
+                .on_surface(match (row.embedded_surface, row.popup) {
+                    (None, None) => RecordedSurface::Window,
+                    (Some(surface), None) => {
+                        RecordedSurface::Embedded(nonzero(surface, "surface")?)
+                    }
+                    (None, Some(popup)) => {
+                        RecordedSurface::Popup(PopupId::from_wire(nonzero(popup, "popup")?))
+                    }
+                    (Some(_), Some(_)) => {
+                        return Err(invalid("a row on two surfaces".to_owned()));
+                    }
                 })
                 .in_sequence(recorded_sequence(row.sequence)?),
             ),

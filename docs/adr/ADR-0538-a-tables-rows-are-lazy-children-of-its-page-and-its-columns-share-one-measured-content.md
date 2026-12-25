@@ -241,8 +241,10 @@ layout alone.
 While the record is open:
 
 1. A table measures its cells into a local buffer. When every column has answered, it commits the
-   buffer to the record, column by column the larger of the two. A cell that fails or panics, or a sum
-   that is not finite, commits nothing.
+   buffer to the record, column by column the larger of the two. A cell that answers more than 2^53,
+   past which a pixel is not counted, counts as zero for every table, the measuring one included. An
+   error that ends the table's layout (text still being prepared) commits nothing; any other failure
+   of a cell is contained by the layout walk, which answers zero for it.
 2. In the same step the commit marks every other table of the record for layout, the header included,
    if a column grew. The marks go through the `LocalRenderInvalidationHandle` each table took when it
    was attached, cloned out of the record first, with no borrow of it held.
@@ -250,13 +252,12 @@ While the record is open:
    for `PipelineCell::run_frame` would be laid out after the last build: a `LayoutBuilder` in a cell
    would paint what it built for the old width, and content rows that grew shorter would leave a gap.
    Each node gets such a pass, uncharged, once until something is built again (a new row may widen a
-   column that grew before), and a node marked again before that waits for the
-   frame's own layout: a charge would spend ten passes and log an error in every frame of a render
-   object that marks itself while it is laid out, as an `AnimatedSize` measured twice in one pass
-   does. ADR-0308 §1 states when a fixpoint settles.
+   column that grew before), and a node marked again before that waits for the frame's own layout. A
+   charge would spend ten passes and log an error in every frame of a render object that marks itself
+   while it is laid out, as an `AnimatedSize` measured twice in one pass does. ADR-0308 §1 states when
+   a fixpoint settles.
 4. It settles: a width is the largest of a finite set of cells, a pass that builds nothing measures
-   each of them once, and a pass in which none grew marks
-   nobody.
+   each of them once, and a pass in which none grew marks nobody.
 
 `set_shared_content` with another record withdraws the table from the old one, joins the new one and
 answers `LAYOUT`. `attach` joins the record the table has, so one moved by a `GlobalKey` hears it
@@ -354,9 +355,10 @@ band is not in the tree: a reader reaches it by scrolling the page's node or by 
 
 - The compiler: a table joins a group through `set_shared_content` alone, and `RowExtent` is the one
   place a height is stated.
-- `flui-objects`: harness rows for `RenderTable` with a shared record, open and closed, and
+- `flui-objects`, over `RenderTable`s in the harness:
   `tables_of_one_record_line_up_whichever_of_them_grew_it`,
-  `a_cell_that_fails_to_measure_commits_no_column`,
+  `a_width_no_column_can_have_widens_none`, `a_cell_that_fails_to_measure_widens_no_column`,
+  `a_wake_that_panics_fails_no_table`, `a_table_moved_in_the_tree_joins_its_record_again`,
   `a_closed_record_asks_no_cell_for_an_intrinsic_width`, `a_dry_layout_writes_no_record`,
   `a_detached_table_leaves_the_record`, `another_record_moves_the_table_to_it` and
   `a_table_of_one_row_fills_a_tight_height_only_with_a_shared_record`.
