@@ -904,9 +904,8 @@ impl<R: Routable> RouterShared<R> {
     }
 
     /// End the syncs a panic cut short, if one was: that of the outer navigator
-    /// and those of the top runs. The pages
-    /// it builds run route code that may navigate: the run on top then is
-    /// caught up too.
+    /// and those of the top entry's runs. The pages it builds run route code
+    /// that may navigate: the entry on top then is caught up too.
     fn end_cut_sync(&self) {
         self.catch_up_outer();
         while let Some(top) = self.top_entry() {
