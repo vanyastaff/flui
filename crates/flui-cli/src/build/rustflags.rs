@@ -246,7 +246,7 @@ fn key_flags(values: &[&toml::Value]) -> Vec<String> {
 /// that rustc gets the author's flags and the added ones.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct CargoRustflags {
-    /// Cargo arguments (`--config <key>=<array>`).
+    /// Cargo arguments (`--config <key>=<value>`).
     pub(crate) args: Vec<String>,
     /// Variables to set on the command.
     pub(crate) env: Vec<(&'static str, String)>,
