@@ -459,14 +459,9 @@ impl StatelessView for AlertDialog {
                     // dialog is named by carries the title's text even when
                     // the title forms semantics boundaries of its own.
                     .child(
-                        MergeSemantics::new().child(
-                            Semantics::new()
-                                .anchor(anchor.clone())
-                                .child(DefaultTextStyle::new(
-                                    resolve_title_style(&theme),
-                                    title.clone(),
-                                )),
-                        ),
+                        MergeSemantics::new().child(Semantics::new().anchor(anchor.clone()).child(
+                            DefaultTextStyle::new(resolve_title_style(&theme), title.clone()),
+                        )),
                     )
                     .boxed(),
             );

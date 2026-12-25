@@ -308,15 +308,14 @@ fn a_lazy_row_with_a_place_of_its_own_is_not_given_the_hosts() {
             .child(group("plain", ["b", "c"]))
             // The row is an annotation, and the control it names is its node.
             .child(
-                box_node(SemanticsContainer::default().with_configuration(labelled("Send")))
-                    .child(
-                        box_node(SemanticsContainer {
-                            boundary: true,
-                            configuration: Some(button),
-                            ..Default::default()
-                        })
-                        .label("named"),
-                    ),
+                box_node(SemanticsContainer::default().with_configuration(labelled("Send"))).child(
+                    box_node(SemanticsContainer {
+                        boundary: true,
+                        configuration: Some(button),
+                        ..Default::default()
+                    })
+                    .label("named"),
+                ),
             ),
         leaf("beside"),
     ]);

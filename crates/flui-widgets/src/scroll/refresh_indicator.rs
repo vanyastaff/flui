@@ -945,8 +945,7 @@ impl ViewState<RefreshBody> for RefreshBodyState {
             // The content keeps the constraints of the whole indicator: a scroll view
             // shorter than the window would leave the room below it out of the pull.
             .child(
-                Stack::new(vec![view.content.clone(), overlay.boxed()])
-                    .fit(StackFit::Passthrough),
+                Stack::new(vec![view.content.clone(), overlay.boxed()]).fit(StackFit::Passthrough),
             )
     }
 }
