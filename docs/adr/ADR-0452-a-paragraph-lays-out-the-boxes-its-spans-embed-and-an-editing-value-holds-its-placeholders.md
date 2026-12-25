@@ -323,6 +323,10 @@ fields, and that of every `TextSpan` that has a child, since each child is then 
 which serializes under its variant's name where a `TextSpan` child is the bare struct today. No
 snapshot or fixture in the repository stores either.
 
+`InlineSpan::Placeholder` holds its span behind an `Arc`, as `InlineSpan::Text` does: the size form makes
+`PlaceholderSpan` larger than the two words every other span takes in its parent's list, in a painter and
+in `RenderParagraph`, whose size a compile-time assertion bounds (`crates/flui-objects/src/text/paragraph.rs:83`).
+
 What the painting change replaces, each with every user in the workspace, in that change:
 
 | On `main` | Becomes |
@@ -385,8 +389,9 @@ entry in `ResolvedText.spans` and a resolved size in its `answers` like any text
 the run its character sits in (`builder.rs:620`). A chip in a 24-pixel span is aligned against
 the 24-pixel font.
 
-In the same step the walk records the byte offset it wrote the character at, the placeholder's
-size form and alignment, and its ordinal if it is measured. `ParagraphSpec` gains the list:
+The boxes are read by a walk of the same tree in the same order (`InlineSpan::placeholders`), at every
+layout, also one that has nothing to lay out: the byte offset of the character, the placeholder's size form
+and alignment, and its ordinal if it is measured. `ParagraphSpec` gains the list:
 
 ```rust
 // crates/flui-painting/src/parley_text/shape.rs
@@ -417,9 +422,11 @@ glyph. Offsets, selection and published runs keep one position for it.
 **The key.** `TextKey::of` does not compile until it names the new field
 (`shape_cache.rs:445`), and the field goes into two of the key's parts. Where the boxes stand
 is part of what a text is shaped from: a box is a run and a grapheme of its own
-(`analyzer.rs:126` to `:131`), so the offsets join `TextKey` (`:415`). How large each box is,
+(`analyzer.rs:126` to `:131`), so the offsets are in the hash a text is found by, and are compared with
+those of the kept shaping, which holds them as it holds the text (`:414`). How large each box is,
 where its baseline lies and how it is aligned end and place the lines and shape nothing, so
-they are a part of their own beside `LineRules` (`:426`) and `BoxSides` (`:438`). A text the
+they are a part of their own beside `LineRules` (`:426`) and `BoxSides` (`:438`), compared with the boxes
+of the kept layout. A text the
 cache keeps that is asked for with other sizes is so `Held::ByOtherRules` (`:401`): only its
 shaping is the paragraph's.
 
@@ -518,8 +525,8 @@ ellipsis hides one range of a line, at its start, its middle or its end (ADR-050
 box is one unit of that cut: its advance is its width, a cut may stand before it and after it
 and never inside it, and it is kept or hidden whole (`units_of`,
 `crates/flui-painting/src/parley_text/cut.rs:52`). A hidden box gives its line no height, as
-ADR-0503 §3 gives a line the height of what it shows. The view of a kept line (`KeptLine`,
-`shape/kept_line.rs:15`) yields its boxes beside its glyph runs, each with the shift the cut
+ADR-0503 §3 gives a line the height of what it shows. The pieces a shown line has (`ShownLine::pieces`,
+`shape/shown.rs:120`) hold its boxes among its clusters, each with the shift the cut
 gives what stands after the hidden range, so every reader of a line meets a box in one place.
 A start or a middle ellipsis hides a placeholder that stands before a kept one, so the
 rectangles of §4 have a `None` before a rectangle, and no reader may stop at the first `None`.
@@ -570,6 +577,8 @@ pub enum TextLayoutError {
     PlaceholderCount { measured: usize, supplied: usize },
     /// A box whose width, height or baseline is negative, not finite or outside `f32`.
     InvalidPlaceholderSize { width: f64, height: f64 },
+    /// A box named where the text has no U+FFFC, or out of the order of the text.
+    InvalidPlaceholderOffset { offset: usize },
     // the variants of today
 }
 ```
@@ -612,9 +621,9 @@ the boxes inside its text, at offsets from the block's start, and the slice of d
 cut by the same counts. A block is touched by an edit of its text, as today (ADR-0492 §2,
 `Blocks::edit`, `long_text/blocks.rs:231`), and by a box of its own whose size differs from
 the one its layout holds; a touched block is laid out again, by §3's edit where its text is
-the same, and no other block is. `placeholder_rect` finds the block of an ordinal by bisecting
-the blocks' counts, and answers in the painter's own space. The painter stays one text in one
-style: a placeholder is one U+FFFC of that text at an offset the caller names.
+the same, and no other block is. `placeholder_rect` bisects the blocks for the one that holds the
+ordinal's offset, and answers in the painter's own space. The painter stays one text in one
+style: a placeholder is one U+FFFC of that text at an offset the caller names, aligned by its baseline.
 
 The count is checked once, here, for both text objects and both painters. A measurement whose
 slice has another length than the text's measured placeholders is
@@ -622,7 +631,8 @@ slice has another length than the text's measured placeholders is
 (`crates/flui-rendering/src/error.rs:110`). The painter never asserts and never lays the text
 out with the placeholders left out. `validate_request` (`shape.rs:1146`) also checks that the
 boxes are in text order, that each one's offset is a U+FFFC of the joined text and that no two
-share one, so Parley's two panics cannot be reached (`builder.rs:596`, `:603`).
+share one, so Parley's two panics cannot be reached (`builder.rs:596`, `:603`): a caller of `ParagraphSpec` or
+of `LongTextPainter::set_text` that names such an offset gets `InvalidPlaceholderOffset`.
 
 `placeholder_rects` has one entry per measured placeholder, present or `None`. A child is
 found at its own ordinal whatever was hidden, cut or fixed before it.

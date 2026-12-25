@@ -1778,13 +1778,53 @@ pub(crate) fn a_double_tap_selects_the_word_under_it() {
     t.finish();
 }
 
+/// How the clusters the painter lays `text` out in differ from [`graphemes`], with each U+FFFC of
+/// it a box and with none.
+fn differing_clusters(text: &str) -> Option<String> {
+    use flui_foundation::TextDirection;
+    use flui_painting::text_boundaries::graphemes;
+    use flui_painting::typography::{InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextSpan};
+    use flui_painting::{FontCollection, TextContext, TextPainter};
+
+    let boxed = {
+        let mut pieces = text.split('\u{FFFC}');
+        let first = TextSpan::new(pieces.next().unwrap_or_default());
+        pieces.fold(first, |text, piece| {
+            let placeholder = PlaceholderSpan::fixed(8.0, 8.0, PlaceholderAlignment::Middle);
+            text.with_child(placeholder)
+                .with_child(TextSpan::new(piece))
+        })
+    };
+    let expected: Vec<_> = graphemes(text).collect();
+    let forms = [("no box", TextSpan::new(text)), ("a box", boxed)];
+    forms.into_iter().find_map(|(form, span)| {
+        assert_eq!(InlineSpan::from(span.clone()).to_plain_text(), text);
+        let mut painter = TextPainter::new()
+            .with_text(span)
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(&mut TextContext::new(&FontCollection::new()), 0.0, 1000.0)
+            .expect("lays out");
+        let clusters: Vec<_> = painter
+            .line_layouts()
+            .iter()
+            .flat_map(|line| line.runs.iter().flat_map(|run| &run.characters))
+            .map(|character| character.range.clone())
+            .collect();
+        (clusters != expected)
+            .then(|| format!("{text:?} with {form}: painted {clusters:?}, stepped {expected:?}"))
+    })
+}
+
 /// The arrow keys stop on the grapheme boundaries the painter clusters text
 /// by and snaps a tap to (`flui_painting::text_boundaries`, ICU4X): right
 /// arrow from the start stops at each cluster's end, left arrow from the
 /// end at each cluster's start, and one Backspace removes one cluster. The
 /// texts hold a ZWJ family, two regional-indicator flags, stacked combining
 /// marks, a CR LF and the Devanagari conjunct "क्षि", one cluster since
-/// UAX #29's conjunct rule (GB9c). Fails if the editor clusters by another
+/// UAX #29's conjunct rule (GB9c). The last text holds a U+FFFC with a combining mark behind it, laid
+/// out once as a box and once as a character with no box: UAX #29 joins the two, and here they are
+/// two clusters to the painter and to the editor (ADR-0452 §9). Fails if the editor clusters by another
 /// segmenter that splits any of them differently: then a caret can stop
 /// where a tap never lands, or a Backspace leaves part of what was drawn as
 /// one character.
@@ -1797,10 +1837,12 @@ pub(crate) fn the_editor_steps_the_graphemes_the_painter_snaps_to() {
         "e\u{301}\u{302}x",
         "a\r\nb",
         "\u{915}\u{94D}\u{937}\u{93F}",
+        "a\u{FFFC}\u{301}b",
     ];
     let mut failures = Vec::new();
     for text in texts {
         let clusters: Vec<_> = graphemes(text).collect();
+        failures.extend(differing_clusters(text));
         let controller = TextEditingController::with_text(text);
 
         controller.set_caret_byte_offset(0);
