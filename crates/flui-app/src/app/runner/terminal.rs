@@ -83,18 +83,6 @@ pub(super) struct TerminalOwner;
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
-impl TerminalOwner {
-    /// Take the failure to resume it, the loop's exit order having run.
-    pub(super) fn take(self) -> Option<Box<dyn Any + Send>> {
-        take_terminal()
-    }
-}
-
-#[cfg(all(
-    not(target_os = "android"),
-    not(target_os = "ios"),
-    not(target_arch = "wasm32")
-))]
 impl Drop for TerminalOwner {
     fn drop(&mut self) {
         // The slot keeps text, so nothing of the application runs here.

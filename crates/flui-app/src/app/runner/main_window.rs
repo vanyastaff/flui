@@ -1056,7 +1056,9 @@ impl StartedLoop {
         drop(teardown);
         drop(owner_guard);
         drop(watchdog);
-        if let Some(payload) = terminal.take() {
+        let held = super::terminal::take_terminal();
+        drop(terminal);
+        if let Some(payload) = held {
             std::panic::resume_unwind(payload);
         }
         let failure = fatal.borrow_mut().take();
