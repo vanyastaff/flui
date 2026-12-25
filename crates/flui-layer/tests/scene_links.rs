@@ -11,8 +11,8 @@ use flui_layer::Effect;
 use flui_layer::testing::inspect::structure;
 use flui_layer::{
     AnnotatedRegionLayer, BoundaryContent, Chunk, ClipRectLayer, ContentVersion, FollowerLayer,
-    LayerLink, LeaderClip, LeaderLayer, OffsetLayer, Placement, SceneNodeId, SceneOp, SceneOwner,
-    SurfaceKey, TransformLayer, leader_origin, resolve_follower_transform,
+    LayerLink, LeaderClip, LeaderLayer, OffsetLayer, Placement, PopupLayer, SceneNodeId, SceneOp,
+    SceneOwner, SurfaceKey, TransformLayer, leader_origin, resolve_follower_transform,
 };
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
@@ -56,7 +56,7 @@ const LINKS: usize = 3;
 /// One random effect, with each link led and followed at most once so a
 /// layer of the flattened tree is named by its link alone.
 fn effect(rng: &mut Rng, links: &[LayerLink], led: &mut [bool], followed: &mut [bool]) -> Effect {
-    match rng.below(7) {
+    match rng.below(8) {
         0 => Effect::from(OffsetLayer::new(Offset::new(
             rng.signed(50.0),
             rng.signed(50.0),
@@ -97,6 +97,10 @@ fn effect(rng: &mut Rng, links: &[LayerLink], led: &mut [bool], followed: &mut [
                 Offset::new(rng.signed(30.0), rng.signed(30.0)),
             ))
         }
+        7 => Effect::from(PopupLayer::new(
+            flui_foundation::IdMint::new().next().expect("an id"),
+            Rect::from_xywh(0.0, 0.0, 20.0 + rng.unit() * 80.0, 20.0 + rng.unit() * 80.0),
+        )),
         6 => {
             let value = Arc::new(u32::try_from(rng.below(1_000)).expect("below 1 000"));
             if rng.chance(30) {

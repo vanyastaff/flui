@@ -39,6 +39,12 @@ pub enum Boundary {
     /// A repaint boundary that descendants also measure their paint position from
     /// ([`PaintContext::paint_anchor`](crate::context::PaintContext::paint_anchor)).
     PaintAnchor,
+    /// A [`PaintAnchor`](Self::PaintAnchor) whose subtree is shown on the surface of a popup of
+    /// its window
+    /// ([`RenderObject::is_popup_boundary`](crate::traits::RenderObject::is_popup_boundary)). The
+    /// node draws through [`PaintContext::with_popup`](crate::context::PaintContext::with_popup)
+    /// and stands in a box tree alone.
+    Popup,
 }
 
 /// Where a box's line of text is, for a parent that aligns its children by their baselines. The

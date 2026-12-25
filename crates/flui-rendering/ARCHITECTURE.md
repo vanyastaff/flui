@@ -1771,6 +1771,19 @@ with the newest value (`changes_before_the_lane_runs_deliver_once`), and a chang
 delivery, or after a listener panicked, queues the next
 (`a_panicking_listener_keeps_the_next_delivery`).
 
+### A popup boundary ends what its ancestors say of the page
+
+A box whose hooks state `Boundary::Popup` shows its subtree on the surface of a popup of the window
+(ADR-0536 §5, §6). It is always a repaint boundary, painted from its own origin, and each walk that
+carries something down the tree starts over at it, except the map between a follower and its leader, which keeps
+a scale or a turn above it. Paint opens a `PopupLayer` and resets the cull. The
+hit test and the input regions of the window skip it, and `PipelineOwner::hit_test_from` starts from it.
+`presented_nodes` and `presented_placement` keep the corner of the page alone (`popup_placement`), with
+the page for a clip. Semantics publishes the page at that corner under no clip, and a node that holds a
+popup, at any depth, neither clips its children nor is hidden by a clip, either of which would take the
+page from a screen reader (`a_node_past_the_edge_that_holds_a_popup_is_not_hidden`). A sliver cannot be
+one: the crate does not compile (`tests/compile_fail/a_sliver_shows_no_popup.rs`).
+
 ### Expanded hit areas are resolved after the visual walk
 
 **Kind.** A hit test names the pointer kind asking (`PipelineOwner::hit_test`'s `kind`),

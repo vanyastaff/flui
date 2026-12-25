@@ -79,14 +79,15 @@ impl LayerDispatcher<'_> {
             // resolved transform, an image filter's group
             // ([`Self::enter_image_filter`]), a backdrop filter's ordered
             // operation, a shader mask's group and terminal draw, and a mesh
-            // surface's diverted subtree.
+            // surface's diverted subtree. A popup's subtree it skips.
             Layer::Picture(_)
             | Layer::AnnotatedRegion(_)
             | Layer::Follower(_)
             | Layer::ImageFilter(_)
             | Layer::BackdropFilter(_)
             | Layer::ShaderMask(_)
-            | Layer::MeshSurface(_) => {}
+            | Layer::MeshSurface(_)
+            | Layer::Popup(_) => {}
         }
     }
 
@@ -171,7 +172,8 @@ impl LayerDispatcher<'_> {
             | Layer::Follower(_)
             | Layer::BackdropFilter(_)
             | Layer::ShaderMask(_)
-            | Layer::MeshSurface(_) => {}
+            | Layer::MeshSurface(_)
+            | Layer::Popup(_) => {}
         }
     }
 
