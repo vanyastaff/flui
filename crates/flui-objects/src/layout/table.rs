@@ -13,6 +13,9 @@
 //! - **Column widths are tracks.** Each column's [`TrackSize`] is resolved by
 //!   the `tracks` module, whose doc states how a fraction, the `Max`/`Min`
 //!   combinators and `Intrinsic`'s optional flex are evaluated.
+//! - **Several tables can share their columns.** With a [`ColumnContent`] a content column is as
+//!   wide as the widest cell measured by any table of the record, so tables of one row each line
+//!   up (ADR-0538 §3). Only [`perform_layout`](RenderBox::perform_layout) widens the record.
 //! - **`compute_dry_baseline`** reports the first row's baseline without
 //!   committing layout — the dry mirror of
 //!   [`compute_distance_to_actual_baseline`](RenderTable::compute_distance_to_actual_baseline):
@@ -30,6 +33,7 @@
     reason = "keys are column indices the application authors"
 )]
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use flui_foundation::TextDirection;
 use flui_foundation::Variable;
@@ -39,6 +43,7 @@ use flui_painting::styling::{BoxDecoration, TableBorder};
 use flui_rendering::parent_data::TableCellVerticalAlignment;
 use smallvec::SmallVec;
 
+use super::column_content::{ColumnContent, ContentWidths};
 use super::tracks::{self, IntrinsicQuery, TrackSize};
 use crate::decoration_paint::paint_decoration;
 
@@ -49,6 +54,7 @@ use flui_rendering::{
         BoxLayoutContext,
     },
     parent_data::TableCellParentData,
+    pipeline::LocalRenderInvalidationHandle,
     traits::{RenderBox, TextBaseline},
 };
 
@@ -60,7 +66,7 @@ use flui_rendering::{
 /// no `rows` field, mirroring how `RenderStack`/`RenderFlow` never own their
 /// own child-adoption bookkeeping (that machinery lives in FLUI's generic
 /// `ElementKind::render_variable` multi-child element).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct RenderTable {
     column_count: usize,
     #[expect(
@@ -73,6 +79,10 @@ pub struct RenderTable {
     text_baseline: Option<TextBaseline>,
     border: Option<TableBorder>,
     row_decorations: Vec<Option<BoxDecoration>>,
+    /// The content widths the columns are laid out by together with other tables.
+    shared_content: Option<Rc<ColumnContent>>,
+    /// The attached node, by which `shared_content` marks this table.
+    node: Option<LocalRenderInvalidationHandle>,
 
     // Cached geometry, rebuilt on every layout — read by `paint`/`hit_test`.
     /// Row top offsets, length `row_count + 1` (the last entry is the
@@ -125,6 +135,8 @@ impl RenderTable {
             text_baseline: None,
             border: None,
             row_decorations: Vec::new(),
+            shared_content: None,
+            node: None,
             row_tops: vec![0.0],
             spare_row_tops: Vec::new(),
             interior_column_lefts: Vec::new(),
@@ -317,6 +329,65 @@ impl RenderTable {
         flui_rendering::RenderUpdateImpact::PAINT
     }
 
+    /// Lays the columns out by `content`, shared with other tables, in place of this table's cells
+    /// alone (ADR-0538 §3).
+    ///
+    /// A table of one row that shares its columns is as tall as the constraints ask: it is one row
+    /// of a larger table, whose rows have a height of their own.
+    pub fn set_shared_content(
+        &mut self,
+        content: Option<Rc<ColumnContent>>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        let same = match (&self.shared_content, &content) {
+            (Some(held), Some(new)) => Rc::ptr_eq(held, new),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        self.leave_shared_content();
+        self.shared_content = content;
+        self.join_shared_content();
+        flui_rendering::RenderUpdateImpact::LAYOUT
+    }
+
+    fn join_shared_content(&self) {
+        if let (Some(content), Some(node)) = (&self.shared_content, &self.node) {
+            content.join(node.clone());
+        }
+    }
+
+    fn leave_shared_content(&self) {
+        if let (Some(content), Some(node)) = (&self.shared_content, &self.node) {
+            content.leave(node.id());
+        }
+    }
+
+    /// The content width of column `x` for `kind`: the widest of this table's cells, or, by a
+    /// record shared with other tables, the widest measured for it. The cells of a closed record
+    /// are not asked.
+    fn content_width(
+        &self,
+        x: usize,
+        row_count: usize,
+        kind: IntrinsicQuery,
+        measured: Option<&mut ContentWidths>,
+        cell_width: &mut impl FnMut(usize, f64, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
+    ) -> flui_rendering::RenderResult<f64> {
+        let shared = self.shared_content.as_deref();
+        if let Some(content) = shared
+            && !content.is_open()
+        {
+            return Ok(content.width(x, kind));
+        }
+        let own = widest_cell(x, self.column_count, row_count, kind, cell_width)?;
+        if let Some(measured) = measured {
+            measured.widen(x, kind, own);
+        }
+        Ok(shared.map_or(own, |content| content.width(x, kind).max(own)))
+    }
+
     /// The `TrackSize` in effect for column `x` (an explicit override,
     /// or [`Self::default_column_width`]).
     fn column_width_for(&self, x: usize) -> &TrackSize {
@@ -334,11 +405,14 @@ impl RenderTable {
     /// discriminated by [`IntrinsicQuery`] rather than one per query kind,
     /// because two closures that each capture the same `&mut ctx` cannot both
     /// be alive as arguments.
+    ///
+    /// `measured` takes the content widths this table's own cells answer.
     fn compute_column_widths(
         &self,
         row_count: usize,
         min_width_constraint: f64,
         max_width_constraint: f64,
+        mut measured: Option<&mut ContentWidths>,
         mut cell_width: impl FnMut(usize, f64, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
     ) -> flui_rendering::RenderResult<tracks::TrackExtents> {
         let column_count = self.column_count;
@@ -347,7 +421,9 @@ impl RenderTable {
             0.0,
             min_width_constraint,
             max_width_constraint,
-            |x, kind| widest_cell(x, column_count, row_count, kind, &mut cell_width),
+            |x, kind| {
+                self.content_width(x, row_count, kind, measured.as_deref_mut(), &mut cell_width)
+            },
         )?;
         let total: f64 = widths.iter().sum();
         if !total.is_finite() {
@@ -372,7 +448,7 @@ impl RenderTable {
             (0..column_count).map(|x| self.column_width_for(x)),
             0.0,
             kind,
-            |x, kind| widest_cell(x, column_count, row_count, kind, &mut cell_width),
+            |x, kind| self.content_width(x, row_count, kind, None, &mut cell_width),
         )
     }
 }
@@ -417,6 +493,7 @@ impl flui_foundation::inspect::Inspect for RenderTable {
             )),
         );
         out.field("has_border", &self.border.is_some());
+        out.field("shares_columns", &self.shared_content.is_some());
     }
 }
 
@@ -424,6 +501,16 @@ impl RenderBox for RenderTable {
     type Arity = Variable;
     type ParentData = TableCellParentData;
     const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
+    fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
+        self.node = Some(handle);
+        self.join_shared_content();
+    }
+
+    fn detach(&mut self) {
+        self.leave_shared_content();
+        self.node = None;
+    }
 
     fn perform_layout(
         &mut self,
@@ -464,15 +551,24 @@ impl RenderBox for RenderTable {
             );
         }
 
+        let mut measured = ContentWidths::default();
         let widths = self.compute_column_widths(
             row_count,
             constraints.min_width,
             constraints.max_width,
+            Some(&mut measured),
             |i, h, kind| match kind {
                 IntrinsicQuery::Min => ctx.child_min_intrinsic_width(i, h),
                 IntrinsicQuery::Max => ctx.child_max_intrinsic_width(i, h),
             },
         )?;
+
+        if let Some(content) = &self.shared_content {
+            content.widen(
+                &measured,
+                self.node.as_ref().map(LocalRenderInvalidationHandle::id),
+            );
+        }
 
         // Column positions, indexed BY COLUMN. Two
         // branches: `Ltr` fills forward from the left edge, `Rtl` fills
@@ -531,7 +627,11 @@ impl RenderBox for RenderTable {
             }
 
             // ---- Measure pass -----------------------------------------------
-            let mut row_height = 0.0_f64;
+            let mut row_height = if self.shared_content.is_some() && row_count == 1 {
+                constraints.min_height
+            } else {
+                0.0_f64
+            };
             let mut have_baseline = false;
             let mut before_baseline = 0.0_f64;
             let mut after_baseline = 0.0_f64;
@@ -663,6 +763,7 @@ impl RenderBox for RenderTable {
             row_count,
             constraints.min_width,
             constraints.max_width,
+            None,
             |i, h, kind| match kind {
                 IntrinsicQuery::Min => ctx.child_min_intrinsic_width(i, h),
                 IntrinsicQuery::Max => ctx.child_max_intrinsic_width(i, h),
@@ -777,9 +878,11 @@ impl RenderBox for RenderTable {
         };
 
         let widths =
-            self.compute_column_widths(row_count, min_width, max_width, |i, h, kind| match kind {
-                IntrinsicQuery::Min => ctx.child_min_intrinsic_width(i, h),
-                IntrinsicQuery::Max => ctx.child_max_intrinsic_width(i, h),
+            self.compute_column_widths(row_count, min_width, max_width, None, |i, h, kind| {
+                match kind {
+                    IntrinsicQuery::Min => ctx.child_min_intrinsic_width(i, h),
+                    IntrinsicQuery::Max => ctx.child_max_intrinsic_width(i, h),
+                }
             })?;
 
         // The most expensive intrinsic dimension function — note MAX even
@@ -849,6 +952,7 @@ impl RenderBox for RenderTable {
             row_count,
             constraints.min_width,
             constraints.max_width,
+            None,
             |i, h, kind| match kind {
                 IntrinsicQuery::Min => ctx.child_min_intrinsic_width(i, h),
                 IntrinsicQuery::Max => ctx.child_max_intrinsic_width(i, h),

@@ -241,8 +241,8 @@ layout alone.
 While the record is open:
 
 1. A table measures its cells into a local buffer. When every column has answered, it commits the
-   buffer to the record, column by column the larger of the two. A cell that fails or panics, or a sum
-   that is not finite, commits nothing.
+   buffer to the record, column by column the larger of the two. A sum that is not finite commits
+   nothing. A cell whose measurement fails counts as zero, as in any table, and layout reports it.
 2. In the same step the commit marks every other table of the record for layout, the header included,
    if a column grew. The marks go through the `LocalRenderInvalidationHandle` each table took when it
    was attached, cloned out of the record first, with no borrow of it held.
@@ -353,9 +353,9 @@ band is not in the tree: a reader reaches it by scrolling the page's node or by 
 
 - The compiler: a table joins a group through `set_shared_content` alone, and `RowExtent` is the one
   place a height is stated.
-- `flui-objects`: harness rows for `RenderTable` with a shared record, open and closed, and
+- `flui-objects`, over `RenderTable`s in the harness:
   `tables_of_one_record_line_up_whichever_of_them_grew_it`,
-  `a_cell_that_fails_to_measure_commits_no_column`,
+  `a_width_no_column_can_have_widens_none`,
   `a_closed_record_asks_no_cell_for_an_intrinsic_width`, `a_dry_layout_writes_no_record`,
   `a_detached_table_leaves_the_record`, `another_record_moves_the_table_to_it` and
   `a_table_of_one_row_fills_a_tight_height_only_with_a_shared_record`.
