@@ -440,7 +440,7 @@ impl RenderBox for RenderTable {
 
     fn attach(&mut self, handle: flui_rendering::pipeline::LocalRenderInvalidationHandle) {
         self.detach();
-        if let Some((content, false)) = &self.content {
+        if let Some((content, _)) = &self.content {
             content.watch(handle.clone());
         }
         self.reader = Some(handle);

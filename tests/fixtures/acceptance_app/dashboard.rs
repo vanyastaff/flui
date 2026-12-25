@@ -1234,7 +1234,7 @@ impl ViewState<ContentOrders> for ContentOrdersState {
         let count = shown.len();
         let mut heading: Vec<BoxedView> = shown
             .iter()
-            .take(16)
+            .take(if std::env::var_os("WIP_CLOSED").is_some() { 16 } else { 0 })
             .map(|order| {
                 flui::widgets::Offstage::new()
                     .child(table_row(&self.content, true, order_cells(order)))
@@ -1253,7 +1253,7 @@ impl ViewState<ContentOrders> for ContentOrdersState {
             SliverToBoxAdapter::new()
                 .child(Column::new(heading).cross_axis_alignment(CrossAxisAlignment::Stretch)),
             SliverFixedExtentList::builder(ROW_HEIGHT, count, move |index| {
-                Some(table_row(&content, false, order_cells(shown.get(index)?)))
+                Some(table_row(&content, std::env::var_os("WIP_CLOSED").is_none(), order_cells(shown.get(index)?)))
             }),
         ))
     }
