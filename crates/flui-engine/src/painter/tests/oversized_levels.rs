@@ -426,7 +426,7 @@ fn a_draw_takes_tiles_for_the_finest_part_it_shows() {
     let placed = |dst: Rect<f64>| {
         move |canvas: &mut Canvas, image: Image| canvas.draw_image(image, dst, None)
     };
-    let turned = |canvas: &mut Canvas, image: Image| {
+    let turned = move |canvas: &mut Canvas, image: Image| {
         canvas.save();
         canvas.translate(64.0, 8.0);
         canvas.rotate(std::f64::consts::FRAC_PI_4);

@@ -103,10 +103,18 @@ impl Text {
         veil: &dyn Fn(usize) -> f64,
         order: SubpixelOrder,
         striped: &[bool],
-    ) -> Pixels {
+    ) -> Expected {
         let table = CoverageTable::skia_default();
+        // The corrected coverage, and how far it is from that of the next coverage up or down.
         let corrected = |coverage: u8, light: u8| {
-            f64::from(table.row(usize::from(light >> 5))[usize::from(coverage)]) / 255.0
+            let row = table.row(usize::from(light >> 5));
+            let [below, at, above] = [
+                coverage.saturating_sub(1),
+                coverage,
+                coverage.saturating_add(1),
+            ]
+            .map(|coverage| f64::from(row[usize::from(coverage)]) / 255.0);
+            (at, (at - below).max(above - at))
         };
         let [red, green, blue, opaque] = self.color.to_rgba8();
         let ink = [red, green, blue];
@@ -115,6 +123,7 @@ impl Text {
                 .round() as u8;
         let mut rasterizer = FontRasterizer::new();
         let mut shown: Vec<[f64; 4]> = under.iter().map(|p| p.map(f64::from)).collect();
+        let mut slack = vec![[0.0; 4]; shown.len()];
         let mut drawn = 0;
         for run in self.paragraph.runs() {
             let key = rasterizer.fonts_mut().prepare_run(&run).expect("a face");
@@ -153,25 +162,31 @@ impl Text {
                             corrected(red, ink[0]),
                             corrected(middle, ink[1]),
                             corrected(blue, ink[2]),
-                            f64::from(middle) / 255.0,
+                            (f64::from(middle) / 255.0, 1.0 / 255.0),
                         ]
                     } else {
                         [corrected(mask.data()[texel as usize], luma); 4]
                     };
-                    let alpha = covered.map(|c| c * f64::from(opaque) / 255.0);
+                    let opacity = seen * f64::from(opaque) / 255.0;
                     for channel in 0..3 {
                         let from = ground.map_or(pixel[channel], |g| f64::from(g[channel]));
-                        pixel[channel] += seen * alpha[channel] * (f64::from(ink[channel]) - from);
+                        let (alpha, step) = covered[channel];
+                        let way = opacity * (f64::from(ink[channel]) - from);
+                        pixel[channel] += alpha * way;
+                        slack[index][channel] += step * way.abs();
                     }
-                    pixel[3] += alpha[3] * seen * (255.0 - pixel[3]);
+                    let (alpha, step) = covered[3];
+                    slack[index][3] += step * opacity * (255.0 - pixel[3]);
+                    pixel[3] += alpha * opacity * (255.0 - pixel[3]);
                 }
             }
         }
         assert_eq!(drawn, striped.len(), "a word for each glyph");
-        shown
+        let pixels = shown
             .into_iter()
             .map(|p| p.map(|channel| channel.round() as u8))
-            .collect()
+            .collect();
+        Expected { pixels, slack }
     }
 }
 
@@ -297,13 +312,30 @@ impl Window {
     }
 }
 
+/// The pixels an oracle asks for.
+struct Expected {
+    pixels: Pixels,
+    /// How far each channel moves for one step of the glyph's coverage, a byte. The sampler
+    /// weighs texels in 256ths, so it may answer a texel at its centre one step off, and the
+    /// correction makes up to six levels of that step where dark ink is nearly whole.
+    slack: Vec<[f64; 4]>,
+}
+
+impl From<Pixels> for Expected {
+    fn from(pixels: Pixels) -> Self {
+        let slack = vec![[0.0; 4]; pixels.len()];
+        Self { pixels, slack }
+    }
+}
+
 #[track_caller]
-fn assert_alike(name: &str, drawn: &[[u8; 4]], expected: &[[u8; 4]], steps: i32) {
-    for (index, (drawn, expected)) in drawn.iter().zip(expected).enumerate() {
-        let off = drawn
-            .iter()
-            .zip(expected)
-            .any(|(&a, &b)| (i32::from(a) - i32::from(b)).abs() > steps);
+fn assert_alike(name: &str, drawn: &[[u8; 4]], expected: impl Into<Expected>, steps: i32) {
+    let Expected { pixels, slack } = expected.into();
+    for (index, ((drawn, expected), slack)) in drawn.iter().zip(&pixels).zip(&slack).enumerate() {
+        let off = (0..4).any(|channel| {
+            let off = f64::from(drawn[channel]) - f64::from(expected[channel]);
+            off.abs() > f64::from(steps) + slack[channel]
+        });
         let (x, y) = (index as u32 % SIZE, index as u32 / SIZE);
         assert!(
             !off,
@@ -953,9 +985,9 @@ fn text_takes_stripes_where_its_place_is_opaque() {
                     assert_ne!(drawn, grays, "{name}: the text is in stripes");
                     continue;
                 }
-                Shown::Grays => grays,
+                Shown::Grays => grays.into(),
             };
-            assert_alike(name, &drawn, &expected, STEPS);
+            assert_alike(name, &drawn, expected, STEPS);
         }
     }
 }
@@ -1042,7 +1074,7 @@ fn each_glyph_shader_draws_the_stripes() {
         let expected = text.over(&under, None, &|pixel| veil[pixel], order, &[true]);
         // A gradient's colour is rounded once more.
         let steps = STEPS + i32::from(pipeline.contains("Gradient"));
-        assert_alike(pipeline, &drawn, &expected, steps);
+        assert_alike(pipeline, &drawn, expected, steps);
     }
 }
 
@@ -1088,7 +1120,7 @@ fn a_partial_frame_draws_text_as_the_whole_frame_does() {
         );
         let partial = window.pixels();
         let whole = window.draw(&scene, order);
-        assert_alike("the partial frame", &partial, &whole, 0);
+        assert_alike("the partial frame", &partial, whole.clone(), 0);
         let grays = window.draw(&scene, None);
         assert_ne!(whole, grays, "the text is in stripes");
     }
@@ -1174,7 +1206,7 @@ fn a_kept_recording_takes_stripes_by_the_place_it_is_replayed_in() {
     assert_eq!(window.capture.recording_cache_work().0, 1, "it is kept");
     let paper = vec![[250, 246, 235, 255]; striped.len()];
     let expected = text.over(&paper, None, &unveiled, order, &[true]);
-    assert_alike("over an opaque window", &striped, &expected, STEPS);
+    assert_alike("over an opaque window", &striped, expected, STEPS);
 
     let misses = window.capture.glyph_churn().misses;
     let mut over = |background| {
@@ -1192,7 +1224,8 @@ fn a_kept_recording_takes_stripes_by_the_place_it_is_replayed_in() {
     let gray = window.draw(&clear, Some(order));
     let expected = text.over(&vec![[0; 4]; gray.len()], None, &unveiled, order, &[false]);
     // The oracle blends straight colours over nothing: it is told the premultiplied one.
-    let premultiplied: Pixels = expected
+    let pixels: Pixels = expected
+        .pixels
         .iter()
         .map(|&[.., alpha]| {
             let [red, green, blue, _] = INK.to_rgba8();
@@ -1200,9 +1233,10 @@ fn a_kept_recording_takes_stripes_by_the_place_it_is_replayed_in() {
             [of(red), of(green), of(blue), alpha]
         })
         .collect();
-    assert_alike("over a transparent window", &gray, &premultiplied, STEPS);
+    let premultiplied = Expected { pixels, ..expected };
+    assert_alike("over a transparent window", &gray, premultiplied, STEPS);
     let back = window.draw(&again, Some(order));
-    assert_alike("over an opaque window again", &back, &striped, 0);
+    assert_alike("over an opaque window again", &back, striped, 0);
     assert_eq!(window.capture.recording_cache_work().0, 1, "it is kept");
     assert_eq!(
         window.capture.glyph_churn().misses,
@@ -1213,5 +1247,5 @@ fn a_kept_recording_takes_stripes_by_the_place_it_is_replayed_in() {
     // A display without stripes asks for a recording of its own.
     let grays = window.draw(&again, None);
     let expected = text.over(&paper, None, &unveiled, order, &[false]);
-    assert_alike("without stripes", &grays, &expected, STEPS);
+    assert_alike("without stripes", &grays, expected, STEPS);
 }

@@ -732,6 +732,8 @@ fn a_program_registered_for_another_target_format_builds_on_the_frame() {
     renderer
         .register_fragment_program(crate::ProgramDraws::new(prog_paint_only.clone()))
         .expect("register paint-only program");
+    // The warm-up builds them on a thread of its own, and a frame that comes sooner counts the wait.
+    renderer.context().finish_warmup();
 
     let build_filter_scene = |prog: &FragmentProgram| {
         let mut sb = SceneBuilder::new();

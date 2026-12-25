@@ -118,6 +118,8 @@ enum Place {
     /// On the grid, which makes the box 0.8 of a pixel shorter than its height: the corners of a
     /// pill then reach past each other, over the centres of a row of pixels.
     Shrunk,
+    /// Turned, and off the grid by parts of a pixel that leave no centre on a side of the box: which
+    /// side of an aliased edge such a centre falls on is a tie, and each GPU settles it its own way.
     Turned(f32),
     Skewed,
     /// On the grid, and cut by a scissor through three of its corners.
@@ -178,7 +180,10 @@ fn put(painter: &mut FramePainter, form: Form, place: Place, pass: Pass) {
                 scale, 0.0, 0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.5, 0.0, 1.0,
             ));
         }
-        Place::Turned(turn) => painter.rotate(turn),
+        Place::Turned(turn) => {
+            painter.translate(Offset::new(0.137, 0.211));
+            painter.rotate(turn);
+        }
         // Its upright sides are a quarter of a pixel apart for each unit of the box, and no
         // pixel's centre lies on its contour, where an aliased edge is a tie.
         Place::Skewed => painter.transform(&Matrix4::new(
