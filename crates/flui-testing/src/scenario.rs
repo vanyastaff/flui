@@ -5,7 +5,7 @@
 //! - [`Tester`]: the verbs, each with its `try_` twin; reads are turns with no frame, an act ends
 //!   with an owner turn that drains what its frames queued, and a wait is the connection's.
 //! - [`find`]: [`Find<One>`](Find) and `Find<Many>` over the protocol's
-//!   [`Locator`](flui_protocol::locator::Locator).
+//!   [`Locator`].
 //! - [`matcher`]: [`Matcher`]s, data that lowers to one protocol
 //!   [`Condition`](flui_protocol::wait::Condition).
 //! - [`gesture`]: [`Gesture`], multi-pointer, keyed and timed input as the protocol's

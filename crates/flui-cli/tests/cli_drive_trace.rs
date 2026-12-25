@@ -203,7 +203,8 @@ fn a_session_becomes_a_test_that_finds_what_was_named_by_handle() {
     let file = project.dir.path().join("buy.rs");
     let test = std::fs::read_to_string(&file).expect("the test");
     let starts = "fn buy_now_in_the_app() {
-    let app = Driver::launch(Launch::executable(env!(\"CARGO_BIN_EXE_shop\")))";
+    let mut t = Tester::attach(
+        Driver::launch(Launch::executable(env!(\"CARGO_BIN_EXE_shop\")))";
     assert!(test.contains(starts), "{test}");
 
     std::fs::write(&file, "edited").expect("an edit");
