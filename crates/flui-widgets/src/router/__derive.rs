@@ -235,6 +235,10 @@ pub trait Nest<M>: Routable {
     /// The child route type.
     type Child: Routable;
 
+    /// Whether the prefix has no parameter, so every value of this variant
+    /// prints the same prefix.
+    const PREFIX_IS_LITERAL: bool;
+
     /// The child, when `self` is this variant.
     fn child(&self) -> Option<&Self::Child>;
 
@@ -255,6 +259,8 @@ pub struct NestSite<R: Routable> {
     child: TypeId,
     child_name: &'static str,
     prefix: fn(&R) -> Option<RoutePath>,
+    /// Whether every value of the variant prints the same prefix.
+    literal: bool,
     /// Builds the level an `Outlet` of the child type reaches a run of this
     /// variant through (ADR-0443 §2).
     level: fn(Weak<RouterShared<R>>, RunKey) -> Rc<dyn Any>,
@@ -273,6 +279,7 @@ impl<R: Routable> NestSite<R> {
             child: TypeId::of::<<R as Nest<M>>::Child>(),
             child_name: std::any::type_name::<<R as Nest<M>>::Child>(),
             prefix: <R as Nest<M>>::prefix,
+            literal: <R as Nest<M>>::PREFIX_IS_LITERAL,
             level: super::run::nest_level::<R, M>,
         }
     }
@@ -306,6 +313,13 @@ impl<R: Routable> NestSite<R> {
     #[must_use]
     pub fn prefix(&self, route: &R) -> Option<RoutePath> {
         (self.prefix)(route)
+    }
+
+    /// Whether `a` and `b`, both this site's variant, print one prefix:
+    /// without printing either when the prefix has no parameter.
+    #[must_use]
+    pub fn same_prefix(&self, a: &R, b: &R) -> bool {
+        self.literal || self.prefix(a) == self.prefix(b)
     }
 
     /// The level an `Outlet` of this variant's child type reaches the run

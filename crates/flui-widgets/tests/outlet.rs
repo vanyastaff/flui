@@ -27,6 +27,7 @@ use std::rc::Rc;
 use std::str::FromStr;
 use std::time::Duration;
 
+use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_foundation::{ValueListenable, ValueNotifier};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::log_capture;
@@ -882,4 +883,47 @@ fn an_outlet_of_another_child_type_shows_nothing() {
         "the report names both types: {log}"
     );
     drop(t);
+}
+
+#[test]
+fn an_outlet_reports_the_line_that_made_it() {
+    let (line, outlet) = (
+        line!(),
+        Outlet::new(|_page: &SettingsRoute, _ctx: &dyn BuildContext| {
+            SizedBox::new(10.0, 10.0).boxed()
+        }),
+    );
+    let site = flui_view::View::creation_site(&outlet);
+    if flui_foundation::CreationSite::KEPT {
+        assert_eq!(site.line(), Some(line + 1));
+        assert!(site.file().is_some_and(|file| file.ends_with("outlet.rs")));
+    } else {
+        assert_eq!(site.line(), None);
+    }
+}
+
+/// What `push(route)` asks of the heap, the edit alone, over a Router
+/// opened on `stack` whose pages have settled; the frame that builds the
+/// page is not counted.
+fn push_allocations(stack: Vec<AppRoute>, route: AppRoute) -> u64 {
+    let (mut t, seen, _) = open(stack);
+    let router = seen.router();
+    let (counts, pushed) = HeapCounts::during(|| router.push(route));
+    pushed.expect("the Router takes the push");
+    settle(&mut t);
+    counts.allocations
+}
+
+#[test]
+fn perf_a_nested_push_allocates_what_a_flat_push_does() {
+    assert!(CountingAllocator::is_installed());
+    let nested = push_allocations(
+        vec![AppRoute::Home, settings(SettingsRoute::Index)],
+        settings(SettingsRoute::Privacy),
+    );
+    let flat = push_allocations(vec![AppRoute::Home], AppRoute::Login);
+    assert!(
+        nested <= flat,
+        "a push into a run: {nested}, a flat push: {flat}"
+    );
 }

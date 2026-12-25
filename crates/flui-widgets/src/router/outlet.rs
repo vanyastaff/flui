@@ -6,6 +6,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_foundation::CreationSite;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, BuildContextExt};
@@ -68,6 +69,7 @@ pub struct Outlet<C: Routable> {
     page: Terminal<ChildPageBuilder<C>>,
     transitions: Option<RouteTransitionsBuilder>,
     transition_duration: Option<Duration>,
+    site: CreationSite,
 }
 
 impl<C: Routable> Drop for Outlet<C> {
@@ -84,6 +86,7 @@ impl<C: Routable> Clone for Outlet<C> {
             page: Terminal::new(Rc::clone(&self.page)),
             transitions: self.transitions.clone(),
             transition_duration: self.transition_duration,
+            site: self.site,
         }
     }
 }
@@ -100,11 +103,13 @@ impl<C: Routable> Outlet<C> {
     /// An outlet whose `page` builds the page of each entry of its run from
     /// the entry's child value.
     #[must_use]
+    #[track_caller]
     pub fn new(page: impl Fn(&C, &dyn BuildContext) -> BoxedView + 'static) -> Self {
         Self {
             page: Terminal::new(Rc::new(page)),
             transitions: None,
             transition_duration: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -141,6 +146,10 @@ impl<C: Routable> View for Outlet<C> {
 
     fn create_element(self: Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

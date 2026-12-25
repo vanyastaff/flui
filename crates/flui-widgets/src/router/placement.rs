@@ -98,8 +98,8 @@ impl<R: Routable> RouterShared<R> {
     /// The runs an entry for `route` placed above `below` is held by: the
     /// run of `below` when `route` is the same `#[nest]` variant with the
     /// same printed prefix, a new run, added to `started`, when `route` is a
-    /// `#[nest]` variant, and none otherwise. The prefixes are printed with
-    /// nothing borrowed.
+    /// `#[nest]` variant, and none otherwise. A prefix with parameters is
+    /// printed, with nothing borrowed; one without is not printed.
     ///
     /// Only the outer route's variant is read: an entry's runs below the
     /// first level are not built yet.
@@ -115,7 +115,7 @@ impl<R: Routable> RouterShared<R> {
         if let Some(below) = below
             && let Some(&run) = below.runs.first()
             && std::mem::discriminant(&*below.route) == site.variant()
-            && site.prefix(&below.route) == site.prefix(route)
+            && site.same_prefix(&below.route, route)
         {
             return smallvec![run];
         }
