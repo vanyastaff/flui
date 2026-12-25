@@ -391,7 +391,7 @@ mod tests {
     }
 
     fn header() -> serde_json::Value {
-        json!({ "flui_recording": 6, "clock": "virtual", "windows": [{ "window": 1, "scale_factor": 2.0 }] })
+        json!({ "flui_recording": 7, "clock": "virtual", "windows": [{ "window": 1, "scale_factor": 2.0 }] })
     }
 
     /// Recording 7 of the window `w1`, as the app answers its start.

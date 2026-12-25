@@ -3,7 +3,7 @@
 use flui_foundation::PopupId;
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_rendering::context::PaintContext;
-use flui_rendering::layout::{Boundary, Hooks, Render, RenderConfig, Through};
+use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
 
 /// A render object whose child is the page of popup `id`: laid out where its parent places it,
 /// drawn on the popup's surface and left out of the window's picture.
@@ -43,7 +43,7 @@ impl Render for RenderPopup {
     type Children = Through;
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
-        .boundary(Boundary::Popup)
+        .popup(|popup| popup.id)
         .paint(|shown, ctx| {
             ctx.with_popup(shown.node.id, PaintContext::paint_children_in_order);
         });

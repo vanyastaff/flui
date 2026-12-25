@@ -6,10 +6,10 @@ use std::num::{NonZeroI32, NonZeroU8, NonZeroU64};
 use std::sync::Arc;
 use std::time::Duration;
 
-use flui_foundation::DataTransferId;
 use flui_foundation::geometry::{
     DevicePixelRatio, DeviceSize, EdgeInsets, Offset, Point, Rect, Size, WindowMetrics,
 };
+use flui_foundation::{DataTransferId, PopupId};
 use flui_interaction::gesture::GestureDisposition;
 use flui_platform::Availability;
 use flui_platform::PointerFrame;
@@ -423,6 +423,21 @@ fn sample(enumeration: &str, variant: &str) -> Option<Vec<InputRecord>> {
             .on_surface(RecordedSurface::Embedded(
                 NonZeroU64::new(2).expect("nonzero"),
             ))
+            .in_sequence(Some(RecordedSequence::new(
+                NonZeroU64::new(7).expect("nonzero"),
+            ))),
+        )),
+        ("RecordedSurface", "Popup") => one(InputRecord::Input(
+            InputRow::new(
+                WindowId::try_from_raw(1).expect("a nonzero window id"),
+                at(5),
+                at(9),
+                HostInput::Platform(PlatformInput::Pointer(PointerEvent::Down(press(touch())))),
+                InputOutcome::Handled,
+            )
+            .on_surface(RecordedSurface::Popup(PopupId::from_wire(
+                NonZeroU64::new(2).expect("nonzero"),
+            )))
             .in_sequence(Some(RecordedSequence::new(
                 NonZeroU64::new(7).expect("nonzero"),
             ))),
