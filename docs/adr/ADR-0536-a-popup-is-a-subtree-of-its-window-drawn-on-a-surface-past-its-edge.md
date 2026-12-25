@@ -119,7 +119,7 @@ hands placement to the system.
    memory and direction included, in the same layout. After layout, the runtime turns each anchored
    popup that is new, or whose anchor, requested size or placement changed, into a
    `WindowCommand::Popup(PopupCommand::Show(PopupShow))` for its window, before paint: the `PopupId`, a
-   generation the route counts up, the page's size, its corner where the frame placed it (none under
+   generation the popup counts up, the page's size, its corner where the frame placed it (none under
    `Compositor`), the anchor, the placement, the reading direction
    and the stamp of item 8. A host answers nothing that the frame waits for; the frame paints the page
    at its place. The page is drawn at the window's scale on every monitor, so its size in device pixels
@@ -139,8 +139,8 @@ hands placement to the system.
    laid out tight at the rectangle last placed, so the user sees, presses and hears one rectangle. The
    host sets the surface's window geometry (`xdg_surface.set_window_geometry`) to the page, so the
    compositor places the page and not its shadow.
-5. **The popup is a scene node with a surface of its own.** The route puts a `RenderPopup` boundary
-   directly around its page, inside the route's transition, so the menu's fade and scale are drawn on the
+5. **The popup is a scene node with a surface of its own.** The route puts a `RenderPopup` boundary around
+   its page and the page's transition, so the menu's fade and scale are drawn on the
    popup's surface. Its paint is a `Layer::Popup(PopupLayer)` naming the `PopupId`, in the presentation's
    one retained scene: one `SceneWriter` per frame and one patch applied all or nothing, as ADR-0304 §8
    has it. This record adds two rules to that section: a popup boundary's paint anchor is the origin, its
@@ -252,10 +252,15 @@ hands placement to the system.
   `a_press_past_the_window_edge_hits_the_page`, `the_popup_page_reads_the_theme_and_focus_of_its_window`
   (on a surface, with a field focused in it), `two_dismissals_pop_the_route_once` (a dismissal then the
   parent hidden, one result, the page under the route kept), `a_press_in_another_window_dismisses_the_menu`,
-  `a_moved_parent_dismisses_its_menus` (and a change of display alone dismisses nothing),
+  `a_resized_window_dismisses_its_menus`, `a_popup_opened_while_minimized_is_shown_on_return`,
+  `a_page_kept_inside_its_window_opens_no_popup`,
   `a_context_menu_grabs_with_the_stamp_of_its_press`, `a_grown_page_asks_for_its_new_size` and
   `a_removed_route_closes_its_surface_after_its_transition`. The headless host gets a verb that
   dismisses a popup as a system would.
+- `flui-view`: `a_laid_out_popup_is_asked_for_as_it_changes`,
+  `a_laid_out_popup_the_window_refuses_is_dismissed` and
+  `a_window_that_changed_under_its_popup_takes_it_away`, a row for each change of item 9 and for a
+  position measured on another display, which dismisses nothing.
 - `flui-runtime`: `a_placed_answer_of_an_older_generation_is_dropped`,
   `a_queued_page_takes_input_once_its_frame_settles`.
 - `flui-testing`: `a_released_popup_surface_takes_no_input`, `a_press_on_a_popup_replays_to_its_page`.

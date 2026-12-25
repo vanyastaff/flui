@@ -482,6 +482,10 @@ impl UiRuntime {
             first.contain(|| self.window_moved(id));
         }
         first.contain(|| window.drain());
+        // A window back on the screen is asked for the popups it showed none of.
+        if let Some(presentation) = self.presentations.get(id) {
+            first.contain(|| presentation.show_popups());
+        }
         first.resume();
     }
 

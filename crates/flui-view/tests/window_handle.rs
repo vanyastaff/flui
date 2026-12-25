@@ -7,16 +7,18 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::geometry::{Rect, Size};
+use flui_foundation::TextDirection;
+use flui_foundation::geometry::{Point, Rect, Size};
 use flui_objects::RenderSizedBox;
 use flui_platform::popup::{
-    PlacementSide, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
-    PopupPlacement,
+    PlacementSide, PopupArea, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
+    PopupPlacement, WorkAreas,
 };
 use flui_platform::{
-    AdmissionError, AppTitleBar, ControlsOffset, HostNotice, IconImage, SubmitError,
-    SystemControls, WindowCapabilities, WindowCommand, WindowControl, WindowFrame, WindowGeometry,
-    WindowIcon, WindowMode, WindowState,
+    AdmissionError, AppTitleBar, ControlsOffset, DisplayId, DisplayKey, DisplayRegistry,
+    HostNotice, IconImage, SubmitError, SystemControls, WindowCapabilities, WindowCommand,
+    WindowControl, WindowFrame, WindowGeometry, WindowIcon, WindowMode, WindowPosition,
+    WindowState,
 };
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
@@ -37,6 +39,8 @@ struct StubControl {
     capabilities: WindowCapabilities,
     /// Run inside each command it takes, as a window system that answers at once.
     answers: Rc<RefCell<Option<Answer>>>,
+    /// What the window says of itself, in place of the state it starts in.
+    stands: Rc<RefCell<Option<WindowState>>>,
 }
 
 impl Default for StubControl {
@@ -48,12 +52,16 @@ impl Default for StubControl {
                 .publish()
                 .expect("the process has publications left"),
             answers: Rc::default(),
+            stands: Rc::default(),
         }
     }
 }
 
 impl WindowControl for StubControl {
     fn state(&self) -> WindowState {
+        if let Some(stands) = &*self.stands.borrow() {
+            return stands.clone();
+        }
         let size = Size::new(320.0, 240.0);
         WindowState::new(
             WindowGeometry::try_new(None, size).expect("a finite size"),
@@ -901,4 +909,193 @@ fn a_window_without_popups_or_closed_opens_none() {
         1,
         "a closed window is asked nothing"
     );
+}
+
+/// The page of [`page`] laid out at (10, 30) of what lays it out.
+fn laid_out() -> PopupPage {
+    page().at(Point::new(10.0, 30.0))
+}
+
+/// The window of `control` on a display, with a work area around it.
+fn on_a_screen(control: &StubControl, display: DisplayId, at: Point<f64>) -> WindowState {
+    let mut state = control.state();
+    let position = WindowPosition::try_new(display, at).expect("a finite point");
+    state.outer = state.outer.at(Some(position));
+    state.popup_area = screen(Rect::from_ltrb(-100.0, -100.0, 900.0, 700.0));
+    state
+}
+
+fn screen(area: Rect) -> PopupArea {
+    PopupArea::Screen(WorkAreas::try_new([area]).expect("an area"))
+}
+
+/// The page and the generation of every request to show a popup.
+fn shows(submitted: &RefCell<Vec<WindowCommand>>) -> Vec<(PopupPage, PopupGeneration)> {
+    let submitted = submitted.borrow();
+    let shows = submitted.iter().filter_map(|command| match command {
+        WindowCommand::Popup(PopupCommand::Show(show)) => {
+            Some((show.page.clone(), show.generation))
+        }
+        _ => None,
+    });
+    shows.collect()
+}
+
+/// A laid-out page is asked for at the window point the tree puts it at, its anchor along with it,
+/// and again only as the page or that point changes; a window off the screen is asked once it is
+/// back.
+///
+/// Red-check: compare neither the page nor its corner, translate no anchor, or ask a hidden window.
+#[test]
+fn a_laid_out_popup_is_asked_for_as_it_changes() {
+    let control = StubControl::default();
+    let (submitted, stands) = (Rc::clone(&control.submitted), Rc::clone(&control.stands));
+    let display = DisplayRegistry::new()
+        .mint(&DisplayKey::Injected(1))
+        .expect("a display");
+    let seen = on_a_screen(&control, display, Point::new(5.0, 5.0));
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    stands.replace(Some(seen.clone().with_visible(false)));
+    let (popup, _) = listened(&handle);
+    let id = popup.id();
+    let at = |x: f64, y: f64| {
+        source.show_laid_out(|asked| (asked == id).then_some(Point::new(x, y)));
+        let asked = shows(&submitted);
+        submitted.borrow_mut().clear();
+        asked
+    };
+
+    assert_eq!(at(50.0, 60.0), [], "nothing is laid out");
+    popup.lay_out(laid_out());
+    assert_eq!(at(50.0, 60.0), [], "the window is hidden");
+    stands.replace(Some(seen));
+    let moved = PopupPage::new(
+        page().size,
+        Rect::from_ltrb(50.0, 40.0, 100.0, 60.0),
+        PopupPlacement::new(PlacementSide::Below),
+    );
+    let first = PopupGeneration::FIRST;
+    assert_eq!(at(50.0, 60.0), [(moved.at(Point::new(50.0, 60.0)), first)]);
+    popup.lay_out(laid_out());
+    assert_eq!(at(50.0, 60.0), [], "laid out the same, at the same place");
+    assert_eq!(
+        at(10.0, 30.0),
+        [(laid_out(), first.next())],
+        "the page moved"
+    );
+    let grown = laid_out().direction(TextDirection::Rtl);
+    popup.lay_out(grown.clone());
+    assert_eq!(at(10.0, 30.0), [(grown, first.next().next())]);
+    source.show_laid_out(|_| None);
+    assert_eq!(shows(&submitted), [], "the tree holds no page of it");
+}
+
+/// A page the window refuses to show leaves no popup that is open and shown nowhere.
+///
+/// Red-check: log the refusal alone.
+#[test]
+fn a_laid_out_popup_the_window_refuses_is_dismissed() {
+    let (source, handle) = mount(Some(StubControl::default()));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    let (popup, heard) = listened(&handle);
+    let mut nowhere = laid_out();
+    nowhere.anchor = Rect::from_ltrb(f64::NAN, 0.0, 1.0, 1.0);
+    popup.lay_out(nowhere);
+    source.show_laid_out(|_| Some(Point::ZERO));
+    source.show_laid_out(|_| Some(Point::ZERO));
+    assert_eq!(
+        *heard.borrow(),
+        [PopupEvent::Dismissed(PopupDismissal::System)]
+    );
+}
+
+/// A window that moved, was resized or left the screen takes its popups away, as does a monitor
+/// that goes from under one; a position measured on another display is no move.
+///
+/// Red-check: drop any one comparison of the window with what it was, or compare positions across
+/// displays.
+#[test]
+fn a_window_that_changed_under_its_popup_takes_it_away() {
+    let displays = DisplayRegistry::new();
+    let mut display = |key| {
+        displays
+            .mint(&DisplayKey::Injected(key))
+            .expect("a display")
+    };
+    let (one, two) = (display(1), display(2));
+    let at = Point::new(5.0, 5.0);
+    type Change = fn(&mut WindowState);
+    let rows: [(&str, DisplayId, Point<f64>, Change, bool); 9] = [
+        ("a title", one, at, |state| state.title = None, true),
+        ("a move", one, Point::new(6.0, 5.0), |_| {}, false),
+        (
+            "a remeasured position",
+            two,
+            Point::new(6.0, 5.0),
+            |_| {},
+            true,
+        ),
+        (
+            "a move to another display",
+            two,
+            at,
+            |state| state.popup_area = screen(Rect::from_ltrb(-99.0, -100.0, 901.0, 700.0)),
+            false,
+        ),
+        (
+            "a resize",
+            one,
+            at,
+            |state| state.content_size = page().size,
+            false,
+        ),
+        ("hidden", one, at, |state| state.visible = false, false),
+        (
+            "minimized",
+            one,
+            at,
+            |state| state.mode = WindowMode::Minimized,
+            false,
+        ),
+        (
+            "its monitor gone",
+            one,
+            at,
+            |state| state.popup_area = screen(Rect::from_ltrb(900.0, 0.0, 1900.0, 700.0)),
+            false,
+        ),
+        (
+            "no room for popups",
+            one,
+            at,
+            |state| state.popup_area = PopupArea::Inside,
+            false,
+        ),
+    ];
+    for (change, display, at_now, alter, stays) in rows {
+        let control = StubControl::default();
+        let (submitted, stands) = (Rc::clone(&control.submitted), Rc::clone(&control.stands));
+        let before = on_a_screen(&control, one, at);
+        let mut after = on_a_screen(&control, display, at_now);
+        alter(&mut after);
+        let (source, handle) = mount(Some(control));
+        let (source, handle) = (source.expect("source"), handle.expect("window"));
+        stands.replace(Some(before));
+        let (popup, heard) = listened(&handle);
+        popup.show(laid_out()).expect("shown");
+        source.publish(after.clone());
+        assert_eq!(*heard.borrow(), [], "{change}: not inside the publication");
+        source.drain();
+        source.publish(after);
+        source.drain();
+        let gone = PopupEvent::Dismissed(PopupDismissal::WindowChanged);
+        let told = if stays { vec![] } else { vec![gone] };
+        assert_eq!(*heard.borrow(), told, "{change}");
+        let closes = popup_commands(&submitted)
+            .iter()
+            .filter(|(_, show)| show.is_none())
+            .count();
+        assert_eq!(closes, usize::from(!stays), "{change}: the window is told");
+    }
 }
