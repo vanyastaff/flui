@@ -54,7 +54,7 @@ fn oklab_and_1024_stop_gradients_and_tile_modes_read_back() {
         "Oklab midpoint of Red..Cyan matches Ottosson [209, 170, 149]: {oklab_mid:?}"
     );
 
-    // 2. 1024-stop single gradient draw (> 256 legacy cap, spanning 2 stop-texture rows)
+    // 2. 1024-stop single gradient draw (over 256 stops, spanning 2 stop-texture rows)
     //    with a narrow green pulse strictly in row 1 (stops 512..=528, texels 1024..=1057)
     //    covering fragment centre x=32.5 (stop ~519.5), so any 2-stop endpoint interpolation
     //    or row-0 truncation renders black at (32, 32).

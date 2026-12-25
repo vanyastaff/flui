@@ -6,8 +6,7 @@
 //! layer, and no test there pins it; this suite knows nothing about
 //! viewports.
 //!
-//! **The modes.** The backend used to take a clip layer's `Clip` and discard
-//! it, so all three clipped modes were one picture. Now:
+//! **The modes.** Each clipped mode of a layer is a picture of its own:
 //!
 //! - a **rounded** clip honours `HardEdge` vs `AntiAlias`;
 //! - rect and curved clip chains count the samples of one grid inside every clip;
@@ -492,10 +491,9 @@ fn an_empty_clip_path_clips_everything() {
         return;
     };
 
-    // Both modes, because `AntiAliasWithSaveLayer` now opens an offscreen for a
-    // path clip where it never did before — so an empty path hands
-    // `save_layer_clipped` a zero-area `clip_bounds()`, a state this change
-    // created. Asserting only the layerless mode would leave it unexercised.
+    // Both modes: `AntiAliasWithSaveLayer` opens an offscreen for a path clip,
+    // so an empty path hands `save_layer_clipped` a zero-area `clip_bounds()`
+    // that the layerless mode never makes.
     for behavior in [Clip::AntiAlias, Clip::AntiAliasWithSaveLayer] {
         let tree = inside_a_clip(
             behavior,

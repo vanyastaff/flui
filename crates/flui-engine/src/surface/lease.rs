@@ -161,15 +161,10 @@ pub(crate) fn probe_target(target: &Arc<dyn WindowTarget>) -> Result<()> {
 
 impl<S> Drop for SurfaceLease<S> {
     fn drop(&mut self) {
-        // Harnesses assert this line on both close routes (the window system's
-        // close and a programmatic one). It is the only executed
-        // witness that the surface — and this lease's `Arc` clone of the
-        // target — was actually released rather than orphaned.
-        //
-        // `debug`, not `trace`: a lease is released far less often than a
-        // surface is acquired (once per window life, not once per frame),
-        // so it does not need `surface_acquired`'s per-frame trace budget —
-        // a harness filtering `flui.gpu` broadly captures it either way.
+        // The one line of a log that shows the surface, and this lease's
+        // `Arc` clone of its target, released rather than orphaned. `debug`,
+        // not `trace`: a lease is released once in a window's life, not once a
+        // frame.
         tracing::debug!(
             target: "flui.gpu",
             event = "surface_released",

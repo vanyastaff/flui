@@ -58,15 +58,14 @@
 use super::generated::color_matrix;
 use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
 
-// ── Byte-identity gate ────────────────────────────────────────────────────────
+// ── Layout gate ───────────────────────────────────────────────────────────────
 //
-// These const assertions are the layout gate.  If wgsl_bindgen generates a
-// struct whose layout differs from the hand-written `ColorMatrixUniform`, this
-// file will fail to compile — which is the correct signal to stop and report
-// BLOCKED rather than silently absorb a layout divergence.
+// The uniform bytes go to the GPU as the Rust struct lays them out, so the
+// generated `ColorMatrixUniforms` must place every field where `color_matrix.wgsl` reads
+// it: a generator or a type map that moves one fails these assertions.
 
-/// The generated `ColorMatrixUniforms` must be exactly 80 bytes — matching the
-/// WGSL `ColorMatrixUniforms` struct and the former hand-written `ColorMatrixUniform`.
+/// The generated `ColorMatrixUniforms` must be exactly 80 bytes: the size of the
+/// WGSL `ColorMatrixUniforms` struct.
 const _GENERATED_COLOR_MATRIX_UNIFORMS_SIZE_CHECK: () = {
     assert!(std::mem::size_of::<color_matrix::ColorMatrixUniforms>() == 80);
 };
