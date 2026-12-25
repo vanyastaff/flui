@@ -1509,15 +1509,19 @@ Each change carries its `changelog.d` fragment (§8).
 
 - Good, because each list has one entry per placeholder, present or `None`.
 - Good, because the ordinal is derived and has no lifetime, and the id lives where edits are.
-- Good, because Parley 0.14.0 already places, reorders and justifies a box as a cluster.
+- Good, because Parley 0.14.0 already places, reorders and justifies a box as a cluster, and
+  the pipeline of `main` already moves a shaping to other rules without shaping it.
 - Good, because no text is altered on its way into a value, so the store holds what the
   platform holds.
 - Good, because a write that hands a chip's character back keeps the chip, whatever the text
-  around it became, and `set_text(text())` changes nothing.
+  around it became and however much of the value the write covers, and `set_text(text())`
+  changes nothing.
 - Bad, because the span types change for every caller.
 - Bad, because a foreign U+FFFC in a field is visible.
 - Bad, because equal counts are read as "the same characters in the same order": a paste that
   holds one U+FFFC over a selection that holds one chip keeps the chip (§9).
+- Bad, because a write the text cannot place inside a run of chips removes the run's chips
+  where a guess would have kept all but one.
 
 ### 2. Flutter's form
 
@@ -1566,7 +1570,7 @@ Each change carries its `changelog.d` fragment (§8).
   from the incoming text: the store holds another text than the platform's copy of the
   document, and every offset the platform sends after it is off by one. On the web the
   platform's copy is the element's value, which the host would have to rewrite under the
-  input method (`text/web.rs:370`).
+  input method (`text/web.rs:363`).
 - Bad, because an input method that writes back the text of a range that holds a chip, as a
   reconversion committed unchanged or cancelled does, has the chip's character removed from
   what it wrote: the chip is deleted by a write that kept it.
@@ -1617,12 +1621,52 @@ Each change carries its `changelog.d` fragment (§8).
   chip while it removes the others of the range, which is the wrong identity the drivers
   rule out.
 
+### 13. The count read over the whole range of a write
+
+- Good, because the rule has two cases and no narrowing to state.
+- Bad, because the answer then depends on who writes. In a value of two chips, the old text
+  less the first chip's character removes that chip when a host that diffs by the caret
+  writes it (`text/ime.rs:82`), and removes both, leaving the second as a visible character,
+  when `set_text` or a screen reader writes the same text.
+- Bad, because the narrowing is then a rule two hosts hold and the seam does not.
+- Bad, because assistive technology could not set the value of a field that holds chips
+  without either losing them all or being refused.
+
+### 14. A narrowing that always takes the shared start first
+
+- Good, because a whole value written with one of several adjacent chips gone keeps the
+  others.
+- Bad, because it keeps the first ones: the text of three adjacent chips less the second
+  leaves the first and the second chip's ids on the two characters, and the application
+  shows the removed recipient in place of the third. The same holds for a chip and the text
+  up to the next chip removed in one write. That is the wrong identity the drivers rule out,
+  and nothing shows it.
+
+### 15. A field with a placeholder is laid out as one paragraph
+
+- Good, because `LongTextPainter` does not change, and `TextPainter` already serves spans.
+- Bad, because the field then has two layouts that trade places when the first chip is
+  inserted: a long message with one mention pays for the whole text on every key, which is
+  the cost ADR-0492 removed, and every query of the field has two answers to keep alike.
+
+### 16. Box sizes as part of what a text is shaped from
+
+- Good, because the cache's key keeps its three parts.
+- Bad, because a child that changes its size then costs a shaping of the whole text, which
+  is what Flutter pays and the first target rules out, and a paragraph kept by the cache
+  would be found only at the box sizes it was shaped with.
+
 ## More information
 
 - Parley: `InlineBox` and its rules (`parley-0.14.0/src/inline_box.rs:15`, the baseline at
-  `:33`), `Layout::edit_inline_box` (`src/layout/layout.rs:179`), `PositionedInlineBox`
-  (`src/layout/line.rs:237`), the box placed inside its run (`line.rs:386`), a box's parent
-  style (`src/builder.rs:620`), `AlignmentBaseline` (`src/style/mod.rs:138`) and
+  `:33`), `Layout::edit_inline_box` (`src/layout/layout.rs:179`, "The changes do not apply to
+  line breaks and line metrics until the layout is (re-)broken" at `:174`) and
+  `place_inline_object`, which sets the box's advance at the edit (`src/layout/data.rs:323`),
+  `Layout::inline_boxes` (`layout.rs:168`), `PositionedInlineBox` (`src/layout/line.rs:237`),
+  the box found inside its run (`line.rs:386`), a box's parent style (`src/builder.rs:620`),
+  the two assertions of a built layout (`builder.rs:596`, `:603`),
+  `RangedBuilder::push_shaping_split` (`builder.rs:87`, "Currently, this also introduces a
+  grapheme boundary" at `:81`), `AlignmentBaseline` (`src/style/mod.rs:138`) and
   `VerticalAlign` (`:186`); a box as a grapheme of its own in
   `parley_engine-0.14.0/src/analyzer.rs:126`. The published crate carries no changelog, so
   each claim about Parley here is one about that source.
@@ -1636,21 +1680,26 @@ Each change carries its `changelog.d` fragment (§8).
   cause in Flutter. Also not read: the code of Flutter's engine that places a `middle`
   placeholder. §3 goes by the API's documentation, and the consequence that names the
   difference from Flutter rests on it. No Flutter issue about the dry layout of an inline
-  child was looked for: the dry rule of §5 follows from FLUI's own dry-layout contract.
-- Not run: `Middle` through Parley's shift, a box under a justified right-to-left line, the
+  child was looked for: the dry rule of §5 follows from FLUI's own layout contract.
+- Not run: `Middle` through Parley's shift, a box under a justified right-to-left line, a box
+  as a unit of a start or a middle ellipsis, the content widths read after an edited box, the
   walk of §6 with a region among the children, and a chip's node under a field's. The rows of
   "Confirmation" settle each; a row that fails for a cause in Parley is reported upstream and
   listed in `docs/gaps.md`, not worked around with a second placement pass.
 - Not known until a device run: whether an input method removes a chip's character in one
-  write and writes it back in a later one. §9's rule reads one write, so that chip returns as
-  a character, and the remedy is an origin that carries ids (§10). Also not known: what each
-  host's screen reader speaks at the U+FFFC of a field's value. Both are rows the field
-  change owes (`crates/flui-native/platform-parity.toml`).
-- Truncation on `main` cuts at one byte offset (`shape.rs:948`), so the placeholders a layout
-  cuts are the last ones in text order. No reader of §5 relies on that: the list is indexed by
-  ordinal.
-- Revisit when the field gains an undo stack or a clipboard format of its own (a removed chip
-  then has a value to return from), when the controller gains formatters (the place to remove
-  a foreign U+FFFC), when a device run shows an input method that restores a chip's character
-  across two writes, or when a paragraph needs a box the text flows around: Parley's
-  `FloatedBox` is the form, and it is a second kind of box, not a placeholder.
+  write and writes it back in a later one. §9 reads one write, so that chip returns as a
+  character and the field's undo restores it; the remedy without an undo is an origin that
+  carries ids (§10). Also not known: which undo a chord reaches in a browser (§10), what each
+  host's screen reader speaks at the U+FFFC of a field's value, and whether one that sets the
+  value writes the character back. All are rows the field change owes
+  (`crates/flui-native/platform-parity.toml`).
+- The text family's move to ADR-0521's form and the paragraph change are two changes whose
+  order this record does not fix. §5 states what each form holds, and the tests of
+  "Confirmation" are written through the harness and hold in both.
+- Revisit when the field gains a clipboard format of its own (a cut chip then has a value to
+  return from), when the controller gains formatters (the place to remove a foreign U+FFFC),
+  when a device run shows an input method that restores a chip's character across two
+  writes, when an application needs a value restored under its old ids, which a restore of
+  a snapshot into the controller that made it would give, or when a paragraph needs a box the
+  text flows around: Parley's `FloatedBox` is the form, and it is a second kind of box, not a
+  placeholder.
