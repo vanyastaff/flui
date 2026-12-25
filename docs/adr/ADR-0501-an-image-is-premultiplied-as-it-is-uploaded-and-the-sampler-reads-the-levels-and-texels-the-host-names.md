@@ -96,7 +96,8 @@ pixel and every picture is still the one the walk draws.
   the queue in one piece. One packed into the atlas is copied whole, at most 256 KB.
 - An image of wide-gamut half floats and a `KTX2` image whose texels reach the upload as `RGBA8`, plain or
   decoded from blocks, are premultiplied the same way, a level at a time. Half floats are multiplied
-  without the processor's conversions and without a branch, 2.4 ms a megapixel in the container.
+  without the processor's conversions and without a branch, 2.4 ms a megapixel in the container (its
+  conversions, by the `half` crate, take as long).
 - Blocks the device samples cannot be multiplied: a translucent image of them stays straight.
   `Ktx2Image::is_opaque` says which are, from the blocks alone and once, as the container is parsed:
   `BC7`, `BC3`, `BC1` RGBA, `ETC2` RGBA and `ASTC` blocks each say whether a texel of theirs lets light
