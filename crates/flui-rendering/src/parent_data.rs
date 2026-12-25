@@ -12,7 +12,8 @@
 //! ├── SliverParentData                  slivers in a viewport
 //! ├── SliverPhysicalParentData
 //! ├── SliverCrossAxisParentData
-//! └── SliverMultiBoxAdaptorParentData   lazy lists and grids
+//! ├── SliverMultiBoxAdaptorParentData   lazy lists and grids
+//! └── CellParentData                    lazy cells of a two-axis viewport
 //! ```
 //!
 //! Siblings are the parent's ordered `children` list in the render tree, so
@@ -24,6 +25,7 @@ use std::fmt::Debug;
 
 mod box_parent_data;
 mod box_variants;
+mod lazy_slot;
 mod sliver_cross_axis;
 mod sliver_parent_data;
 mod sliver_variants;
@@ -33,6 +35,7 @@ pub use box_parent_data::BoxParentData;
 pub use box_variants::{
     FlexFit, FlexParentData, HorizontalInsets, MultiChildLayoutParentData, StackParentData,
 };
+pub use lazy_slot::{CellParentData, LazyParentData, LazySlot, lazy_slot_of};
 pub(crate) use sealed::CloneParentData;
 pub use sliver_cross_axis::{SliverCrossAxisAllocation, SliverCrossAxisParentData};
 pub use sliver_parent_data::SliverParentData;

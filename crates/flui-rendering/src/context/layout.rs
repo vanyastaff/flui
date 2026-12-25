@@ -46,6 +46,7 @@ use flui_foundation::geometry::{Offset, Size};
 
 use crate::{
     constraints::{BoxConstraints, Constraints, SliverConstraints, SliverGeometry},
+    lazy::{DemandPass, LazyDemand, LazyKey},
     parent_data::ParentData,
     protocol::{
         BoxChildSize, BoxProtocol, ChildLayout, ErasedLayoutContext, Protocol, SliverProtocol,
@@ -189,6 +190,32 @@ impl<'ctx, P: Protocol, A: Arity, PD: ParentData + Default> LayoutContext<'ctx, 
     #[must_use]
     pub fn descendant_layout_provisional(&self) -> bool {
         self.walk.descendant_layout_provisional()
+    }
+
+    // ════════════════════════════════════════════════════════════════════════
+    // CHILDREN BUILT ON DEMAND
+    // ════════════════════════════════════════════════════════════════════════
+
+    /// Opens this pass's statement of the children the node wants built, over the demand the
+    /// render object holds (see [`crate::lazy`]).
+    ///
+    /// The pass changes nothing until [`Self::retain`] commits it: a layout that returns early
+    /// or unwinds leaves the last committed demand as it was.
+    pub fn demand_pass<'d, K: LazyKey>(
+        &mut self,
+        demand: &'d mut LazyDemand<K>,
+    ) -> DemandPass<'d, K> {
+        DemandPass::open(demand, self.walk.serves_lazy_children())
+    }
+
+    /// Commits `pass` with `region`, the keys the node keeps built, as the whole of its demand:
+    /// a wanted key outside the region is dropped, and the node is recorded for its host, which
+    /// evicts the children the region does not contain and builds the wanted ones between two
+    /// layout passes of the frame. States nothing when no pipeline lays the node out.
+    pub fn retain<K: LazyKey>(&mut self, pass: DemandPass<'_, K>, region: K::Region) {
+        if pass.commit(region) {
+            self.walk.note_lazy_demand();
+        }
     }
 }
 

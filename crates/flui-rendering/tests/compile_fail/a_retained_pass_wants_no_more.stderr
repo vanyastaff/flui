@@ -1,0 +1,9 @@
+error[E0382]: borrow of moved value: `pass`
+  --> tests/compile_fail/a_retained_pass_wants_no_more.rs:10:5
+   |
+ 8 |     let mut pass = ctx.demand_pass(demand);
+   |         -------- move occurs because `pass` has type `DemandPass<'_, usize>`, which does not implement the `Copy` trait
+ 9 |     ctx.retain(pass, IndexBand::new(0..1));
+   |                ---- value moved here
+10 |     pass.want(0);
+   |     ^^^^ value borrowed here after move

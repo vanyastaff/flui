@@ -13,9 +13,11 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::{RenderId, Variable};
 use flui_objects::RenderTransform;
 use flui_rendering::{
+    RenderUpdateImpact,
     constraints::BoxConstraints,
     context::BoxLayoutContext,
-    parent_data::SliverMultiBoxAdaptorParentData,
+    lazy::CellIndex,
+    parent_data::{LazySlot, SliverMultiBoxAdaptorParentData, SliverSlot},
     testing::{
         FrameRun, Probe, RenderTester, TreeNode, box_node, edit_render_object, update_render_object,
     },
@@ -1600,5 +1602,41 @@ fn a_child_whose_move_failed_to_wake_the_host_leaves_its_old_parent() {
         while_the_host_fails_to_wake(&mut run, |run| change(run, ids));
         run.pump();
         assert_eq!(labels(&run), ["a2", "b1", "b2", "a1"]);
+    }
+}
+
+/// A child that keeps its place in the set is described again when it moved: the record of a
+/// kept subtree holds the whole position its host stamped. A separator has no place in the set
+/// at any index.
+#[test]
+fn a_kept_subtree_whose_lazy_slot_moved_is_assembled_again() {
+    let stamp = |run: &mut FrameRun, slot: LazySlot| {
+        let row = run.id("row");
+        let _none = run
+            .owner_mut()
+            .update_parent_data(row, |data| {
+                slot.stamp(data);
+                RenderUpdateImpact::NONE
+            })
+            .expect("the row is live");
+        mark(run, "root");
+        run.pump();
+        walked(run)
+    };
+    let cell = |row| LazySlot::Cell(CellIndex { row, column: 2 });
+    let separator = |index| LazySlot::Index(SliverSlot::unindexed(index));
+    for [first, moved] in [[cell(0), cell(1)], [separator(3), separator(5)]] {
+        let mut run = page([group("row", ["a", "b"])]);
+        stamp(&mut run, first);
+        assert_eq!(
+            stamp(&mut run, first),
+            (1, 1),
+            "{first:?} stands: the row is kept"
+        );
+        assert_eq!(
+            stamp(&mut run, moved),
+            (2, 2),
+            "the row is described at {moved:?}, and its leaves are kept"
+        );
     }
 }

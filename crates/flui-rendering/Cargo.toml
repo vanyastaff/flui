@@ -57,6 +57,11 @@ path = "tests/child_edit_allocations.rs"
 name = "layout_cache_allocations"
 path = "tests/layout_cache_allocations.rs"
 
+# Same reason: a counting global allocator.
+[[test]]
+name = "lazy_demand_allocations"
+path = "tests/lazy_demand_allocations.rs"
+
 # The counted perf scenarios, which hold `perf/baseline/` when
 # `FLUI_PERF_BASELINE` asks (ADR-0396). A target of its own, not a module of
 # `rendering_it`: it installs a counting global allocator and reads the

@@ -20,7 +20,7 @@ use flui_foundation::geometry::{Offset, canonical_bits_f64};
 /// Minted by the sparse host, inherited through however many component
 /// elements sit between it and the child's first render descendant, and
 /// consumed once at adopt time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SliverSlot {
     /// The logical index: what layout and the band walk key on.
     pub logical: usize,

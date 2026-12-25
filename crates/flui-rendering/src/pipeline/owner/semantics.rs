@@ -29,6 +29,7 @@ use std::rc::Rc;
 
 use crate::{
     error::SemanticsError,
+    parent_data::{LazySlot, lazy_slot_of},
     pipeline::scheduler::PhaseKind,
     storage::{RenderNode, RenderTree},
     traits::SemanticsClip,
@@ -1768,12 +1769,15 @@ fn offer_semantic_index_to_fragments(
     }
 }
 
+/// The position a lazy host stamped into this node's parent data.
+fn stamped_slot(node: &RenderNode) -> Option<LazySlot> {
+    lazy_slot_of(node.parent_data()?)
+}
+
 /// The place among the members of its set that a lazy host stamped into this
 /// node's parent data.
 fn stamped_semantic_index(node: &RenderNode) -> Option<usize> {
-    node.parent_data()?
-        .downcast_ref::<crate::parent_data::SliverMultiBoxAdaptorParentData>()?
-        .semantic_index
+    stamped_slot(node)?.position_in_set()
 }
 
 /// Publish a lazy sliver child's position in the set, from the index its host

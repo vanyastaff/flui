@@ -13,6 +13,7 @@ use flui_semantics::{AccessibilityNodeId, SemanticsNode, SemanticsTree};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
+use crate::parent_data::LazySlot;
 use crate::storage::RenderNode;
 
 use super::super::eviction::evict_records;
@@ -22,7 +23,7 @@ use super::marks::MarkedPaths;
 use super::regions::{AssemblyRegions, SemanticsSource};
 use super::{
     Inherited, LastPass, SemanticsAssemblyContext, SemanticsChild, SemanticsFragment,
-    SemanticsFragments, stamped_semantic_index,
+    SemanticsFragments, stamped_slot,
 };
 
 /// All a subtree's semantics take from above it but where it stands.
@@ -157,8 +158,8 @@ pub(super) struct SubtreeRecord {
     /// The child's, which every layout of it advances.
     layout_generation: u64,
     parent: RenderId,
-    /// Its place among the members of the lazy host `parent`.
-    semantic_index: Option<usize>,
+    /// Its position under the lazy host `parent`.
+    lazy_slot: Option<LazySlot>,
     blocks_previous_siblings: bool,
     nodes: SmallVec<[RecordedNode; 1]>,
 }
@@ -209,7 +210,7 @@ impl SubtreeRecord {
             reach: fragments.reach,
             layout_generation: child.node.layout_generation(),
             parent: child.parent,
-            semantic_index: stamped_semantic_index(child.node),
+            lazy_slot: stamped_slot(child.node),
             blocks_previous_siblings: fragments.blocks_previous_siblings,
             nodes,
         })
@@ -229,7 +230,7 @@ impl SubtreeRecord {
         self.layout_generation == child.node.layout_generation()
             && !child.node.layout_unsettled()
             && self.parent == child.parent
-            && self.semantic_index == stamped_semantic_index(child.node)
+            && self.lazy_slot == stamped_slot(child.node)
             && (std::ptr::eq(&raw const *self.surroundings, child.surroundings)
                 && self.at == child.at
                 || child

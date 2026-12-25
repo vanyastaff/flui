@@ -62,11 +62,11 @@ pub use relocation::{
 pub use semantics::SemanticsAssembly;
 pub use tree_edit::{ParentDataSlot, RenderChildrenEdit};
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::Matrix4;
+use flui_foundation::{RenderId, SlotSet};
 
 use flui_semantics::SemanticsOwner;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -434,6 +434,15 @@ pub struct PipelineOwner {
     /// nodes.
     pending_retain_bands: Vec<(RenderId, usize, usize)>,
 
+    /// The lazy render objects with a committed demand their host has not served in full.
+    ///
+    /// A layout walk records a node here as its pass commits
+    /// ([`LayoutContext::retain`](crate::context::LayoutContext::retain)). The host copies the
+    /// ids, serves each, and takes an id out once nothing it asked for is left unbuilt
+    /// ([`Self::settle_lazy_host`]). The removal of a node takes its id out too, so the set is
+    /// bounded by the lazy render objects alive, whether or not a host serves them.
+    pending_lazy_hosts: RefCell<SlotSet<RenderId>>,
+
     /// Monotonic work totals since construction, read through
     /// [`Self::counters`]. `layout_roots` is not stored here: the scheduler
     /// already counts it and the accessor fills it in.
@@ -484,6 +493,25 @@ impl std::fmt::Debug for PipelineOwner {
 // ============================================================================
 
 impl PipelineOwner {
+    /// Copies the lazy render objects with a committed demand into `hosts`, in the order they
+    /// committed. The ids stay recorded until [`Self::settle_lazy_host`].
+    pub fn copy_pending_lazy_hosts(&self, hosts: &mut Vec<RenderId>) {
+        hosts.clear();
+        hosts.extend_from_slice(self.pending_lazy_hosts.borrow().as_slice());
+    }
+
+    /// Whether `id` is a live lazy render object with a committed demand.
+    #[must_use]
+    pub fn is_pending_lazy_host(&self, id: RenderId) -> bool {
+        self.pending_lazy_hosts.borrow().contains(id)
+    }
+
+    /// Takes `id` out of the lazy render objects with a committed demand: its host read the
+    /// demand and left no key of it unbuilt.
+    pub fn settle_lazy_host(&mut self, id: RenderId) {
+        self.pending_lazy_hosts.get_mut().remove(id);
+    }
+
     /// Takes all child-build requests accumulated during the most recent
     /// layout pass, leaving the buffer empty.
     ///

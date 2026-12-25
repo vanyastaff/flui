@@ -631,6 +631,7 @@ impl PipelineOwner {
             // The lines this walk's layouts read across a relayout boundary,
             // compared after a later walk below them (ADR-0433 §2).
             &self.baseline_reads,
+            &self.pending_lazy_hosts,
             crate::pipeline::TextLender::new(
                 text.cell(),
                 &self.text_measurers,

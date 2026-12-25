@@ -2,6 +2,7 @@
 //! the node it lays out.
 
 use flui_foundation::geometry::Offset;
+use flui_foundation::{RenderId, SlotSet};
 
 use super::protocol::Protocol;
 use crate::{error::RenderResult, parent_data::ParentData, pipeline::TextSource};
@@ -62,6 +63,13 @@ pub trait ErasedLayoutContext<P: Protocol> {
 
     /// Whether this node or a descendant marked its layout provisional during this node's pass.
     fn descendant_layout_provisional(&self) -> bool;
+
+    /// Whether the node is laid out by a pipeline, whose hosts serve what a lazy object asks for.
+    fn serves_lazy_children(&self) -> bool;
+
+    /// Records the node among the hosts with a committed demand
+    /// ([`LazyDemand`](crate::lazy::LazyDemand)).
+    fn note_lazy_demand(&mut self);
 }
 
 /// The walk's answers to a node without children.
@@ -72,6 +80,8 @@ pub struct LeafLayoutContext<'ctx, P: Protocol> {
     constraints: P::Constraints,
     pub(super) text: TextSource<'ctx>,
     pub(super) dry_cache_invalidated: bool,
+    /// Where the leaf records a demand; `None` outside a walk, where no host serves one.
+    lazy_host: Option<LazyHostRecord<'ctx>>,
     provisional: bool,
 }
 
@@ -87,11 +97,17 @@ impl<P: Protocol> std::fmt::Debug for LeafLayoutContext<'_, P> {
 
 impl<'ctx, P: Protocol> LeafLayoutContext<'ctx, P> {
     /// The answers to a leaf laid out under `constraints` that measures its text through `text`.
-    pub(crate) fn new(constraints: P::Constraints, text: TextSource<'ctx>) -> Self {
+    /// `lazy_host` is what a walk gives a node that may ask for children, and `None` outside one.
+    pub(crate) fn new(
+        constraints: P::Constraints,
+        text: TextSource<'ctx>,
+        lazy_host: Option<LazyHostRecord<'ctx>>,
+    ) -> Self {
         Self {
             constraints,
             text,
             dry_cache_invalidated: false,
+            lazy_host,
             provisional: false,
         }
     }
@@ -157,6 +173,16 @@ impl<P: Protocol> ErasedLayoutContext<P> for LeafLayoutContext<'_, P> {
     fn descendant_layout_provisional(&self) -> bool {
         self.provisional
     }
+
+    fn serves_lazy_children(&self) -> bool {
+        self.lazy_host.is_some()
+    }
+
+    fn note_lazy_demand(&mut self) {
+        if let Some(host) = self.lazy_host {
+            host.note();
+        }
+    }
 }
 
 /// How a layout context learns that a descendant's layout was degraded
@@ -221,5 +247,26 @@ impl<'ctx> ProvisionalProbe<'ctx> {
     #[must_use]
     pub(crate) fn provisional(&self) -> bool {
         self.events.get() > self.baseline
+    }
+}
+
+/// Where a node laid out by a walk records that it committed a demand: the pipeline's set of
+/// hosts, and the node's id in it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LazyHostRecord<'ctx> {
+    hosts: &'ctx std::cell::RefCell<SlotSet<RenderId>>,
+    node: RenderId,
+}
+
+impl<'ctx> LazyHostRecord<'ctx> {
+    /// The record of `node` in `hosts`.
+    #[must_use]
+    pub(crate) fn new(hosts: &'ctx std::cell::RefCell<SlotSet<RenderId>>, node: RenderId) -> Self {
+        Self { hosts, node }
+    }
+
+    /// Records the node, which is in the set once however many passes it commits.
+    pub(crate) fn note(self) {
+        self.hosts.borrow_mut().insert(self.node);
     }
 }

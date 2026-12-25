@@ -12,7 +12,8 @@ use crate::{
     protocol::{
         box_protocol::BoxChildIntrinsicCallback,
         erased_layout::{
-            DegradationProbe, ErasedLayoutContext, LeafLayoutContext, ProvisionalProbe,
+            DegradationProbe, ErasedLayoutContext, LazyHostRecord, LeafLayoutContext,
+            ProvisionalProbe,
         },
         protocol::{Protocol, sealed},
     },
@@ -346,6 +347,7 @@ pub(crate) struct DriverSliverLayoutContext<'ctx> {
     pub(crate) children: &'ctx mut [ErasedSliverChildState],
     pub(crate) degradation: DegradationProbe<'ctx>,
     pub(crate) provisional: ProvisionalProbe<'ctx>,
+    pub(crate) lazy_host: LazyHostRecord<'ctx>,
     pub(crate) layout_child: DriverSliverChildLayoutCallback<'ctx>,
     pub(crate) layout_box_child: ErasedBoxChildLayoutCallback<'ctx>,
     pub(crate) box_child_intrinsic: BoxChildIntrinsicCallback<'ctx>,
@@ -445,6 +447,14 @@ impl ErasedLayoutContext<SliverProtocol> for DriverSliverLayoutContext<'_> {
 
     fn descendant_layout_provisional(&self) -> bool {
         self.provisional.provisional()
+    }
+
+    fn serves_lazy_children(&self) -> bool {
+        true
+    }
+
+    fn note_lazy_demand(&mut self) {
+        self.lazy_host.note();
     }
 }
 

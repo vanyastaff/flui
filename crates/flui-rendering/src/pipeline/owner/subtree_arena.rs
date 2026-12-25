@@ -23,7 +23,7 @@ use crate::storage::{EnterRefusal, EnteredNode, TreeLease};
 
 use std::marker::PhantomData;
 
-use flui_foundation::RenderId;
+use flui_foundation::{RenderId, SlotSet};
 
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
@@ -32,7 +32,9 @@ use std::cell::{Cell, RefCell};
 use crate::{
     constraints::{BoxConstraints, SliverConstraints, SliverGeometry},
     parent_data::ParentData,
-    protocol::{BoxProtocol, DegradationProbe, Protocol, ProvisionalProbe, SliverProtocol},
+    protocol::{
+        BoxProtocol, DegradationProbe, LazyHostRecord, Protocol, ProvisionalProbe, SliverProtocol,
+    },
     storage::{ErasedConstraints, RenderNode, RenderTree},
 };
 
@@ -404,6 +406,9 @@ pub(super) struct SubtreeArena<'tree> {
     /// The owner's record of the baseline reads whose chain crossed a
     /// relayout boundary (ADR-0433 §2), written as each read returns.
     baseline_reads: &'tree super::baseline_reads::BaselineReads,
+    /// The owner's set of the hosts with a committed demand, written as each demand commits, so
+    /// that a walk that unwinds has recorded what a finished one has.
+    lazy_hosts: &'tree RefCell<SlotSet<RenderId>>,
     /// Every degradation event of this walk: a layout that failed and handed
     /// its caller a stand-in, or a poisoned node that served one.
     ///
@@ -433,6 +438,7 @@ impl<'tree> SubtreeArena<'tree> {
         layout_poison: &'tree LayoutPoison,
         buffers: &'tree LayoutBuffers,
         baseline_reads: &'tree super::baseline_reads::BaselineReads,
+        lazy_hosts: &'tree RefCell<SlotSet<RenderId>>,
         text: TextLender<'tree>,
     ) -> Self {
         Self {
@@ -452,6 +458,7 @@ impl<'tree> SubtreeArena<'tree> {
             baseline_reads,
             degradation_events: Cell::new(0),
             provisional_events: Cell::new(0),
+            lazy_hosts,
             dry_cache_invalidations: RefCell::new(Vec::new()),
             _lifetime: PhantomData,
         }
@@ -493,6 +500,11 @@ impl<'tree> SubtreeArena<'tree> {
 
     fn record_dry_cache_invalidation(&self, id: flui_foundation::RenderId) {
         self.dry_cache_invalidations.borrow_mut().push(id);
+    }
+
+    /// Where the node `id` records that it committed a demand.
+    fn lazy_host(&self, id: RenderId) -> LazyHostRecord<'tree> {
+        LazyHostRecord::new(self.lazy_hosts, id)
     }
 
     fn note_provisional(&self) {
@@ -622,6 +634,7 @@ impl<'tree> SubtreeArena<'tree> {
         layout_poison: &'tree LayoutPoison,
         buffers: &'tree LayoutBuffers,
         baseline_reads: &'tree super::baseline_reads::BaselineReads,
+        lazy_hosts: &'tree RefCell<SlotSet<RenderId>>,
         text: TextLender<'tree>,
     ) -> crate::error::RenderResult<Self> {
         let lease = render_tree.lease();
@@ -633,6 +646,7 @@ impl<'tree> SubtreeArena<'tree> {
             layout_poison,
             buffers,
             baseline_reads,
+            lazy_hosts,
             text,
         ))
     }
@@ -1197,6 +1211,7 @@ fn layout_subtree_borrowed_impl(
                 constraints,
                 arena.text.source(id),
                 arena.lease.parent(id).is_some(),
+                Some(arena.lazy_host(id)),
                 &mut dry_invalidated,
                 &mut provisional,
             );
@@ -1307,6 +1322,7 @@ fn layout_subtree_borrowed_impl(
             children: &mut child_states,
             degradation: DegradationProbe::new(&arena.degradation_events),
             provisional: ProvisionalProbe::new(&arena.provisional_events),
+            lazy_host: arena.lazy_host(id),
             layout_child: &lay_out_box,
             actual_baseline: &read_baseline,
             layout_sliver_child: &lay_out_sliver,
@@ -1721,6 +1737,7 @@ fn layout_sliver_subtree_borrowed_impl(
             children: &mut child_states,
             degradation: DegradationProbe::new(&arena.degradation_events),
             provisional: ProvisionalProbe::new(&arena.provisional_events),
+            lazy_host: arena.lazy_host(id),
             layout_child: &lay_out_sliver,
             layout_box_child: &measure_box,
             box_child_intrinsic: &box_intrinsic,
