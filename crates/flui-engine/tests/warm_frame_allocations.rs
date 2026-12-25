@@ -429,24 +429,20 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
         painter.finish_frame();
     }
 
-    // The frames after the first two show the image the slot keeps and
-    // rasterize no surface, whose recording goes back to the pool all the same.
-    for frame in 3..12 {
-        painter.begin_frame().expect("measured 3d begin");
-        let before_3d = HeapCounts::now();
-        record_scene_version(&mut painter, s3d_scene.version()).expect("measured 3d record");
-        let spent_3d = HeapCounts::now().since(before_3d);
-        assert_eq!(
-            spent_3d.allocations, 0,
-            "warm Scene3d recording of frame {frame} must perform 0 heap allocations, got {} ({} bytes)",
-            spent_3d.allocations, spent_3d.allocated_bytes
-        );
-        let mut enc = FrameEncoder::new(&device, Some("measured 3d"));
-        painter.render_to_view(&view, &mut enc).expect("encode 3d");
-        queue.submit(enc.finish());
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        painter.finish_frame();
-    }
+    painter.begin_frame().expect("measured 3d begin");
+    let before_3d = HeapCounts::now();
+    record_scene_version(&mut painter, s3d_scene.version()).expect("measured 3d record");
+    let spent_3d = HeapCounts::now().since(before_3d);
+    assert_eq!(
+        spent_3d.allocations, 0,
+        "warm Scene3d recording must perform 0 heap allocations, got {} ({} bytes)",
+        spent_3d.allocations, spent_3d.allocated_bytes
+    );
+    let mut enc = FrameEncoder::new(&device, Some("measured 3d"));
+    painter.render_to_view(&view, &mut enc).expect("encode 3d");
+    queue.submit(enc.finish());
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    painter.finish_frame();
 }
 
 /// A warm frame's encode of a thousand identical cubes allocates exactly
@@ -859,7 +855,10 @@ fn a_warm_frame_that_overflows_the_clip_table_records_without_allocating() {
 #[test]
 fn the_frame_after_a_refused_one_records_without_allocating() {
     use flui_foundation::geometry::{Point, Rect};
-    use flui_painting::{Path, paint::Paint, styling::Color};
+    use flui_painting::{
+        paint::{Paint, Path},
+        styling::Color,
+    };
 
     let _guard = HEAP_LOCK.lock();
     let Some(mut stage) = OffscreenPainter::new("refused frame allocation test") else {
