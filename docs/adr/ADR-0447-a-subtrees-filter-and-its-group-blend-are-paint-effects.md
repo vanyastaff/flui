@@ -671,7 +671,7 @@ A `Compose` is its stages. A program draws inside the device box around its inpu
 Under a turn that box holds pixels the input's own box does not, which is what its pixel says: a clip
 over a scope with a kernel bounds the scope by itself, and not by what it shares with the input's box
 (ADR-0304 §4). On `main` a program adds no kernel. A clip that misses its input's box, between it and
-a turn, leaves of the bound a strip of the clip where the turn is above the content (ADR-0517), and
+a turn, leaves of a bound that is stored a strip of the clip (ADR-0517), and
 nothing where the whole chain is known, while the program draws over more of the clip than that.
 
 The renderer's reach is not linear in the sigma: it is `2^h · r + 3 · (2^h - 1)` device pixels for

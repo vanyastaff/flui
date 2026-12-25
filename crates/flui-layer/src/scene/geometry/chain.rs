@@ -17,13 +17,13 @@ use crate::scene::owner::Placement;
 use crate::scene::version::Address;
 
 /// Where the pixels that show `scope` land under `ctm`, the map of a chain to the
-/// surface whose moving translations carry `carried` device pixels: a rect a clip
-/// may have cut ([`ToSurface::reached`]), mapped and covered by a rect, grown by
-/// the scope's kernel and by those pixels.
+/// surface whose moving translations carry `carried` device pixels: its box, mapped
+/// and covered by a rect, grown by the scope's kernel, by how far a pixel turned under
+/// the chain stands beside what a clip left ([`ToSurface::turned`]) and by those pixels.
 pub(super) fn landed(ctm: &Matrix4, scope: Scope, carried: f64) -> Reach {
     match scope.local {
-        Reach::Rect(rect) => blurred(ctm, ToSurface::of(ctm).reached(rect), scope.spread)
-            .spread(scope.kernel + carried),
+        Reach::Rect(rect) => blurred(ctm, rect, scope.spread)
+            .spread(scope.kernel + ToSurface::of(ctm).turned(scope.turned) + carried),
         other => other,
     }
 }

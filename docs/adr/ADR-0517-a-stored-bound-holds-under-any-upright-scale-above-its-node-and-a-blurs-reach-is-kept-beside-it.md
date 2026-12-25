@@ -11,6 +11,9 @@
   (a chain takes each transform by what it makes of the plane),
   [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) §3
   (the paint walk's own measure of the same pixel)
+- **Revised:** 2026-12-25: how far a turned pixel stands beside what a clip left is kept with the bound,
+  in pixels, so a turn inside a content holds under a scale above it too, and a reader of the whole
+  chain adds the same distance where it grew the box by a pixel's reach
 - **Sources:** `webrender` 0.69.0 `src/visibility.rs` (`update_prim_visibility` resets every primitive
   each frame and builds its clip chain anew, `clip_store.build_clip_chain_instance`)
 
@@ -29,6 +32,7 @@ draws depend on the chain above it, which the node does not know:
 |---|---|
 | The strip kept of a clip was measured with the scale above taken as 1, so under a scale of 0.5 content between one and two units short of the clip fell outside it: the cull dropped the node, and moving it left the pixel stale | `an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares`, `crates/flui-layer/tests/scene_damage.rs`, which pinned the miss before |
 | A blur was grown in its own space and mapped after, so under a scale of `(1, 0.1)` the bound held a tenth of it along the second axis | `a_blur_under_a_scale_of_the_axes_apart_reaches_as_far_along_both`, the same file |
+| A turn inside a content grew the box under it by what a pixel no wider than a unit of the node reaches, so under a scale of 0.1 above it the cull left out a pixel six units from the corner | the first case of `a_pixel_that_shows_ink_through_a_clip_is_never_lost`, `crates/flui-layer/tests/clipped_ink.rs`, which fails without the distance |
 
 What does a node keep, so that its bound holds whatever stands above it, and nothing is measured again
 when that changes?
@@ -45,7 +49,8 @@ when that changes?
 ## Considered options
 
 1. One bound: of a clip that cut content away whole, the strip nearest to the content; beside the
-   bound, how far a blur in it reaches; and of a clip that cuts a blur, the whole clip.
+   bound, how far a blur in it reaches and how far a turned pixel stands; and of a clip that cuts a
+   blur, the whole clip.
 2. Two bounds, one for a chain that scales by 1 or more and one that keeps such a clip whole, and the
    reader picks by the chain (ADR-0425 §8).
 3. A strip measured at the least scale seen above the node, folded again when that falls.
@@ -63,11 +68,25 @@ upright scale, so there is nothing to pick between.
   pixel that touches two intervals lies over all between them. Under a chain that keeps the sides of a
   rect upright the pixel therefore touches the edge of the clip between the two, however large the
   scale makes it. The width of the strip decides nothing; it gives the box an area.
-- **A turn.** A turn or a shear above the node tilts the pixel, which then touches the two beside a
-  corner of the strip. The reader, the cull or a footprint, knows the chain and grows the box by what
-  a pixel reaches there (`ToSurface::reached`). Where a clip layer that cuts what it holds stands
-  under the turn in one content, it is kept whole, since how far a pixel reaches there is the scale's
-  above to say.
+- **A turn.** A pixel that a map turns touches the clip and the ink beside a corner of what is kept. It
+  touches the one at a point and the other at a point, no more than itself apart, and on its way between
+  the two it crosses the span of the kept box along each axis, though not both at once. Along an axis of
+  the surface it therefore misses the mapped box by what one axis of the space gives and the other takes
+  back. For a map `x' = a·x + c·y`, `y' = b·x + d·y` that is at most
+
+  ```text
+  (max(|a·c|, |b·d|) + past) / |a·d - b·c|   device pixels,
+  past = min(|a·d|, |b·c|) where a·d and b·c have one sign, 0 elsewhere
+  ```
+
+  which holds no length of the space: half a pixel under a turn that scales both axes alike, at any
+  scale. So a scope keeps that distance in pixels beside its box (`Scope::turned`), and a scale above the
+  node says nothing of it. A map further out takes the distance as many times farther as it stretches one
+  direction more than another (`‖M‖·‖M⁻¹‖` by the largest row sum: 1 for a scale alike, 2 at the most for
+  a turn) and adds its own. A motion track that turns doubles it and adds half a pixel, which bounds
+  every angle. The distance is rounded up to halves, so a node that turns on changes its box alone and
+  its parent folds nothing. A clip keeps its strip under a turn as under any map, whether a layer of the
+  same content, a display list or a child node holds it.
 - **The blur.** A scope carries, beside its box, how far its widest blur reaches in units of its space,
   the blur itself being in the box:
 
@@ -77,6 +96,7 @@ upright scale, so there is nothing to pick between.
       local: Reach,
       spread: f64,
       kernel: f64,
+      turned: f64,
   }
   ```
 
@@ -99,16 +119,21 @@ upright scale, so there is nothing to pick between.
 - Good, because a scale above a node changes nothing it keeps, at any scale.
 - Good, because the strip is one unit wide where option 2 kept the whole clip.
 - Bad, because the bound keeps a strip for content however far from the clip, and a whole clip for a
-  blur or under a turn, so a cull can enter a node that shows nothing there, and a node that moves
+  blur or under a track that turns, so a cull can enter a node that shows nothing there, and a node that moves
   damages the clip it does not fill. A cull drops the chunk by the known chain.
-- Bad, because every node, scope and block of siblings holds one `f64` more.
+- Good, because a turn adds half a pixel to a footprint, where the box grown by a pixel's reach before the
+  turn added up to two.
+- Bad, because every node, scope and block of siblings holds two `f64` more, the blur's and the turn's.
+- Bad, because the distances of a chain are added step by step: two turns that lie in two nodes say a
+  pixel and a half where the map of both says a half.
 - Bad, because one length cannot say along which axis a blur was stretched: one that a scale of
   `(10, 1)` in the node stretched, and a scale of `(0.1, 1)` above it undoes, is bounded as ten times
   as wide as it is drawn. The bound over-reports for as long as the two stand.
 - Neutral, because a child that begins or ends to blur, one whose blur draws in from the widest with no
   slot beside it as wide, or one under a map that scales the axes apart beside any blur, has its parent
   folded, as one whose kernel changed has. One whose blur grows, or changes under a wider one, is taken
-  alone.
+  alone. A child that alone held how far a turned pixel stands and stands upright again has its parent
+  folded too.
 
 ### Confirmation
 
@@ -117,11 +142,16 @@ upright scale, so there is nothing to pick between.
   (`crates/flui-layer/tests/scene_damage.rs`) and
   `a_stored_bound_keeps_the_strip_of_a_clip_nearest_to_what_it_cuts` (`scene_bounds.rs`).
 - `a_pixel_that_shows_ink_through_a_clip_is_never_lost` (`crates/flui-layer/tests/clipped_ink.rs`) over
-  random clips, sharp and blurred ink, scales, stretches and turns, against the pixels they share, as the
+  random clips, sharp and blurred ink, scales, stretches and turns in the content, above it, in both and in
+  a node between, against the pixels they share, as the
   ink is painted again, loses its effects and goes.
 - `stored_bounds_are_a_function_of_the_version` and `rows_under_one_effect_keep_the_lists_bound`: what
   patches leave equals a fold of the version. `a_patch_over_a_list_reads_only_what_it_has_to`: a blur that
-  grows in one row of a list reads none of the others.
+  grows in one row of a list, and a row that turns on, read none of the others.
+- `a_turned_pixel_stands_beside_the_box_by_a_part_of_itself` and `a_chain_adds_no_less_step_by_step`
+  (`crates/flui-layer/src/scene/geometry/to_surface.rs`): the distance at every angle and scale, and what
+  a chain adds against what its map adds at once. `how_far_a_turned_pixel_stands_is_kept_in_pixels`
+  (`scene_bounds.rs`): what a node keeps of it under each kind of step.
 
 ## Pros and cons of the options
 
@@ -151,10 +181,13 @@ upright scale, so there is nothing to pick between.
 
 ## More information
 
-Of a turn inside a content the scale above stays unknown where the clip under it is not a layer of the
-same content folded with it: a clip of a display list, one in a child node, and a clip layer in an
-effect that the cull reads alone. The box then grows by a pixel measured at a scale of 1, which stays
-as [a gap](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1). Closing it takes
-the whole clip beside the strip in every scope, option 2's memory. The pixel it would save has at most
-1/64 of the ink's colour stale under a scale alike on both axes, and up to a quarter under one of the
-axes far apart, which takes a stretch below 1 over a turned clip in one scene.
+For a turn inside a content two other forms were weighed. The whole clip in place of the strip needs no
+number, and the cull then enters every node that holds a turned icon cut at the edge of a list. A box
+grown at the turn by what a pixel reaches there needs the scale above: measured at a scale of 1, as it
+was, it lost a pixel under a scale below 1, whose share of the ink's colour is at most 1/64 under a scale
+alike on both axes and up to a quarter under one of the axes far apart.
+
+A reader of the whole chain adds three pixels for a motion track that turns, whatever the maps around it.
+Between maps that scale the axes apart, about six times in one or three times in one above the track and
+in one below it together, a turned pixel can stand further, which stays as
+[a gap](../gaps.md#a-turning-track-between-scales-far-apart).
