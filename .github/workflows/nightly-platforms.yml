@@ -19,6 +19,10 @@ name: Nightly platforms
 #             under Xvfb.
 #   wayland: the same scenarios on the native Wayland host, under a headless
 #             Weston and a headless mutter, with no X server.
+#   web:     the web input scenario,
+#             `chrome_browser::the_web_input_scenario_runs_in_headless_chrome`
+#             in crates/flui-driver/tests/, against a web build of the
+#             scenario app in a headless Chrome, through the driver's Chrome lane.
 #   ios:     the counter scenario on a booted iOS Simulator.
 #   android: the counter scenario on an Android emulator (x86_64, KVM).
 #
@@ -460,6 +464,108 @@ jobs:
           platform: linux-wayland-${{ matrix.compositor }}
           records: ${{ runner.temp }}/frame-times.jsonl
 
+  # The web build of the scenario app's `Controls` (crates/flui-driver/tests/apps.rs) in a
+  # headless Chrome, driven through the driver's Chrome lane: trusted BiDi input, an input
+  # method's composition, the canvas's screenshot. `flui build web` builds a project's binary, so
+  # the leg generates a project whose `main` runs `Controls` from that file.
+  web:
+    name: Web in headless Chrome (web input scenario)
+    if: ${{ !inputs.time-reloads }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9
+
+      # Every target's crates, so the project builds offline from the workspace's lockfile.
+      - name: cargo fetch (the web build is offline)
+        run: cargo fetch --locked
+
+      # `flui build web` refuses a `wasm-bindgen` other than the locked crate's, as ci.yml's
+      # `wasm-check` job reads it.
+      - name: Resolve the locked wasm-bindgen version
+        id: wasm_bindgen_version
+        run: |
+          set -o pipefail
+          version=$(cargo metadata --locked --all-features --format-version 1 | jq -er '
+            [.packages[] | select(.name == "wasm-bindgen") | .version] | unique
+            | if length == 1 then .[0]
+              else error("Cargo.lock pins \(length) wasm-bindgen versions, the build matches one")
+              end')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "locked wasm-bindgen: $version"
+
+      - name: Install wasm-bindgen-cli (matching the lockfile)
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: wasm-bindgen-cli@${{ steps.wasm_bindgen_version.outputs.version }}
+
+      # The Chrome for Testing release ci.yml's `wasm-check` job pins, with its ChromeDriver.
+      - name: Install Chrome + matching ChromeDriver
+        id: chrome
+        uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
+        with:
+          chrome-version: 158.0.8127.36
+          install-chromedriver: true
+
+      # A debug build, which serves the driver agent through the page's export (ADR-0239). The
+      # project names the crates `apps.rs` imports, and builds offline against a copy of the
+      # workspace's lockfile, as the live scenarios' projects do.
+      - name: Build the web bundle of the scenario app
+        run: |
+          set -euo pipefail
+          repo="$PWD"
+          cargo build -p flui-cli --locked --bin flui
+          flui="$repo/target/debug/flui"
+          workdir="$RUNNER_TEMP/web-scenario"
+          mkdir -p "$workdir"
+          export CARGO_NET_OFFLINE=true
+          "$flui" create scenario_web --org com.test --template counter --no-check \
+            --local="$repo" --path "$workdir"
+          project="$workdir/scenario_web"
+          cp Cargo.lock "$project/Cargo.lock"
+          sed -i "/^flui = { features = \[\"webgl2\"\]/a\\
+          flui-driver = { path = \"$repo/crates/flui-driver\" }\\
+          flui-foundation = { path = \"$repo/crates/flui-foundation\" }\\
+          flui-view = { path = \"$repo/crates/flui-view\" }\\
+          flui-widgets = { path = \"$repo/crates/flui-widgets\" }" "$project/Cargo.toml"
+          grep -q '^flui-driver = ' "$project/Cargo.toml"
+          cat > "$project/src/main.rs" << EOF
+          #[path = "$repo/crates/flui-driver/tests/apps.rs"]
+          #[allow(dead_code, reason = "the web build runs Controls alone")]
+          mod apps;
+
+          fn main() -> Result<(), flui::LaunchError> {
+              let config = flui::app::AppConfig::new().title("flui-driver scenario").size(800, 600);
+              flui::Application::new().config(config).run(apps::Controls)
+          }
+          EOF
+          (cd "$project" && "$flui" build web --output "$RUNNER_TEMP/web-bundle")
+          echo "FLUI_WEB_INPUT_BUNDLE=$RUNNER_TEMP/web-bundle" >> "$GITHUB_ENV"
+
+      # `FLUI_REQUIRE_CHROME` turns a missing build, Chrome or ChromeDriver into a failure instead
+      # of `cannot_verify`; `FLUI_CHROME` names the Chrome the step above installed.
+      - name: Web input scenario in headless Chrome
+        env:
+          FLUI_REQUIRE_CHROME: "1"
+          CHROMEDRIVER: ${{ steps.chrome.outputs.chromedriver-path }}
+          FLUI_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+        run: >-
+          cargo nextest run -p flui-driver --locked --no-capture
+          -E 'test(=chrome_browser::the_web_input_scenario_runs_in_headless_chrome)'
+
   ios:
     name: iOS Simulator (counter scenario)
     if: ${{ !inputs.time-reloads }}
@@ -600,7 +706,7 @@ jobs:
 
   report:
     name: report
-    needs: [desktop, desktop-scenarios, linux, wayland, ios, android]
+    needs: [desktop, desktop-scenarios, linux, wayland, web, ios, android]
     if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.time-reloads }}
     runs-on: ubuntu-26.04
     permissions:
