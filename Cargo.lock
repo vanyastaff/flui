@@ -2144,7 +2144,6 @@ dependencies = [
  "lyon",
  "lyon_tessellation",
  "naga 31.0.1",
- "parking_lot",
  "pollster",
  "proc-macro2",
  "raw-window-handle",

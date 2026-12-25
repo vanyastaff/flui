@@ -924,7 +924,7 @@ mod speculation {
         while shared.send_lifecycle(Lifecycle::Release { slot }).is_ok() {}
         let inbox = sender.inbox(slot).expect("the slot is held");
         let (landed_tx, landed) = std::sync::mpsc::channel();
-        let raster = Arc::new(parking_lot::Mutex::new(None));
+        let raster = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
         let started = Arc::clone(&raster);
         *shared.during_send.lock() = Some(Box::new(move || {
             let inbox = Arc::clone(&inbox);

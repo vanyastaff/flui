@@ -191,7 +191,6 @@ deny = [
         # The wrapper itself.
         "flui-foundation",
         # Not moved yet.
-        "flui-engine",
         "flui-rendering",
     ], reason = "lock state two threads share with flui_foundation::sync::CrossThreadMutex (ADR-0418)" },
 

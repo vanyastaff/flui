@@ -13,7 +13,8 @@ use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-static HEAP_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+static HEAP_LOCK: flui_foundation::sync::CrossThreadMutex<()> =
+    flui_foundation::sync::CrossThreadMutex::new(());
 
 #[test]
 fn warm_rect_gradient_text_record_allocates_nothing() {

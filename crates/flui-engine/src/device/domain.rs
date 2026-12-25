@@ -10,11 +10,15 @@ use crate::device::frame_errors::{CapturedFault, ErrorWindow, FrameErrors};
 use crate::device::pipeline_table::PipelineTable;
 use crate::error::Error;
 
-use flui_foundation::AtomicIdMint;
-use parking_lot::{Mutex, MutexGuard};
+use flui_foundation::{
+    AtomicIdMint,
+    panic::{FirstPanic, catch},
+    sync::{CrossThreadMutex, CrossThreadMutexGuard},
+};
+
 use std::any::Any;
 use std::num::NonZeroU64;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
 use std::sync::{Arc, Weak};
 
 /// Keep-alive handle for a submitted resource whose lifetime must outlast the
@@ -163,14 +167,14 @@ struct LedgerState {
 #[derive(Debug)]
 struct Ledger {
     limits: PreparedIrLimits,
-    state: Mutex<LedgerState>,
+    state: CrossThreadMutex<LedgerState>,
 }
 
 impl Ledger {
     fn new(limits: PreparedIrLimits) -> Arc<Self> {
         Arc::new(Self {
             limits,
-            state: Mutex::new(LedgerState {
+            state: CrossThreadMutex::new(LedgerState {
                 used: PreparedCost::default(),
                 submissions: 0,
                 retirements: 0,
@@ -186,7 +190,7 @@ impl Ledger {
 
     // All operations under this lock are primitive arithmetic, with no user code.
     // The lock does not poison, so a reservation's Drop takes it during containment too.
-    fn state(&self) -> MutexGuard<'_, LedgerState> {
+    fn state(&self) -> CrossThreadMutexGuard<'_, LedgerState> {
         self.state.lock()
     }
 
@@ -450,7 +454,7 @@ struct CompletionPayload {
 
 #[derive(Debug)]
 struct CompletionHold {
-    state: Mutex<(bool, bool, Option<CompletionPayload>)>,
+    state: CrossThreadMutex<(bool, bool, Option<CompletionPayload>)>,
 }
 
 impl CompletionHold {
@@ -462,7 +466,7 @@ impl CompletionHold {
         external_leases: Vec<SubmittedKeepAlive>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new((
+            state: CrossThreadMutex::new((
                 true,
                 false,
                 Some(CompletionPayload {
@@ -495,7 +499,11 @@ impl CompletionHold {
     }
 }
 
-fn quarantine(ledger: &Ledger, holds: &Mutex<Vec<Arc<CompletionHold>>>, hold: Arc<CompletionHold>) {
+fn quarantine(
+    ledger: &Ledger,
+    holds: &CrossThreadMutex<Vec<Arc<CompletionHold>>>,
+    hold: Arc<CompletionHold>,
+) {
     ledger.state().lifecycle = Lifecycle::Lost;
     holds.lock().push(hold);
 }
@@ -504,7 +512,7 @@ fn quarantine(ledger: &Ledger, holds: &Mutex<Vec<Arc<CompletionHold>>>, hold: Ar
 /// acceptance, so no callback is taken as proof for that failed invocation.
 fn submit_and_track<T>(
     ledger: &Arc<Ledger>,
-    holds: &Mutex<Vec<Arc<CompletionHold>>>,
+    holds: &CrossThreadMutex<Vec<Arc<CompletionHold>>>,
     permits: SubmissionPermits,
     metadata: Option<Arc<PreparedPermit>>,
     external_leases: Vec<SubmittedKeepAlive>,
@@ -513,31 +521,17 @@ fn submit_and_track<T>(
 ) -> Result<T, DomainError> {
     let submitted = ledger.submission()?;
     let hold = CompletionHold::new(permits, Some(submitted), metadata, None, external_leases);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: submit runs embedder code; its panic still quarantines the hold"
-    )]
-    let result = catch_unwind(AssertUnwindSafe(submit));
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: register runs owner code; its panic still quarantines the hold"
-    )]
-    let registration = catch_unwind(AssertUnwindSafe(|| register(Arc::clone(&hold))));
-    if result.is_err() || registration.is_err() {
+    let mut fault = FirstPanic::new();
+    let submitted = fault.contain(submit);
+    fault.contain(|| register(Arc::clone(&hold)));
+    if fault.is_held() {
         quarantine(ledger, holds, hold);
     } else {
         hold.arm();
     }
-    match (result, registration) {
-        (Err(primary), Err(secondary)) => {
-            // The first fault propagates; the competing payload is destroyed
-            // under containment (ADR-0281).
-            flui_foundation::panic::discard_payload(secondary);
-            resume_unwind(primary)
-        }
-        (Err(primary), Ok(())) | (Ok(_), Err(primary)) => resume_unwind(primary),
-        (Ok(value), Ok(())) => Ok(value),
-    }
+    fault.resume();
+    // A submit that failed while the thread already unwinds ends here: the first panic goes on.
+    submitted.ok_or(DomainError::Unavailable)
 }
 
 /// Consuming submission bundle: fields cannot be detached or submitted twice.
@@ -557,11 +551,11 @@ pub(crate) struct DeviceDomain {
     queue: Arc<wgpu::Queue>,
     ledger: Arc<Ledger>,
     // Serialize submit + callback registration, whose API targets previous submit.
-    submit_gate: Mutex<()>,
+    submit_gate: CrossThreadMutex<()>,
     // Owner teardown drops bookkeeping, not a claim of GPU/driver completion.
     // Imported allocations carry only a weak Domain owner; completion holds
     // must not form a Domain -> queue -> callback -> Domain ownership cycle.
-    quarantine: Mutex<Vec<Arc<CompletionHold>>>,
+    quarantine: CrossThreadMutex<Vec<Arc<CompletionHold>>>,
     /// The device's uncaptured errors, each frame's first kept while its
     /// window is open (ADR-0460 §1). The device's handler holds it, not the
     /// domain, so the handler forms no cycle with the domain.
@@ -620,8 +614,8 @@ impl DeviceDomain {
             device,
             queue,
             ledger: Ledger::new(limits),
-            submit_gate: Mutex::new(()),
-            quarantine: Mutex::new(Vec::new()),
+            submit_gate: CrossThreadMutex::new(()),
+            quarantine: CrossThreadMutex::new(Vec::new()),
             errors,
             pipeline_table: PipelineTable::default(),
             uses_error_scopes,
@@ -843,17 +837,14 @@ impl DeviceDomain {
         };
         let hold = CompletionHold::new(permits, None, None, retirement, external_leases);
         let callback = Arc::clone(&hold);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the queue hook runs contained so the hold is quarantined, not leaked"
-        )]
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+        let registered = catch(|| {
             self.queue
                 .on_submitted_work_done(move || callback.complete());
-        })) {
+        });
+        // This method runs from an allocation's `Drop`: it never starts a second unwind, and the
+        // caught panic is destroyed under containment.
+        if registered.is_err() {
             quarantine(&self.ledger, &self.quarantine, hold);
-            // This method runs from allocation Drop: never start a second unwind.
-            flui_foundation::panic::discard_payload(payload);
         } else {
             hold.arm();
         }
@@ -863,13 +854,7 @@ impl DeviceDomain {
 // A final poll can invoke trusted embedder callbacks. Drop must not start a
 // second unwind; the payload is destroyed under containment (ADR-0281).
 fn contain_final_progress(progress: impl FnOnce()) {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a final poll's embedder callbacks run contained so Drop never unwinds"
-    )]
-    if let Err(payload) = catch_unwind(AssertUnwindSafe(progress)) {
-        flui_foundation::panic::discard_payload(payload);
-    }
+    drop(catch(progress));
 }
 
 impl Drop for DeviceDomain {
@@ -885,6 +870,8 @@ impl Drop for DeviceDomain {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
     use super::*;
 
     #[test]
@@ -1094,7 +1081,7 @@ mod tests {
                 submissions: 1,
                 frame_submissions: 1,
             });
-            let holds = Mutex::new(Vec::new());
+            let holds = CrossThreadMutex::new(Vec::new());
             let permit = Arc::new(ledger.reserve(cost).expect("initial charge"));
             let outcome = catch_unwind(AssertUnwindSafe(|| {
                 submit_and_track(
@@ -1161,7 +1148,7 @@ mod tests {
                 submissions: 1,
                 frame_submissions: 1,
             });
-            let holds = Mutex::new(Vec::new());
+            let holds = CrossThreadMutex::new(Vec::new());
             let permit = Arc::new(ledger.reserve(cost).expect("initial charge"));
             let mut callback = None;
             let outcome = catch_unwind(AssertUnwindSafe(|| {
