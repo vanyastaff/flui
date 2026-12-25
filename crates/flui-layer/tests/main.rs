@@ -1042,6 +1042,10 @@ fn leader_placement() {
                 p::a_popup_gives_its_page_past_the_clips_above,
             ),
             (
+                "a_scale_above_a_popup_moves_its_corner_alone",
+                p::a_scale_above_a_popup_moves_its_corner_alone,
+            ),
+            (
                 "a_follower_on_the_chain_places_the_leader_and_its_clip",
                 p::a_follower_on_the_chain_places_the_leader_and_its_clip,
             ),

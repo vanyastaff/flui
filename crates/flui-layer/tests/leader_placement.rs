@@ -521,3 +521,25 @@ pub(crate) fn a_popup_gives_its_page_past_the_clips_above() {
     let cut = placed(Rect::from_xywh(0.0, 0.0, 50.0, 200.0));
     assert_eq!(cut.clip, Some(Rect::from_xywh(90.0, 300.0, 50.0, 80.0)));
 }
+
+/// A scale above a popup moves the corner of its page and neither shrinks the page nor what is on it,
+/// which is drawn on a surface of its own.
+pub(crate) fn a_scale_above_a_popup_moves_its_corner_alone() {
+    let link = LayerLink::new();
+    let popup = flui_foundation::IdMint::new().next().expect("an id");
+    let placed = placement(link, |scene| {
+        scene
+            .open(TransformLayer::at_rest(Matrix4::scaling(0.5, 0.5, 1.0)))
+            .open(OffsetLayer::new(Offset::new(90.0, 300.0)))
+            .open(flui_layer::PopupLayer::new(
+                popup,
+                Rect::from_xywh(0.0, 0.0, 120.0, 80.0),
+            ))
+            .open(leader(link, 10.0, 20.0))
+            .draw();
+    })
+    .expect("the leader has a place");
+    assert_eq!(at(&placed, 0.0, 0.0), (55.0, 170.0));
+    assert_eq!(at(&placed, 10.0, 0.0), (65.0, 170.0));
+    assert_eq!(placed.clip, Some(Rect::from_xywh(45.0, 150.0, 120.0, 80.0)));
+}

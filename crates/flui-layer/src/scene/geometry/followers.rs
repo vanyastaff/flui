@@ -226,7 +226,9 @@ impl<'v> Geometry<'v> {
         // A follower on the chain resolves one level deep, as `leader_origin`
         // over a layer tree counts it.
         rest.up_links(&steps, &mut links, 1);
-        let (x, y) = product(&links).ok()?.project_plane_point(0.0, 0.0)?;
+        let (x, y) = surface_product(&links)
+            .ok()?
+            .project_plane_point(0.0, 0.0)?;
         (x.is_finite() && y.is_finite()).then(|| Point::new(x, y))
     }
 
@@ -257,8 +259,11 @@ impl<'v> Geometry<'v> {
             .rposition(|link| matches!(link, Link::Popup(_)));
         for (index, link) in links.steps().iter().enumerate() {
             match *link {
-                Link::Clip(_) | Link::Popup(_) if page.is_some_and(|page| index < page) => {}
-                Link::Popup(rect) => clip = Some(clip_on_surface(&ctm, rect)?),
+                Link::Clip(_) if page.is_some_and(|page| index < page) => {}
+                Link::Popup(rect) => {
+                    ctm = at_its_corner(&ctm).ok()?;
+                    clip = Some(clip_on_surface(&ctm, rect)?);
+                }
                 Link::Clip(rect) => {
                     let on_surface = clip_on_surface(&ctm, rect)?;
                     clip = Some(clip.map_or(on_surface, |outer| {
@@ -404,17 +409,43 @@ fn clip_on_surface(ctm: &Matrix4, clip: Rect<f64>) -> Option<Rect<f64>> {
     })
 }
 
-/// The map `links`, outermost first, lead out through.
+/// The map `links`, outermost first, lead out through. A popup among them keeps the scale and the
+/// turn above it.
 pub(super) fn product(links: &Links<'_>) -> Result<Matrix4, Unresolved> {
+    product_by(links, |_| Ok(()))
+}
+
+/// As [`product`], for links that start at the surface: what is above a popup moves the corner of its
+/// page alone, which is drawn on a surface of its own (ADR-0536 §5).
+fn surface_product(links: &Links<'_>) -> Result<Matrix4, Unresolved> {
+    product_by(links, |ctm| {
+        *ctm = at_its_corner(ctm)?;
+        Ok(())
+    })
+}
+
+/// The move that takes the origin where `ctm` does: where the page of a popup laid out under it lies.
+fn at_its_corner(ctm: &Matrix4) -> Result<Matrix4, Unresolved> {
+    let (x, y) = ctm
+        .project_plane_point(0.0, 0.0)
+        .ok_or(Unresolved::Hidden)?;
+    finite(Matrix4::translation(x, y, 0.0))
+}
+
+/// The product of `links`, with what `at_popup` makes of the map above each popup.
+fn product_by(
+    links: &Links<'_>,
+    at_popup: impl Fn(&mut Matrix4) -> Result<(), Unresolved>,
+) -> Result<Matrix4, Unresolved> {
     let mut ctm = Matrix4::IDENTITY;
     for link in links.steps() {
         match link {
             Link::Hidden => return Err(Unresolved::Hidden),
+            Link::Popup(_) => at_popup(&mut ctm)?,
             Link::Clip(_)
             | Link::Swept(_)
             | Link::Filter(..)
             | Link::Extent(_)
-            | Link::Popup(_)
             | Link::Everywhere => {}
             Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => {
                 if let Some(map) = links.map(link) {

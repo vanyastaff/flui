@@ -6,7 +6,7 @@
 //! [`SceneVersion::follower_transform`]: crate::SceneVersion::follower_transform
 
 use flui_foundation::LayerId;
-use flui_foundation::geometry::{Matrix4, Point};
+use flui_foundation::geometry::{Matrix4, Offset, Point};
 
 use crate::link::{MAX_FOLLOWER_NESTING, invert};
 use crate::{Layer, LayerLink, LayerTree, LeaderClip};
@@ -83,13 +83,23 @@ pub fn resolve_follower_transform(tree: &LayerTree, follower_layer_id: LayerId) 
 #[must_use]
 pub fn leader_origin(tree: &LayerTree, link: LayerLink) -> Option<Point<f64>> {
     let leader_id = tree.leader(link)?;
+    let mut origin = Offset::ZERO;
     let mut chain = Matrix4::IDENTITY;
     for id in tree.ancestors(leader_id) {
         let layer = tree.layer(id)?;
+        if let Layer::Popup(_) = layer {
+            // What is above a popup moves the corner of its page alone (ADR-0536 §5).
+            origin += corner(&std::mem::replace(&mut chain, Matrix4::IDENTITY))?;
+        }
         chain = chain_transform(tree, id, layer, 0).ok()? * chain;
     }
+    Some(Point::ZERO + origin + corner(&chain)?)
+}
+
+/// Where `chain` puts the origin.
+fn corner(chain: &Matrix4) -> Option<Offset> {
     let (x, y) = chain.project_plane_point(0.0, 0.0)?;
-    (x.is_finite() && y.is_finite()).then(|| Point::new(x, y))
+    (x.is_finite() && y.is_finite()).then(|| Offset::new(x, y))
 }
 
 fn resolve_at_depth(
