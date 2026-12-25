@@ -466,6 +466,22 @@ impl PresentationDispatcher {
         core.deliver(RuntimeWork::SystemBack(self.address), effects)
     }
 
+    /// Deliver what the window system made of popup `id` of this presentation's
+    /// window (`UiRuntime::handle_popup`), in order with already accepted input
+    /// and frames.
+    ///
+    /// # Errors
+    /// Refuses an expired or closing target, closed host or active publication.
+    pub fn popup(
+        &self,
+        id: flui_foundation::PopupId,
+        event: flui_platform::popup::PopupEvent,
+        effects: &dyn OwnerEffects,
+    ) -> Result<Delivery, DispatchError> {
+        let core = self.owner.upgrade().ok_or(DispatchError::OwnerGone)?;
+        core.deliver(RuntimeWork::Popup(self.address, id, event), effects)
+    }
+
     /// Fence new presentation work immediately and close after already accepted work.
     ///
     /// # Errors
