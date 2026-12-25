@@ -33,10 +33,10 @@ impl MaterialViews {
             view.as_ref().unwrap_or(fallback).clone()
         };
         MaterialBinding {
-            base: or(&self.base, &fallbacks.white_view),
+            base: or(&self.base, &fallbacks.white),
             range: self.base_range.as_ref().unwrap_or(sdr_range).clone(),
-            metallic_roughness: or(&self.metallic_roughness, &fallbacks.default_mr_view),
-            normal: or(&self.normal, &fallbacks.flat_normal_view),
+            metallic_roughness: or(&self.metallic_roughness, &fallbacks.metallic_roughness),
+            normal: or(&self.normal, &fallbacks.flat_normal),
         }
     }
 }

@@ -12,13 +12,12 @@
 //! them onto [`TexturePool`] slots, so the textures of one item reuse those of
 //! an earlier item, and one materialize acquires the slots.
 //!
-//! Outside this graph: four-sample multisample attachments live in
+//! Outside this graph: the attachments one pass alone touches live in
 //! [`SampleAttachments`](crate::resources::sample_attachments::SampleAttachments)
 //! (ADR-0454 §3); clip masks ([`clip_mask`](crate::replay::clip_mask)),
-//! isolated coverage scratch and an advanced blend's backdrop copy take
-//! [`TexturePool`] textures directly; and 3D targets (`Scene3d` and
-//! `CardScene3d`, plus their resolved and live-surface textures) schedule
-//! through `Scene3dResources`'s own [`RenderGraph`] and attachments.
+//! isolated coverage scratch, an advanced blend's backdrop copy and the live 2D
+//! surfaces of a 3D scene take [`TexturePool`] textures directly; and a 3D
+//! scene plans its own passes ([`scene3d`](crate::replay::scene3d), ADR-0542).
 //!
 //! The lowering writes a [`StageId`] into each op it lowered; replay finds the
 //! op's textures and attachment operations through it and encodes the passes

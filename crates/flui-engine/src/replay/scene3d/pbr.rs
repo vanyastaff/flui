@@ -183,8 +183,8 @@ impl GpuReplay {
             device,
             &layouts,
             &written.buffer,
-            shadow_map.as_ref().unwrap_or(&fallbacks.dummy_shadow_view),
-            &fallbacks.dfg_view,
+            shadow_map.as_ref().unwrap_or(&fallbacks.no_shadow),
+            &fallbacks.dfg,
         ));
         for material in batcher.materials() {
             recording.material_groups.push(groups.material(

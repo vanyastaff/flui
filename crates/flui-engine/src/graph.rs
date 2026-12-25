@@ -1,4 +1,4 @@
-//! Declarative `RenderGraph` DAG for offscreen passes (ADR-0429, ADR-0414).
+//! Declarative `RenderGraph` DAG for the offscreen passes of 2D content (ADR-0429, ADR-0414).
 //!
 //! Keeps passes in declaration order (RAW and WAW edges only point forward),
 //! culls dead passes, rejects reads of unwritten transient textures, synthesizes

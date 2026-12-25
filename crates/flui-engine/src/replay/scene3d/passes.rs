@@ -370,3 +370,248 @@ pub(super) fn draw_composite(
     pass.set_bind_group(0, group, &[]);
     pass.draw(0..3, 0..1);
 }
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use std::sync::Arc;
+
+    use flui_foundation::GpuWork;
+
+    use super::*;
+    use crate::device::domain::DeviceDomain;
+
+    const PX: (u32, u32) = (64, 48);
+    const TEXELS: u64 = 64 * 48;
+    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+    /// The bytes of one sample of a texel.
+    const COLOR: u64 = 4;
+    const DEPTH: u64 = 4;
+    const ACCUM: u64 = 8;
+    const WEIGHT: u64 = 2;
+
+    /// What a painter lends a scene on a device that validates every call and
+    /// draws nothing.
+    struct Painter {
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        resources: GpuResources,
+        scenes: Scene3dResources,
+    }
+
+    impl Painter {
+        fn new() -> Self {
+            let (device, queue) = crate::tests::support::noop_device_and_queue();
+            let domain = DeviceDomain::new(Arc::clone(&device), Arc::clone(&queue));
+            Self {
+                resources: GpuResources::new(domain),
+                scenes: Scene3dResources::new(&device),
+                device,
+                queue,
+            }
+        }
+
+        /// A painter whose memory ledger admits `limit` bytes and no more.
+        fn admitting(limit: u64) -> Self {
+            let mut painter = Self::new();
+            painter
+                .resources
+                .memory_ledger_mut()
+                .set_explicit_budget(Some(limit / 4));
+            assert_eq!(painter.resources.memory_ledger_mut().hard_limit(), limit);
+            painter
+        }
+
+        fn take(&mut self, samples: Samples, translucent: bool) -> (SceneTargets, GpuWork) {
+            let mut encoder = FrameEncoder::new(&self.device, Some("targets"));
+            let shape = SceneShape {
+                px: PX,
+                format: FORMAT,
+                samples,
+                translucent,
+            };
+            let targets = SceneTargets::take(
+                shape,
+                &self.device,
+                &mut self.resources,
+                &mut self.scenes,
+                &mut encoder,
+            );
+            let work = encoder.work();
+            self.queue.submit(encoder.finish());
+            (targets, work)
+        }
+
+        /// The bytes of a texel the shared attachments and the scenes' own
+        /// targets hold, every sample counted.
+        fn texel_bytes(&self) -> (u64, u64) {
+            let shared = self.resources.sample_attachments().held_bytes();
+            let kept = self.scenes.kept_targets.bytes();
+            assert_eq!((shared % TEXELS, kept % TEXELS), (0, 0));
+            (shared / TEXELS, kept / TEXELS)
+        }
+    }
+
+    /// The passes of a scene with `targets` into `image`, in the order they run.
+    fn passes_of(targets: &SceneTargets, image: &wgpu::TextureView) -> Vec<ScenePass> {
+        let mut passes = vec![targets.opaque("opaque", image, wgpu::Color::RED)];
+        if let Some(translucent) = targets.translucent() {
+            passes.push(translucent.accumulation("accumulation"));
+            passes.push(ScenePass::composite("composite", image));
+        }
+        passes
+    }
+
+    /// In each shape of scene a pass loads only what an earlier one stored,
+    /// stores only what a later one reads or the image shows, and clears and
+    /// drops whatever it alone touches, which is then backed by no memory on a
+    /// tile-based GPU. The device validates the passes as they are begun.
+    #[test]
+    fn a_pass_loads_what_one_stored_and_drops_what_none_reads() {
+        // The bytes of a texel in the shared attachments and in the scenes'
+        // own targets.
+        let shapes = [
+            (Samples::One, false, DEPTH, 0),
+            (Samples::One, true, 0, DEPTH + ACCUM + WEIGHT),
+            (Samples::Four, false, 4 * (COLOR + DEPTH), 0),
+            (
+                Samples::Four,
+                true,
+                4 * (COLOR + ACCUM + WEIGHT),
+                4 * DEPTH + ACCUM + WEIGHT,
+            ),
+        ];
+        for (samples, translucent, shared, kept) in shapes {
+            let shape = format!("{samples:?}, translucent: {translucent}");
+            let mut painter = Painter::new();
+            let (targets, work) = painter.take(samples, translucent);
+            assert_eq!(targets.samples(), samples, "{shape}");
+            assert_eq!(work.sample_downgrades, 0, "{shape}");
+            assert_eq!(painter.texel_bytes(), (shared, kept), "{shape}");
+
+            let image = painter
+                .resources
+                .layer_texture_pool_mut()
+                .acquire(PX.0, PX.1, FORMAT);
+            let passes = passes_of(&targets, image.view());
+            assert_eq!(passes.len(), if translucent { 3 } else { 1 }, "{shape}");
+
+            // What each pass reads of the passes before it.
+            let reads = |pass: &ScenePass| -> Vec<wgpu::TextureView> {
+                let color = pass
+                    .color
+                    .iter()
+                    .filter(|target| matches!(target.ops.load, wgpu::LoadOp::Load))
+                    .map(|target| target.view.clone());
+                let depth = pass
+                    .depth
+                    .iter()
+                    .filter(|target| matches!(target.ops.load, wgpu::LoadOp::Load))
+                    .map(|target| target.view.clone());
+                let sampled = targets
+                    .translucent()
+                    .filter(|_| pass.label() == "composite")
+                    .into_iter()
+                    .flat_map(|translucent| translucent.accumulated().map(Clone::clone));
+                color.chain(depth).chain(sampled).collect()
+            };
+            // What each leaves for the passes after it.
+            let leaves = |pass: &ScenePass| -> Vec<wgpu::TextureView> {
+                let color = pass.color.iter().filter_map(|target| {
+                    target.resolve.clone().or_else(|| {
+                        (target.ops.store == wgpu::StoreOp::Store).then(|| target.view.clone())
+                    })
+                });
+                let depth = pass
+                    .depth
+                    .iter()
+                    .filter(|target| target.ops.store == wgpu::StoreOp::Store)
+                    .map(|target| target.view.clone());
+                color.chain(depth).collect()
+            };
+            for (at, pass) in passes.iter().enumerate() {
+                let label = pass.label();
+                for read in reads(pass) {
+                    assert!(
+                        passes[..at]
+                            .iter()
+                            .any(|before| leaves(before).contains(&read)),
+                        "{shape}: the {label} pass reads what no pass left"
+                    );
+                }
+                for left in leaves(pass) {
+                    assert!(
+                        left == *image.view()
+                            || passes[at + 1..]
+                                .iter()
+                                .any(|after| reads(after).contains(&left)),
+                        "{shape}: the {label} pass leaves what no pass reads"
+                    );
+                }
+                let views = pass.color.iter().map(|target| &target.view);
+                for view in views.chain(pass.depth.iter().map(|target| &target.view)) {
+                    let is_memoryless = view
+                        .texture()
+                        .usage()
+                        .contains(wgpu::TextureUsages::TRANSIENT_ATTACHMENT);
+                    let is_its_own = !reads(pass).contains(view) && !leaves(pass).contains(view);
+                    assert_eq!(is_memoryless, is_its_own, "{shape}: the {label} pass");
+                }
+            }
+            assert!(
+                leaves(&passes[passes.len() - 1]).contains(image.view()),
+                "{shape}: the last pass leaves the image"
+            );
+
+            let mut encoder = FrameEncoder::new(&painter.device, Some("scene passes"));
+            for pass in &passes {
+                drop(pass.begin(&mut encoder));
+            }
+            painter.queue.submit(encoder.finish());
+        }
+    }
+
+    /// A scene the memory ledger refuses four samples draws at one and the
+    /// frame counts it, once however much is refused; a scene of one sample is
+    /// no downgrade. A depth it refuses too is one of the scenes' own, since a
+    /// scene cannot draw without one.
+    #[test]
+    fn a_scene_refused_four_samples_draws_at_one() {
+        let four = 4 * (COLOR + DEPTH);
+        let translucent_four = 4 * (COLOR + ACCUM + WEIGHT);
+        let kept_one = DEPTH + ACCUM + WEIGHT;
+        // The bytes of a texel the ledger admits, what the scene asks for, and
+        // what it draws with: its samples, the downgrades, and the bytes of a
+        // texel shared and kept.
+        let cases = [
+            (four, Samples::Four, false, Samples::Four, 0, (four, 0)),
+            (four - 1, Samples::Four, false, Samples::One, 1, (DEPTH, 0)),
+            (DEPTH - 1, Samples::Four, false, Samples::One, 1, (0, DEPTH)),
+            (DEPTH - 1, Samples::One, false, Samples::One, 0, (0, DEPTH)),
+            (
+                translucent_four,
+                Samples::Four,
+                true,
+                Samples::Four,
+                0,
+                (translucent_four, 4 * DEPTH + ACCUM + WEIGHT),
+            ),
+            (
+                translucent_four - 1,
+                Samples::Four,
+                true,
+                Samples::One,
+                1,
+                (0, kept_one),
+            ),
+        ];
+        for (admitted, asked, translucent, drawn, downgrades, held) in cases {
+            let case = format!("{admitted} B a texel, {asked:?}, translucent: {translucent}");
+            let mut painter = Painter::admitting(admitted * TEXELS);
+            let (targets, work) = painter.take(asked, translucent);
+            assert_eq!(targets.samples(), drawn, "{case}");
+            assert_eq!(targets.translucent().is_some(), translucent, "{case}");
+            assert_eq!(work.sample_downgrades, downgrades, "{case}");
+            assert_eq!(painter.texel_bytes(), held, "{case}");
+        }
+    }
+}

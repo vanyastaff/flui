@@ -425,8 +425,8 @@ impl MeshInstance3d {
     }
 }
 
-/// Complete `3D-in-2D` PBR scene rendered into an offscreen `RenderGraph` pass
-/// (`MSAA 4x` + `Depth32Float`) and composited into the 2D layer tree.
+/// Complete `3D-in-2D` PBR scene, drawn with a depth buffer at one or four
+/// samples into an image that is composited into the 2D layer tree.
 #[derive(Clone, Debug)]
 pub struct Scene3d {
     id: NonZeroU64,

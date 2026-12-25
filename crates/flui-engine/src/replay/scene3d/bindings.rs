@@ -151,7 +151,7 @@ impl BindGroupCache {
         layouts: &GroupLayouts<'_>,
         buffer: &wgpu::Buffer,
         shadow_view: &wgpu::TextureView,
-        dfg_view: &wgpu::TextureView,
+        dfg: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         if let Some((_, _, group)) = self
             .scene
@@ -183,7 +183,7 @@ impl BindGroupCache {
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
-                        resource: wgpu::BindingResource::TextureView(dfg_view),
+                        resource: wgpu::BindingResource::TextureView(dfg),
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,

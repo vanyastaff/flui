@@ -1,5 +1,10 @@
-//! `RenderGraph`-scheduled execution for `3D-in-2D` PBR scenes ([`Scene3d`](flui_painting::scene3d::Scene3d))
-//! and `2D-in-3D` perspective `Mat4` card groups ([`CardScene3d`](flui_painting::scene3d::CardScene3d)).
+//! 3D scenes drawn into an image the 2D frame composites: PBR meshes
+//! ([`Scene3d`](flui_painting::scene3d::Scene3d)) and 2D cards in perspective
+//! ([`CardScene3d`](flui_painting::scene3d::CardScene3d)).
+//!
+//! Both run the passes of [`passes`] (ADR-0542). A `Scene3d` is prepared into a
+//! recording ([`pbr`]), which the frame's encoder or the encode worker
+//! ([`ahead`]) encodes; the cards draw in place ([`cards`]).
 //!
 //! Shader modules are compiled upfront and 3D render pipelines are built lazily
 //! on first 3D draw and cached for the lifetime of [`PipelineSet`](crate::replay::pipeline_set::PipelineSet).

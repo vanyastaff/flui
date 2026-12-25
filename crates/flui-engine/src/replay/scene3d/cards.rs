@@ -75,7 +75,7 @@ impl GpuReplay {
         let white_fallback = replay_resources
             .scene3d_mut()
             .ensure_fallbacks(device, queue)
-            .white_view
+            .white
             .clone();
 
         let mut opaque_cards = std::mem::take(&mut replay_resources.scene3d_mut().opaque_cards);

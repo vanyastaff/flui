@@ -130,7 +130,7 @@ impl SampleAttachments {
             missing = key
                 .bytes()
                 .and_then(|bytes| missing.checked_add(bytes))
-                .ok_or(refused(u64::MAX))?;
+                .ok_or_else(|| refused(u64::MAX))?;
         }
         if missing > 0
             && ledger

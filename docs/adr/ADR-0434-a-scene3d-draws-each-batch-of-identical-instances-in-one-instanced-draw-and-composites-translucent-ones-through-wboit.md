@@ -5,7 +5,8 @@
 - **Supersedes:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   §3 only (per-instance uniforms at dynamic offsets, a bind group per material created each frame)
 - **Related:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md)
-  (the scene's `RenderGraph` and `CardScene3d`'s WBOIT), [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
+  (3D scenes as commands of a canvas), [ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md)
+  (the passes of a scene and their targets), [ADR-0456](ADR-0456-off-frame-pipeline-warmup-folds-dual-source-blends-and-retains-precompiled-programs.md)
   (the 3D pipelines are one entry of the prebuilt set), [ADR-0404](ADR-0404-the-webs-webgl2-fallback-is-a-feature-an-application-names.md)
   (WebGL2 behind `webgl2`)
 - **Sources:** Bevy 0.16 release notes, "GPU-Driven Rendering" (mesh input uniforms in a storage
