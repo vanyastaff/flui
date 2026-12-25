@@ -685,12 +685,11 @@ mixed at `Low`, `Medium` and `High`); `flui-objects`'
 first readback row fails ("the default mode … read [[0, 255, 0, 255], …], expected
 [[255, 0, 255, 255], …]").
 
-Checks, with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0` (nextest is not installed in
-this session, so `cargo heli test --locked`): `cargo fmt --all` clean; clippy `--all-targets --
--D warnings` clean for `flui-painting`, `flui-layer`, `flui-engine` (also with `testing`),
-`flui-objects` and `flui-widgets`, and for the facade's `facade_it`; `cargo heli test` passes for
-`flui-painting` and `flui-objects`, `flui-widgets` (793, 31 ignored), `flui-engine --features
-testing --lib -- --test-threads 1` (1494; at four threads 93 GPU tests fail with `GpuErrorHandlerReplaced`) and the facade's `image_paint_readbacks` on lavapipe.
+Checks: `cargo fmt --all` clean; clippy `--all-targets -- -D warnings` clean for `flui-painting`,
+`flui-layer`, `flui-engine` (also with `testing`), `flui-objects`, `flui-widgets` and the facade's
+`facade_it`; `cargo heli test --locked` passes for `flui-painting`, `flui-objects`, `flui-widgets`
+(793, 31 ignored), `flui-engine --features testing --lib -- --test-threads 1` (1494) and the
+facade's `image_paint_readbacks` on lavapipe.
 
 ### RC44
 

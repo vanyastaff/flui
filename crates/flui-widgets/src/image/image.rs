@@ -366,7 +366,8 @@ impl Image {
     }
 
     /// Multiplies the alpha of each pixel by `opacity` after the colour is
-    /// blended and the pixel inverted: `0.0` paints nothing, `1.0` (the default) paints the image as
+    /// blended and the pixel inverted: `0.0` paints nothing, `1.0` (the default)
+    /// paints the image as
     /// it is. Values outside `0.0..=1.0` are clamped, and NaN is `0.0`.
     ///
     /// The fade is applied to each pixel as the image is drawn; it pushes no
