@@ -4813,6 +4813,18 @@ fn harness_animated_opacity_states_its_fade() {
         "the settled fade stated again"
     );
     assert_eq!(run.paint().pictures(), 0);
+
+    let mut empty = RenderTester::mount(box_node(RenderAnimatedOpacity::new(
+        animation_from(&controller),
+        false,
+    )))
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let _ = change(&mut empty, |node| node.set_track(Some(out)));
+    assert!(
+        !empty.structure().contains(&"Opacity"),
+        "a fade over nothing is no layer"
+    );
 }
 
 fn harness_animated_opacity_semantics_follow_accepted_visibility() {

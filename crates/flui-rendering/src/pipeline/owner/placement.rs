@@ -221,7 +221,8 @@ impl PipelineOwner {
         let mut transform = placement.transform;
         if let Some(tracked) = tracked {
             let offset = child.offset();
-            transform *= tracked * Matrix4::translation(offset.dx, offset.dy, 0.0);
+            // A layer is drawn on the plane of the one around it, as `apply_paint_transform` has it.
+            transform *= tracked.flattened() * Matrix4::translation(offset.dx, offset.dy, 0.0);
         } else {
             parent.apply_paint_transform(slot, child.offset(), &mut transform)?;
         }
