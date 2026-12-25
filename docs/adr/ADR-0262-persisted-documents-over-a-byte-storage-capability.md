@@ -6,6 +6,8 @@
   write that landed outlasts a loss of power.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   §4's retention of the codec's panic payload only: the payload is dropped.
+  [ADR-0443](ADR-0443-a-nested-router-is-a-run-of-one-typed-stack-a-guard-decides-an-edit-before-it-commits-and-a-pops-result-is-typed-by-its-route.md)
+  for §6's constructor `Router::from_stack` and `RouterError::EmptyStack` only.
 - **Related:** [ADR-0259](ADR-0259-close-guard-close-reasons-and-flush-registry.md) (the flush
   registry every write goes through, and the close guard a document holds),
   [ADR-0260](ADR-0260-session-end-flushes-before-it-tears-down.md) (the registry is written inline
