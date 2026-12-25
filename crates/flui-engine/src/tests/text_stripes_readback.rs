@@ -375,6 +375,11 @@ fn chip() -> Rect<f64> {
     Rect::from_ltrb(0.0, 0.0, 8.0, 8.0)
 }
 
+/// A place across a glyph of the text.
+fn blot() -> Rect<f64> {
+    Rect::from_ltrb(36.0, 40.0, 44.0, 48.0)
+}
+
 fn paper() -> Paint {
     Paint::fill(PAPER)
 }
@@ -1079,11 +1084,15 @@ fn each_glyph_shader_draws_the_stripes() {
 }
 
 /// A frame repainted in part, across a glyph, shows what the whole frame does.
+///
+/// Red-check: leave the text of a partial frame unsettled (`StripedText::settle` over its rects in
+/// `FramePainter::render_with_load`) and the glyph is gray beside the blot.
 #[test]
 fn a_partial_frame_draws_text_as_the_whole_frame_does() {
     let Some(mut window) = window() else {
         return;
     };
+    let damage = blot().expand(8.0);
     let before: Paints = |page| {
         page.picture(|canvas, text| {
             canvas.draw_rect(card(), &paper());
@@ -1094,7 +1103,7 @@ fn a_partial_frame_draws_text_as_the_whole_frame_does() {
         page.picture(|canvas, text| {
             canvas.draw_rect(card(), &paper());
             text(canvas);
-            canvas.draw_rect(Rect::from_ltrb(36.0, 40.0, 44.0, 48.0), &Paint::fill(INK));
+            canvas.draw_rect(blot(), &Paint::fill(INK));
         });
     };
     let text = Text::new("R", INK);
@@ -1109,9 +1118,7 @@ fn a_partial_frame_draws_text_as_the_whole_frame_does() {
         window.capture.render_scene(&scene).expect("a frame");
 
         let scene = window.scene(background, Some(&text), after);
-        window
-            .capture
-            .mark_dirty(Rect::from_ltrb(36.0, 40.0, 44.0, 48.0));
+        window.capture.mark_dirty(damage);
         window.capture.render_scene(&scene).expect("a frame");
         let plan = window.capture.last_plan();
         assert!(
@@ -1122,7 +1129,20 @@ fn a_partial_frame_draws_text_as_the_whole_frame_does() {
         let whole = window.draw(&scene, order);
         assert_alike("the partial frame", &partial, whole.clone(), 0);
         let grays = window.draw(&scene, None);
-        assert_ne!(whole, grays, "the text is in stripes");
+        let beside_the_blot = |pixels: &[[u8; 4]]| {
+            let shown = |index: usize| {
+                let (x, y) = (index as u32 % SIZE, index as u32 / SIZE);
+                let pixel = Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                damage.contains(pixel) && !blot().contains(pixel)
+            };
+            let kept = pixels.iter().enumerate().filter(|(index, _)| shown(*index));
+            kept.map(|(_, pixel)| *pixel).collect::<Vec<_>>()
+        };
+        assert_ne!(
+            beside_the_blot(&whole),
+            beside_the_blot(&grays),
+            "the frame repaints text in stripes"
+        );
     }
 }
 
