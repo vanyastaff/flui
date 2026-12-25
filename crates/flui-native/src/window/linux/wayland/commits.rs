@@ -391,6 +391,20 @@ mod tests {
         }
     }
 
+    /// The compositor's answer to a commit of before the window hid says nothing of the
+    /// window shown again.
+    #[test]
+    fn a_window_that_hid_forgets_its_commits() {
+        let now = Instant::now();
+        let mut commits = Commits::default();
+        let before = commits.presents(Some(frame(1)), true, now);
+        commits.unmapped();
+        assert!(!commits.taken(before.callback, now));
+        let after = commits.presents(Some(frame(2)), true, now);
+        assert!(!commits.taken(before.callback, now));
+        assert!(commits.taken(after.callback, now));
+    }
+
     /// A window that draws one frame after another, each on the renderer's thread after its
     /// own, for a compositor whose display refreshes every [`REFRESH`]. Times are in
     /// microseconds.

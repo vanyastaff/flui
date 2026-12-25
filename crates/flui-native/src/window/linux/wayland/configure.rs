@@ -705,6 +705,11 @@ mod tests {
         let mode = |sizing: &Sizing| mode_of(sizing.states().mode_flags());
 
         let mut sizing = shown_as(maximized, 1920, 1080);
+        assert_eq!(
+            sizing.own_size(none),
+            own,
+            "what one not resizable is held to"
+        );
         sizing.unmapped(None, none);
         assert_eq!(mode(&sizing), WindowMode::Maximized);
         assert!(!sizing.states().activated, "no compositor activates it");
