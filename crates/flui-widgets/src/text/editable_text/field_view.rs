@@ -119,7 +119,7 @@ impl RenderView for EditableTextRenderView {
         impact |= render_object.set_font_weight_adjustment(self.font_weight_adjustment);
         impact |= render_object.set_caret_byte_offset(self.caret.offset);
         impact |= render_object.set_caret_affinity(self.caret.affinity);
-        impact |= render_object.line_layout(self.lines, Some(self.scroll.clone()));
+        impact |= render_object.set_lines(self.lines, Some(self.scroll.clone()));
         impact |= render_object.set_reveals_caret(self.reveals_caret);
         impact |= render_object.set_show_caret(self.show_caret);
         impact |= render_object.set_caret_size(2.0, self.caret_height);

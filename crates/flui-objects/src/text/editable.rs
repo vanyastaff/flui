@@ -214,10 +214,10 @@ impl RenderEditable {
     }
 
     /// Sets how many lines the field shows (builder form), as
-    /// [`Self::line_layout`] does.
+    /// [`Self::set_lines`] does.
     #[must_use]
     pub fn with_lines(mut self, lines: FieldLines, position: Option<ScrollPosition>) -> Self {
-        let _ = self.line_layout(lines, position);
+        let _ = self.set_lines(lines, position);
         self
     }
 
@@ -466,7 +466,7 @@ impl RenderEditable {
     /// field; without one it keeps the position it has, and at first one
     /// nothing but its own layout moves. A field of one line scrolls sideways
     /// and has no use for `position`.
-    pub fn line_layout(
+    pub fn set_lines(
         &mut self,
         lines: FieldLines,
         position: Option<ScrollPosition>,
@@ -490,7 +490,7 @@ impl RenderEditable {
             failure.resume();
             return RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS;
         };
-        let mut impact = many.line_layout(lines);
+        let mut impact = many.set_lines(lines);
         if let Some(position) = position {
             impact |= many.set_position(position, self.handle.as_ref());
         }

@@ -186,17 +186,21 @@ impl Label {
 }
 
 /// The clusters of `glyph_run`, all of its run's; `None` where one is not a single glyph at its pen
-/// that the display list can name, or moves the pen back.
+/// that the display list can name, moves the pen back, or does not start where the one before it
+/// ends: a label finds a letter's text by the lengths of those before it.
 fn letters(glyph_run: &GlyphRun<'_, Unpainted>) -> Option<Box<[Letter]>> {
     let run = glyph_run.run();
     let mut glyphs = glyph_run.glyphs();
     let mut letters = Vec::with_capacity(run.len());
+    let mut at = run.text_range().start;
     for cluster in run.visual_clusters() {
         let glyph = glyphs.next()?;
         let alone = cluster.glyphs().count() == 1;
         let at_its_pen = glyph.x == 0.0 && glyph.y == 0.0;
         let advance = cluster.advance();
+        let text = cluster.text_range();
         let is_letter = alone
+            && text.start == at
             && at_its_pen
             && advance >= 0.0
             && glyph.advance.to_bits() == advance.to_bits()
@@ -207,10 +211,12 @@ fn letters(glyph_run: &GlyphRun<'_, Unpainted>) -> Option<Box<[Letter]>> {
         letters.push(Letter {
             advance,
             glyph: u16::try_from(glyph.id).ok()?,
-            len: u8::try_from(cluster.text_range().len()).ok()?,
+            len: u8::try_from(text.len()).ok()?,
         });
+        at = text.end;
     }
-    (!letters.is_empty() && glyphs.next().is_none()).then(|| letters.into_boxed_slice())
+    let is_whole = at == run.text_range().end && glyphs.next().is_none();
+    (is_whole && !letters.is_empty()).then(|| letters.into_boxed_slice())
 }
 
 #[cfg(test)]

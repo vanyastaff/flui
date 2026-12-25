@@ -191,7 +191,7 @@ impl LinesViewport {
         self.lines
     }
 
-    pub(super) fn line_layout(&mut self, lines: FieldLines) -> RenderUpdateImpact {
+    pub(super) fn set_lines(&mut self, lines: FieldLines) -> RenderUpdateImpact {
         if self.lines == lines {
             return RenderUpdateImpact::NONE;
         }
