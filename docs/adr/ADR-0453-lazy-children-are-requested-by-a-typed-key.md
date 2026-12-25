@@ -945,8 +945,10 @@ read a copy this record removes.
 of one window. It is asked once for each render object created under a resident and once for
 each subtree that arrives under one, never in a settled pass, and a creation costs a build
 beside which a scan of a window's residents is small. A table of several thousand resident cells
-that mounts a thousand in one pass scans a few million entries in that pass; "Consequences" names
-it, and the cure where a measurement asks for one is a second buffer sorted by child.
+that mounts a thousand in one service scans a few million entries in that service: the cost
+grows with the window times the cells mounted, and not with the table. The cure is a second
+buffer sorted by child, and the change that brings the two-axis viewport lands with the
+measurement that says whether it is needed ("What each change builds").
 
 **`LazySlot::Cell` carries no semantic position of its own.** A list's `SliverSlot` holds one
 because a list has children that are no members of its set, separators, so a child's place in
@@ -1084,8 +1086,11 @@ ordinals along one axis, with no child, no element and no `LazyKey` in
 
 | State | Owner | Copies on `main` | What each becomes |
 |---|---|---|---|
-| The keys a pass wants | the render object's `LazyDemand<K>` | the arena's `pending_child_requests`, the owner's `pending_child_requests`, the build owner's `requests_by_sliver`, the slice handed to `service` | the committed keys of the demand, swapped into the host's buffer by `take` and given back by `restore` when a service did not reach them; the three transport copies are removed |
+| The keys a pass wants | the render object's `LazyDemand<K>` | the arena's `pending_child_requests`, the owner's `pending_child_requests`, the build owner's `requests_by_sliver`, the slice handed to `service` | the committed keys of the demand, swapped into the host's buffer by `take` and given back by `restore` when a service did not build them, at its cap or in a panic; the three transport copies are removed |
 | The region a pass keeps | the same `LazyDemand<K>` | the arena's `pending_retain_bands`, the owner's `pending_retain_bands`, the build owner's `bands_by_sliver`, the two arguments of `service`, the default `(0, usize::MAX)` | `LazyDemand::region`; the copies and the default are removed |
+| The keys the builder declined | the render object, in the record its layout reads: its count for a list, its `LazyDemand<K>` for any other object | the host's clamp of the object's count; nothing for a key in the middle of a window | `LazyRender::decline`. A list's count stands until an update sets it; a demand's declined keys leave with the region that held them and are forgotten when the builder, the key lookup or a count is replaced (§2 item 9) |
+| Which keys of a region the viewport shows | the render object, as part of the region it commits | none: the host builds every request in the order it was made | `KeyRegion::shows` (§1), read by a service that took more keys than it may build (§3) |
+| How many children a service has built | the host's `LazyChildren<K>`, a count of the service under way | none: a service builds every request | counted against `MAX_BUILT_PER_SERVICE`; the keys left go back to the demand (§3) |
 | Which hosts have a demand no host served | the pipeline owner's `pending_lazy_hosts` | implied by the two sinks, then the build owner's set of ids, `affected_ids` and `manager_rcs` | one `SlotSet<RenderId>`, lent to the walk; an id leaves it when a building service of its host returned or its node is removed |
 | Which child sits at which key | the host's `LazyChildren<K>` | `SparseChildren::by_logical_index`, the tree slot, the parent data's `index`, `LogicalSlotMap` | the map, the mirror and the per-pass table of §4; the tree slot is 0 and no element holds a copy (ADR-0494) |
 | The semantic position of a list's child | the manager's `SemanticSetMapping` | the behaviour's `semantics` field, asked through `sliver_slot_for_child` | the manager composes `LazySlot::Index` from it; the behaviour's field and the trait method are removed |
@@ -1097,25 +1102,29 @@ ordinals along one axis, with no child, no element and no `LazyKey` in
 | The pinned keys | derived by the host on each service | the host's `BTreeSet<usize>`, `PinnedChildren::indices` in each of six objects | a slice handed to `set_pinned`, and the object's `PinnedChildren<K>` |
 | An item's identity and its state | the view key and the element (ADR-0052) | `FindIndexByKey` twice, `FindIndexByKeyRef`, the reconcile's hash index over view keys | `FindKey<K>`; the hash index stays, since a view key is a value the application supplies |
 | The extent of a row or a column | the `Virtualizer` of the render object | none | unchanged (§7) |
-| The window an object serves for a count that means "none" | the object, `UNBOUNDED_SENTINEL_WINDOW` in `sliver_grid.rs` | none | unchanged, and held at or under the transport's cap by a `const` assertion (§2 item 7) |
+| The window an object serves for a count that means "none" | the object, `UNBOUNDED_SENTINEL_WINDOW` in `sliver_grid.rs` | none | unchanged, and held at or under the cap of a service by a `const` assertion (§2 item 7) |
 
 ### §9 Failure paths
 
 - **The builder or `find_key` panics.** Each call is contained per key as on `main` (ADR-0052
   items 4 and 5): the key gets the error view, the other keys of the pass are built, and the map
-  holds every child that mounted.
+  holds every child that mounted. The error view is a child the service built and counts
+  toward its cap.
 - **A service unwinds.** A panic that is not contained, the mount of the error view itself, leaves
   `service` through the guard of §3. Three records are then
   put right, each by its owner, before the panic goes on:
   - **the map** holds every child that mounted: the guard finished the merge without the
     builder;
-  - **the demand** gets back the keys the merge had not passed. The build owner catches the
-    service under the pass's `FirstPanic`, as on `main` (`child_requests.rs:311-325`), and
-    calls `restore_unserved` on the manager that panicked, which lends itself the object and
-    calls `LazyDemand::restore`. A pass that committed since the `take` stands, since it is the
-    later statement (§2 item 3), and the keys given back are dropped;
-  - **the set** still holds the host: an id leaves it only after `service` returned (§2 item
-    8). The hosts the pass had not reached are in it too, with their demands untaken.
+  - **the demand** gets back the keys the service took and did not build, and the object is
+    told the keys the service had declined. The build owner catches the service under the
+    pass's `FirstPanic`, as on `main` (`child_requests.rs:311-325`), and calls
+    `restore_unserved` on the manager that panicked, which lends itself the object, hands it
+    `declined` (`LazyRender::decline`) and gives `unbuilt` back (`LazyDemand::restore`). A
+    pass that committed since the `take` stands, since it is the later statement (§2 item 3),
+    and the keys given back are dropped;
+  - **the set** still holds the host: an id leaves it only after `service` returned with no
+    key left unbuilt (§2 item 8). The hosts the pass had not reached are in it too, with their
+    demands untaken.
 
   The build owner then marks for layout the failed host and each host that answered `Worked`
   before it, as `main` marks every sliver whose requests it took (`:340-349`), and resumes the
@@ -1125,8 +1134,9 @@ ordinals along one axis, with no child, no element and no `LazyKey` in
   asks for serves them. `main` took the requests of every sliver before the first service ran,
   which is why it marks all of them.
 
-  `restore_unserved` runs no code of an application: a checkout of the object and a move of
-  `Copy` keys. The pass keeps the first panic of several (`FirstPanic`, ADR-0281).
+  `restore_unserved` calls no builder and mounts nothing: a checkout of the object, its
+  `decline` and a move of `Copy` keys. It runs under the pass's `FirstPanic`, which keeps the
+  first panic of several (ADR-0281).
 - **The layout unwinds or returns early.** §2 item 2: the demand of the last finished pass
   stands. §2 item 5: an object that committed before the walk unwound is in the set, and is
   served. A node whose paint is poisoned by a failed layout (ADR-0478) keeps its demand as any
@@ -1149,8 +1159,21 @@ ordinals along one axis, with no child, no element and no `LazyKey` in
   element, so a child that moved between the failure and its report is replaced where it now
   sits. A replacement whose mount panics leaves the entry vacant, as on `main`, and the next
   pass wants the key again.
-- **More keys than a pass may want.** §2 item 7: `ChildLayout::Deferred`, the walk stops, the
-  pass is not settled, and the rest follows in later passes and frames.
+- **More children than a service may build.** §3: the service calls the builder for no key
+  after its thousandth build, gives the rest back, answers `Worked` and stays in the set. The
+  pass that follows lays out every resident and names what is still absent. A frame that runs
+  out of band passes paints what is built, and the service after it goes on (§2 item 7).
+- **More absent keys than a demand holds.** §2 item 7: the pass records the first million,
+  answers `Scheduled` for the rest and stops no walk, and a later pass names them. §2 item 9:
+  a declined key past the bound is asked again and declined again, which is no work, and the
+  host comes to rest.
+- **The builder declines every key.** §3: one service that answers `Worked`, one pass that
+  wants nothing, one service that answers `Settled`. Nothing is marked after it and no frame
+  is owed.
+- **The builder is replaced while keys are unbuilt or declined.** The update forgets the
+  declined keys and schedules a layout (§2 item 9). The pass that follows names every absent
+  key, and its demand stands over the keys an earlier service gave back (§2 item 3). The
+  service after it reconciles before it merges (§3).
 - **A lease ends while a layout or a service runs.** The mark is the one a pin's release makes
   on `main` from the same places (an unmount inside a service, a `Drop` inside a rebuild): the
   host is laid out again in the fixpoint or in the next frame, and a service that finds nothing
@@ -1158,9 +1181,11 @@ ordinals along one axis, with no child, no element and no `LazyKey` in
   inside a service pass comes after the flag was cleared, so it marks (§6).
 - **A position is asked of a host that is being served.** §4: a `BUG:`. The readers that ask
   run in a first build or a rebuild, after the services of the pass returned.
-- **Arithmetic.** A region is built from half-open ranges of `usize`; `IndexBand::keeping` and
-  `AxisRuns` store bounds and add nothing, and a count of keys is never formed. The projection
-  of §7 reads a field of the key. The arithmetic from an offset to an ordinal is the object's.
+- **Arithmetic.** A region is built from half-open ranges of `usize`; `IndexBand::keeping`,
+  `IndexBand::showing` and `AxisRuns` store bounds and add nothing. The counts that are formed
+  are a service's builds and a buffer's keys, each compared with its constant before it grows.
+  The projection of §7 reads a field of the key. The arithmetic from an offset to an ordinal is
+  the object's.
 
 ### §10 The demand in a render object written as its configuration
 
@@ -1177,27 +1202,18 @@ that the family's move replaces the entry a body calls and no owner.
 | `LazyDemand<K>` is a field of the render object | `Mounted<T>` holds it, beside the output, the memory and the table `E`: a body runs through `&self`, and "nobody has `&mut` access to a mounted configuration" (ADR-0521 §1) |
 | `ctx.demand_pass(&mut self.demand)` opens the pass | the walk opens it and lends it inside `Rows` |
 | `pass.want(index)` | a row asked of `Rows` that is absent |
-| `ctx.retain(pass, IndexBand::new(band).keeping(header))` | `Rows::keep(band, also)`, which is that call: `also` is `IndexBand::keeping` |
+| `ctx.retain(pass, IndexBand::new(band).showing(shown).keeping(header))` | `Rows::keep(band, also)`, which is that call without the shown run: `also` is `IndexBand::keeping`, and ADR-0521 §3 gives `keep` no argument for what the viewport shows. A band that states no shown part has its keys built in ascending order (§1), so a body of that form is served so until the change that moves the family gives `Rows` the statement. No owner and no other rule of this record waits for it |
 | the pass commits in `retain`, and one dropped without it states nothing (§2 items 1 and 2) | `keep` records the region, and the walk calls `retain` when the body answered `Ok`, with the output and the placements (ADR-0521 §7 point 5). A body that fails, halts with a correction or unwinds commits no demand, by the same rule |
 | `LazyRender` is implemented for each of the six objects | it is implemented once, for `Mounted<T>` of a `T` whose children are lazy, and the host of §3 does not change |
+| `decline(&[K])` clamps a list's count (§2 item 9) | the element writes "the count it learned from the builder" through `Mounted` (ADR-0521 §3), and that write is a list's `decline` |
 | `set_pinned(&[K])` writes the object's `PinnedChildren<K>` | the element writes the pinned keys through `Mounted`, "which marks layout" (ADR-0521 §3), and `Rows` lends them |
-| a box states a demand through the same two entries (§2 item 4) | a kind of children of a box, below |
+| a box states a demand through the same two entries (§2 item 4) | ADR-0521 has no kind for a box that builds on demand, below |
 
-**A box that builds on demand needs a kind ADR-0521 does not have.** Its `Lazy<E, D>` is a
-sliver's alone (`InSliver`), and "the kinds `Lazy` in a box" is one of its compile-fail cases.
-The two-axis viewport is a box whose children are built on demand by a cell, so the change that
-brings it adds one kind:
-
-| `Children` | The body gets | A question |
-|---|---|---|
-| `Cells<E, D>` | `Cells`: cells by `CellIndex`, the table `E`, and `Cells::keep(region: CellRegion)` | is refused, as for `Repeated`: a viewport's size is its room's, and its `answers` hook says so where a parent asks |
-
-`Cells` is `InBox`, lends a `DemandPass<CellIndex>` as `Rows` lends one of `usize`, and commits as
-`Rows` does. The compile-fail case of `Lazy` in a box stays: a box cannot take rows by index and
-a sliver cannot take cells. Adding a kind is the case ADR-0521 names under "To revisit", "a
-render object that cannot be written with the kinds of §3", so the acceptance of this record
-either carries that addition as a supersession of §3's list of kinds or leaves it to the record
-of the two-axis viewport; "What acceptance writes" names the choice as the owner's.
+**A box that builds on demand has no kind in ADR-0521, and this record adds none.** Its
+`Lazy<E, D>` is a sliver's alone (`InSliver`), and "the kinds `Lazy` in a box" is one of its
+compile-fail cases. The record of the two-axis viewport adds that kind to ADR-0521, as the case
+ADR-0521 names under "To revisit": "a render object that cannot be written with the kinds of §3".
+The table above holds for whatever kind lends a box its `DemandPass<CellIndex>`.
 
 **Which form each change is written in.**
 
@@ -1209,10 +1225,10 @@ of the two-axis viewport; "What acceptance writes" names the choice as the owner
   `LazyRender` for the one. The host, the map, the set of hosts and the keep-alive table are
   untouched: none of them names the form of the render object.
 - The two-axis viewport is a new render object, and "new render objects are written in the new
-  form from the change that brings it" (ADR-0521 §8). The change that brings it writes it as a
-  `BoxLayout` with `Cells` when `BoxLayout` is on `main` by then, and as a `RenderBox` over
-  `demand_pass` and `retain` when it is not, with the kind `Cells` added by the change that
-  moves the viewports. `tasks.md` records which under RC25.
+  form from the change that brings it" (ADR-0521 §8). Its record names the form: a `BoxLayout`
+  over the kind that record adds or, while `BoxLayout` is not on `main`, a `RenderBox` over
+  `demand_pass` and `retain`. Either states its demand through §2 and is served by the host of
+  §3.
 
 ### What acceptance writes, and what each change rewrites
 
