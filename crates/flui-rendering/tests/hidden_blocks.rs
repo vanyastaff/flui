@@ -196,7 +196,8 @@ pub(crate) fn a_repaint_of_a_long_column_looks_at_the_rows_of_the_blocks_in_view
 /// A row that starts to reach the window in the frame its column leaves it shows, though a measure of
 /// the column took the flags of both and ended before it came to the row.
 ///
-/// Fails against blocks that ask their children only for a mark the paint itself finds: the row is
+/// Fails against a measure that drops the blocks once the column has recorded, with blocks that ask their
+/// children only for a mark the paint itself finds: the row is
 /// stepped over by its old reach, and holds a flag no later mark gets past.
 pub(crate) fn a_row_that_changes_as_a_measure_of_its_column_panics_shows() {
     let reads = Rc::new(Cell::new(false));

@@ -436,7 +436,8 @@ A block is a second copy of what §3 keeps, so it is read only while its source 
 | The parent is laid out, or has another number of children | the blocks are of one layout generation and one count; under another they are empty |
 | A mark for paint at the parent or below it, or a reach forgotten below it (§3's table) | both pass through the parent, and each of its blocks then asks its children once whether their kept reaches stand: when a paint next comes to that block, which need not be the next paint of the parent |
 | The parent is painted elsewhere | the union moves with it; the sums that place it round otherwise than a child's do, so one that comes within 1/1024 of the clip, or past 2³², is looked at child by child |
-| A measure of the parent, or a paint of it that does not end | the blocks are dropped |
+| A measure of the parent | the blocks are dropped |
+| A paint of the parent that panics | the blocks stay, and ask their children once the parent is painted again, which takes a mark of its own |
 | The pixel ratio, a pass that fails or unwinds | dropped with the reaches |
 
 The blocks lie beside the reaches, by parent, and leave with a parent that leaves the tree.
