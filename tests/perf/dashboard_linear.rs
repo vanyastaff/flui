@@ -475,3 +475,30 @@ fn wip_repeated_paragraphs() {
         t.finish();
     }
 }
+
+/// WIP: the table scrolled a row and a half a frame for sixty frames.
+fn wip_scroll(rows: u32) {
+    use flui_testing::scenario::gesture::Wheel;
+    let mut t = settled(rows);
+    let at = LogicalPoint::new(RESTING_MOUSE.0, RESTING_MOUSE.1);
+    let _held = hold_window(&mut t, "wip_scroll", |t| {
+        for _ in 0..60 {
+            t.perform(&Gesture::new().wheel(Wheel::at(at).precise().scroll(0.0, 72.0)).build());
+        }
+        t.settle();
+    });
+    t.finish();
+}
+
+#[test]
+fn wip_scroll_300_orders() {
+    wip_scroll(300);
+}
+#[test]
+fn wip_scroll_1000_orders() {
+    wip_scroll(1000);
+}
+#[test]
+fn wip_scroll_3000_orders() {
+    wip_scroll(3000);
+}

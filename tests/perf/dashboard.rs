@@ -64,7 +64,9 @@ pub(super) fn hold_window(
     scenario: &str,
     steps: impl FnOnce(&mut UnobservedTester),
 ) -> (FrameReport, Held) {
+    eprintln!("MARK begin");
     let window = measured(t, scenario, steps);
+    eprintln!("MARK end");
     let report = window
         .report()
         .expect("the tester's window has a host at both ends of the window")
