@@ -19,6 +19,8 @@ use flui_painting::{
 /// The image is twice this wide, so the first level that fits is level one.
 const MAX_SIDE: u32 = 32;
 const SIDES: [u32; 2] = [64, 48];
+/// How far the display goes past SDR white: a gain map is applied in full.
+const HEADROOM: f32 = 4.0;
 
 /// A texel of a picture whose colours and alpha change slowly, so that levels are close.
 fn slow(x: u32, y: u32) -> [u8; 4] {
@@ -44,6 +46,7 @@ fn past_the_side_and_whole(draw: impl Fn(&mut Canvas)) -> [Vec<u8>; 2] {
     let (device, queue) = test_device_and_queue();
     [Some(MAX_SIDE), None].map(|side| {
         let mut painter = painter(&device, &queue);
+        painter.sample_images_for(HEADROOM);
         if let Some(side) = side {
             painter.texture_cache_mut().set_max_side(side);
         }
@@ -258,7 +261,11 @@ fn an_image_that_has_no_tiles_draws_the_levels_that_fit() {
         Placement::new([12.3, 10.6], 0.2, [1.5, 1.4]),
         Placement::new([20.3, 14.6], 0.3, [0.4, 0.35]),
     ];
-    for (case, image) in [("KTX2", ktx2), ("a gain map", ranged)] {
+    let wide = texels
+        .half_floats()
+        .try_with_range(ImageRange::Hdr)
+        .expect("half floats take the range");
+    for (case, image) in [("KTX2", ktx2), ("a gain map", ranged), ("HDR", wide)] {
         for (placement, least) in placements.iter().zip([5000, 350]) {
             let frames = past_the_side_and_whole(|canvas| {
                 draw_placed(
@@ -305,7 +312,7 @@ fn the_levels_of_a_decoded_ktx2_image_past_the_side_keep_their_places() {
     }
 }
 
-/// Every reader but the tiles shares one entry of an image past the side, whatever its quality:
+/// The readers of premultiplied texels share one entry of an image past the side at any quality:
 /// the first level that fits and those after it. The pixels of a draw decide between it and the
 /// tiles, which hold the image at its own size.
 ///
@@ -333,6 +340,13 @@ fn an_image_past_the_texture_side_is_held_as_one_reduced_chain() {
         assert_eq!(held.size_bytes, 32 * 24 * 4 * 4 / 3);
     }
     assert_eq!(cache.entries(), 1);
+    cache
+        .load_admitted(
+            TextureKey::as_given(&image, true),
+            &mut crate::resources::memory::MemoryLedger::default(),
+        )
+        .expect("the levels as given are held");
+    assert_eq!(cache.entries(), 2, "texels not multiplied by their alpha");
 
     for (step, tiles) in [
         (0.5, true),
@@ -396,7 +410,7 @@ fn a_draw_takes_tiles_for_the_finest_part_it_shows() {
         move |canvas: &mut Canvas, image: Image| canvas.draw_image(image, dst, None)
     };
     type Draw = Box<dyn FnOnce(&mut Canvas, Image)>;
-    let cases: [(&str, Draw, bool); 12] = [
+    let cases: [(&str, Draw, bool); 13] = [
         ("small", Box::new(placed(small)), false),
         ("its own size", Box::new(placed(whole)), true),
         (
@@ -425,6 +439,7 @@ fn a_draw_takes_tiles_for_the_finest_part_it_shows() {
         ("small sprites", Box::new(sprites([0.4, 0.3])), false),
         ("a first large sprite", Box::new(sprites([1.0, 0.4])), true),
         ("a last large sprite", Box::new(sprites([0.4, 1.0])), true),
+        ("a sprite of no area", Box::new(sprites([0.0, 0.4])), false),
     ];
     let (device, queue) = test_device_and_queue();
     for (case, draw, tiles) in cases {
@@ -505,6 +520,82 @@ fn an_image_of_uneven_sides_past_the_texture_side_reads_the_levels_that_fit() {
             );
         });
         assert_same(&format!("{:?}", image.pixels()), &frames, 3, 350);
+    }
+}
+
+/// An image whose tiles the frame has no memory for is drawn close from the levels that fit.
+///
+/// Red-check: record the limit the tiles pass, and the frame is refused.
+#[test]
+fn a_close_draw_falls_back_to_the_levels_where_the_tiles_have_no_memory() {
+    let (device, queue) = test_device_and_queue();
+    let mut painter = painter(&device, &queue);
+    painter.texture_cache_mut().set_max_side(MAX_SIDE);
+    let image = Texels::new(SIDES[0], SIDES[1], detailed).image();
+    painter.begin_frame().expect("the frame begins");
+    let memory = painter.memory_mut();
+    let room = (0..40).rev().fold(0_u64, |room, bit| {
+        let more = room | 1 << bit;
+        if memory.has_room(more) { more } else { room }
+    });
+    // The levels take 4 KB, the tiles over 12.
+    memory
+        .admit("the rest of the frame", room - 8192)
+        .expect("there is room");
+    painter.draw_image(
+        &image,
+        Rect::from_xywh(0.0, 0.0, f64::from(SIDES[0]), f64::from(SIDES[1])),
+        BlendMode::SrcOver,
+    );
+    painter
+        .recording_result()
+        .expect("the frame is not refused");
+    let cache = painter.texture_cache_mut();
+    assert!(!cache.textures_contains_test(&TextureKey::drawn(&image, false).with_tile(0)));
+    assert!(cache.textures_contains_test(&TextureKey::drawn(&image, false)));
+}
+
+/// The upload of an image with a gain map, both past the side, asks for the memory it takes, no
+/// more: what the levels held and their map's are.
+///
+/// Red-check: count the map's own texels in `ImageRangeBinding::byte_size`, and it is refused.
+#[test]
+fn an_image_with_a_gain_map_past_the_side_is_admitted_by_what_it_holds() {
+    let (device, queue) = test_device_and_queue();
+    let mut painter = painter(&device, &queue);
+    let cache = painter.texture_cache_mut();
+    cache.set_max_side(MAX_SIDE);
+    let mapped = |side: [u32; 2]| {
+        let texels = vec![128; (side[0] * side[1] * 4) as usize];
+        let map = GainMapPixels::try_new(side[0], side[1], GainMapChannels::Three, texels)
+            .expect("a whole map");
+        let map = GainMap::try_new(map, GainMapMetadata::new(0.0, 2.0)).expect("a valid map");
+        Texels::new(side[0], side[1], slow)
+            .image()
+            .try_with_range(ImageRange::GainMapped(map))
+            .expect("a decoded image takes a map")
+    };
+    for side in [SIDES, [32, 24]] {
+        let image = mapped(side);
+        let mut free = crate::resources::memory::MemoryLedger::default();
+        let held = cache
+            .load_admitted(TextureKey::drawn(&image, true), &mut free)
+            .expect("there is room")
+            .size_bytes;
+        let texels = 32 * 24 * 4 * 4 / 3;
+        assert!(
+            (2 * texels..2 * texels + 256).contains(&held),
+            "{held} bytes"
+        );
+        let another = mapped(side);
+        let mut tight = crate::resources::memory::MemoryLedger::default();
+        tight.set_explicit_budget(Some((held as u64).div_ceil(4)));
+        let admitted = cache.load_admitted(TextureKey::drawn(&another, true), &mut tight);
+        assert!(admitted.is_ok(), "{side:?}: {:?}", admitted.err());
+        assert!(
+            !tight.has_room(16),
+            "{side:?}: it asked for less than it holds"
+        );
     }
 }
 

@@ -191,7 +191,7 @@ impl<'a> Reduction<'a> {
         let rows = self.rows.as_mut_slice();
         match (self.stored, self.mean) {
             (Stored::Rgba8, Mean::Plain) => {
-                add_row(texels, share, rows, |texel: &[u8; 4]| texel.map(f32::from))
+                add_row(texels, share, rows, |texel: &[u8; 4]| texel.map(f32::from));
             }
             (Stored::Rgba8, _) => add_row(texels, share, rows, weighed_codes),
             (Stored::Rgba16Float, Mean::Plain) => add_row(texels, share, rows, plain_halves),

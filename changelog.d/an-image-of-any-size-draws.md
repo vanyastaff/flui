@@ -8,9 +8,9 @@
 
 ### Changed
 
-- **`flui-engine`**: such an image shown smaller than it is reads the levels of its mip chain that
-  fit one texture, in place of tiles of its full size: it no longer aliases, and holds a third of
-  the memory or less.
+- **`flui-engine`**: such an image shown at about the scale of the first level that fits a texture,
+  or smaller, reads the levels of its mip chain, in place of tiles of its full size: at `Medium`
+  and `High` it does not alias there, and it holds about a third of the memory or less.
 
 ### Fixed
 

@@ -1188,7 +1188,7 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   (`a_float_frame_is_refused_and_keeps_the_previous_image`).
 - **An image past the texture side is held as the levels of its chain that fit** (ADR-0457 §3,
   `resources/texture_cache/reduced.rs`). A decoded one is averaged down as it is uploaded, a
-  `KTX2` one brings its levels, and every reader samples that one texture as it samples an image
+  `KTX2` one brings its levels, and every reader samples such a texture as it samples an image
   that fits (`every_reader_of_one_texture_draws_an_image_past_the_side`,
   `a_card_shows_an_image_past_the_texture_side`). An image draw of a decoded SDR image that shows
   more than the first of them holds takes tiles (`resources/texture_cache/tiles.rs`,

@@ -33,9 +33,10 @@ pub enum TileMode {
 
 /// Quality levels for sampling images and scaled textures (ADR-0457 §1).
 ///
-/// An image larger than the device's texture side is drawn in tiles that read
-/// their one level: at [`Medium`](Self::Medium) and [`High`](Self::High) it is
-/// sampled as at [`Low`](Self::Low), with the bicubic magnification of `High`.
+/// An image larger than the device's texture side is read from the levels of its mip chain that
+/// fit it. An image draw that shows it closer than they hold reads tiles of one level: at
+/// [`Medium`](Self::Medium) and [`High`](Self::High) it is sampled as at [`Low`](Self::Low), with
+/// the bicubic magnification of `High`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(flui_foundation::inspect::Inspect)]

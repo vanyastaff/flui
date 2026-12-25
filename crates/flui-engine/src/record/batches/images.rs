@@ -421,18 +421,20 @@ fn load_image(
     what: &str,
 ) -> Option<LoadedImage> {
     let quality = paint.map_or(FilterQuality::Low, |paint| paint.filter_quality);
+    let mip_chain = matches!(quality, FilterQuality::Medium | FilterQuality::High);
     // A tiled image's tiles carry one level each.
-    let tiled = cache.draws_tiles(image, step);
-    let key = if tiled {
-        TextureKey::drawn(image, false).with_tile(0)
+    let tiles = TextureKey::drawn(image, false).with_tile(0);
+    let whole = TextureKey::drawn(image, mip_chain);
+    let (key, loaded) = if cache.draws_tiles(image, step) {
+        match cache.load_tiled_image_admitted(image, ledger) {
+            // The levels that fit show such an image blurred, and the frame draws.
+            Err(TextureLoadError::HardLimit { .. }) => {
+                (whole.clone(), cache.load_admitted(whole, ledger))
+            }
+            loaded => (tiles, loaded),
+        }
     } else {
-        let mip_chain = matches!(quality, FilterQuality::Medium | FilterQuality::High);
-        TextureKey::drawn(image, mip_chain)
-    };
-    let loaded = if tiled {
-        cache.load_tiled_image_admitted(image, ledger)
-    } else {
-        cache.load_admitted(key.clone(), ledger)
+        (whole.clone(), cache.load_admitted(whole, ledger))
     };
     let cached = match loaded {
         Ok(cached) => cached,

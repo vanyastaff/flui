@@ -1351,8 +1351,12 @@ The limits of `flui-engine`, each stated where the code holds it:
   number of blocks wide or tall decodes on the processor, and is refused in a build without the
   decoder.
 - The tiles carry one level, so an image draw at `Medium` or `High` that steps over between one
-  texel and `2^level / √2` of them reads level zero and aliases a little.
+  texel and `2^level / √2` of them reads level zero and aliases: up to 1.4 texels a pixel for a
+  panorama of twice the side, 11 for a strip of 100 000 texels on a side of 8192.
 - One level serves both axes: a strip of 100 000 by 40 texels keeps five or fewer of its rows.
+- A close draw whose tiles pass the frame's memory limit shows the levels that fit, blurred.
+- A decoded image past the side is averaged on the processor in the frame that first draws it:
+  a quarter of a second for 100 million texels, and again for a reader of texels as given.
 - A small image drawn both at `Low` and at `Medium` or `High` is packed twice, on a page of one level and
   on a page of five (ADR-0501 §7), and one shown at under a thirty-second of its size aliases, as a page
   has no sixth level.

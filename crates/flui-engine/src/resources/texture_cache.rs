@@ -27,6 +27,7 @@
 //! `KTX2` one brings its own. Every reader draws from it as from the image; an image draw
 //! that shows more of a decoded one takes a grid of tiles with a [`TILE_APRON`] each, one
 //! entry whose bytes are every tile's.
+//!
 //! The cache is a cache-class holder of the memory ledger (ADR-0461): its
 //! standalone textures at their bytes (eight a pixel for `Rgba16Float`) and
 //! its atlas pages at theirs. The ledger's one order evicts the textures no
@@ -142,7 +143,8 @@ impl TextureKey {
     /// The key of the cache entry that holds this key's texture on a device with `features` and
     /// textures of `max_side`: the first tile for any; for blocks the device samples, which no
     /// upload multiplies, the texels as given; and for a decoded image past the side one entry
-    /// for its readers at any quality, whose levels are those of its chain that fit.
+    /// for its readers at any quality, whose levels are those of its chain that fit. An image with
+    /// texels to multiply has another for the readers of texels as given (ADR-0501 §1).
     fn entry(&self, features: wgpu::Features, max_side: u32) -> Cow<'_, Self> {
         let keeps_blocks = self.premultiplied
             && matches!(self.image.content(), ImageContent::Ktx2(ktx2)
@@ -934,9 +936,9 @@ impl TextureCache {
                     Err(error) => Err(error),
                 }
             }
-            // An image wider than sRGB or past the texture side is never packed into the RGBA8 atlas, and
-            // neither is one with a range, whose map covers its own texture: its
-            // entry is charged its pixels, its map and its range's parameters.
+            // An image wider than sRGB or past the texture side is never packed into the RGBA8
+            // atlas, and neither is one with a range, whose map covers its own texture: its entry
+            // is charged its pixels, its map and its range's parameters.
             ImageContent::Pixels { bytes, .. }
                 if (wants_mipmaps && !key.premultiplied)
                     || key.own
@@ -1225,7 +1227,8 @@ impl TextureCache {
         } else {
             level_zero
         };
-        let total_admit = size_bytes.saturating_add(ImageRangeBinding::byte_size(image.range()));
+        let range_bytes = ImageRangeBinding::byte_size(image.range(), mip_chain, self.max_side);
+        let total_admit = size_bytes.saturating_add(range_bytes);
         admit_ledger(ledger, "standalone image texture bytes", total_admit as u64)?;
         let generation = self.generations.next()?;
         let mut usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
@@ -1788,6 +1791,7 @@ fn sampled_format(
         None
     }
 }
+
 /// The texture format `ktx2`'s blocks upload to unchanged on a device with `features`, or
 /// `None` where they decode to `RGBA8` on the CPU. An sRGB format uploads to its linear twin:
 /// image textures hold sRGB-encoded bytes and sample them as such

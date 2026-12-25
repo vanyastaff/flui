@@ -46,7 +46,8 @@ Targets, each held by a test in Confirmation:
 | `FilterQuality::Medium` and `High` anisotropy | `anisotropy_clamp = 4` on the decoded image's trilinear sampler, `1` on every other sampler |
 | `VertexMesh` in a shader, of more than 65 536 vertices too | reads an image, a gradient or a program at the interpolated texture coordinates, within `1` code of a rectangle of the same paint, combined with the vertex colours |
 | Image past the texture side, shown close | tiles with a 2-texel apron and reads back with `0` pixels more than `2` codes from the image drawn whole, at `Low` and `High` (the rasterizer snaps a part's corners apart from the whole quad's) |
-| Image past the texture side, shown smaller or sampled by a shader, a mesh, a program or a 3D material | draws, `0` pixels more than `2` codes from the image drawn whole where the levels held are fine enough; holds at most `4/3` of a texture of the texture side |
+| Image past the texture side, shown smaller | `0` pixels more than `3` codes from the image drawn whole, at `Medium` and `High`; holds at most `4/3` of a texture of the texture side for the readers of premultiplied texels, and as much again for those of texels as given |
+| Image past the texture side sampled by a shader, a mesh, a program or a 3D material, with a range, or in `KTX2` | `0` pixels more than `6` codes from the image drawn whole, for a picture whose levels are close |
 
 ## Decision drivers
 
@@ -178,9 +179,11 @@ Targets, each held by a test in Confirmation:
 - A decoded image is averaged down on the processor (`Reduction`): a texel is the mean of the
   texels it covers, weighed by the part covered and by alpha, as `mipmap_downsample.wgsl` makes
   a level of the one before. It goes out by bands and takes no second image in memory. The levels
-  after it are made on the GPU. One entry serves every reader and every `FilterQuality`.
-- A gain map past the side is averaged the same way, each channel by itself, whether its image fits
-  or not (ADR-0477).
+  after it are made on the GPU. One entry serves every reader of premultiplied texels at every
+  `FilterQuality`; a program and a 3D material read them as given, and an image with texels to
+  multiply has a second entry for those (ADR-0501 §1).
+- A gain map past the side is averaged the same way, each channel by itself, and admitted at what
+  it is held in (`HeldMap`, ADR-0477).
 - A `KTX2` image uploads its own levels from the first that fits. One with none is refused
   (`TextureLoadError::Oversized`): an image draw writes `image_load_failed`, a shader and a
   material the `flui.gpu` events `image_shader_image_not_loaded` and `material_image_not_loaded`,
@@ -191,7 +194,8 @@ Targets, each held by a test in Confirmation:
   halfway, by ratio, between the first level held and the one before it. A tile is `side - 4`
   texels with a two-texel apron (`TILE_APRON`, `resources/texture_cache/tiles.rs`): an inner edge's
   apron holds the neighbouring tile's texels, an image edge's repeats the edge texel. The tiles
-  carry one level.
+  carry one level. Where the frame has no memory for them, the draw reads the levels that fit
+  (`load_image`): the picture is blurred, the frame is not refused.
 - The tiles are one cache entry, charged as the sum of their bytes and evicted together; a draw's
   `TextureKey` names its tile, so each tile binds and batches as a texture of its own on every
   replay path, the isolated coverage of a blend that must not fold included. The draw cuts each
@@ -259,6 +263,9 @@ Targets, each held by a test in Confirmation:
     `every_reader_of_one_texture_draws_an_image_past_the_side`,
     `a_card_shows_an_image_past_the_texture_side`,
     `an_image_that_has_no_tiles_draws_the_levels_that_fit`,
+    `a_draw_takes_tiles_for_the_finest_part_it_shows`,
+    `a_close_draw_falls_back_to_the_levels_where_the_tiles_have_no_memory`,
+    `an_image_with_a_gain_map_past_the_side_is_admitted_by_what_it_holds`,
     `an_image_past_the_texture_side_is_held_as_one_reduced_chain` and
     `a_ktx2_image_without_a_level_that_fits_is_refused` (`painter/tests/oversized_levels.rs`);
     `a_texel_is_the_mean_of_what_it_covers` (`resources/texture_cache/reduced.rs`).
