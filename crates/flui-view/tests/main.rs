@@ -166,6 +166,10 @@ fn dense_and_production_reconcile_matrix() {
             ("production_reconcile_emits::active_global_key_move_through_build_scope_updates_render_parent_links", production_reconcile_emits::active_global_key_move_through_build_scope_updates_render_parent_links as fn()),
             #[cfg(feature = "testing")]
             ("production_reconcile_emits::a_failed_first_build_emits_the_child_and_then_its_substitute", production_reconcile_emits::a_failed_first_build_emits_the_child_and_then_its_substitute as fn()),
+            #[cfg(feature = "testing")]
+            ("production_reconcile_emits::a_keyed_filter_hashes_each_key_once_for_its_index", production_reconcile_emits::a_keyed_filter_hashes_each_key_once_for_its_index as fn()),
+            #[cfg(feature = "testing")]
+            ("production_reconcile_emits::a_dropped_child_is_named_by_what_it_was", production_reconcile_emits::a_dropped_child_is_named_by_what_it_was as fn()),
         ],
     );
 }

@@ -46,6 +46,7 @@
 //! | `from_parent_present`  | `bool` | `true` only on cross-parent reparent                              |
 
 use std::any::TypeId;
+use std::cell::LazyCell;
 
 use flui_foundation::ElementId;
 
@@ -223,7 +224,28 @@ impl ReconcileEvent {
 /// filter by this exact string.
 pub const RECONCILE_TARGET: &str = "flui.tree.reconcile";
 
-/// Emit `event` to the `flui.tree.reconcile` target as typed primitives.
+/// Whether a subscriber takes the events [`emit`] sends.
+///
+/// Asked only where an event names what the tree is about to let go of, so
+/// that it is read first; everywhere else [`emit`] itself decides.
+pub(crate) fn enabled() -> bool {
+    // The fields `emit` records, which a subscriber's filter may name.
+    tracing::event_enabled!(
+        target: RECONCILE_TARGET,
+        tracing::Level::TRACE,
+        kind,
+        parent,
+        child_key,
+        child_key_present,
+        slot,
+        view_type_id,
+        from_parent,
+        from_parent_present
+    )
+}
+
+/// Emit the event `describe` builds to the `flui.tree.reconcile` target as
+/// typed primitives.
 ///
 /// Field names match the table in the module docs. Each primitive is
 /// recorded via the typed `Visit` methods (`record_u64`,
@@ -232,14 +254,14 @@ pub const RECONCILE_TARGET: &str = "flui.tree.reconcile";
 /// module, behind the `testing` feature) reads structured values
 /// without parsing Debug-format strings.
 ///
-/// Cost is zero when no subscriber is installed (tracing's per-target
-/// short-circuit fires before the field values are computed).
-pub fn emit(event: &ReconcileEvent) {
-    // `view_type_id = ?event.view_type_id` keeps the `TypeId` Debug-format
-    // INSIDE `event!`, so it runs only when the callsite is enabled — a
-    // rebuild with no `flui.tree.reconcile` subscriber pays nothing (the field
-    // expression is not evaluated). The collector reconstructs the same
-    // `TypeId(0x…)` string via `Visit::record_debug`.
+/// `describe` runs only when a subscriber takes the event: it hashes the
+/// child's key, which costs more than matching the child does.
+pub(crate) fn emit(describe: impl FnOnce() -> ReconcileEvent) {
+    // `event!` evaluates its fields only when the callsite is enabled, so the
+    // first of them builds the event. `view_type_id` is formatted there too;
+    // the collector reads the same `TypeId(0x…)` string via
+    // `Visit::record_debug`.
+    let event = LazyCell::new(describe);
     tracing::event!(
         target: RECONCILE_TARGET,
         tracing::Level::TRACE,

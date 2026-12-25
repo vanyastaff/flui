@@ -1211,7 +1211,10 @@ pub(crate) fn viewer_raw_detents_zoom_without_stealing_plain_scrolls() {
                 .controller(scroll.clone())
                 .child(
                     SizedBox::new(300.0, 1000.0).child(
-                        InteractiveViewer::new(crate::common::viewer_alternatives(), SizedBox::new(300.0, 1000.0))
+                        InteractiveViewer::new(
+                            crate::common::viewer_alternatives(),
+                            SizedBox::new(300.0, 1000.0),
+                        )
                         .controller(transform.clone())
                         .wheel_scale_gate(WheelScaleGate::CtrlWheel)
                         // A plain tick pans a viewer that can move; this
@@ -1221,8 +1224,7 @@ pub(crate) fn viewer_raw_detents_zoom_without_stealing_plain_scrolls() {
                         .boundary_margin(EdgeInsets::all(1000.0))
                         .on_interaction_update(move |_, details| {
                             updates.borrow_mut().push(details.scale);
-                        })
-                        ,
+                        }),
                     ),
                 );
             let mut laid = lay_out(

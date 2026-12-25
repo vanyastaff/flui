@@ -2185,7 +2185,7 @@ mod tests {
         drop(executor_concrete);
         // Also test `OrderedSlots::cancel` directly on a `Grant::Send` waiter!
         let wait_rank = super::Rank::default();
-        let mut send_wait = Box::pin(images.decodes.acquire(999_001, &wait_rank));
+        let mut send_wait = std::pin::pin!(images.decodes.acquire(999_001, &wait_rank));
         assert!(send_wait.as_mut().poll(&mut ctx).is_pending());
         assert_eq!(images.decodes.queued_len(), 1);
         images.decodes.cancel(999_001);

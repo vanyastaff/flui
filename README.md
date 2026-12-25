@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/vanyastaff/flui/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/vanyastaff/flui/actions/workflows/ci.yml/badge.svg?branch=main&event=schedule"></a>
   <img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-bf8700.svg">
-  <a href="#minimum-supported-rust-version"><img alt="MSRV 1.100" src="https://img.shields.io/badge/MSRV-1.100-e16f24.svg"></a>
+  <a href="#minimum-supported-rust-version"><img alt="MSRV 1.101" src="https://img.shields.io/badge/MSRV-1.101-e16f24.svg"></a>
   <a href="#license"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-0969da.svg"></a>
   <a href="https://vanyastaff.github.io/flui/"><img alt="Book" src="https://img.shields.io/badge/book-read-6e7781.svg"></a>
 </p>
@@ -94,7 +94,7 @@ fn main() -> Result<(), LaunchError> {
 }
 ```
 
-This is [`examples/counter.rs`](examples/counter.rs) without its module comment. You need Rust 1.100
+This is [`examples/counter.rs`](examples/counter.rs) without its module comment. You need Rust 1.101
 (`rust-toolchain.toml` selects it) and a GPU driver for Vulkan, Metal or D3D12:
 
 ```bash
@@ -273,7 +273,7 @@ the author answers in the pull request before it merges. People follow the same 
 
 ## Minimum Supported Rust Version
 
-The MSRV is **Rust 1.100**, the `rust-version` of the workspace manifest. Before 1.0 it tracks
+The MSRV is **Rust 1.101**, the `rust-version` of the workspace manifest. Before 1.0 it tracks
 the latest stable release and moves within a week of each new one; after 1.0 it follows N-2
 ([MSRV policy](docs/getting-started.md#msrv-policy)).
 

@@ -350,11 +350,7 @@ impl RenderBox for RenderFractionallySizedBox {
         if !ctx.is_within_own_size() {
             return false;
         }
-        if self.has_child {
-            ctx.hit_test_child_at_offset(0, self.child_offset)
-        } else {
-            false
-        }
+        self.has_child && ctx.hit_test_child_at_offset(0, self.child_offset)
     }
 
     fn compute_dry_layout(

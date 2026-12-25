@@ -286,6 +286,92 @@ fn press_and_release(
     (result, confirmed)
 }
 
+/// No input device on this OS: the type has no values.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[derive(Debug)]
+pub enum Input {}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+impl Input {
+    /// Why there is no input device.
+    pub fn try_new() -> Result<Self, String> {
+        Err(format!(
+            "input is not supported on {} yet (Windows and macOS only)",
+            std::env::consts::OS
+        ))
+    }
+
+    /// Unreachable: no `Input` exists.
+    pub fn move_to(&mut self, _: i32, _: i32) -> crate::error::ToolResult<()> {
+        match *self {}
+    }
+
+    /// Unreachable: no `Input` exists.
+    pub fn ready(&mut self) -> crate::error::ToolResult<()> {
+        match *self {}
+    }
+
+    /// Unreachable: no `Input` exists.
+    pub fn release_all(&mut self) {
+        match *self {}
+    }
+
+    /// Unreachable: no `Input` exists.
+    pub fn position(&self) -> Option<(i32, i32)> {
+        match *self {}
+    }
+
+    /// Unreachable: no `Input` exists.
+    pub fn click(
+        &mut self,
+        _: i32,
+        _: i32,
+        _: MouseButton,
+        _: bool,
+        _: &mut Guard<'_>,
+    ) -> crate::error::ToolResult<()> {
+        match *self {}
+    }
+
+    /// Unreachable: no `Input` exists.
+    pub fn drag(
+        &mut self,
+        _: (i32, i32),
+        _: (i32, i32),
+        _: std::time::Duration,
+        _: &mut Guard<'_>,
+    ) -> crate::error::ToolResult<()> {
+        match *self {}
+    }
+
+    /// Unreachable: no `Input` exists.
+    pub fn scroll(
+        &mut self,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: &mut Guard<'_>,
+    ) -> crate::error::ToolResult<()> {
+        match *self {}
+    }
+
+    /// Unreachable: no `Input` exists.
+    pub fn type_text(&mut self, _: &str, _: &mut Guard<'_>) -> crate::error::ToolResult<()> {
+        match *self {}
+    }
+
+    /// Unreachable: no `Input` exists.
+    pub fn key(
+        &mut self,
+        _: &crate::keys::KeyCombo,
+        _: u32,
+        _: &mut Guard<'_>,
+    ) -> crate::error::ToolResult<()> {
+        match *self {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,91 +708,5 @@ mod tests {
                 a_second_mouse_button_during_the_drop_guard_refuses_normal_completion,
             ),
         ]);
-    }
-}
-
-/// No input device on this OS: the type has no values.
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-#[derive(Debug)]
-pub enum Input {}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-impl Input {
-    /// Why there is no input device.
-    pub fn try_new() -> Result<Self, String> {
-        Err(format!(
-            "input is not supported on {} yet (Windows and macOS only)",
-            std::env::consts::OS
-        ))
-    }
-
-    /// Unreachable: no `Input` exists.
-    pub fn move_to(&mut self, _: i32, _: i32) -> crate::error::ToolResult<()> {
-        match *self {}
-    }
-
-    /// Unreachable: no `Input` exists.
-    pub fn ready(&mut self) -> crate::error::ToolResult<()> {
-        match *self {}
-    }
-
-    /// Unreachable: no `Input` exists.
-    pub fn release_all(&mut self) {
-        match *self {}
-    }
-
-    /// Unreachable: no `Input` exists.
-    pub fn position(&self) -> Option<(i32, i32)> {
-        match *self {}
-    }
-
-    /// Unreachable: no `Input` exists.
-    pub fn click(
-        &mut self,
-        _: i32,
-        _: i32,
-        _: MouseButton,
-        _: bool,
-        _: &mut Guard<'_>,
-    ) -> crate::error::ToolResult<()> {
-        match *self {}
-    }
-
-    /// Unreachable: no `Input` exists.
-    pub fn drag(
-        &mut self,
-        _: (i32, i32),
-        _: (i32, i32),
-        _: std::time::Duration,
-        _: &mut Guard<'_>,
-    ) -> crate::error::ToolResult<()> {
-        match *self {}
-    }
-
-    /// Unreachable: no `Input` exists.
-    pub fn scroll(
-        &mut self,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: &mut Guard<'_>,
-    ) -> crate::error::ToolResult<()> {
-        match *self {}
-    }
-
-    /// Unreachable: no `Input` exists.
-    pub fn type_text(&mut self, _: &str, _: &mut Guard<'_>) -> crate::error::ToolResult<()> {
-        match *self {}
-    }
-
-    /// Unreachable: no `Input` exists.
-    pub fn key(
-        &mut self,
-        _: &crate::keys::KeyCombo,
-        _: u32,
-        _: &mut Guard<'_>,
-    ) -> crate::error::ToolResult<()> {
-        match *self {}
     }
 }
