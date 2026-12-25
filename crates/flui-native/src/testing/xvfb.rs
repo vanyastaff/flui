@@ -6,15 +6,16 @@
 use std::os::linux::net::SocketAddrExt as _;
 use std::os::unix::net::{SocketAddr, UnixStream};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+use flui_foundation::sync::CrossThreadMutex;
 
 /// How long a server just started gets to answer.
 const STARTING: Duration = Duration::from_secs(10);
 
 /// Held while a server starts: two threads of one process try the same numbers, and the one whose
 /// server lost a number would take the other's for its own while the loser still runs.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+static ONE_AT_A_TIME: CrossThreadMutex<()> = CrossThreadMutex::new(());
 
 /// Start Xvfb on a display number no other server holds, with `-nolisten
 /// tcp -noreset` and what `configure` adds (its screen, a process group of
@@ -38,7 +39,7 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 /// When no number is free, or a server started does not answer within ten
 /// seconds; that server is killed first.
 pub fn start(configure: impl Fn(&mut Command)) -> std::io::Result<(Child, String)> {
-    let _one_at_a_time = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one_at_a_time = ONE_AT_A_TIME.lock();
     let first = 100 + std::process::id() % 800;
     for number in (first..first + 200).map(|number| 100 + number % 900) {
         let display = format!(":{number}");
@@ -91,8 +92,9 @@ mod tests {
     #[test]
     fn servers_started_at_once_are_two() {
         let started: Vec<_> = std::thread::scope(|scope| {
-            let threads: Vec<_> = (0..4).map(|_| scope.spawn(|| start(|_| {}))).collect();
-            threads
+            // An array: every thread runs before one is waited for.
+            [(); 4]
+                .map(|()| scope.spawn(|| start(|_| {})))
                 .into_iter()
                 .map(|thread| thread.join().expect("a server starts"))
                 .collect()
