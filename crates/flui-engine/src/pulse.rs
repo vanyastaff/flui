@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use web_time::{Duration, Instant};
 
 thread_local! {
@@ -26,7 +26,7 @@ pub(crate) struct Pulse {
     last: AtomicU64,
     /// The pulse of the thread this one stands still for. That one's beats are
     /// signs of life of this one too, and only for so long.
-    awaited: Mutex<Option<Arc<Pulse>>>,
+    awaited: CrossThreadMutex<Option<Arc<Pulse>>>,
 }
 
 impl Default for Pulse {
@@ -34,7 +34,7 @@ impl Default for Pulse {
         Self {
             started: Instant::now(),
             last: AtomicU64::new(0),
-            awaited: Mutex::new(None),
+            awaited: CrossThreadMutex::new(None),
         }
     }
 }

@@ -11,9 +11,11 @@ use crossbeam_channel::{Sender, TrySendError};
 #[cfg(not(target_arch = "wasm32"))]
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{
-    SurfaceGeneration, geometry::DeviceRect, memory::MemoryPressureLevel, sync::CrossThreadMutex,
+    SurfaceGeneration,
+    geometry::DeviceRect,
+    memory::MemoryPressureLevel,
+    sync::{CrossThreadCondvar, CrossThreadMutex, CrossThreadMutexGuard},
 };
-use parking_lot::{Condvar, Mutex, MutexGuard};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::inbox::THREADED_DEPTH;
@@ -144,7 +146,7 @@ pub(crate) struct SharedState {
     /// Whether an asynchronous GPU error scope reported a late fault since the
     /// executor last drained its slots' scope events (ADR-0460 §1).
     late_answers: AtomicBool,
-    device: Mutex<DeviceRecord>,
+    device: CrossThreadMutex<DeviceRecord>,
     /// How many settlements a slot holds undrained (ADR-0305 §5).
     depth: usize,
     /// What wakes a raster thread: rung by every accepted send and every
@@ -152,7 +154,7 @@ pub(crate) struct SharedState {
     doorbell: Option<Doorbell>,
     /// Why the raster thread stopped serving or a turn of it failed, until
     /// the owner takes it.
-    failure: Mutex<Option<ExecutorFailure>>,
+    failure: CrossThreadMutex<Option<ExecutorFailure>>,
     /// Why the executor died, once it did: kept for every later wait.
     #[cfg_attr(
         target_arch = "wasm32",
@@ -174,7 +176,7 @@ pub(crate) struct SharedState {
     /// Runs inside a lifecycle send, between its health read and its
     /// queueing, so a test can land another thread's change in that window.
     #[cfg(test)]
-    pub(crate) during_send: Mutex<Option<Box<dyn Fn() + Send>>>,
+    pub(crate) during_send: CrossThreadMutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 const RUNNING: u8 = 0;
@@ -229,19 +231,19 @@ impl SharedState {
             memory_budget: CrossThreadMutex::new(PendingMemoryBudget::Unchanged),
             trim: AtomicU8::new(0),
             late_answers: AtomicBool::new(false),
-            device: Mutex::new(DeviceRecord::default()),
+            device: CrossThreadMutex::new(DeviceRecord::default()),
             depth,
             doorbell,
-            failure: Mutex::new(None),
+            failure: CrossThreadMutex::new(None),
             death: std::sync::OnceLock::new(),
             death_reported: AtomicBool::new(false),
             #[cfg(test)]
-            during_send: Mutex::new(None),
+            during_send: CrossThreadMutex::new(None),
         }
     }
 
     /// The device's record, locked to swap a value.
-    pub(crate) fn device(&self) -> MutexGuard<'_, DeviceRecord> {
+    pub(crate) fn device(&self) -> CrossThreadMutexGuard<'_, DeviceRecord> {
         self.device.lock()
     }
 
@@ -353,7 +355,7 @@ impl SharedState {
         }
         let mut steps = doorbell.steps.lock();
         if *steps == seen {
-            let _timed_out = doorbell.stepped.wait_for(&mut steps, timeout);
+            let _end = doorbell.stepped.wait_for(&mut steps, timeout);
         }
     }
 
@@ -525,10 +527,10 @@ impl SharedState {
 /// a slot's record watches.
 #[derive(Default)]
 pub(crate) struct Doorbell {
-    rung: Mutex<bool>,
+    rung: CrossThreadMutex<bool>,
     #[cfg(windows)]
     signalled: AtomicBool,
-    bell: Condvar,
+    bell: CrossThreadCondvar,
     #[cfg_attr(
         target_arch = "wasm32",
         expect(
@@ -536,7 +538,7 @@ pub(crate) struct Doorbell {
             reason = "the web has no raster thread: its executor turns inline (ADR-0305 §10)"
         )
     )]
-    steps: Mutex<u64>,
+    steps: CrossThreadMutex<u64>,
     #[cfg_attr(
         target_arch = "wasm32",
         expect(
@@ -544,7 +546,7 @@ pub(crate) struct Doorbell {
             reason = "the web has no raster thread: its executor turns inline (ADR-0305 §10)"
         )
     )]
-    stepped: Condvar,
+    stepped: CrossThreadCondvar,
     /// What the thread gets done inside a turn.
     #[cfg(not(target_arch = "wasm32"))]
     pulse: Arc<crate::pulse::Pulse>,
@@ -567,7 +569,7 @@ impl Doorbell {
         #[cfg(windows)]
         self.signalled.store(true, Ordering::Release);
         drop(rung);
-        self.bell.notify_one();
+        self.bell.notify_all();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -577,7 +579,7 @@ impl Doorbell {
             match timeout {
                 #[cfg(windows)]
                 Some(timeout) => {
-                    // `Condvar::wait_for` on Windows blocks in `WaitOnAddress`,
+                    // `CrossThreadCondvar::wait_for` on Windows blocks in `WaitOnAddress`,
                     // whose timeout is quantized to the ~15.6 ms system clock
                     // tick and overshoots a 120 Hz (8.33 ms) track cadence.
                     // Wait on the condvar up to one coarse tick before the
@@ -591,7 +593,7 @@ impl Doorbell {
                         if let Some(coarse) = timeout.checked_sub(COARSE_TICK)
                             && !coarse.is_zero()
                         {
-                            let _timed_out = self.bell.wait_for(&mut rung, coarse);
+                            let _end = self.bell.wait_for(&mut rung, coarse);
                         }
                         if !*rung {
                             drop(rung);
@@ -614,7 +616,7 @@ impl Doorbell {
                 }
                 #[cfg(not(windows))]
                 Some(timeout) => {
-                    let _timed_out = self.bell.wait_for(&mut rung, timeout);
+                    let _end = self.bell.wait_for(&mut rung, timeout);
                 }
                 None => self.bell.wait(&mut rung),
             }

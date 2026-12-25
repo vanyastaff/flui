@@ -181,7 +181,7 @@ impl<S> Drop for SurfaceLease<S> {
 #[cfg(test)]
 mod tests {
 
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
 
     use raw_window_handle::{
         DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
@@ -192,7 +192,7 @@ mod tests {
 
     /// Where the recording fixtures below write the order in which they are
     /// dropped.
-    type DropLog = Arc<Mutex<Vec<&'static str>>>;
+    type DropLog = Arc<CrossThreadMutex<Vec<&'static str>>>;
 
     /// A surface that appends `"surface"` to the shared log when dropped.
     struct RecordingSurface(DropLog);
@@ -232,7 +232,7 @@ mod tests {
     /// lease is returned rather than dropped here so each test can arrange the
     /// release it is about before the final drop.
     fn recording_lease() -> (SurfaceLease<RecordingSurface>, DropLog) {
-        let log: DropLog = Arc::new(Mutex::new(Vec::new()));
+        let log: DropLog = Arc::new(CrossThreadMutex::new(Vec::new()));
         let target: Arc<dyn WindowTarget> = Arc::new(RecordingTarget {
             inner: FakeTarget::new(1),
             log: Arc::clone(&log),

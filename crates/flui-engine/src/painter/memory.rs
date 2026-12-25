@@ -256,7 +256,7 @@ impl FramePainter {
     /// retires with the rest (`MemoryLedger::survivor`).
     pub(crate) fn take_surviving_ledger(&mut self) -> crate::resources::memory::MemoryLedger {
         let _held = self.memory_snapshot();
-        std::mem::take(&mut self.resources.memory).survivor()
+        self.resources.memory.take_survivor()
     }
 
     /// Returns the filter transients and the clip masks of a frame that did

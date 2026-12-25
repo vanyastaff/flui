@@ -190,7 +190,7 @@ fn a_device_rebuild_keeps_the_applications_memory_budget() {
     context.set_memory_budget(None);
     assert_eq!(
         context.memory().budget,
-        crate::resources::memory::MIN_BUDGET_BYTES,
+        crate::resources::memory::BudgetFloor::on(context.adapter_info().device_type).bytes(),
         "no budget of the application's derives it again"
     );
 }

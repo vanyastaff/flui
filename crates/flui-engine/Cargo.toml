@@ -104,7 +104,6 @@ lyon_tessellation = { version = "1.0.23" }
 glam = { workspace = true, features = ["bytemuck", "serde"] }
 
 # === Utilities ===
-parking_lot = { workspace = true }
 smallvec = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
