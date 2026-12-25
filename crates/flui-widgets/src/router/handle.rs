@@ -150,7 +150,6 @@ impl<R: Routable> RouterHandle<R> {
             } else {
                 None
             };
-            started.clear();
             entry.runs = self
                 .shared
                 .runs_for(&entry.route, below.as_ref(), &mut started);

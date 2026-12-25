@@ -227,6 +227,7 @@ mod navigator;
 mod navigator_public;
 #[path = "outlet.rs"]
 mod outlet;
+mod outlet_pages;
 #[path = "overflow_bar.rs"]
 mod overflow_bar;
 #[path = "overflow_probe.rs"]
