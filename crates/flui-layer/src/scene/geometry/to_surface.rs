@@ -131,8 +131,9 @@ impl ToSurface {
     /// How many device pixels a pixel that shows what a clip left can stand beside the box of it,
     /// where one mapped by this stands `held` beside the box it is mapped from
     /// ([`Scope::turned`](super::scope::Scope::turned)). In halves of a pixel, so that a turn that
-    /// goes on changes the box alone. Infinite where the map leaves the range of an `f64`, and 0
-    /// where it leaves the plane no area, which shows nothing.
+    /// goes on changes the box alone. Infinite where one axis is stretched past an `f64` against the
+    /// other, and 0
+    /// where the map leaves the plane no area, which shows nothing.
     pub(crate) fn turned(self, held: f64) -> f64 {
         let Some(plane) = self.plane else {
             // A perspective bounds nothing it maps either (`mapped`).
@@ -141,6 +142,10 @@ impl ToSurface {
         if alike(plane) || (held == 0.0 && upright(plane)) {
             return held;
         }
+        // Neither measure follows from the size of the map, whose products can leave the range of
+        // an `f64` on their own. A map of no size is one that scales both axes alike.
+        let size = plane.into_iter().map(f64::abs).fold(0.0, f64::max);
+        let plane = plane.map(|cell| cell / size);
         let pixels = stretched(plane, held) + beside(plane);
         // A rounding above a half is no reach.
         ((pixels - LEAN) * 2.0).ceil().max(0.0) / 2.0
@@ -159,7 +164,7 @@ fn beside([a, b, c, d]: [f64; 4]) -> f64 {
     let mixed = (a * c).abs().max((b * d).abs());
     // Where the map leans both axes the same way, one runs past the pixel by what the other takes
     // back.
-    let past = if along * across > 0.0 {
+    let past = if (along < 0.0) == (across < 0.0) {
         along.abs().min(across.abs())
     } else {
         0.0
@@ -315,7 +320,7 @@ mod tests {
     fn a_turned_pixel_stands_beside_the_box_by_a_part_of_itself() {
         let turn = Matrix4::rotation_z;
         let uneven = Matrix4::scaling(4.0, 1.0, 1.0);
-        for scale in [0.01, 0.3, 1.0, 40.0] {
+        for scale in [1e-170, 0.01, 0.3, 1.0, 40.0, 1e170] {
             for degrees in 1..90_u32 {
                 let map =
                     Matrix4::scaling(scale, scale, 1.0) * turn(f64::from(degrees).to_radians());
@@ -350,8 +355,14 @@ mod tests {
             ),
             ("no area", plane([1.0, 1.0, 1.0, 1.0]), 0.0, 0.0),
             (
-                "out of range",
+                "a lean of no size",
                 plane([1e200, 1.0, 0.0, 1e200]),
+                0.5,
+                0.5,
+            ),
+            (
+                "one axis out of range of the other",
+                plane([1.0, 1.0, 0.0, 1e-320]),
                 0.5,
                 f64::INFINITY,
             ),

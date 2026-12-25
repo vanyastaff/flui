@@ -293,6 +293,7 @@ fn cut_by(clip: Rect<f64>, content: Scope, to: ToSurface) -> Scope {
         return Scope {
             local: clipped(content.local, clip),
             spread: if spent { 0.0 } else { content.spread },
+            turned: if spent { 0.0 } else { content.turned },
             ..content
         };
     };
