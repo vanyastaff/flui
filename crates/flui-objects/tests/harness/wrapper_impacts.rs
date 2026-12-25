@@ -129,7 +129,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     };
 
     let (first, second) = (LayerLink::new(), LayerLink::new());
-    let mut mint = flui_foundation::IdMint::<flui_foundation::PopupId>::new();
+    let mint = flui_foundation::IdMint::<flui_foundation::PopupId>::new();
     let popups = [(); 2].map(|()| mint.next().expect("a fresh mint issues"));
     let follower = || RenderFollowerLayer::new(first);
     let (blurred, group) = (

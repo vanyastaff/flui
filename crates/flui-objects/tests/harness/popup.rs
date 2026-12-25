@@ -13,7 +13,7 @@ use flui_objects::{
 use flui_painting::DrawOp;
 use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
-use flui_rendering::input_regions::InputRegionKind;
+use flui_rendering::input_regions::{InputRegion, InputRegionKind};
 use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::StackParentData;
 use flui_rendering::testing::{FrameRun, Probe, RenderTester, TreeNode, box_node};
@@ -225,5 +225,5 @@ fn a_popup_page_is_presented_whole_and_is_no_chrome_of_its_window() {
         Matrix4::translation(PAGE.left(), PAGE.top(), 0.0)
     );
 
-    assert!(run.owner().input_regions().is_empty());
+    assert_eq!(run.owner().input_regions(), Vec::<InputRegion>::new());
 }
