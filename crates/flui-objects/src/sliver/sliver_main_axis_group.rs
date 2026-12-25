@@ -13,15 +13,6 @@
 //!
 //! Paint order is LAST child first, so earlier children (the pinned header
 //! preceding its content) draw on top. Hit-testing walks first-to-last.
-//!
-//! # Notes
-//!
-//! - `child_scroll_offset` / `child_main_axis_position` (the per-child query
-//!   hooks on [`RenderSliver`]) keep their trait defaults: FLUI's pipeline
-//!   resolves child positions from the offsets this layout commits via
-//!   `position_child`, and the hooks have no variable-arity consumer today.
-//!   Implementing them would require identifying a child's index from a
-//!   `&dyn` reference, which the trait surface does not offer.
 
 use flui_foundation::Variable;
 use flui_foundation::geometry::{Axis, AxisDirection, Offset, Point, Rect, Size};
@@ -29,7 +20,7 @@ use flui_foundation::inspect::{Fields, Inspect};
 use smallvec::{SmallVec, smallvec};
 
 use flui_rendering::{
-    constraints::{GrowthDirection, SliverConstraints, SliverGeometry},
+    constraints::{GrowthDirection, SliverGeometry},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
     parent_data::SliverPhysicalParentData,
     traits::RenderSliver,
@@ -310,14 +301,6 @@ impl RenderSliver for RenderSliverMainAxisGroup {
             AxisDirection::RightToLeft => right = (right - correction).max(left),
         }
         Some(Rect::from_ltrb(left, top, right, bottom))
-    }
-
-    fn child_cross_axis_position(
-        &self,
-        _constraints: &SliverConstraints,
-        _child: &dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::SliverProtocol>,
-    ) -> f64 {
-        0.0
     }
 }
 

@@ -3,7 +3,7 @@
 // Re-export painting types that are commonly used with decorations
 use super::lerp_retained::{ImageBlend, LerpRetained};
 use crate::BoxFit;
-use crate::paint::{ColorFilter, ImageRepeat};
+use crate::paint::{ColorFilter, FilterQuality, ImageRepeat};
 use crate::{
     Alignment, BoxShape,
     paint::Image,
@@ -38,11 +38,15 @@ pub struct DecorationImage {
 
     /// A color filter to apply to the image before painting it.
     pub color_filter: Option<ColorFilter>,
+
+    /// The sampling quality used when scaling the image.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub filter_quality: FilterQuality,
 }
 
 impl DecorationImage {
     /// Creates a decoration image with default settings: no fit, centered,
-    /// not repeated, fully opaque, and no color filter.
+    /// not repeated, fully opaque, no color filter, and low filter quality.
     #[must_use]
     #[inline]
     pub fn new(image: Image) -> Self {
@@ -53,6 +57,7 @@ impl DecorationImage {
             repeat: ImageRepeat::NoRepeat,
             opacity: 1.0,
             color_filter: None,
+            filter_quality: FilterQuality::Low,
         }
     }
 
@@ -94,6 +99,14 @@ impl DecorationImage {
     #[inline]
     pub const fn with_color_filter(mut self, color_filter: ColorFilter) -> Self {
         self.color_filter = Some(color_filter);
+        self
+    }
+
+    /// Sets the sampling quality used when scaling the image.
+    #[must_use]
+    #[inline]
+    pub const fn with_filter_quality(mut self, filter_quality: FilterQuality) -> Self {
+        self.filter_quality = filter_quality;
         self
     }
 }
@@ -373,21 +386,7 @@ where
                 if let Some(bounded) = &endpoint.gradient {
                     // Only geometry extrapolates. Keep the saturated endpoint's
                     // ramp instead of merging disjoint stop positions again.
-                    match (&mut gradient, bounded) {
-                        (Gradient::Linear(raw), Gradient::Linear(end)) => {
-                            raw.colors.clone_from(&end.colors);
-                            raw.stops.clone_from(&end.stops);
-                        }
-                        (Gradient::Radial(raw), Gradient::Radial(end)) => {
-                            raw.colors.clone_from(&end.colors);
-                            raw.stops.clone_from(&end.stops);
-                        }
-                        (Gradient::Sweep(raw), Gradient::Sweep(end)) => {
-                            raw.colors.clone_from(&end.colors);
-                            raw.stops.clone_from(&end.stops);
-                        }
-                        _ => {}
-                    }
+                    *gradient.ramp_mut() = bounded.ramp().clone();
                     if &gradient != bounded {
                         let terminal = endpoint.terminal_gradient().unwrap_or(bounded);
                         let fallback = (gradient.clone(), terminal.clone());
@@ -529,14 +528,8 @@ where
 /// Every color's alpha scaled by `factor`.
 fn scale_gradient(gradient: &Gradient, factor: f64) -> Gradient {
     let mut scaled = gradient.clone();
-    let colors = match &mut scaled {
-        Gradient::Linear(g) => &mut g.colors,
-        Gradient::Radial(g) => &mut g.colors,
-        Gradient::Sweep(g) => &mut g.colors,
-    };
-    for color in colors {
-        *color = scale_alpha(*color, factor);
-    }
+    let ramp = scaled.ramp_mut();
+    *ramp = ramp.map_colors(|color| scale_alpha(color, factor));
     scaled
 }
 

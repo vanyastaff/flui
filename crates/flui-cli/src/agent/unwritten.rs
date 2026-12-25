@@ -1,7 +1,10 @@
 //! What an endpoint this command serves still owes one client: the relay's
-//! ([`super::browser::relay`]) and the run endpoint's ([`super::supervisor`]).
+//! ([`super::browser::relay`]) and that of what [`super::serving`] answers.
 
 use std::io;
+use std::time::{Duration, Instant};
+
+use flui_protocol::endpoint::PollPace;
 
 /// What an endpoint still owes one client, written from the front as the client takes it. A
 /// write advances an offset rather than moving what is left, so a reply a Windows pipe takes
@@ -49,17 +52,49 @@ impl Unwritten {
         self.sent = 0;
     }
 
-    /// Writes what `stream` takes: `true` once all of it is written, `false` when the stream
-    /// has no room.
+    /// Writes to `stream` for as long as its client keeps taking ([`PollPace`]), at most `turn`, so
+    /// the endpoint's other clients get theirs: `true` once all of it is written.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::write_to`].
+    pub(crate) fn write_for(
+        &mut self,
+        mut stream: impl io::Write,
+        turn: Duration,
+    ) -> io::Result<bool> {
+        let until = Instant::now() + turn;
+        let mut pace = PollPace::default();
+        loop {
+            let owed = self.len();
+            if self.write_to(&mut stream, until)? {
+                return Ok(true);
+            }
+            if self.len() < owed {
+                pace.moved();
+            }
+            if Instant::now() >= until || !pace.again() {
+                return Ok(false);
+            }
+        }
+    }
+
+    /// Writes what `stream` takes until it has no room or `until` has passed: `true` once all of
+    /// it is written.
     ///
     /// # Errors
     ///
     /// The write failed, or the stream took nothing and said so (`WriteZero`).
-    pub(crate) fn write_to(&mut self, mut stream: impl io::Write) -> io::Result<bool> {
+    fn write_to(&mut self, mut stream: impl io::Write, until: Instant) -> io::Result<bool> {
         while self.sent < self.bytes.len() {
             match stream.write(&self.bytes[self.sent..]) {
                 Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
-                Ok(written) => self.sent += written,
+                Ok(written) => {
+                    self.sent += written;
+                    if self.sent < self.bytes.len() && Instant::now() >= until {
+                        return Ok(false);
+                    }
+                }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),
@@ -73,11 +108,45 @@ impl Unwritten {
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::time::{Duration, Instant};
 
     use flui_protocol::endpoint::PIPE_WRITE_CHUNK;
     use flui_protocol::testing::{PipeAnswer, ScriptedPipe};
 
     use super::Unwritten;
+
+    /// An end no write of a test reaches.
+    fn later() -> Instant {
+        Instant::now() + Duration::from_secs(60)
+    }
+
+    /// A client is written to while it keeps taking, past the moments it has no room, and one that
+    /// takes nothing is left at once, for the endpoint's next turn. Fails if a write ends at the
+    /// first moment without room, which carries one socket buffer a turn, or waits on a client that
+    /// does not read.
+    #[test]
+    fn a_client_is_written_to_while_it_keeps_taking() {
+        let mut owed = Unwritten::default();
+        owed.extend_from_slice(&[7; 30]);
+        let taking = [
+            PipeAnswer::Bytes(10),
+            PipeAnswer::WouldBlock,
+            PipeAnswer::WouldBlock,
+            PipeAnswer::Bytes(10),
+            PipeAnswer::WouldBlock,
+            PipeAnswer::Bytes(10),
+        ];
+        let client = ScriptedPipe::new([], taking);
+        let turn = Duration::from_secs(60);
+        assert!(owed.write_for(&client, turn).expect("a write"));
+        assert!(client.is_spent());
+        owed.extend_from_slice(&[7; 30]);
+        let client = ScriptedPipe::new([], [PipeAnswer::WouldBlock]);
+        assert!(!owed.write_for(&client, turn).expect("a write"));
+        let client = ScriptedPipe::new([], [PipeAnswer::Bytes(10)]);
+        assert!(!owed.write_for(&client, Duration::ZERO).expect("a write"));
+        assert_eq!(owed.len(), 20, "its turn is over after one write");
+    }
 
     /// A client that takes most of each reply but never catches up is owed its bytes in order,
     /// and the buffer holds at most twice what is owed after each reply is added. Fails if the
@@ -110,7 +179,10 @@ mod tests {
                     PipeAnswer::WouldBlock,
                 ],
             );
-            assert!(!owed.write_to(&client).expect("a write"), "round {round}");
+            assert!(
+                !owed.write_to(&client, later()).expect("a write"),
+                "round {round}"
+            );
             assert!(
                 client.is_spent(),
                 "round {round}: every scripted write is made"
@@ -119,7 +191,7 @@ mod tests {
         }
         let client = ScriptedPipe::new([], [PipeAnswer::Bytes(usize::MAX)]);
         assert!(
-            owed.write_to(&client).expect("a write"),
+            owed.write_to(&client, later()).expect("a write"),
             "all of it is written"
         );
         taken.extend_from_slice(&client.written());
@@ -136,7 +208,7 @@ mod tests {
         let mut owed = Unwritten::default();
         owed.extend_from_slice(&[7; 1000]);
         let client = ScriptedPipe::new([], [PipeAnswer::Bytes(10), PipeAnswer::WouldBlock]);
-        assert!(!owed.write_to(&client).expect("a write"));
+        assert!(!owed.write_to(&client, later()).expect("a write"));
         assert_eq!(owed.len(), 990);
         for added in 1..=3_usize {
             owed.extend_from_slice(&[9; 5]);
@@ -159,7 +231,7 @@ mod tests {
             let mut owed = Unwritten::default();
             owed.extend_from_slice(line);
             let pipe = ScriptedPipe::new([], answers);
-            let outcome = owed.write_to(&pipe).map_err(|error| error.kind());
+            let outcome = owed.write_to(&pipe, later()).map_err(|error| error.kind());
             assert!(pipe.is_spent(), "every scripted write is made");
             (outcome, owed.len())
         };

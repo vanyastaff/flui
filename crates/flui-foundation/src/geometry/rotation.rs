@@ -2,7 +2,7 @@
 ///
 /// Only the four axis-aligned orientations are representable, which makes
 /// rotations exact (no floating-point drift) and cheap to compose.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[expect(
     clippy::exhaustive_enums,

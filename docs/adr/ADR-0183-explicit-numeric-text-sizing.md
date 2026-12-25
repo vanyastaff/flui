@@ -64,7 +64,8 @@ logical length and line height remains a multiplier.
 
 Cache authority includes font collection/generation and the effective sizing
 capture. Appending answers reaches retained policy clones without invalidating
-already successful paragraphs. Cached paragraphs and committed icon allocations
+already successful paragraphs. Cached paragraphs, the shaping a measurement leaves for the layout
+it comes before, and committed icon allocations
 retain their resolved answers. An explicit finite attempt view retains its own
 observed requests across all selected numeric sources, including cache hits and
 missing requests subsequently answered; unrelated attempts do not extend that
@@ -154,6 +155,20 @@ unavailable geometry and permits document repair; a matching late reply may heal
 the segment. Native acquisition owns separate bounded ticket observation and a
 readiness/park cue. Waiting for that producer cue retains the document barrier.
 Numeric admission alone never publishes geometry or completion callbacks.
+
+A frame whose sizes are all answered before the delivery that ran it ends is drawn in that
+delivery: the settlement puts the frame, with its vsync, at the back of the owner's FIFO, behind the
+work accepted meanwhile. Input among that work may refuse the answer, and the frame then draws the
+input. A frame of the window that comes first and draws the content leaves the held one nothing to
+do, and it is dropped. A frame runs again at most eight times, since each run may find the sizes of
+one more round of layout and a source may answer nothing it was asked. Past that, for an answer that
+comes later and for the frame of another presentation, the settlement asks the window for a frame.
+`tests/contracts/resumed_text_frame.rs` pins the drawn frame, the dropped one, the late answer and
+the bound; `owner_delivery_contract` the refused answer.
+
+A frame finds a capture that is current: one withdrawn since the last turn (UIKit changes a window's
+traits just before it lays the window out turned) is taken anew before the frame, not at the end of
+its turn (`a_capture_withdrawn_before_a_frame_is_taken_anew_for_it`).
 
 `registered_text_preparation_preserves_the_actual_presentation_attempt` pins
 fractional continuation and rejection of an obsolete already-pending rebuild.

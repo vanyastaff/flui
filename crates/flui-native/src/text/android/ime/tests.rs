@@ -51,18 +51,12 @@ fn state(text: &str, selection: (i32, i32), composition: Option<(i32, i32)>) -> 
 
 /// The snapshot the owner's `ledger` publishes of `store` for `change`.
 fn publish(ledger: &Rc<Ledger>, store: &InMemoryTextStore, change: Change) -> Snapshot {
-    let read = Rc::new(std::cell::RefCell::new(None));
-    let (out, ledger) = (Rc::clone(&read), Rc::clone(ledger));
+    let ledger = Rc::clone(ledger);
     let editor = EditorInfo::of(store.status());
-    let _granted = store
-        .request_lock(
-            LockGrant::read(move |session| {
-                *out.borrow_mut() = Some(ledger.publish(session, change, editor));
-            }),
-            LockTiming::Sync,
-        )
-        .expect("a free store grants a sync read");
-    read.take().expect("the grant ran")
+    let store: &dyn TextStore = store;
+    store
+        .read_now(move |session| ledger.publish(session, change, editor))
+        .expect("a free store reads at once")
 }
 
 /// A field focused on a fresh owner and view: the owner's ledger, and the
@@ -97,6 +91,35 @@ fn replay(
         )
         .expect("the store queues or grants an async edit");
     outcome
+}
+
+/// The input method's action (Done, Next) is for the field the view edited
+/// as it was made. The application may change that field's text before the
+/// owner's turn and the action still submits it; once another field took
+/// focus, the action is dropped, whether or not the view took the new
+/// field's snapshot.
+fn an_action_is_for_the_field_it_was_made_in() {
+    let first = InMemoryTextStore::new("ann");
+    let (ledger, mut mirror) = focus(&first);
+    let action = mirror.current_base();
+
+    first.app_replace(range(0, 3), "Ann");
+    let _ = mirror.install(&publish(&ledger, &first, Change::Text));
+    let _ = mirror.install(&publish(&ledger, &first, Change::Selection));
+    assert!(
+        ledger.serves_same_field(action),
+        "the field's own text changed under the action"
+    );
+
+    let focused = publish(&ledger, &InMemoryTextStore::new(""), Change::Focus);
+    for action in [action, mirror.current_base()] {
+        assert!(
+            !ledger.serves_same_field(action),
+            "the action was made in the first field"
+        );
+    }
+    let _ = mirror.install(&focused);
+    assert!(ledger.serves_same_field(mirror.current_base()));
 }
 
 /// A composition typed key by key and committed with a space reaches the
@@ -343,14 +366,11 @@ fn an_application_composition_end_wins_a_race() {
         replay(&store, &ledger, composing).get(),
         Some(Replayed::Applied)
     );
-    let _ended = store
-        .request_lock(
-            LockGrant::read_write(|session| {
-                session.set_composition(None).expect("a composition ends");
-            }),
-            LockTiming::Sync,
-        )
-        .expect("a free store grants a sync edit");
+    let field: &dyn TextStore = &*store;
+    field
+        .edit_now(|session| session.set_composition(None))
+        .expect("a free store edits at once")
+        .expect("a composition ends");
     let ended = publish(&ledger, &store, Change::Selection);
     assert_eq!(
         ended.change,
@@ -454,18 +474,14 @@ fn a_composition_the_owner_ends_restarts_the_input_method() {
         Some(Replayed::Applied)
     );
     let editor = EditorInfo::of(store.status());
-    let ended = Rc::new(std::cell::RefCell::new(None));
-    let (out, publisher) = (Rc::clone(&ended), Rc::clone(&ledger));
-    let _granted = store
-        .request_lock(
-            LockGrant::read_write(move |session| {
-                session.set_composition(None).expect("a composition ends");
-                *out.borrow_mut() = Some(publisher.publish(&*session, Change::Text, editor));
-            }),
-            LockTiming::Sync,
-        )
-        .expect("a free store grants a sync edit");
-    let ended = ended.take().expect("the grant ran");
+    let field: &dyn TextStore = &*store;
+    let publisher = Rc::clone(&ledger);
+    let ended = field
+        .edit_now(move |session| {
+            session.set_composition(None).expect("a composition ends");
+            publisher.publish(session, Change::Text, editor)
+        })
+        .expect("a free store edits at once");
     assert_eq!(ended.composition, None);
     assert_eq!(mirror.install(&ended), Install::Replace { restart: true });
 }
@@ -836,28 +852,19 @@ fn composing_boxes(
     store: &InMemoryTextStore,
     composing: Option<Utf16Range>,
 ) -> Option<CharacterBounds> {
-    let _composed = store
-        .request_lock(
-            LockGrant::read_write(move |session| {
-                session
-                    .set_composition(composing.map(|range| Composition {
-                        range,
-                        hides_caret: false,
-                    }))
-                    .expect("the composition lies in the text");
-            }),
-            LockTiming::Sync,
-        )
-        .expect("a free store grants a sync edit");
-    let found = Rc::new(std::cell::RefCell::new(None));
-    let out = Rc::clone(&found);
-    let _read = store
-        .request_lock(
-            LockGrant::read(move |session| *out.borrow_mut() = character_bounds(session, 2.0)),
-            LockTiming::Sync,
-        )
-        .expect("a free store grants a sync read");
-    found.take()
+    let store: &dyn TextStore = store;
+    store
+        .edit_now(move |session| {
+            session.set_composition(composing.map(|range| Composition {
+                range,
+                hides_caret: false,
+            }))
+        })
+        .expect("a free store edits at once")
+        .expect("the composition lies in the text");
+    store
+        .read_now(|session| character_bounds(session, 2.0))
+        .expect("a free store reads at once")
 }
 
 /// The composing text's characters go to the input method one box per UTF-16
@@ -897,6 +904,10 @@ fn android_ime_adapter() {
     crate::table_test::run_table(
         "android_ime_adapter",
         &[
+            (
+                "an_action_is_for_the_field_it_was_made_in",
+                an_action_is_for_the_field_it_was_made_in,
+            ),
             (
                 "a_composition_typed_on_the_keyboard_reaches_the_store_in_order",
                 a_composition_typed_on_the_keyboard_reaches_the_store_in_order,

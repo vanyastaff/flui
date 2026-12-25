@@ -23,6 +23,7 @@
 use std::any::Any;
 use std::rc::Rc;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::paint::{Paint, Path};
 use flui_sdk::painting::styling::{BorderSide, BorderStyle};
 use flui_sdk::painting::typography::TextStyle;
@@ -30,12 +31,13 @@ use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
 use flui_sdk::semantics::{SemanticsRole, Toggled};
+use flui_sdk::view::handler::{event_callback, value_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::IconData;
 use flui_sdk::widgets::{
-    ConstrainedBox, CustomPaint, DefaultTextStyle, Icon, IconTheme, IconThemeData, Opacity,
-    Padding, Row, WidgetState, WidgetStates, WidgetsLocalizations,
+    BoundPress, ConstrainedBox, CustomPaint, DefaultTextStyle, Icon, IconTheme, IconThemeData,
+    Intent, Opacity, Padding, Press, Row, WidgetState, WidgetStates, WidgetsLocalizations,
 };
 use flui_sdk::{
     geometry::{EdgeInsets, Point, Size},
@@ -389,10 +391,12 @@ type FilterChipSelectCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>,
 pub struct Chip {
     label: BoxedView,
     avatar: Option<BoxedView>,
-    on_pressed: Option<ChipTapCallback>,
+    press: Option<Press>,
     on_deleted: Option<ChipTapCallback>,
     enabled: bool,
     identifier: Option<std::sync::Arc<str>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for Chip {
@@ -409,14 +413,16 @@ impl std::fmt::Debug for Chip {
 impl Chip {
     /// A `Chip` showing `label`, enabled, with no avatar, press handler, or
     /// delete handler.
+    #[track_caller]
     pub fn new(label: impl IntoView) -> Self {
         Self {
             label: BoxedView::new(label.into_view()),
             avatar: None,
-            on_pressed: None,
+            press: None,
             on_deleted: None,
             enabled: true,
             identifier: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -427,25 +433,38 @@ impl Chip {
         self
     }
 
-    /// Sets the press handler. Presence of a handler is what makes this
+    /// Sets the press handler. A handler, or an intent the chip [`performs`](Self::performs), is what makes this
     /// chip tappable — see [`Chip`]'s "Scope" section.
     #[must_use]
+    #[track_caller]
     pub fn on_pressed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_pressed = Some(crate::event_callback::press_callback(callback));
+        self.press = Some(Press::calls(callback));
+        self
+    }
+
+    /// Performs `intent` when the chip is pressed, through the action the
+    /// [`Actions`](flui_sdk::widgets::Actions) above it bind to it, in place of a handler. The chip is
+    /// disabled while that action is, but for one with a delete button: it stays enabled for that, and is only not
+    /// pressed, as a chip without a handler is. See
+    /// [`RawButton::performs`](flui_sdk::widgets::RawButton::performs).
+    #[must_use]
+    pub fn performs<I: Intent>(mut self, intent: I) -> Self {
+        self.press = Some(Press::performs(intent));
         self
     }
 
     /// Sets the delete handler. Presence of a handler is what shows the
     /// trailing delete icon.
     #[must_use]
+    #[track_caller]
     pub fn on_deleted<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_deleted = Some(crate::event_callback::press_callback(callback));
+        self.on_deleted = Some(event_callback(callback));
         self
     }
 
@@ -467,7 +486,7 @@ impl Chip {
     }
 
     fn is_pressable(&self) -> bool {
-        self.enabled && self.on_pressed.is_some()
+        self.enabled && self.press.is_some()
     }
 
     fn has_delete_button(&self) -> bool {
@@ -477,11 +496,21 @@ impl Chip {
 
 impl StatelessView for Chip {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        Press::host(self.press.as_ref(), self, ctx, Self::surface)
+    }
+}
+
+impl Chip {
+    /// The chip with the press it was bound to: `None` where it has none, and while its action is off.
+    fn surface(&self, press: Option<BoundPress>, ctx: &dyn BuildContext) -> BoxedView {
+        let is_off = self.press.is_some() && press.is_none();
+        // A disabled node takes what stands in it along, so a chip whose delete button works is not one.
+        let enabled = self.enabled && !(is_off && self.on_deleted.is_none());
         let theme = Theme::of(ctx);
         let colors = theme.color_scheme;
         let chip_theme = theme.chip_theme.clone();
 
-        let states = chip_states(false, self.enabled);
+        let states = chip_states(false, enabled);
 
         let label_color = chip_theme
             .as_ref()
@@ -507,7 +536,7 @@ impl StatelessView for Chip {
         let side = chip_theme
             .as_ref()
             .and_then(|t| t.side)
-            .unwrap_or_else(|| chip_default_side(false, self.enabled, &colors));
+            .unwrap_or_else(|| chip_default_side(false, enabled, &colors));
 
         let shape = chip_theme
             .as_ref()
@@ -542,7 +571,7 @@ impl StatelessView for Chip {
             delete_button(
                 cancel_icon_data(),
                 delete_icon_color,
-                self.enabled,
+                enabled,
                 on_deleted,
                 localized(ctx, WidgetsLocalizations::delete_button_tooltip),
             )
@@ -555,7 +584,7 @@ impl StatelessView for Chip {
             label_padding,
             delete_view,
         );
-        let content = Opacity::new(disabled_content_opacity(self.enabled)).child(content);
+        let content = Opacity::new(disabled_content_opacity(enabled)).child(content);
 
         let padded_content = Padding::new(padding).child(
             ConstrainedBox::new(chip_content_constraints(padding, label_padding)).child(content),
@@ -568,19 +597,17 @@ impl StatelessView for Chip {
         // that node; its switch is the chip's `enabled`, and with no
         // `on_pressed` it takes no tap, focus or hover. The well stays put
         // when the handler comes or goes, so the label is never remounted.
-        let role = if self.on_pressed.is_some() {
+        let role = if self.press.is_some() && !(is_off && enabled) {
             SemanticsRole::Button
         } else {
             SemanticsRole::None
         };
-        let mut ink_well = InkWell::new()
+        let ink_well = InkWell::new()
             .child(padded_content)
             .shape(shape)
-            .enabled(self.enabled)
-            .description(Description::container(role).identifier(self.identifier.clone()));
-        if let Some(on_pressed) = self.on_pressed.clone() {
-            ink_well = ink_well.on_tap(move |ctx| on_pressed(ctx));
-        }
+            .enabled(enabled)
+            .description(Description::container(role).identifier(self.identifier.clone()))
+            .press(press);
 
         CustomPaint::new()
             .foreground_painter(ChipBorderPainter { side, shape })
@@ -590,6 +617,7 @@ impl StatelessView for Chip {
                     .shape(shape)
                     .child(ink_well),
             )
+            .boxed()
     }
 }
 
@@ -617,6 +645,8 @@ pub struct FilterChip {
     on_selected: Option<FilterChipSelectCallback>,
     on_deleted: Option<ChipTapCallback>,
     identifier: Option<std::sync::Arc<str>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for FilterChip {
@@ -633,6 +663,7 @@ impl std::fmt::Debug for FilterChip {
 impl FilterChip {
     /// A `FilterChip` showing `label`, unselected, disabled (no
     /// [`Self::on_selected`] set yet), with no avatar or delete handler.
+    #[track_caller]
     pub fn new(label: impl IntoView) -> Self {
         Self {
             label: BoxedView::new(label.into_view()),
@@ -641,6 +672,7 @@ impl FilterChip {
             on_selected: None,
             on_deleted: None,
             identifier: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -672,22 +704,24 @@ impl FilterChip {
     /// value on tap. Presence of a handler is what makes this chip
     /// interactive.
     #[must_use]
+    #[track_caller]
     pub fn on_selected<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>, bool) -> R + 'static,
     ) -> Self {
-        self.on_selected = Some(crate::event_callback::value_callback(callback));
+        self.on_selected = Some(value_callback(callback));
         self
     }
 
     /// Sets the delete handler. Presence of a handler is what shows the
     /// trailing delete icon.
     #[must_use]
+    #[track_caller]
     pub fn on_deleted<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_deleted = Some(crate::event_callback::press_callback(callback));
+        self.on_deleted = Some(event_callback(callback));
         self
     }
 

@@ -4,10 +4,16 @@
 //! window's context the window procedure calls.
 
 use windows::Win32::{
-    Foundation::{HWND, RECT},
-    UI::WindowsAndMessaging::{GetClientRect, GetWindowRect},
+    Foundation::{HWND, POINT, RECT},
+    UI::{
+        HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+        WindowsAndMessaging::{
+            MINMAXINFO, SM_CXMAXTRACK, SM_CXMINTRACK, SM_CYMAXTRACK, SM_CYMINTRACK,
+        },
+    },
 };
 
+use super::live_resize::client_and_frame;
 use super::proc::WindowContext;
 use super::set::checked_logical_to_device;
 use crate::owner::windows::WindowStep;
@@ -38,11 +44,9 @@ impl WindowContext {
         grab: flui_platform::CursorGrab,
     ) -> Result<(), flui_platform::PlatformFailure> {
         use flui_platform::CursorGrab;
-        use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 
         self.let_pointer_go(hwnd);
-        // SAFETY: a plain query of this thread's focus.
-        let focused = unsafe { GetFocus() } == hwnd;
+        let focused = self.standing.get().focus().is_focused();
         if grab == CursorGrab::None || !focused {
             return Ok(());
         }
@@ -60,19 +64,27 @@ impl WindowContext {
         Ok(())
     }
 
-    /// Let go of whatever grab the window holds: the window lost the focus,
-    /// is going, or holds another one now. The clip is the desktop's, so it
-    /// must not outlive the window's focus.
+    /// Let go of whatever grab the window holds, for another reason than the loss of the
+    /// keyboard: it is going, takes another one or can no longer be clipped.
     pub(crate) fn let_pointer_go(&self, hwnd: HWND) {
+        if self.release_pointer(hwnd) {
+            self.settle_deferred_covering(hwnd);
+        }
+    }
+
+    /// Give the pointer back to the desktop, whose clip must not outlive the
+    /// window's keyboard. Whether the window held it: a covering its hold kept
+    /// back is then the caller's to settle, which runs user code.
+    pub(super) fn release_pointer(&self, hwnd: HWND) -> bool {
         let Some(held) = self.pointer_hold.take() else {
-            return;
+            return false;
         };
         let locked = matches!(held, super::cursor::Held::Locked { .. });
         super::cursor::let_go(locked);
         if locked {
             self.step(hwnd, WindowStep::PointerLocked(false));
         }
-        self.settle_deferred_covering(hwnd);
+        true
     }
 
     /// The client area moved, resized or changed scale, or the displays
@@ -109,6 +121,17 @@ impl WindowContext {
                 .unwrap_or(0)
                 .max(0)
         };
+        let Some((_, frame)) = client_and_frame(hwnd) else {
+            return false;
+        };
+        let frame = PixelSize::new(frame.width.max(0), frame.height.max(0));
+        let content = |outer: POINT| {
+            PixelSize::new(
+                outer.x.saturating_sub(frame.width),
+                outer.y.saturating_sub(frame.height),
+            )
+        };
+        let limits = self.sizes_the_user_may_give(hwnd);
         let rule = ResizeRule {
             increments: increments.map(|step| {
                 PixelSize::new(device(step.width()).max(1), device(step.height()).max(1))
@@ -121,21 +144,9 @@ impl WindowContext {
                     PixelSize::new(device(min.width()), device(min.height()))
                 }),
             aspect,
+            least: content(limits.ptMinTrackSize),
+            most: content(limits.ptMaxTrackSize),
         };
-        let mut window = RECT::default();
-        let mut client = RECT::default();
-        // SAFETY: plain queries of the live window into live locals.
-        let measured = unsafe {
-            GetWindowRect(hwnd, &raw mut window).is_ok()
-                && GetClientRect(hwnd, &raw mut client).is_ok()
-        };
-        if !measured {
-            return false;
-        }
-        let frame = PixelSize::new(
-            ((window.right - window.left) - client.right).max(0),
-            ((window.bottom - window.top) - client.bottom).max(0),
-        );
         let held = rule.hold(
             edge,
             SizingRect {
@@ -153,5 +164,32 @@ impl WindowContext {
             bottom: held.bottom,
         };
         true
+    }
+
+    /// The least and the most the user may drag `hwnd` to, as `WM_GETMINMAXINFO` has them: the
+    /// system's own sizes for a window with a frame, held to the application's limits.
+    fn sizes_the_user_may_give(&self, hwnd: HWND) -> MINMAXINFO {
+        // SAFETY: reads the scale of a window and four numbers of the system.
+        let (least, most) = unsafe {
+            let dpi = GetDpiForWindow(hwnd);
+            let metric = |metric| GetSystemMetricsForDpi(metric, dpi);
+            (
+                (metric(SM_CXMINTRACK), metric(SM_CYMINTRACK)),
+                (metric(SM_CXMAXTRACK), metric(SM_CYMAXTRACK)),
+            )
+        };
+        let mut info = MINMAXINFO {
+            ptMinTrackSize: POINT {
+                x: least.0,
+                y: least.1,
+            },
+            ptMaxTrackSize: POINT {
+                x: most.0,
+                y: most.1,
+            },
+            ..MINMAXINFO::default()
+        };
+        self.fill_min_max_info(hwnd, &mut info);
+        info
     }
 }

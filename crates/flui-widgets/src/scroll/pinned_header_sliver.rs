@@ -1,6 +1,7 @@
 //! [`PinnedHeaderSliver`]: a sliver header that pins at the viewport's
 //! leading edge and takes its extent from its child.
 
+use flui_foundation::CreationSite;
 use flui_objects::{HeaderFrameRecord, RenderPinnedHeaderSliver};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::SliverProtocol;
@@ -24,14 +25,17 @@ use super::header_frame::HeaderFrameState;
 #[derive(Clone)]
 pub struct PinnedHeaderSliver {
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl PinnedHeaderSliver {
     /// A pinned header over the box `child`.
     #[must_use]
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -45,6 +49,10 @@ impl std::fmt::Debug for PinnedHeaderSliver {
 impl View for PinnedHeaderSliver {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

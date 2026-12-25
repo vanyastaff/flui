@@ -3,30 +3,22 @@
 //! # Wraps the existing render object — no new paint code
 //!
 //! `Material` is a thin configuration object over
-//! [`flui_sdk::rendering::objects::RenderPhysicalShape`] (`RenderPhysicalClip<PathClip>`,
-//! `crates/flui-objects/src/proxy/physical_model.rs`) — the render object
-//! that already implements clip + `Canvas::draw_shadow` + fill. This mirrors
-//! Flutter directly: `Material.build` constructs a `PhysicalModel` or
-//! `PhysicalShape` render object (`material.dart`, `_RenderInkFeatures`'s
-//! `createRenderObject`), **not** a `kElevationToShadow` lookup table — that
-//! table belongs to `BoxShadow`-based widgets (`Card`'s pre-M3 fallback,
-//! `PopupMenu`), which `Material` itself has never used. It is not ported
-//! here.
+//! [`flui_sdk::rendering::objects::RenderPhysicalModel`]
+//! (`crates/flui-objects/src/proxy/physical_model.rs`), the render object
+//! that already implements clip, shadow and fill. Its elevation is a shadow
+//! the canvas casts, not a lookup table of box shadows.
 //!
-//! `Material` always renders through the `RenderPhysicalShape` (path-clip)
-//! variant, even for [`MaterialShape::RoundedRect`] — never
-//! `RenderPhysicalModel`'s `BoxShape`+`BorderRadius` clip source. Both
-//! `MaterialShape` variants resolve to a path via
-//! [`MaterialShape::to_path`], registered as one owner-lane path clipper
-//! (see [`ClipPath`](crate) 's identical pattern in `flui-widgets`) — so
-//! the private surface view's `RenderView::RenderObject` associated type
-//! does not need to vary with which shape is configured.
+//! Every [`MaterialShape`] is a rounded rectangle for a given size, so the
+//! surface hands its shape down as data
+//! ([`SurfaceOutline`](flui_sdk::rendering::objects::SurfaceOutline)): a hit
+//! test and a comparison of two shapes build no path.
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::PaintValue;
 use flui_sdk::painting::paint::Clip;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::BoxProtocol;
-use flui_sdk::rendering::objects::{PathClipConfiguration, RenderPhysicalShape};
+use flui_sdk::rendering::objects::RenderPhysicalModel;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{Child, RenderView, impl_render_view};
 use flui_sdk::widgets::DefaultTextStyle;
@@ -129,6 +121,8 @@ pub struct Material {
     shape: MaterialShape,
     clip_behavior: Clip,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Material {
@@ -148,6 +142,7 @@ impl Material {
     /// scheme's surface, as Flutter's `Theme.of` falls back to
     /// `ThemeData.fallback()`.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             color: None,
@@ -155,6 +150,7 @@ impl Material {
             shape: MaterialShape::default(),
             clip_behavior: Clip::None,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -205,6 +201,7 @@ impl Material {
 }
 
 impl Default for Material {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -257,98 +254,30 @@ struct MaterialSurface {
     child: Child,
 }
 
-impl MaterialSurface {
-    /// Registers (or re-targets) the owner-lane path clipper that resolves
-    /// `self.shape` against the render object's laid-out size each paint —
-    /// the same pattern `flui_sdk::widgets::ClipPath` uses for its owner-local
-    /// `Fn(Size) -> Path` clipper.
-    fn sync_path_clip_target(
-        &self,
-        ctx: &flui_sdk::view::RenderObjectContext<'_>,
-        render_object: &mut RenderPhysicalShape,
-    ) -> flui_sdk::rendering::RenderUpdateImpact {
-        let shape = self.shape;
-        match render_object.path_clip_target() {
-            Some(target) => {
-                if let Err(error) =
-                    ctx.replace_path_clipper(target.clone(), move |size| shape.to_path(size))
-                {
-                    tracing::warn!(?error, "Material shape clipper replacement failed");
-                    flui_sdk::rendering::RenderUpdateImpact::NONE
-                } else {
-                    render_object.set_path_clip_target(Some(target))
-                }
-            }
-            None => match ctx.register_path_clipper(move |size| shape.to_path(size)) {
-                Ok(target) => render_object.set_path_clip_target(Some(target)),
-                Err(error) => {
-                    tracing::debug!(
-                        ?error,
-                        "Material mounted without an active interaction lane; \
-                         shape clip will not be resolved"
-                    );
-                    flui_sdk::rendering::RenderUpdateImpact::NONE
-                }
-            },
-        }
-    }
-
-    fn path_clip_configuration(&self) -> PathClipConfiguration {
-        match self.shape {
-            MaterialShape::RoundedRect(radius) => PathClipConfiguration::RoundedRect(radius),
-            MaterialShape::Stadium => PathClipConfiguration::Stadium,
-        }
-    }
-}
-
 impl RenderView for MaterialSurface {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderPhysicalShape;
+    type RenderObject = RenderPhysicalModel;
 
     fn create_render_object(
         &self,
-        ctx: &flui_sdk::view::RenderObjectContext<'_>,
+        _ctx: &flui_sdk::view::RenderObjectContext<'_>,
     ) -> Self::RenderObject {
-        let mut render_object = RenderPhysicalShape::new(self.color.clone())
+        RenderPhysicalModel::new(self.color.clone())
             .with_elevation(self.elevation.clone())
             .with_clip_behavior(self.clip_behavior)
-            .with_path_clip_configuration(self.path_clip_configuration());
-        // Creation is not a mounted update; the initial target is already
-        // reflected in the new render object's first frame.
-        let _initial_target_impact = self.sync_path_clip_target(ctx, &mut render_object);
-        render_object
+            .with_outline(self.shape.outline())
     }
 
     fn update_render_object(
         &self,
-        ctx: &flui_sdk::view::RenderObjectContext<'_>,
+        _ctx: &flui_sdk::view::RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) -> flui_sdk::rendering::RenderUpdateImpact {
         let mut impact = render_object.set_color(self.color.clone());
         impact |= render_object.set_elevation(self.elevation.clone());
         impact |= render_object.set_clip_behavior(self.clip_behavior);
-        let shape_impact =
-            render_object.set_path_clip_configuration(self.path_clip_configuration());
-        if !shape_impact.is_none() {
-            impact |= self.sync_path_clip_target(ctx, render_object);
-            impact |= shape_impact;
-        }
+        impact |= render_object.set_outline(self.shape.outline());
         impact
-    }
-
-    fn did_unmount_render_object(
-        &self,
-        ctx: &flui_sdk::view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) {
-        if let Some(target) = render_object.path_clip_target() {
-            if let Err(error) = ctx.unregister_path_clipper(target) {
-                tracing::debug!(?error, "Material shape clipper unregistration failed");
-            }
-            // Unmount has no owner-side update application; unregistering
-            // removes the target before the render node is disposed.
-            let _unmount_target_impact = render_object.set_path_clip_target(None);
-        }
     }
 
     flui_sdk::view::single_child_view_children!();

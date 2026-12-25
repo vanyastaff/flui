@@ -1,12 +1,16 @@
 //! `docs/platform-parity.md`, rendered from `crates/flui-native/platform-parity.toml`.
 //!
-//! The source holds every cell, note and paragraph of the document; the
-//! summary, the scores and the quality bar's tally are computed from it. The
+//! The source holds every cell, note and paragraph of the document, and the
+//! quality bar's tally is computed from it. What the rows add up to on each
+//! environment is printed by `the_totals_count_every_row` and stays out of the
+//! document, where every changed row would rewrite it. The
 //! test `parity_document_matches_its_source` holds the committed document to
 //! the render, and `FLUI_OVERWRITE=1` restates it (ADR-0303 §2). A host that
 //! fills a position with `Absent<position::X>` claims no support in a row of
 //! that position: `absent_positions_claim_no_support` checks each host this
-//! target builds.
+//! target builds. In a section marked `held_nightly` each cell a nightly
+//! runner could check names the test that does, or says why none does, and
+//! `every_nightly_test_is_one_test_of_the_sources` finds each test named.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -19,7 +23,7 @@ const SOURCE: &str = include_str!("../../platform-parity.toml");
 /// The committed render.
 const DOCUMENT: &str = include_str!("../../../../docs/platform-parity.md");
 
-/// The mark after ✅ on a cell a nightly runner passes.
+/// The mark after ✅ or 🟡 on a cell a nightly runner checks.
 const NIGHTLY: &str = "ᴺ";
 
 /// The parsed `platform-parity.toml`.
@@ -145,6 +149,10 @@ struct Section {
     /// The section's heading; a group's only table has none.
     #[serde(default)]
     name: Option<String>,
+    /// Whether every ✅ and 🟡 cell of an environment with a nightly runner
+    /// is in its row's `nightly` or `unheld`.
+    #[serde(default)]
+    held_nightly: bool,
     row: Vec<Row>,
 }
 
@@ -165,10 +173,21 @@ struct Row {
     /// The run evidence under the section's table.
     #[serde(default)]
     evidence: Option<String>,
-    /// The test or scenario each nightly runner passes for this row, by the
-    /// host's id: the cell is ✅ and the run repeats every night.
+    /// The test a hosted runner passes for this row, by the host's id: every
+    /// night, or on every pull request and on main for the hosts of Linux. On
+    /// a 🟡 cell it holds the part of the row that runs there.
     #[serde(default)]
     nightly: BTreeMap<String, String>,
+    /// Why no test of a nightly runner holds this row, by the host's id.
+    #[serde(default)]
+    unheld: BTreeMap<String, String>,
+}
+
+impl Row {
+    /// Whether the row has code on `host` for a run to check.
+    fn runs_on(&self, host: &str) -> bool {
+        matches!(self.status.get(host), Some(Mark::Yes | Mark::Partial))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -278,27 +297,7 @@ impl Parity {
                     row.id
                 ));
             }
-            for (column, run) in &row.nightly {
-                let host = self.host.iter().find(|host| host.id == *column);
-                if host.is_none_or(|host| host.nightly.is_none()) {
-                    return Err(format!(
-                        "row `{}` names a nightly run on `{column}`, which no nightly runner runs",
-                        row.id
-                    ));
-                }
-                if run.trim().is_empty() {
-                    return Err(format!(
-                        "row `{}` names an empty nightly run on `{column}`",
-                        row.id
-                    ));
-                }
-                if row.status.get(column) != Some(&Mark::Yes) {
-                    return Err(format!(
-                        "row `{}` passes a nightly run on `{column}` and is not ✅ there",
-                        row.id
-                    ));
-                }
-            }
+            self.check_nightly(row)?;
             if let Some(earlier) = ids.insert(row.id.as_str(), row.feature.as_str()) {
                 return Err(format!(
                     "row `{}` ({}) reuses the id of `{earlier}`",
@@ -306,6 +305,7 @@ impl Parity {
                 ));
             }
         }
+        self.check_held()?;
         for row in &self.quality.row {
             let named = matches!(row.status, Mark::Yes | Mark::Missing | Mark::Unaudited);
             if named && row.short.is_none() {
@@ -313,6 +313,69 @@ impl Parity {
                     "quality `{}` is named in the summary and has no `short`",
                     row.quality
                 ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Every nightly run and every reason for having none names an
+    /// environment with a nightly runner where the row has code, never both,
+    /// and is not empty.
+    fn check_nightly(&self, row: &Row) -> Result<(), String> {
+        for (kind, named) in [("nightly", &row.nightly), ("unheld", &row.unheld)] {
+            for (column, text) in named {
+                let host = self.host.iter().find(|host| host.id == *column);
+                if host.is_none_or(|host| host.nightly.is_none()) {
+                    return Err(format!(
+                        "row `{}` has `{kind}` for `{column}`, which no nightly runner runs",
+                        row.id
+                    ));
+                }
+                if text.trim().is_empty() {
+                    return Err(format!(
+                        "row `{}` has an empty `{kind}` for `{column}`",
+                        row.id
+                    ));
+                }
+                if !row.runs_on(column) {
+                    return Err(format!(
+                        "row `{}` has `{kind}` for `{column}` and is neither ✅ nor 🟡 there",
+                        row.id
+                    ));
+                }
+            }
+        }
+        match row
+            .nightly
+            .keys()
+            .find(|host| row.unheld.contains_key(*host))
+        {
+            Some(both) => Err(format!(
+                "row `{}` names a nightly run on `{both}` and a reason for having none",
+                row.id
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The cells of a `held_nightly` section that name neither a nightly run
+    /// nor a reason for having none.
+    fn check_held(&self) -> Result<(), String> {
+        let sections = self.group.iter().flat_map(|group| &group.section);
+        for row in sections
+            .filter(|section| section.held_nightly)
+            .flat_map(|section| &section.row)
+        {
+            for host in self.host.iter().filter(|host| host.nightly.is_some()) {
+                let answered =
+                    row.nightly.contains_key(&host.id) || row.unheld.contains_key(&host.id);
+                if row.runs_on(&host.id) && !answered {
+                    return Err(format!(
+                        "row `{}` names no nightly run on `{}`: put the test that passes there in \
+                         `nightly`, or why there is none in `unheld`",
+                        row.id, host.id
+                    ));
+                }
             }
         }
         Ok(())
@@ -328,15 +391,19 @@ impl Parity {
         tally
     }
 
-    /// How many rows a nightly runner passes on `host`.
-    fn nightly_rows(&self, host: &Host) -> usize {
-        self.rows()
-            .filter(|(_, row)| row.nightly.contains_key(&host.id))
-            .count()
+    /// How many rows a nightly runner checks on `host`, and how many say why
+    /// none does.
+    fn nightly_rows(&self, host: &Host) -> (usize, usize) {
+        self.rows().fold((0, 0), |(held, unheld), (_, row)| {
+            (
+                held + usize::from(row.nightly.contains_key(&host.id)),
+                unheld + usize::from(row.unheld.contains_key(&host.id)),
+            )
+        })
     }
 
     /// `row`'s cell on `host`: its mark, with [`NIGHTLY`] where a nightly
-    /// runner passes it.
+    /// runner checks it.
     fn cell(row: &Row, host: &Host) -> String {
         let glyph = Self::mark(row, host).glyph();
         if row.nightly.contains_key(&host.id) {
@@ -346,28 +413,43 @@ impl Parity {
         }
     }
 
-    /// `row`'s run evidence, then each nightly run that passes it, in the
-    /// table's column order; `None` when it has neither.
+    /// `row`'s run evidence, then each nightly run that checks it and each
+    /// reason for having none, in the table's column order; `None` when it
+    /// has none of them.
     fn evidence(&self, row: &Row) -> Option<String> {
         let nightly: Vec<String> = self
             .host
             .iter()
             .filter_map(|host| {
-                let run = row.nightly.get(&host.id)?;
-                let runner = host
-                    .nightly
-                    .as_deref()
-                    .expect("BUG: check_shape proved a nightly run names a nightly host");
-                Some(format!("{} on `{runner}`: `{run}`", host.environment))
+                let test = row.nightly.get(&host.id)?;
+                Some(format!("{} `{test}`", host.environment))
             })
             .collect();
-        let nightly =
-            (!nightly.is_empty()).then(|| format!("Nightly{NIGHTLY}: {}.", nightly.join("; ")));
-        match (row.evidence.as_deref().map(str::trim_end), nightly) {
-            (Some(text), Some(nightly)) => Some(format!("{text} {nightly}")),
-            (Some(text), None) => Some(text.to_owned()),
-            (None, nightly) => nightly,
+        let mut unheld: Vec<(&str, Vec<&str>)> = Vec::new();
+        for host in &self.host {
+            let Some(reason) = row.unheld.get(&host.id) else {
+                continue;
+            };
+            match unheld.iter_mut().find(|(said, _)| said == reason) {
+                Some((_, hosts)) => hosts.push(&host.environment),
+                None => unheld.push((reason, vec![&host.environment])),
+            }
         }
+        let unheld: Vec<String> = unheld
+            .into_iter()
+            .map(|(reason, hosts)| format!("{} ({reason})", hosts.join(", ")))
+            .collect();
+        let parts: Vec<String> = [
+            row.evidence
+                .as_deref()
+                .map(|text| text.trim_end().to_owned()),
+            (!nightly.is_empty()).then(|| format!("Nightly{NIGHTLY}: {}.", nightly.join("; "))),
+            (!unheld.is_empty()).then(|| format!("No nightly run: {}.", unheld.join("; "))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
     }
 
     /// The document `docs/platform-parity.md` is kept equal to.
@@ -395,26 +477,14 @@ impl Parity {
         line(
             out,
             format_args!(
-                "\n{NIGHTLY} after ✅: the row passed on that environment's hosted runner and runs \
-                 there every night ([`nightly-platforms.yml`](../.github/workflows/nightly-platforms.yml)); \
-                 its run evidence names the test."
+                "\n{NIGHTLY} after a mark: a test of the row passes on that environment's hosted runner, \
+                 every night ([`nightly-platforms.yml`](../.github/workflows/nightly-platforms.yml)) \
+                 or, on Linux, on every pull request and on main ([`ci.yml`](../.github/workflows/ci.yml)); \
+                 the row's run evidence names it. After 🟡 it \
+                 holds the part that runs there, and the note says what is owed."
             ),
         );
-        let users: Vec<&Host> = self.host.iter().filter(|host| !host.test_double).collect();
-        let (halves, applicable) = users
-            .iter()
-            .map(|host| self.tally(host, false).halves_and_applicable())
-            .fold((0, 0), |(h, a), (dh, da)| (h + dh, a + da));
-        line(
-            out,
-            format_args!(
-                "\n**Overall: ~{}% (✅ = 1, 🟡 = ½, over applicable cells of the {} user \
-                 environments).**\n",
-                percent(halves, applicable),
-                number_word(users.len())
-            ),
-        );
-        line(out, format_args!("{}\n", self.rules.trim_end()));
+        line(out, format_args!("\n{}\n", self.rules.trim_end()));
     }
 
     fn render_summary(&self, out: &mut String) {
@@ -422,11 +492,8 @@ impl Parity {
             out,
             format_args!("## Summary\n\n{}\n", self.summary.trim_end()),
         );
-        out.push_str("| Environment | Host | ✅ | 🟡 | ❌ | – | ❔ | Score | Ready | Nightly runner | Nightly ✅ |\n");
-        out.push_str("|:--|:--|--:|--:|--:|--:|--:|--:|:-:|:--|--:|\n");
+        out.push_str("| Environment | Host | Ready | Nightly runner |\n|:--|:--|:-:|:--|\n");
         for host in &self.host {
-            let tally = self.tally(host, false);
-            let (halves, applicable) = tally.halves_and_applicable();
             let needed = self.tally(host, true);
             let ready = if host.test_double {
                 "–"
@@ -438,17 +505,10 @@ impl Parity {
             line(
                 out,
                 format_args!(
-                    "| {} | {} | {} | {} | {} | {} | {} | {}% | {ready} | {} | {} |",
+                    "| {} | {} | {ready} | {} |",
                     host.environment,
                     host.runner,
-                    tally.get(Mark::Yes),
-                    tally.get(Mark::Partial),
-                    tally.get(Mark::Missing),
-                    tally.get(Mark::Na),
-                    tally.get(Mark::Unaudited),
-                    percent(halves, applicable),
                     host.nightly.as_deref().unwrap_or("–"),
-                    self.nightly_rows(host),
                 ),
             );
         }
@@ -476,6 +536,45 @@ impl Parity {
                 qualities.len()
             ),
         );
+    }
+
+    /// What the rows add up to on each environment. The document leaves it out: a line every
+    /// changed row rewrites makes any two platform changes conflict.
+    fn render_totals(&self) -> String {
+        let mut out = String::from(
+            "| Environment | ✅ | 🟡 | ❌ | – | ❔ | Score | Held nightly | Not held |\n\
+             |:--|--:|--:|--:|--:|--:|--:|--:|--:|\n",
+        );
+        let mut users = (0, 0);
+        for host in &self.host {
+            let tally = self.tally(host, false);
+            let (halves, applicable) = tally.halves_and_applicable();
+            if !host.test_double {
+                users = (users.0 + halves, users.1 + applicable);
+            }
+            let (held, unheld) = self.nightly_rows(host);
+            line(
+                &mut out,
+                format_args!(
+                    "| {} | {} | {} | {} | {} | {} | {}% | {held} | {unheld} |",
+                    host.environment,
+                    tally.get(Mark::Yes),
+                    tally.get(Mark::Partial),
+                    tally.get(Mark::Missing),
+                    tally.get(Mark::Na),
+                    tally.get(Mark::Unaudited),
+                    percent(halves, applicable),
+                ),
+            );
+        }
+        line(
+            &mut out,
+            format_args!(
+                "\nAll user environments: {}% (✅ = 1, 🟡 = ½, over applicable cells)",
+                percent(users.0, users.1)
+            ),
+        );
+        out
     }
 
     fn render_group(&self, out: &mut String, group: &Group) {
@@ -562,16 +661,6 @@ impl Parity {
 fn line(out: &mut String, args: std::fmt::Arguments<'_>) {
     let _ = out.write_fmt(args);
     out.push('\n');
-}
-
-/// The count as the document spells it.
-fn number_word(n: usize) -> String {
-    const WORDS: [&str; 11] = [
-        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-    ];
-    WORDS
-        .get(n)
-        .map_or_else(|| n.to_string(), |word| (*word).to_owned())
 }
 
 /// The positions host `H` fills with [`Absent`](crate::host::Absent).
@@ -692,6 +781,59 @@ fn parity_document_matches_its_source() {
     );
 }
 
+/// Two changes to different rows merge cleanly only while no line of the document sums the rows.
+#[test]
+fn a_changed_row_changes_only_its_own_lines() {
+    let before = parse_checked(SOURCE);
+    let (row, host) = before
+        .rows()
+        .find_map(|(_, row)| {
+            let host = before.host.iter().find(|host| {
+                Parity::mark(row, host) == Mark::Partial && row.nightly.contains_key(&host.id)
+            })?;
+            Some((row, host))
+        })
+        .expect("a partial cell a nightly test holds");
+
+    let mut after = parse_checked(SOURCE);
+    let changed = after
+        .group
+        .iter_mut()
+        .flat_map(|group| &mut group.section)
+        .flat_map(|section| &mut section.row)
+        .find(|changed| changed.id == row.id)
+        .expect("the same row");
+    changed.status.insert(host.id.clone(), Mark::Missing);
+    changed.nightly.remove(&host.id);
+
+    let (before_text, after_text) = (before.render(), after.render());
+    let changed: Vec<&str> = before_text
+        .lines()
+        .zip(after_text.lines())
+        .filter_map(|(old, new)| (old != new).then_some(old))
+        .collect();
+    assert_eq!(before_text.lines().count(), after_text.lines().count());
+    assert_eq!(
+        changed.len(),
+        2,
+        "its cells and its run evidence: {changed:#?}"
+    );
+    assert!(changed[0].starts_with(&format!("| {} |", row.feature)));
+    assert!(changed[1].starts_with(&format!("- **{}**", row.feature)));
+}
+
+/// Prints what the rows add up to: `cargo test -p flui-native --lib the_totals_count_every_row --
+/// --nocapture`.
+#[test]
+fn the_totals_count_every_row() {
+    let parity = parse_checked(SOURCE);
+    println!("{}", parity.render_totals());
+    let rows = parity.rows().count();
+    for host in &parity.host {
+        assert_eq!(parity.tally(host, false).total(), rows, "{}", host.id);
+    }
+}
+
 #[test]
 fn absent_positions_claim_no_support() {
     let parity = parse_checked(SOURCE);
@@ -793,8 +935,8 @@ fn the_source_checks_catch_their_violations() {
     let stray =
         Parity::parse(&synthetic("drag", "yes", ", web = \"yes\"")).expect("the source parses");
     assert!(stray.check_shape().is_err());
-    // a nightly run needs a host with a nightly runner, and a ✅ cell there
-    let nightly = |mark: &str, runner: &str| {
+    // a nightly run needs a host with a nightly runner, and code there
+    let nightly = |mark: &str, runner: &str, named: &str| {
         let source = synthetic("drag", mark, "")
             .replace(
                 "test_double = true",
@@ -802,22 +944,204 @@ fn the_source_checks_catch_their_violations() {
             )
             .replace(
                 "position = \"drag\"",
-                "position = \"drag\"\nnightly = { headless = \"a_test\" }",
+                &format!("position = \"drag\"\n{named}"),
+            )
+            .replace(
+                "[[group.section]]",
+                "[[group.section]]\nheld_nightly = true",
             );
         Parity::parse(&source).expect("the source parses")
     };
-    let passed = nightly("yes", "nightly = \"ubuntu-latest\"");
-    assert_eq!(passed.check_shape(), Ok(()));
-    assert!(passed.render().contains(&format!("✅{NIGHTLY}")));
-    assert!(
-        passed
-            .render()
-            .contains("Headless on `ubuntu-latest`: `a_test`")
+    let runner = "nightly = \"ubuntu-latest\"";
+    let test = "nightly = { headless = \"a_test\" }";
+    let reason = "unheld = { headless = \"no such device\" }";
+    for mark in ["yes", "partial"] {
+        let passed = nightly(mark, runner, test);
+        assert_eq!(passed.check_shape(), Ok(()));
+        assert!(passed.render().contains(&format!("{NIGHTLY} |")));
+        assert!(
+            passed
+                .render()
+                .contains(&format!("Nightly{NIGHTLY}: Headless `a_test`."))
+        );
+        assert!(nightly(mark, "", test).check_shape().is_err());
+        // a cell a nightly runner could check says why none does
+        assert!(nightly(mark, runner, "").check_shape().is_err());
+        let unheld = nightly(mark, runner, reason);
+        assert_eq!(unheld.check_shape(), Ok(()));
+        assert!(
+            unheld
+                .render()
+                .contains("No nightly run: Headless (no such device).")
+        );
+        let both = nightly(mark, runner, &format!("{test}\n{reason}"));
+        assert!(both.check_shape().is_err());
+    }
+    for named in [test, reason] {
+        assert!(nightly("missing", runner, named).check_shape().is_err());
+    }
+    assert_eq!(nightly("missing", runner, "").check_shape(), Ok(()));
+}
+
+/// A renamed or deleted test leaves no row that still names it. A name is the
+/// path of one test in the sources of the suites the runners run, cut at the
+/// left where the rest is still that test's alone, so a name two suites share
+/// says whose it is. The sources are read, since the test of one environment
+/// is not compiled for another.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn every_nightly_test_is_one_test_of_the_sources() {
+    let crates = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
+    let mut sources = Vec::new();
+    for suite in [
+        "flui-native/src",
+        "flui-native/tests",
+        "flui-cli/tests",
+        "flui-driver/tests",
+    ] {
+        read_sources(&crates.join(suite), "", &mut sources);
+    }
+    // A harness of its own names its cases in a table, beside the functions or
+    // in the file above them.
+    let quoted: std::collections::BTreeSet<&str> = sources
+        .iter()
+        .flat_map(|(_, source)| source.split('"'))
+        .collect();
+    let tests: Vec<String> = sources
+        .iter()
+        .flat_map(|(module, source)| functions_of(source, module))
+        .filter(|function| function.attributed || quoted.contains(function.name))
+        .map(|function| format!("{}::{}", function.module, function.name))
+        .collect();
+    let parity = parse_checked(SOURCE);
+    let unclear: Vec<String> = parity
+        .rows()
+        .flat_map(|(_, row)| row.nightly.values().map(move |test| (&row.id, test)))
+        .filter_map(|(row, named)| {
+            let named_alone = format!("::{named}");
+            let meant: Vec<&String> = tests
+                .iter()
+                .filter(|test| test.ends_with(&named_alone))
+                .collect();
+            (meant.len() != 1).then(|| format!("`{row}` names `{named}`: {meant:?}"))
+        })
+        .collect();
+    assert!(unclear.is_empty(), "not one test: {unclear:#?}");
+}
+
+/// Reads each source file under `directory`, with its module's path under
+/// `parent`.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_sources(directory: &std::path::Path, parent: &str, sources: &mut Vec<(String, String)>) {
+    for entry in std::fs::read_dir(directory).expect("a directory of the suite") {
+        let path = entry.expect("an entry of the suite").path();
+        let stem = path
+            .file_stem()
+            .and_then(std::ffi::OsStr::to_str)
+            .expect("a source file has a UTF-8 name");
+        let module = match stem {
+            "mod" => parent.to_owned(),
+            stem => format!("{parent}::{stem}"),
+        };
+        if path.is_dir() {
+            read_sources(&path, &module, sources);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            let source = std::fs::read_to_string(&path).expect("a source file");
+            sources.push((module, source));
+        }
+    }
+}
+
+/// A function a source declares: its module's path, its name, and whether a
+/// test attribute is on it.
+#[cfg(not(target_arch = "wasm32"))]
+struct DeclaredFunction<'a> {
+    module: String,
+    name: &'a str,
+    attributed: bool,
+}
+
+/// The functions `source` declares, a file of `module` as `cargo fmt` leaves
+/// it: an inline module closes at the indentation it opens at.
+#[cfg(not(target_arch = "wasm32"))]
+fn functions_of<'a>(source: &'a str, module: &str) -> Vec<DeclaredFunction<'a>> {
+    const TEST_ATTRIBUTES: [&str; 3] = ["#[test]", "#[tokio::test", "#[wasm_bindgen_test"];
+
+    let mut found = Vec::new();
+    let mut inline: Vec<(&str, &str)> = Vec::new();
+    let mut attributed = false;
+    for line in source.lines() {
+        let code = line.trim_start();
+        let indentation = &line[..line.len() - code.len()];
+        if code == "}"
+            && inline
+                .last()
+                .is_some_and(|(opened, _)| *opened == indentation)
+        {
+            inline.pop();
+        }
+        attributed |= TEST_ATTRIBUTES
+            .iter()
+            .any(|attribute| code.starts_with(attribute));
+        let mut words = code.split_whitespace().skip_while(|word| {
+            word.starts_with("pub") || matches!(*word, "async" | "const" | "unsafe")
+        });
+        match (words.next(), words.next()) {
+            (Some("mod"), Some(name)) if code.ends_with('{') => inline.push((indentation, name)),
+            (Some("fn"), Some(signature)) => {
+                let modules = inline.iter().map(|(_, name)| *name);
+                found.push(DeclaredFunction {
+                    module: std::iter::once(module)
+                        .chain(modules)
+                        .collect::<Vec<_>>()
+                        .join("::"),
+                    name: signature.split(['(', '<']).next().unwrap_or(signature),
+                    attributed: std::mem::take(&mut attributed),
+                });
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// A test is found by its own path, whatever stands around it: a comment and a
+/// helper are no tests, and a module's end is the end of its path.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_functions_of_a_source_carry_their_module_and_attribute() {
+    let source = "\
+// fn gone() {}
+mod outer {
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = \"a reason\"
+    )]
+    fn first() {
+    }
+    pub(super) mod inner {
+        pub(crate) async fn helper<T>() {}
+    }
+}
+#[tokio::test(flavor = \"multi_thread\")]
+async fn last() {}
+";
+    let found: Vec<(String, bool)> = functions_of(source, "::suite")
+        .into_iter()
+        .map(|function| {
+            (
+                format!("{}::{}", function.module, function.name),
+                function.attributed,
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("::suite::outer::first".to_owned(), true),
+            ("::suite::outer::inner::helper".to_owned(), false),
+            ("::suite::last".to_owned(), true),
+        ]
     );
-    assert!(
-        nightly("partial", "nightly = \"ubuntu-latest\"")
-            .check_shape()
-            .is_err()
-    );
-    assert!(nightly("yes", "").check_shape().is_err());
 }

@@ -78,16 +78,29 @@ pub trait AnimatedView: StatefulView {
 ///     // ...
 /// }
 /// impl_animated_view!(MyFadeTransition);
+///
+/// // A view with a `CreationSite` field reports it through `View::creation_site`:
+/// impl_animated_view!(MyFadeTransition, site = site);
 /// ```
 #[macro_export]
 macro_rules! impl_animated_view {
-    ($ty:ty) => {
+    ($ty:ty $(, site = $field:ident)?) => {
         impl $crate::View for $ty {
             $crate::__adopt_element!($crate::element::AnimatedElement<Self>);
 
             fn create_element(self: std::rc::Rc<Self>) -> $crate::element::ElementKind {
                 $crate::element::ElementKind::animated(self)
             }
+
+            fn declared_at(&self) -> $crate::__private::CreationSite {
+                $crate::__private::CreationSite::here()
+            }
+
+            $(
+                fn creation_site(&self) -> $crate::__private::CreationSite {
+                    self.$field
+                }
+            )?
         }
         $crate::__adopter_entry!($ty, $crate::element::AnimatedElement<$ty>);
     };

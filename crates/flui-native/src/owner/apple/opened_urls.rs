@@ -30,7 +30,7 @@ pub(crate) fn browsing_web_url(activity_type: &str, webpage_url: Option<String>)
 /// The absolute strings of `urls`, in the platform's order: no more than an
 /// [`Opened`] carries, and none longer than the longest it keeps, measured
 /// before any is copied. What is dropped is logged.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(apple_host)]
 pub(crate) fn absolute_strings(
     urls: impl IntoIterator<Item = objc2::rc::Retained<objc2_foundation::NSURL>>,
 ) -> Vec<String> {

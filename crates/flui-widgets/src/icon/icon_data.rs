@@ -3,6 +3,7 @@
 use std::fmt;
 
 use flui_painting::typography::{FontFamilyName, SharedSlice};
+use flui_view::ViewValue;
 
 /// Describes a glyph in an icon font, ready to be painted by
 /// [`Icon`](crate::Icon).
@@ -11,7 +12,7 @@ use flui_painting::typography::{FontFamilyName, SharedSlice};
 /// package, fallback families, and whether the glyph should mirror under
 /// right-to-left text) to select and shape that glyph. `IconData` alone does
 /// not draw anything.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, ViewValue)]
 pub struct IconData {
     /// The Unicode codepoint at which this icon is stored in the icon font.
     pub code_point: u32,

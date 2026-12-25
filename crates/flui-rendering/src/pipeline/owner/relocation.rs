@@ -2,7 +2,7 @@
 
 use std::{collections::hash_map::Entry, fmt, rc::Rc};
 
-use flui_foundation::RenderId;
+use flui_foundation::{RenderId, SlotSet};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::pipeline::handle::AttachmentEpoch;
@@ -296,7 +296,7 @@ impl PipelineOwner {
         root_ids: &[RenderId],
     ) -> Result<DetachedRenderSubtrees, DetachRenderSubtreesError> {
         let nodes = self.preflight_detach(root_ids)?;
-        let membership: FxHashSet<_> = nodes.iter().map(|record| record.render_id).collect();
+        let membership: SlotSet<_> = nodes.iter().map(|record| record.render_id).collect();
 
         // Revocation is batch-wide and invokes no user code. Parent-data
         // cleanup, membership wakes and detach hooks can all read peer handles.
@@ -333,6 +333,7 @@ impl PipelineOwner {
         self.scheduler.evict(&membership);
         self.layout_poison.evict(&membership);
         self.baseline_reads.evict(&membership);
+        self.semantics_regions.kept.evict(&membership);
 
         // The owner root has no parent edge, so nothing above cleared it.
         // Leaving `root_id` on a node whose interval just closed would let the
@@ -459,12 +460,9 @@ impl PipelineOwner {
             self.render_tree.rederive_subtree_depth(root_id);
             if let Some(root) = self.render_tree.get(root_id) {
                 root.clear_needs_layout();
-                root.clear_needs_compositing_bits_update();
                 root.clear_needs_paint();
-                root.clear_needs_semantics();
             }
             self.mark_needs_layout(root_id);
-            self.mark_needs_compositing_bits_update(root_id);
             self.mark_needs_paint(root_id);
             self.mark_needs_semantics(root_id);
         }

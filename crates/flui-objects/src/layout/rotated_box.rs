@@ -23,8 +23,6 @@
 //!   change (odd ↔ even) forces layout. See `set_quarter_turns`'s own doc
 //!   for the exact split and the premise it rests on.
 
-use std::f64::consts::FRAC_PI_2;
-
 use flui_foundation::Single;
 use flui_foundation::geometry::{Matrix4, Offset, Size};
 
@@ -91,7 +89,7 @@ impl RenderRotatedBox {
     /// - Same parity (even ↔ even or odd ↔ odd), different quadrant (e.g.
     ///   `0` → `2`, `1` → `-1`):
     ///   [`COMPOSITED_LAYER_UPDATE`](flui_rendering::RenderUpdateImpact::COMPOSITED_LAYER_UPDATE)
-    ///   `|` [`SEMANTICS_GEOMETRY`](flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY).
+    ///   `|` [`SEMANTICS`](flui_rendering::RenderUpdateImpact::SEMANTICS).
     ///   `perform_layout`, `compute_dry_layout`, the four intrinsic queries,
     ///   `compute_dry_baseline`, and `forwards_baseline_to_only_child` all
     ///   key off `is_vertical` (private) — the turn's parity — and never the
@@ -127,7 +125,7 @@ impl RenderRotatedBox {
         // are all unchanged — only the paint matrix rotates, so the retained
         // subtree can be patched in place instead of repainted.
         flui_rendering::RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
-            | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+            | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
     /// Returns `true` when the quarter-turn count is odd (axes are swapped).
@@ -155,9 +153,8 @@ impl RenderRotatedBox {
     /// coordinates.  The pipeline applies it during paint; `hit_test` inverts
     /// it to recover the child-local position from the incoming pointer.
     fn build_paint_matrix(parent_size: Size, child_size: Size, quarter_turns: i32) -> Matrix4 {
-        let angle = FRAC_PI_2 * (quarter_turns.rem_euclid(4) as f64);
         Matrix4::translation(parent_size.width / 2.0, parent_size.height / 2.0, 0.0)
-            * Matrix4::rotation_z(angle)
+            * Matrix4::quarter_turns(quarter_turns)
             * Matrix4::translation(-child_size.width / 2.0, -child_size.height / 2.0, 0.0)
     }
 }

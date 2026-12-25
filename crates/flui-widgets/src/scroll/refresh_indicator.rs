@@ -55,10 +55,12 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, DrivenController, Vsync};
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::{Axis, Vec2};
 use flui_foundation::panic::PanicRecovery;
 use flui_foundation::{ChangeNotifier, Listenable, ListenerCallback};
 use flui_foundation::{InputSequenceId, TextDirection};
+use flui_objects::StackFit;
 #[cfg(test)]
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::NamedKey;
@@ -78,6 +80,7 @@ use crate::{
     GestureAlternatives, GestureCommand, Intent, Positioned, SingleActivator, SizedBox, Stack,
 };
 use flui_view::environment::VsyncScope;
+use flui_view::handler::Handler;
 
 /// Default pull, in logical pixels past the leading edge, that refreshes.
 const DEFAULT_THRESHOLD_PX: f64 = 80.0;
@@ -269,6 +272,7 @@ pub enum RefreshIndicatorPhase {
 pub struct RefreshIndicatorStyle {
     builder: Rc<RefreshIndicatorBuilder>,
     child: BoxedView,
+    site: CreationSite,
 }
 
 /// A [`RefreshIndicatorStyle`]'s builder.
@@ -277,6 +281,7 @@ pub(crate) type RefreshIndicatorBuilder = dyn Fn(RefreshIndicatorPhase) -> Optio
 impl RefreshIndicatorStyle {
     /// A style over `child` whose indicator `builder` makes.
     #[must_use]
+    #[track_caller]
     pub fn new(
         builder: impl Fn(RefreshIndicatorPhase) -> Option<BoxedView> + 'static,
         child: impl IntoView,
@@ -284,6 +289,7 @@ impl RefreshIndicatorStyle {
         Self {
             builder: Rc::new(builder),
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -311,7 +317,7 @@ impl InheritedView for RefreshIndicatorStyle {
     }
 }
 
-impl_inherited_view!(RefreshIndicatorStyle);
+impl_inherited_view!(RefreshIndicatorStyle, site = site);
 
 // ---------------------------------------------------------------------------
 // RefreshIndicator
@@ -348,6 +354,8 @@ pub struct RefreshIndicator {
     on_refresh: RefreshCallback,
     threshold_px: f64,
     axis: Axis,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl fmt::Debug for RefreshIndicator {
@@ -364,6 +372,7 @@ impl RefreshIndicator {
     /// Pull to refresh over the scrollables in `child`, reached without the
     /// pull through `alternatives`, whose first command performs
     /// [`RefreshIntent`].
+    #[track_caller]
     pub fn new(alternatives: GestureAlternatives, child: impl IntoView) -> Self {
         Self {
             child: child.into_view().boxed(),
@@ -372,12 +381,14 @@ impl RefreshIndicator {
             on_refresh: Rc::new(|_ctx| Box::pin(std::future::ready(()))),
             threshold_px: DEFAULT_THRESHOLD_PX,
             axis: Axis::Vertical,
+            site: CreationSite::here(),
         }
     }
 
     /// Start the refresh: called with the event's context when one starts,
     /// on any path. The refresh runs until the returned future completes.
     #[must_use]
+    #[track_caller]
     pub fn on_refresh<F>(
         mut self,
         on_refresh: impl Fn(&mut EventContext<'_>) -> F + 'static,
@@ -385,7 +396,8 @@ impl RefreshIndicator {
     where
         F: Future<Output = ()> + 'static,
     {
-        self.on_refresh = Rc::new(move |ctx| Box::pin(on_refresh(ctx)));
+        let on_refresh = Handler::new(on_refresh);
+        self.on_refresh = Rc::new(move |ctx| Box::pin(on_refresh.enter(ctx)(ctx)));
         self
     }
 
@@ -930,7 +942,12 @@ impl ViewState<RefreshBody> for RefreshBodyState {
         };
         view.alternatives
             .clone()
-            .child(Stack::new(vec![view.content.clone(), overlay.boxed()]))
+            // The content keeps the constraints of the whole indicator: a scroll view
+            // shorter than the window would leave the room below it out of the pull.
+            .child(
+                Stack::new(vec![view.content.clone(), overlay.boxed()])
+                    .fit(StackFit::Passthrough),
+            )
     }
 }
 

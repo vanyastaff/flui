@@ -1,9 +1,9 @@
 //! [`AnchoredBox`]: the render node a view publishes so others can name it.
 
-use flui_objects::{RenderSliverSubtreeAnchor, RenderSubtreeAnchor, SubtreeAnchor};
+use flui_objects::{RenderSubtreeAnchor, SubtreeAnchor};
 use flui_rendering::protocol::{BoxProtocol, SliverProtocol};
 use flui_view::prelude::*;
-use flui_view::{Child, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, RenderObjectContext, impl_render_view};
 
 /// A transparent single-child render proxy that publishes its render node's
 /// id into a [`SubtreeAnchor`] while mounted.
@@ -12,7 +12,7 @@ use flui_view::{Child, RenderView, impl_render_view};
 /// subtree, a `Hero`'s flight target, a focus node's rect provider, an
 /// editable's IME cursor area. `BuildContext` walks ancestors only, so the
 /// render node *below* a view has to be published from the render side
-/// ([`RenderSubtreeAnchor`]'s `attach`/`detach`), which is what this view builds.
+/// ([`RenderSubtreeAnchor`]), which is what this view builds.
 ///
 /// Framework seam, exported through [`crate::__private`] for the `flui-*`
 /// widget crates; no semver guarantee.
@@ -35,26 +35,16 @@ impl AnchoredBox {
     }
 }
 
-impl RenderView for AnchoredBox {
+impl ConfiguredView for AnchoredBox {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderSubtreeAnchor;
+    type Render = RenderSubtreeAnchor;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderSubtreeAnchor>,
+    ) -> RenderSubtreeAnchor {
         RenderSubtreeAnchor::new(self.anchor.clone())
-    }
-
-    /// Rebinds the publication slot without changing geometry or child identity.
-    /// Child reconciliation schedules any layout its own changes require.
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_anchor(self.anchor.clone());
-        flui_rendering::RenderUpdateImpact::NONE
     }
 
     flui_view::single_child_view_children!();
@@ -80,24 +70,16 @@ impl AnchoredSliver {
     }
 }
 
-impl RenderView for AnchoredSliver {
+impl ConfiguredView for AnchoredSliver {
     type Protocol = SliverProtocol;
-    type RenderObject = RenderSliverSubtreeAnchor;
+    type Render = RenderSubtreeAnchor;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        RenderSliverSubtreeAnchor::new(self.anchor.clone())
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_anchor(self.anchor.clone());
-        flui_rendering::RenderUpdateImpact::NONE
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderSubtreeAnchor>,
+    ) -> RenderSubtreeAnchor {
+        RenderSubtreeAnchor::new(self.anchor.clone())
     }
 
     flui_view::single_child_view_children!();

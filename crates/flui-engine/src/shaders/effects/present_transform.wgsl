@@ -2,7 +2,9 @@
 // sRGB-encoded, premultiplied) -> the surface's gamut and transfer function.
 //
 // Mirrors `surface_color::convert_pixel`; the readback test in `surface_color`
-// holds the two together. The surface is written without blending.
+// holds the two together. The surface is written without blending, texel for
+// texel from the top left corner; past the frame its last row and column run on
+// (ADR-0500).
 
 struct Params {
     // Rows of the linear sRGB -> output primaries matrix.
@@ -14,24 +16,15 @@ struct Params {
     _pad: f32,
 }
 
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-}
-
 @group(0) @binding(0) var working_texture: texture_2d<f32>;
-@group(0) @binding(1) var nearest_sampler: sampler;
-@group(0) @binding(2) var<uniform> params: Params;
+@group(0) @binding(1) var<uniform> params: Params;
 
 // Fullscreen oversized CCW triangle synthesized from `vertex_index` (0..3).
 @vertex
-fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) vertex_index: u32) -> @builtin(position) vec4<f32> {
     let x = f32(vertex_index & 2u);
     let y = f32((vertex_index << 1u) & 2u);
-    var output: VertexOutput;
-    output.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
-    output.uv = vec2<f32>(x, y);
-    return output;
+    return vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
 }
 
 fn srgb_decode(v: vec3<f32>) -> vec3<f32> {
@@ -78,8 +71,9 @@ fn tone_map(linear: vec3<f32>, headroom: f32) -> vec3<f32> {
 }
 
 @fragment
-fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    let pixel = textureSample(working_texture, nearest_sampler, input.uv);
+fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let last = textureDimensions(working_texture) - vec2<u32>(1u);
+    let pixel = textureLoad(working_texture, min(vec2<u32>(position.xy), last), 0);
     let alpha = pixel.a;
     var straight = vec3<f32>(0.0);
     if (alpha > 0.0) {

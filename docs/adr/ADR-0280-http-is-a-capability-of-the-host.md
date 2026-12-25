@@ -8,7 +8,9 @@
   registry as the authority of a response only (§5–§6); [ADR-0107](ADR-0107-asset-byte-sources-and-decoding.md),
   its network bridge only: `NetworkLoader`, `reqwest` and the `network` and `network-images`
   features (§5).
-- **Superseded-by:** [ADR-0386](ADR-0386-an-image-source-carries-its-client-and-a-failed-load-names-its-kind.md)
+- **Superseded-by:** [ADR-0498](ADR-0498-an-http-request-means-the-same-on-every-host.md) for the
+  type of a request's address and body (§1) and the thread each request had (§3);
+  [ADR-0386](ADR-0386-an-image-source-carries-its-client-and-a-failed-load-names-its-kind.md)
   for the shape of an image load and its errors (§5) and how a network source is built (§6);
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `xtask send-positions` gate only (Confirmation): the rule stands and its reader confirms
@@ -63,12 +65,13 @@ lets a test hand every layer the same scripted client.
    pub type HttpFuture<T> = Pin<Box<dyn Future<Output = Result<T, HttpError>> + Send + 'static>>;
    #[non_exhaustive] pub enum HttpCapability {}            // Handle = Http, NAME = "http"
    #[derive(Clone)] pub struct Http { /* Arc<dyn HttpClient> */ }
-   pub struct HttpRequest { /* method, url, headers, body, body limit, deadline; builder */ }
+   pub struct HttpRequest { /* method, HttpUrl, headers, RequestBody, limits; builder */ }
    pub struct HttpResponse { /* StatusCode, Headers, ResponseBody */ }
    pub trait BodySource: Send + 'static { fn poll_chunk(..) -> Poll<Option<Result<Vec<u8>, HttpError>>>; }
    #[non_exhaustive] pub enum HttpError {
-       InvalidUrl { url }, Connect { detail }, Tls { detail }, Timeout, TooLarge { limit },
-       Protocol { detail }, Cancelled, Refused(SpawnError), Host { detail },
+       InvalidUrl { url, reason }, BodyNotAllowed { method }, Connect { detail }, Tls { detail },
+       Timeout, TooLarge { limit }, Protocol { detail }, Cancelled, Refused(SpawnError),
+       Host { detail },
    }
    ```
 
@@ -91,28 +94,28 @@ lets a test hand every layer the same scripted client.
    exchange holds a slot of the IO lane from the request until its body ends or is dropped, so the
    lane admits and refuses it as on a native host. Android sends through the system's
    `HttpURLConnection` over JNI (`flui_native::http::UrlConnectionClient`), held on the IO lane
-   the same way: each request runs on a thread of its own attached to the VM, which answers its
-   head through a channel and reads the body a chunk at a time into a queue of four, waiting for
-   room while the reader holds it; a dropped request or body, and a deadline kept by one thread
-   per client, disconnect the connection from another thread, which ends the blocked read. Only
-   system classes are called and nothing calls back into Rust, so the provider needs no class of
-   FLUI's dex. A Java exception is mapped by its class (TLS, socket timeout, failed lookup or
-   connection, malformed URL), else by the stage that threw it, and a failure of the bridge itself
-   is `HttpError::Host`; no JNI failure panics. Windows sends through WinHTTP
-   (`flui_native::http::WinHttpClient`) in the same request-per-thread model, held on the IO lane
-   the same way, so an embedder's executors on Windows send too. WinHTTP runs in asynchronous
-   mode: the request's thread starts each operation and waits for the status callback to complete
-   it, so an abort closes the request handle only while no call is inside WinHTTP on it, never
-   leaving a call to run on a closed handle whose value may name another request's. The session
-   takes the system's automatic proxy and trust store; an error code maps by its meaning, a failed
-   secure check naming what failed, else by the stage that failed. macOS and iOS send through an
-   ephemeral `NSURLSession` of the client's own (`flui_native::http::UrlSessionClient`), on the
-   same request-per-thread model and held on the IO lane the same way: the session's delegate
-   hands each task's response, data and end to the request's thread, a body buffered past 256 KiB
-   suspends the task until the reader drains it below 64 KiB, and a dropped request or body or a
-   passed deadline cancels the task. An `NSError` in `NSURLErrorDomain` is mapped by its code
-   (TLS, timeout, failed lookup or connection, bad URL); the delegate's methods are OS entries
-   (ADR-0151 §16). Linux and the BSDs, which have no system stack, send through `ureq`
+   the same way: each request runs on one of the client's few threads (ADR-0498 §5), attached to
+   the VM, which answers its head through shared state and reads the body a chunk at a time into a
+   queue of four, waiting for room while the reader holds it; a dropped request or body, and a limit
+   kept by one thread per client, disconnect the connection from another thread, which ends the
+   blocked read. Only system classes are called and nothing calls back into Rust, so the provider
+   needs no class of FLUI's dex. A Java exception is mapped by its class (TLS, socket timeout, no
+   HTTP, else a failed connection), and a failure of the bridge itself is `HttpError::Host`; no JNI
+   failure panics. On every host a connection that fails inside a body is `Protocol`: the server was
+   reached. Windows sends through WinHTTP (`flui_native::http::WinHttpClient`) in the same model,
+   held on the IO lane the same way, so an embedder's executors on Windows send too. WinHTTP runs in
+   asynchronous mode: the request's thread starts each operation and waits for the status callback
+   to complete it, so an abort closes the request handle only while no call is inside WinHTTP on it,
+   never leaving a call to run on a closed handle whose value may name another request's. The
+   session takes the system's automatic proxy and trust store; an error code maps by its meaning, a
+   failed secure check naming what failed. macOS and iOS send through an ephemeral `NSURLSession` of
+   the client's own (`flui_native::http::UrlSessionClient`), in the same model and held on the IO
+   lane the same way: the session's delegate hands each task's response, data and end to the
+   request's thread, a body buffered past 256 KiB suspends the task until the reader drains it below
+   64 KiB, and a dropped request or body or a passed limit cancels the task. An `NSError` in
+   `NSURLErrorDomain` is mapped by its code (TLS, timeout, a bad response, else a failed
+   connection); the delegate's methods are OS entries (ADR-0151 §16). Linux and the BSDs, which have
+   no system stack, send through `ureq`
    (`flui_native::http::UreqClient`, `flui-native`'s `http` feature, which `flui-app`'s turns on)
    in the same model, held on the IO lane the same way, over rustls with the platform's verifier
    and the proxy the environment names. `ureq` interrupts an agent, not a request:
@@ -172,17 +175,17 @@ lets a test hand every layer the same scripted client.
   `the_pages_fetch_answers_from_the_test_server` (`flui-native`, headless Chrome): the web's client;
   `a_held_exchange_takes_an_io_slot_until_its_body_lets_go` (`flui-app`): its IO slot, which
   Android's, Windows' and Apple's clients hold too.
-- `a_request_on_its_own_thread_answers_its_head_and_body`,
+- `a_request_on_the_clients_threads_answers_its_head_and_body`,
   `a_body_left_unread_holds_the_download_until_it_is_dropped` and
   `a_request_left_or_past_its_deadline_aborts_its_connection` (`flui-native`, Linux): Android's
-  request-per-thread model over a scripted stack, which Windows, macOS and iOS share; the JNI
+  blocking model over a scripted stack, which Windows, macOS and iOS share; the JNI
   exchange and the `NSURLSession` delegate are type-checked, not yet run on a device.
 - `an_abort_inside_a_call_closes_the_handle_as_it_returns`,
   `an_abort_while_waiting_closes_the_handle_and_ends_the_wait`,
   `a_completion_ends_the_wait_even_from_inside_the_start`,
-  `winhttp_errors_map_to_what_the_caller_can_act_on`, `headers_keep_their_bytes_both_ways` and
-  `the_object_name_drops_the_fragment` (`flui-native`, Linux): WinHTTP's gate between the request's
-  thread, the status callback and an abort, and its header, URL and error translation; the WinHTTP
+  `winhttp_errors_map_to_what_the_caller_can_act_on` and `headers_keep_their_bytes_both_ways`
+  (`flui-native`, Linux): WinHTTP's gate between the request's
+  thread, the status callback and an abort, and its header and error translation; the WinHTTP
   exchange is type-checked, not yet run on Windows.
 - `network_loads_fetch_with_the_callers_client_and_recover_after_errors` and
   `an_image_request_lives_exactly_as_long_as_someone_waits_for_it` (`flui-assets`).

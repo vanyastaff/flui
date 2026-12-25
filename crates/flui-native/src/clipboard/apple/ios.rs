@@ -1,7 +1,7 @@
 //! iOS clipboard (`UIPasteboard`).
 //!
 //! Every `UIPasteboard` operation runs serially on the process's one background
-//! pasteboard lane ([`AppleClipboardWorker`]) rather than on the UIKit main
+//! pasteboard thread ([`Pasteboard`]) rather than on the UIKit main
 //! thread. Lazily loaded `NSItemProvider` items and Universal Clipboard
 //! handoffs therefore never stall the UI loop while reads, writes, and
 //! conditional clears remain strictly FIFO-ordered.
@@ -26,18 +26,20 @@ use objc2_ui_kit::{
     UIPasteboard, UIPasteboardOption, UIPasteboardOptionExpirationDate, UIPasteboardOptionLocalOnly,
 };
 
+use crate::clipboard::lane::ServedClipboard;
 use crate::host::{
     self, ClearDecision, ExpiredClear, ExpiredEntry, ExpiringRecord, NativeClipboard,
     admit_payload_bytes, admit_text, host_text,
 };
 use crate::owner::apple::IOSLoop;
 
-use super::worker::{AppleClipboardWorker, ApplePasteboardOps, uti_for_format, uti_for_mime};
+use super::lane::Pasteboard;
+use super::uti::{uti_for_format, uti_for_mime};
 
 /// iOS clipboard backed by `UIPasteboard.generalPasteboard` on the process's
-/// pasteboard lane.
+/// pasteboard thread.
 pub struct IOSClipboard {
-    worker: AppleClipboardWorker,
+    pasteboard: Pasteboard,
 }
 
 impl std::fmt::Debug for IOSClipboard {
@@ -59,7 +61,7 @@ impl IOSPasteboard {
     }
 }
 
-impl ApplePasteboardOps for IOSPasteboard {
+impl ServedClipboard for IOSPasteboard {
     fn read_text(&mut self) -> ClipboardRead {
         objc2::rc::autoreleasepool(|_pool| {
             let pasteboard = UIPasteboard::generalPasteboard();
@@ -72,7 +74,7 @@ impl ApplePasteboardOps for IOSPasteboard {
         })
     }
 
-    fn read_payload(&mut self, ask: &ClipboardAsk) -> ClipboardPayloadRead {
+    fn read(&mut self, ask: &ClipboardAsk) -> ClipboardPayloadRead {
         objc2::rc::autoreleasepool(|_pool| {
             let pasteboard = UIPasteboard::generalPasteboard();
             for fmt in ask.formats() {
@@ -229,11 +231,11 @@ impl ApplePasteboardOps for IOSPasteboard {
 }
 
 impl IOSClipboard {
-    /// Create the clipboard handle backed by the process's pasteboard lane
+    /// Create the clipboard handle on the process's pasteboard
     /// thread, which every Apple clipboard of the process shares.
     pub fn new() -> Self {
         Self {
-            worker: AppleClipboardWorker::new(IOSPasteboard {
+            pasteboard: Pasteboard::new(IOSPasteboard {
                 expiring: ExpiringRecord::default(),
             }),
         }
@@ -254,15 +256,15 @@ impl host::Clipboard<IOSLoop> for IOSClipboard {
 
 impl NativeClipboard for IOSClipboard {
     fn read_text(&self, answer: Resolver<ClipboardRead>) {
-        self.worker.read_text(answer);
+        self.pasteboard.read_text(answer);
     }
 
     fn read(&self, ask: ClipboardAsk, answer: Resolver<ClipboardPayloadRead>) {
-        self.worker.read(ask, answer);
+        self.pasteboard.read(ask, answer);
     }
 
     fn write(&self, write: ClipboardWrite, answer: Resolver<ClipboardWritten>) {
-        self.worker.write(write, answer);
+        self.pasteboard.write(write, answer);
     }
 
     fn concealment(&self) -> Concealment {
@@ -274,10 +276,10 @@ impl NativeClipboard for IOSClipboard {
     }
 
     fn clear_expired(&self, entry: ExpiredEntry, answer: Resolver<ExpiredClear>) {
-        self.worker.clear_expired(entry, answer);
+        self.pasteboard.clear_expired(entry, answer);
     }
 
     fn clear_expired_before_exit(&self, within: Duration) -> ExpiredClear {
-        self.worker.clear_expired_before_exit(within)
+        self.pasteboard.clear_expired_before_exit(within)
     }
 }

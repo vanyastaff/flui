@@ -72,18 +72,20 @@ fn up() -> PointerAction {
     }
 }
 
-fn contact(pointer: &str, pressed: bool) -> OsEvent {
+fn contact(pointer: &str, pressed: bool, x: i32) -> OsEvent {
     if pressed {
         OsEvent::PointerDown {
             pointer: pointer.into(),
             device: PointerDevice::Touch,
             button: PointerButton::Primary,
+            at: DevicePoint::new(x, 200),
         }
     } else {
         OsEvent::PointerUp {
             pointer: pointer.into(),
             device: PointerDevice::Touch,
             button: PointerButton::Primary,
+            at: DevicePoint::new(x, 200),
         }
     }
 }
@@ -125,16 +127,16 @@ fn every_move_is_a_single_step_followed_by_a_pause() {
                 a(200),
                 b(400),
                 OsEvent::Pause(STEP),
-                contact("a", true),
-                contact("b", true),
+                contact("a", true, 200),
+                contact("b", true, 400),
                 a(140),
                 b(460),
                 OsEvent::Pause(step),
                 a(80),
                 b(520),
                 OsEvent::Pause(step),
-                contact("a", false),
-                contact("b", false),
+                contact("a", false, 80),
+                contact("b", false, 520),
             ],
         ),
         (
@@ -243,12 +245,14 @@ fn every_move_is_a_single_step_followed_by_a_pause() {
                     pointer: "p".into(),
                     device: PointerDevice::Mouse,
                     button: PointerButton::Primary,
+                    at: DevicePoint::new(2, 2),
                 },
                 OsEvent::Pause(Duration::from_millis(5)),
                 OsEvent::PointerUp {
                     pointer: "p".into(),
                     device: PointerDevice::Mouse,
                     button: PointerButton::Primary,
+                    at: DevicePoint::new(2, 2),
                 },
             ],
         ),
@@ -529,6 +533,35 @@ fn input_no_lane_sends_is_refused_before_any_event() {
             .any(|event| matches!(event, OsEvent::Scroll { delta_y: 6, .. })),
         "three logical pixels at scale 2 are six device pixels: {pixels:?}"
     );
+}
+
+/// The operating system's pointer starts wherever the person left it, over whatever window is
+/// there, so a sequence that presses or releases before it moves its own pointer is refused for
+/// every lane, before any event; so is one whose second pointer does.
+#[test]
+fn a_press_before_its_pointer_moved_is_refused() {
+    let moved = || vec![move_to(10.0, 10.0, 0), down(), up()];
+    for (case, sources, pointer) in [
+        ("a press", vec![touch("a", vec![down(), up()])], "a"),
+        ("a release", vec![touch("a", vec![up()])], "a"),
+        (
+            "a press beside another pointer's move",
+            vec![touch("a", moved()), touch("b", vec![down()])],
+            "b",
+        ),
+        (
+            "a press before the move that follows it",
+            vec![touch("a", vec![down(), move_to(10.0, 10.0, 0), up()])],
+            "a",
+        ),
+    ] {
+        let refused = os_events(&ActionSequence::new(sources), &geometry());
+        assert!(
+            matches!(&refused, Err(Error::InvalidArgument { message, .. })
+                if message.contains(&format!("{pointer:?}"))),
+            "{case}: {refused:?}"
+        );
+    }
 }
 
 /// A scroll smaller than a device pixel is carried into the next, so small scrolls add up to what

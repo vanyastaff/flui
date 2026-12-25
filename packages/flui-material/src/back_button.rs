@@ -25,11 +25,12 @@
 //! right-to-left `Directionality`, `Icon` mirrors the arrow so it points to the
 //! reading start.
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{Icon, IconData, PageHandle, WidgetsLocalizations};
+use flui_sdk::widgets::{Icon, IconData, Intent, PageHandle, Press, WidgetsLocalizations};
 
 use crate::ambient_strings::localized;
-use crate::button_style_button::PressCallback;
+
 use crate::icon_button::IconButton;
 
 /// The Material `arrow_back` icon (the module docs' "Glyph" section).
@@ -59,16 +60,25 @@ pub(crate) fn back_arrow_icon_data() -> IconData {
 /// let _default = BackButton::new();
 /// let _overridden = BackButton::new().on_pressed(|_ctx| { /* custom pop */ });
 /// ```
-#[derive(Clone, Default, StatelessView)]
+#[derive(Clone, StatelessView)]
 pub struct BackButton {
-    on_pressed: Option<PressCallback>,
+    press: Option<Press>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for BackButton {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BackButton")
-            .field("has_override", &self.on_pressed.is_some())
-            .finish()
+            .field("press", &self.press)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for BackButton {
+    #[track_caller]
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -77,17 +87,30 @@ impl BackButton {
     /// [`PageHandle::maybe_pop`](flui_sdk::widgets::PageHandle::maybe_pop)
     /// on the route it is on.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            press: None,
+            site: CreationSite::here(),
+        }
     }
 
     /// Replaces the default `maybe_pop` behavior with `callback`.
     #[must_use]
+    #[track_caller]
     pub fn on_pressed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_pressed = Some(crate::event_callback::press_callback(callback));
+        self.press = Some(Press::calls(callback));
+        self
+    }
+
+    /// Performs `intent` in place of the default `maybe_pop`, as
+    /// [`IconButton::performs`] does.
+    #[must_use]
+    pub fn performs<I: Intent>(mut self, intent: I) -> Self {
+        self.press = Some(Press::performs(intent));
         self
     }
 }
@@ -98,8 +121,8 @@ impl StatelessView for BackButton {
         let icon = Icon::new(back_arrow_icon_data()).semantic_label(label);
         let mut button = IconButton::new(icon);
 
-        if let Some(on_pressed) = self.on_pressed.clone() {
-            button = button.on_pressed(move |ctx| on_pressed(ctx));
+        if let Some(press) = self.press.clone() {
+            button = button.press(press);
         } else if let Some(page) = PageHandle::of(ctx) {
             button = button.on_pressed(move |_ctx| {
                 page.maybe_pop();

@@ -6,7 +6,8 @@ use flui_foundation::inspect::{Fields, Inspect, Unit, Untyped, Value};
 use flui_foundation::{Leaf, TextScaleProfile, TextSize, TextSizeRequest, TextSizingIntent};
 use flui_painting::typography::{InlineSpan, TextSpan, TextStyle};
 use flui_painting::{
-    TextPainter, TextResolvedSize, TextSizing, typography::TextBaseline as PainterBaseline,
+    Invalidation, TextConstraints, TextPainter, TextResolvedSize, TextSizing,
+    typography::TextBaseline as PainterBaseline,
 };
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{
@@ -36,7 +37,7 @@ pub struct RenderIcon {
 impl RenderIcon {
     /// Construct an icon with authored logical dimensions and optional glyph.
     ///
-    /// `side` determines the glyph size, overriding `style.font_size`. The style's
+    /// `side` determines the glyph size, overriding the style's own. The style's
     /// sizing intent selects its growth profile, or preserves the authored side
     /// when fixed. An absent intent uses the body profile. A zero side without
     /// a glyph remains empty and requires no text-sizing answer.
@@ -88,6 +89,9 @@ impl RenderIcon {
     }
 
     /// Replace authored inputs while retaining this mounted render object.
+    ///
+    /// A style that shapes the glyph as the one before it did, such as another colour, is painted
+    /// over the layout there is.
     pub fn update(
         &mut self,
         side: f64,
@@ -96,20 +100,29 @@ impl RenderIcon {
         sizing: Option<TextSizing>,
         weight_adjustment: i32,
     ) -> RenderUpdateImpact {
-        let unchanged = self.side == side
+        let alike = self.side == side
             && self.glyph == glyph
-            && self.style == style
             && self.sizing == sizing
             && self.weight_adjustment == weight_adjustment;
+        // Taken where it is equal too: an equal sizing may be of another owner.
         self.sizing = sizing;
-        if unchanged {
+        if alike && self.style == style {
             return RenderUpdateImpact::NONE;
         }
+        let shapes_alike = alike && self.style.layout_affecting_eq(&style);
         self.side = side;
         self.glyph = glyph;
         self.style = style;
         self.weight_adjustment = weight_adjustment;
-        RenderUpdateImpact::LAYOUT
+        let laid_out = self.resolved_side.as_ref().map(TextResolvedSize::value);
+        let Some(side) = laid_out.filter(|_| shapes_alike) else {
+            return RenderUpdateImpact::LAYOUT;
+        };
+        match self.painter.set_text(self.glyph_span(side)) {
+            Invalidation::None => RenderUpdateImpact::NONE,
+            Invalidation::Paint => RenderUpdateImpact::PAINT,
+            Invalidation::Layout => RenderUpdateImpact::LAYOUT,
+        }
     }
 
     fn resolve_side(&self, text: &TextContextMut<'_>) -> RenderResult<Option<TextResolvedSize>> {
@@ -118,13 +131,13 @@ impl RenderIcon {
         }
         let size = TextSize::try_new(self.side)
             .map_err(|_| flui_painting::TextLayoutError::InvalidFontSize { size: self.side })?;
-        let profile = if let Some(TextSizingIntent::Profile(profile)) = self.style.sizing {
+        let profile = if let Some(TextSizingIntent::Profile(profile)) = self.style.sizing() {
             profile
         } else {
             TextScaleProfile::Body
         };
         let fixed = TextSizing::fixed();
-        let sizing = if self.style.sizing == Some(TextSizingIntent::Fixed) {
+        let sizing = if self.style.sizing() == Some(TextSizingIntent::Fixed) {
             Some(&fixed)
         } else {
             self.sizing.as_ref()
@@ -134,10 +147,15 @@ impl RenderIcon {
         ))
     }
 
+    /// The painter with the glyph of the layout committed last, if there is a glyph and that
+    /// layout ended well.
+    fn shown(&self) -> Option<&TextPainter> {
+        (self.resolved_side.is_some() && self.painter.has_layout()).then_some(&self.painter)
+    }
+
     fn glyph_span(&self, side: f64) -> Option<InlineSpan> {
         self.glyph.map(|glyph| {
-            let mut style = self.style.clone();
-            style.font_size = Some(side);
+            let style = self.style.clone().with_font_size(side);
             TextSpan::styled(glyph.to_string(), style).into()
         })
     }
@@ -151,11 +169,24 @@ impl RenderIcon {
         painter
     }
 
-    fn centered_offset(size: Size, glyph: Size) -> Offset {
+    /// Where a box of `size` has the line of its glyph, laid out by `glyph`: centred, and as much
+    /// lower as a line of the face that draws it has it, where that is not the face the line is of.
+    fn glyph_offset(size: Size, glyph: &TextPainter) -> Offset {
+        let line = glyph.size();
         Offset::new(
-            (size.width - glyph.width.min(size.width)) * 0.5,
-            (size.height - glyph.height.min(size.height)) * 0.5,
+            (size.width - line.width.min(size.width)) * 0.5,
+            (size.height - line.height.min(size.height)) * 0.5 + glyph.first_glyph_drop(),
         )
+    }
+
+    /// The `baseline` of a glyph painted at `offset`. The ideographic one is the foot of the line,
+    /// whichever face the glyph is of, so it stays where the glyph moves in the line.
+    fn glyph_baseline(glyph: &TextPainter, offset: Offset, baseline: TextBaseline) -> f64 {
+        let (kind, still) = match baseline {
+            TextBaseline::Alphabetic => (PainterBaseline::Alphabetic, 0.0),
+            TextBaseline::Ideographic => (PainterBaseline::Ideographic, glyph.first_glyph_drop()),
+        };
+        glyph.compute_distance_to_actual_baseline(kind) + offset.dy - still
     }
 }
 
@@ -181,13 +212,17 @@ impl RenderBox for RenderIcon {
     type Arity = Leaf;
     type ParentData = BoxParentData;
 
+    /// The default `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
     ) -> RenderResult<Size> {
-        // A failed current layout cannot expose geometry from an older policy.
-        // Dry and intrinsic queries leave the committed painter untouched.
-        self.painter.mark_needs_layout();
+        // What a layout that fails or unwinds leaves is not shown (`shown`), whatever the painter
+        // still holds; one that ends as the last did keeps its shaping. Dry and intrinsic queries
+        // leave the committed painter untouched.
         self.glyph_offset = Offset::ZERO;
         self.resolved_side = None;
         let constraints = *ctx.constraints();
@@ -199,9 +234,11 @@ impl RenderBox for RenderIcon {
         self.painter
             .set_font_weight_adjustment(self.weight_adjustment);
         if self.glyph.is_some() {
-            text.measurement()
-                .layout(&mut self.painter, 0.0, size.width)?;
-            self.glyph_offset = Self::centered_offset(size, self.painter.size());
+            text.measurement().layout(
+                &mut self.painter,
+                TextConstraints::of_width(0.0, size.width),
+            )?;
+            self.glyph_offset = Self::glyph_offset(size, &self.painter);
         }
         // The committed square also owns its answer when no glyph is painted.
         self.resolved_side = resolved_side;
@@ -277,28 +314,27 @@ impl RenderBox for RenderIcon {
             return Ok(None);
         }
         let size = constraints.constrain(Size::new(side, side));
-        let painter = self.glyph_painter(side);
-        let glyph_size = text.measurement().dry_size(&painter, 0.0, size.width)?;
-        let offset = Self::centered_offset(size, glyph_size);
-        Ok(text
-            .measurement()
-            .dry_baseline(&painter, 0.0, size.width, painter_baseline(baseline))?
-            .map(|distance| distance + offset.dy))
+        let mut painter = self.glyph_painter(side);
+        text.measurement()
+            .layout(&mut painter, TextConstraints::of_width(0.0, size.width))?;
+        Ok(Some(Self::glyph_baseline(
+            &painter,
+            Self::glyph_offset(size, &painter),
+            baseline,
+        )))
     }
 
     fn compute_distance_to_actual_baseline(
         &self,
         baseline: TextBaseline,
     ) -> RenderResult<Option<f64>> {
-        Ok(self.painter.has_layout().then(|| {
-            self.painter
-                .compute_distance_to_actual_baseline(painter_baseline(baseline))
-                + self.glyph_offset.dy
-        }))
+        Ok(self
+            .shown()
+            .map(|painter| Self::glyph_baseline(painter, self.glyph_offset, baseline)))
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        if self.painter.has_layout() {
+        if let Some(painter) = self.shown() {
             if self.mirrored {
                 // Flip about the box's vertical centre: x -> width - x.
                 let size = ctx.size();
@@ -306,18 +342,11 @@ impl RenderBox for RenderIcon {
                 canvas.save();
                 canvas.translate(size.width, 0.0);
                 canvas.scale(-1.0, 1.0);
-                self.painter.paint(canvas, self.glyph_offset);
+                painter.paint(canvas, self.glyph_offset);
                 canvas.restore();
             } else {
-                self.painter.paint(ctx.canvas(), self.glyph_offset);
+                painter.paint(ctx.canvas(), self.glyph_offset);
             }
         }
-    }
-}
-
-fn painter_baseline(baseline: TextBaseline) -> PainterBaseline {
-    match baseline {
-        TextBaseline::Alphabetic => PainterBaseline::Alphabetic,
-        TextBaseline::Ideographic => PainterBaseline::Ideographic,
     }
 }

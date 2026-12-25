@@ -22,6 +22,7 @@
 //! `crate::icon_button`'s own `default_style` already applies for the
 //! identical reason (see that module's `default_style`).
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
@@ -33,6 +34,7 @@ use flui_sdk::widgets::{
     Column, ConstrainedBox, DefaultTextStyle, Expanded, IconTheme, Padding, Row, SafeArea, SizedBox,
 };
 
+use flui_sdk::view::handler::{EventCallback, event_callback};
 use flui_sdk::widgets::__private::node::Description;
 
 use crate::ink_well::InkWell;
@@ -213,7 +215,7 @@ pub struct ListTile {
     leading_and_trailing_text_style: Option<TextStyle>,
     content_padding: Option<EdgeInsets>,
     enabled: bool,
-    on_tap: Option<crate::event_callback::PressCallback>,
+    on_tap: Option<EventCallback>,
     selected: bool,
     selectable: bool,
     tile_color: Option<Color>,
@@ -222,9 +224,12 @@ pub struct ListTile {
     min_vertical_padding: Option<f64>,
     min_leading_width: Option<f64>,
     min_tile_height: Option<f64>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Default for ListTile {
+    #[track_caller]
     fn default() -> Self {
         Self {
             leading: None,
@@ -251,6 +256,7 @@ impl Default for ListTile {
             min_vertical_padding: None,
             min_leading_width: None,
             min_tile_height: None,
+            site: CreationSite::here(),
         }
     }
 }
@@ -275,6 +281,7 @@ impl ListTile {
     /// An empty `ListTile` — `enabled: true`, every other property falling
     /// through to its M3 default or theme override.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self::default()
     }
@@ -403,11 +410,12 @@ impl ListTile {
     /// Sets the whole-tile tap handler, wired through an [`InkWell`].
     /// Inoperative while [`ListTile::enabled`] is `false`.
     #[must_use]
+    #[track_caller]
     pub fn on_tap<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_tap = Some(crate::event_callback::press_callback(callback));
+        self.on_tap = Some(event_callback(callback));
         self
     }
 

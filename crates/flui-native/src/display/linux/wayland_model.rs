@@ -36,24 +36,91 @@
 //!   compositor cannot describe an output, the colour is absent on this
 //!   device.
 
-use flui_foundation::geometry::{DevicePixelRatio, Size};
+use flui_foundation::geometry::{DevicePixelRatio, QuarterTurns, Size};
 use flui_platform::{
-    CapabilityAbsence, ColorGamut, DisplayColor, DisplayKey, Headroom, RefreshPeriod,
+    CapabilityAbsence, ColorGamut, DisplayColor, DisplayKey, Headroom, RefreshPeriod, SubpixelOrder,
 };
 
 use super::view::{Identity, OutputView};
 use crate::display::scale::{RefusedScale, ScaleStreak};
 
+/// Which way the stripes of a panel's pixels run: the clockwise turn that brings a panel with red
+/// on the left, then green, then blue, to them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StripeDirection(QuarterTurns);
+
+impl StripeDirection {
+    /// Red on the left.
+    pub(crate) const RGB: Self = Self(QuarterTurns::Zero);
+    /// Red at the top.
+    pub(crate) const VERTICAL_RGB: Self = Self(QuarterTurns::One);
+    /// Blue on the left.
+    pub(crate) const BGR: Self = Self(QuarterTurns::Two);
+    /// Blue at the top.
+    pub(crate) const VERTICAL_BGR: Self = Self(QuarterTurns::Three);
+
+    /// The order the user sees on such a panel stood `turned` clockwise, with its picture
+    /// `mirrored` from left to right: `None` where the stripes lie one above another.
+    pub(crate) fn seen(self, turned: QuarterTurns, mirrored: bool) -> Option<SubpixelOrder> {
+        let red_on_the_left = match QuarterTurns::from_int(self.0.as_int() + turned.as_int()) {
+            QuarterTurns::Zero => true,
+            QuarterTurns::Two => false,
+            QuarterTurns::One | QuarterTurns::Three => return None,
+        };
+        Some(if red_on_the_left == mirrored {
+            SubpixelOrder::Bgr
+        } else {
+            SubpixelOrder::Rgb
+        })
+    }
+}
+
+/// How a panel stands, as `wl_output.transform` says it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct PanelStance {
+    /// The clockwise turn of the panel, which the compositor undoes in its picture.
+    pub turned: QuarterTurns,
+    /// Whether the picture is mirrored from left to right.
+    pub mirrored: bool,
+}
+
+/// What `wl_output.subpixel` says of the stripes of an output's pixels.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) enum PanelStripes {
+    /// The compositor does not know them.
+    #[default]
+    Untold,
+    /// The pixels have none.
+    None,
+    /// The way they run on the panel before it is turned.
+    Along(StripeDirection),
+}
+
+impl PanelStripes {
+    /// The order the user sees with the panel standing so.
+    fn seen(self, stance: PanelStance) -> Result<Option<SubpixelOrder>, CapabilityAbsence> {
+        match self {
+            Self::Along(panel) => Ok(panel.seen(stance.turned, stance.mirrored)),
+            // What a setting names is the order of a panel that stands upright.
+            Self::Untold if stance == PanelStance::default() => {
+                Err(CapabilityAbsence::NOT_ON_THIS_DEVICE)
+            }
+            Self::None | Self::Untold => Ok(None),
+        }
+    }
+}
+
 /// One event of an output, in the terms the model needs. The adapter maps the
 /// protocol's events onto these.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum OutputEvent {
-    /// `wl_output.geometry`: the position in the compositor space, and whether
-    /// the transform turns the output by a quarter (so width and height swap).
+    /// `wl_output.geometry`: the position in the compositor space, how the
+    /// panel stands, and the way its stripes run where the compositor knows.
     Geometry {
         x: i32,
         y: i32,
-        swaps_axes: bool,
+        stance: PanelStance,
+        stripes: PanelStripes,
         make: String,
         model: String,
     },
@@ -172,7 +239,8 @@ fn color_of(description: &ColorDescription) -> Result<DisplayColor, CapabilityAb
 #[derive(Debug, Clone, Default, PartialEq)]
 struct OutputState {
     position: Option<(i32, i32)>,
-    swaps_axes: bool,
+    stance: PanelStance,
+    stripes: PanelStripes,
     make: String,
     model: String,
     mode: Option<Mode>,
@@ -370,12 +438,14 @@ impl WaylandOutputs {
             OutputEvent::Geometry {
                 x,
                 y,
-                swaps_axes,
+                stance,
+                stripes,
                 make,
                 model,
             } => {
                 pending.position = Some((x, y));
-                pending.swaps_axes = swaps_axes;
+                pending.stance = stance;
+                pending.stripes = stripes;
                 pending.make = make;
                 pending.model = model;
             }
@@ -469,7 +539,7 @@ fn scaled_extent(
     if mode.width <= 0 || mode.height <= 0 {
         return None;
     }
-    let pixels = if state.swaps_axes {
+    let pixels = if state.stance.turned.swaps_dimensions() {
         Size::new(mode.height, mode.width)
     } else {
         Size::new(mode.width, mode.height)
@@ -543,6 +613,7 @@ fn view_of(
         is_primary: false,
         persistent_key: key_name.map(str::to_owned),
         color,
+        subpixels: state.stripes.seen(state.stance),
     })
 }
 
@@ -571,11 +642,39 @@ mod tests {
 
     const GLOBAL: u32 = 41;
 
+    #[test]
+    fn stripes_turn_with_the_panel_they_are_on() {
+        use QuarterTurns::{One, Three, Two, Zero};
+        use SubpixelOrder::{Bgr, Rgb};
+        for (panel, turned, mirrored, seen) in [
+            (StripeDirection::RGB, Zero, false, Some(Rgb)),
+            (StripeDirection::RGB, Zero, true, Some(Bgr)),
+            (StripeDirection::RGB, One, false, None),
+            (StripeDirection::RGB, Two, false, Some(Bgr)),
+            (StripeDirection::RGB, Two, true, Some(Rgb)),
+            (StripeDirection::BGR, Zero, false, Some(Bgr)),
+            (StripeDirection::BGR, Two, false, Some(Rgb)),
+            (StripeDirection::BGR, Three, true, None),
+            // Red at the top, and the top is on the right after a clockwise quarter.
+            (StripeDirection::VERTICAL_RGB, One, false, Some(Bgr)),
+            (StripeDirection::VERTICAL_RGB, Three, false, Some(Rgb)),
+            (StripeDirection::VERTICAL_BGR, One, false, Some(Rgb)),
+            (StripeDirection::VERTICAL_BGR, Zero, true, None),
+        ] {
+            assert_eq!(
+                panel.seen(turned, mirrored),
+                seen,
+                "{panel:?} turned {turned:?}, mirrored: {mirrored}"
+            );
+        }
+    }
+
     fn geometry(x: i32, y: i32) -> OutputEvent {
         OutputEvent::Geometry {
             x,
             y,
-            swaps_axes: false,
+            stance: PanelStance::default(),
+            stripes: PanelStripes::Untold,
             make: "Acme".into(),
             model: "Panel".into(),
         }
@@ -936,7 +1035,11 @@ mod tests {
                 OutputEvent::Geometry {
                     x: -1080,
                     y: 0,
-                    swaps_axes: true,
+                    stance: PanelStance {
+                        turned: QuarterTurns::One,
+                        mirrored: false,
+                    },
+                    stripes: PanelStripes::Untold,
                     make: String::new(),
                     model: String::new(),
                 },
@@ -949,6 +1052,56 @@ mod tests {
         assert_eq!(view.bounds.extent().height, 1920.0);
         assert_eq!(view.origin.get().x, -1080);
         assert_eq!(view.name, "Display", "nothing to label it with");
+    }
+
+    fn an_output_shows_its_stripes_as_it_stands() {
+        let upright = PanelStance::default();
+        let turned = |turned| PanelStance {
+            turned,
+            mirrored: false,
+        };
+        for (stripes, stance, seen) in [
+            (
+                PanelStripes::Along(StripeDirection::RGB),
+                upright,
+                Ok(Some(SubpixelOrder::Rgb)),
+            ),
+            (
+                PanelStripes::Along(StripeDirection::RGB),
+                turned(QuarterTurns::Two),
+                Ok(Some(SubpixelOrder::Bgr)),
+            ),
+            (
+                PanelStripes::Along(StripeDirection::RGB),
+                turned(QuarterTurns::One),
+                Ok(None),
+            ),
+            (PanelStripes::None, upright, Ok(None)),
+            (
+                PanelStripes::Untold,
+                upright,
+                Err(CapabilityAbsence::NOT_ON_THIS_DEVICE),
+            ),
+            (PanelStripes::Untold, turned(QuarterTurns::Two), Ok(None)),
+        ] {
+            let mut outputs = WaylandOutputs::default();
+            announce(
+                &mut outputs,
+                GLOBAL,
+                vec![
+                    OutputEvent::Geometry {
+                        x: 0,
+                        y: 0,
+                        stance,
+                        stripes,
+                        make: String::new(),
+                        model: String::new(),
+                    },
+                    mode(1920, 1080, 60_000),
+                ],
+            );
+            assert_eq!(only(&outputs).subpixels, seen, "{stripes:?}, {stance:?}");
+        }
     }
 
     fn a_hotplugged_output_waits_for_its_logical_size() {
@@ -1189,6 +1342,10 @@ mod tests {
         crate::table_test::run_table(
             "wayland_output_model",
             &[
+                (
+                    "an_output_shows_its_stripes_as_it_stands",
+                    an_output_shows_its_stripes_as_it_stands as fn(),
+                ),
                 (
                     "wayland_output_applies_only_after_done",
                     wayland_output_applies_only_after_done as fn(),

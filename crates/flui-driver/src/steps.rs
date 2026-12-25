@@ -16,6 +16,7 @@
 
 use std::time::Duration;
 
+use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
     ActionSequence, ImeAction, Plan, PlannedInput, PointerButton, PointerDevice, ScrollPrecision,
     ScrollUnit, SourceKind,
@@ -37,7 +38,8 @@ pub enum OsEvent {
         /// Where, in screen device pixels.
         to: DevicePoint,
     },
-    /// Press `button` of `pointer`, or put the contact down.
+    /// Press `button` of `pointer`, or put the contact down, where its last move of the sequence
+    /// put it.
     PointerDown {
         /// The source's id.
         pointer: String,
@@ -45,6 +47,8 @@ pub enum OsEvent {
         device: PointerDevice,
         /// The button.
         button: PointerButton,
+        /// Where the pointer is, in screen device pixels.
+        at: DevicePoint,
     },
     /// Release `button` of `pointer`, or lift the contact.
     PointerUp {
@@ -54,6 +58,8 @@ pub enum OsEvent {
         device: PointerDevice,
         /// The button.
         button: PointerButton,
+        /// Where the pointer is, in screen device pixels.
+        at: DevicePoint,
     },
     /// Scroll at `at` by whole device pixels.
     Scroll {
@@ -93,7 +99,8 @@ impl OsEvent {
 ///
 /// # Errors
 ///
-/// [`Error::InvalidArgument`] for a sequence the plan refuses (its bounds and ranges);
+/// [`Error::InvalidArgument`] for a sequence the plan refuses (its bounds and ranges) and for one
+/// that presses or releases a pointer before it moves;
 /// [`Error::NotSupported`] for input no OS lane sends (a trackpad gesture, a pointer's cancel, a
 /// virtual pointer, a scroll by lines or one that names its precision or phase), naming it; as
 /// [`coordinates::to_device`] for a point outside the window. Each is answered before any event is
@@ -111,7 +118,8 @@ pub(crate) struct Admitted(Plan);
 ///
 /// # Errors
 ///
-/// [`Error::InvalidArgument`] for a sequence the plan refuses (its bounds and ranges);
+/// [`Error::InvalidArgument`] for a sequence the plan refuses (its bounds and ranges) and for one
+/// that presses or releases a pointer before it moves;
 /// [`Error::NotSupported`] for input no OS lane sends (a trackpad gesture, a pointer's cancel, a
 /// virtual pointer, a scroll by lines or one that names its precision or phase), naming it.
 pub(crate) fn admit(sequence: &ActionSequence) -> Result<Admitted> {
@@ -127,6 +135,17 @@ pub(crate) fn admit(sequence: &ActionSequence) -> Result<Admitted> {
     for planned in plan.inputs() {
         match &planned.input {
             PlannedInput::PointerCancel { .. } => return Err(unsent("pointer_cancel")),
+            // The OS's pointer is where the person left it, over whatever is there: a press is
+            // sent only where the sequence itself put the pointer.
+            PlannedInput::PointerDown { at: None, .. }
+            | PlannedInput::PointerUp { at: None, .. } => {
+                let pointer = &plan.sources()[planned.source];
+                return Err(Error::invalid_argument(format!(
+                    "the pointer {:?} is pressed or released before it moves: the operating \
+                     system's pointer starts wherever it was left, so move it to the point first",
+                    pointer.id.as_deref().unwrap_or_default()
+                )));
+            }
             // An OS event scrolls by device pixels, and no lane knows the line height the app
             // scrolls a line by: a line scroll goes the synthetic path, which the app sizes.
             PlannedInput::Scroll { unit, .. } if *unit != ScrollUnit::Pixel => {
@@ -162,21 +181,27 @@ pub(crate) fn events_of(admitted: &Admitted, geometry: &WindowGeometry) -> Resul
             SourceKind::Pointer(device) => device,
             _ => PointerDevice::Mouse,
         };
+        let placed = |at: Option<LogicalPoint>| {
+            let at = at.expect("BUG: `admit` refuses a press before the pointer moved");
+            coordinates::to_device(geometry, at)
+        };
         let event = match &planned.input {
             PlannedInput::PointerMove { to, .. } => Some(OsEvent::PointerMove {
                 pointer: pointer(),
                 device,
                 to: coordinates::to_device(geometry, *to)?,
             }),
-            PlannedInput::PointerDown { button, .. } => Some(OsEvent::PointerDown {
+            PlannedInput::PointerDown { button, at, .. } => Some(OsEvent::PointerDown {
                 pointer: pointer(),
                 device,
                 button: *button,
+                at: placed(*at)?,
             }),
-            PlannedInput::PointerUp { button, .. } => Some(OsEvent::PointerUp {
+            PlannedInput::PointerUp { button, at } => Some(OsEvent::PointerUp {
                 pointer: pointer(),
                 device,
                 button: *button,
+                at: placed(*at)?,
             }),
             PlannedInput::PointerCancel { .. } => {
                 unreachable!("BUG: `admit` refuses a pointer's cancel")

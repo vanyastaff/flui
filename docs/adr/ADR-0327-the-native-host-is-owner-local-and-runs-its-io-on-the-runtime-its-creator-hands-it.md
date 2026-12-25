@@ -2,8 +2,9 @@
 
 - **Status:** Accepted (2026-11-12)
 - **Date:** 2026-11-12
-- **Revised:** 2026-11-18 — §3 no longer has the Windows file dialogs answer through `Task<T>`:
-  the dialogs and `Task` left the core host (ADR-0151 §9).
+- **Revised:** 2026-12-24: Confirmation names the assertions that replaced two trybuild cases.
+  2026-11-18: §3 no longer has the Windows file dialogs answer through `Task<T>`: the dialogs and
+  `Task` left the core host (ADR-0151 §9).
 - **Supersedes:** [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md) §8 only (the clause
   that makes `tokio::runtime::Handle` `pub(crate)` in the core host: `NativeExecutor::from_tokio`
   takes one); [ADR-0082](ADR-0082-platform-api-contract-crate.md) §4 only (an owner-only
@@ -214,8 +215,8 @@ documentation and type-checked:
 
 ### Confirmation
 
-- `static_assertions::assert_not_impl_any!(HostPlatform<…>: Send, Sync)` and the trybuild cases
-  `platform_is_not_send` and `window_is_not_send`, which replaces
+- `static_assertions::assert_not_impl_any!(…: Send, Sync)` for `dyn Platform`, `OwnerPlatform`,
+  `HeadlessHostWindow` and the Windows, Apple and browser platforms, which replaces
   `an_input_callback_registered_off_the_owner_thread_is_refused`.
 - `ui_pass` fixtures: a loop callback holding `Rc<Cell<_>>`, and an `impl PlatformHaptics`
   holding `Rc<Cell<u32>>` installed on a headless window.

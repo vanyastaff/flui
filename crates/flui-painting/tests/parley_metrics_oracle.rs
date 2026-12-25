@@ -7,8 +7,9 @@
 //! which must all resolve to the bundled Roboto Regular rather than a host
 //! face (painting mapping decision 16), and compares it with what the
 //! cosmic-text layout measured for the same text before it was removed
-//! (`COSMIC`, recorded from it): the paragraph height, a single line's width,
-//! and the device row the first baseline is painted on
+//! (`COSMIC`, recorded from it): the paragraph height, a single line's width
+//! (wider at bold by the advance synthetic bold adds, which cosmic-text did
+//! not draw), and the device row the first baseline is painted on
 //! (`ShapedRun::placed_glyphs`, `round(baseline × scale)`).
 //!
 //! `measured_lines_are_painted_lines` extends it past one line: wrapped
@@ -51,6 +52,21 @@ const FAMILIES: [Option<&str>; 3] = [Some("Roboto"), None, Some("monospace")];
 /// Regular, and a weight the bundled Roboto has no face for.
 const WEIGHTS: [FontWeight; 2] = [FontWeight::W400, FontWeight::W700];
 
+/// What synthetic bold adds to `TEXT`'s width at `weight` on the bundled
+/// Roboto Regular: the outline's growth at `size` for each of its clusters.
+fn bold_advance(weight: FontWeight, size: f64) -> f64 {
+    use flui_painting::glyphs::Synthesis;
+    #[expect(clippy::cast_possible_truncation, reason = "a table of small sizes")]
+    let grown = Synthesis {
+        embolden_weight: Synthesis::embolden_weight_for(f32::from(weight.value()), 400.0),
+        skew_degrees: 0,
+    }
+    .embolden_width(size as f32);
+    #[expect(clippy::cast_precision_loss, reason = "twenty clusters")]
+    let clusters = TEXT.chars().count() as f64;
+    clusters * f64::from(grown)
+}
+
 /// The paragraph `painter` records.
 fn painted(painter: &TextPainter) -> std::sync::Arc<ShapedParagraph> {
     let mut canvas = Canvas::new();
@@ -79,7 +95,7 @@ fn first_baseline_row(paragraph: &ShapedParagraph, scale: f32) -> i32 {
 /// Every family, weight, size, line height and scale factor paints the first
 /// baseline on the device row cosmic-text placed it on, with the paragraph
 /// height it measured and a single line's width within a hundredth of a
-/// pixel (`COSMIC`).
+/// pixel (`COSMIC`, plus `bold_advance` at bold).
 #[test]
 fn parley_metrics_round_to_todays_baseline() {
     let mut context = TextContext::new(&FontCollection::new());
@@ -91,13 +107,11 @@ fn parley_metrics_round_to_todays_baseline() {
                 .flat_map(move |weight| COSMIC.into_iter().map(move |row| (family, weight, row)))
         })
     {
-        let style = TextStyle {
-            font_family: family.map(Into::into),
-            font_weight: Some(weight),
-            font_size: Some(size),
-            height,
-            ..TextStyle::default()
-        };
+        let style = TextStyle::new()
+            .with_font_family_or_inherit(family.map(Into::into))
+            .with_font_weight(weight)
+            .with_font_size(size)
+            .with_height(height);
         let mut painter = TextPainter::new()
             .with_text(TextSpan::styled(TEXT, style))
             .with_text_direction(TextDirection::Ltr);
@@ -115,9 +129,13 @@ fn parley_metrics_round_to_todays_baseline() {
                 paragraph.size().height,
             ));
         }
+        // cosmic-text drew no synthetic bold; a bold row advances each of
+        // `TEXT`'s clusters by the width the outline grows (painting mapping
+        // decision 10).
+        let width = width + bold_advance(weight, size);
         if (painter.width() - width).abs() > 0.01 {
             failures.push(format!(
-                "{case}: width measured {} cosmic-text {width}",
+                "{case}: width measured {} expected {width}",
                 painter.width(),
             ));
         }
@@ -247,10 +265,7 @@ fn a_hard_break_between_wrapped_lines() {
 }
 
 fn spaced() -> TextStyle {
-    TextStyle {
-        letter_spacing: Some(10.0),
-        ..TextStyle::default()
-    }
+    TextStyle::new().with_letter_spacing(10.0)
 }
 
 /// Letter spacing on a style that sets no size applies at the default size.
@@ -268,10 +283,7 @@ fn scaled_letter_spacing_without_a_size() {
 
 /// A line height on a style that sets no size is a multiple of the default.
 fn line_height_without_a_size() {
-    let style = TextStyle {
-        height: Some(2.0),
-        ..TextStyle::default()
-    };
+    let style = TextStyle::new().with_height(2.0);
     assert_measures_what_it_paints(painter("A", style), f64::INFINITY);
 }
 

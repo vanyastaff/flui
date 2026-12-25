@@ -3,7 +3,7 @@
 use flui_foundation::CreationSite;
 use flui_objects::RenderIndexedSemantics;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Annotates its child's semantics node with a zero-based index among its
 /// siblings.
@@ -26,26 +26,22 @@ pub struct IndexedSemantics {
 }
 
 impl Default for IndexedSemantics {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(0, CreationSite::here())
+        Self::new(0)
     }
 }
 
 impl IndexedSemantics {
-    fn at(index: usize, site: CreationSite) -> Self {
-        Self {
-            index,
-            child: Child::empty(),
-            site,
-        }
-    }
-
     /// Creates an indexed-semantics widget for a zero-based `index`.
     #[must_use]
     #[track_caller]
     pub fn new(index: usize) -> Self {
-        Self::at(index, CreationSite::here())
+        Self {
+            index,
+            child: Child::empty(),
+            site: CreationSite::here(),
+        }
     }
 
     /// Set the child.
@@ -56,23 +52,16 @@ impl IndexedSemantics {
     }
 }
 
-impl RenderView for IndexedSemantics {
+impl ConfiguredView for IndexedSemantics {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderIndexedSemantics;
+    type Render = RenderIndexedSemantics;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderIndexedSemantics>,
+    ) -> RenderIndexedSemantics {
         RenderIndexedSemantics::new(self.index)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_index(self.index)
     }
 
     flui_view::single_child_view_children!();

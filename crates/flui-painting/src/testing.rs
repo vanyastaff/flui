@@ -15,9 +15,23 @@
 //! assert_eq!(list.len(), 1);
 //! ```
 
+mod bitmap_font;
 mod colr_font;
+mod font_file;
+#[cfg(feature = "decode")]
+mod gain_map_jpeg;
+mod svg_font;
 
-pub use colr_font::colrv1_gradient_font;
+pub use bitmap_font::{SbixStrike, sbix_strike_font, sbix_strikes_font};
+pub use colr_font::{
+    colrv1_foreground_font, colrv1_gradient_font, colrv1_large_font, colrv1_variable_font,
+};
+#[cfg(feature = "decode")]
+pub use gain_map_jpeg::{GainMapForm, gain_mapped_jpeg};
+pub use svg_font::{
+    SvgDocument, gzip_member, svg_glyph_font, svg_glyph_font_over_colr, svg_glyph_font_over_strike,
+    svg_paths_font,
+};
 
 use crate::paint::BlendMode;
 use crate::{Canvas, DisplayList, FontCollection, HostFontFeed, HostFonts, TextContext};
@@ -79,6 +93,15 @@ pub fn text_context_lends(text: &TextContext) -> u64 {
 #[must_use]
 pub fn text_context_shapings(text: &TextContext) -> u64 {
     text.shaped
+}
+
+/// How many times `text` had Parley find the lines of text it had shaped: for a width
+/// outside the ones found to leave the lines as they are, where sums do not tell them,
+/// and once more for each box the lines it found are placed in. Lines that are added
+/// up count nothing here, and neither does placing them.
+#[must_use]
+pub fn text_context_rebreaks(text: &TextContext) -> u64 {
+    text.rebroken
 }
 
 /// Whether `fonts` was fed from a host scan: built by
@@ -220,14 +243,37 @@ pub fn paragraph_with_font_ids(
     Ok(paragraph)
 }
 
-/// Bounds the paragraphs `text` keeps to `entries` and `bytes`, and the
-/// hashes it remembers to `seen`, dropping what it holds: a test of the
+/// How many bytes `text` counts the paragraphs it keeps for.
+#[must_use]
+pub fn kept_text_bytes(text: &TextContext) -> usize {
+    text.shape_cache.bytes().0
+}
+
+/// How many of the [`kept_text_bytes`] are of paragraphs no painter holds.
+#[must_use]
+pub fn idle_text_bytes(text: &TextContext) -> usize {
+    text.shape_cache.bytes().1
+}
+
+/// Drops the paragraphs `text` keeps for the next request of the same text, and none of the
+/// hashes it remembers: what the heap gets back is what [`kept_text_bytes`] counts.
+pub fn drop_kept_texts(text: &mut TextContext) {
+    text.shape_cache.drop_kept();
+}
+
+/// Bounds the paragraphs `text` keeps to `paragraphs`, those of them no painter holds to `idle_bytes`,
+/// and the hashes it remembers to about `seen`, dropping what it holds: a test of the
 /// eviction rules fills small bounds instead of the production ones.
-pub fn bound_shape_cache(text: &mut TextContext, entries: usize, bytes: usize, seen: usize) {
+pub fn bound_shape_cache(
+    text: &mut TextContext,
+    paragraphs: usize,
+    idle_bytes: usize,
+    seen: usize,
+) {
     text.shape_cache
         .bound(crate::parley_text::ShapeCacheBounds {
-            entries,
-            bytes,
+            paragraphs,
+            idle_bytes,
             seen,
         });
 }

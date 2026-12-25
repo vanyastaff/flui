@@ -19,6 +19,8 @@
 //! - [`safe_area`]: a `SafeArea`'s child sits inset by the padding the window reports;
 //! - [`notes`] and [`macos_notes`]: text, a select-all chord and an input-method composition in a
 //!   text field;
+//! - [`keyboard`]: the app toured with the keys alone: Tab, the keys that move through a list, and
+//!   an Enter held down;
 //! - [`web_input`]: [`input`] and a composition into a field, through the session's path, which in
 //!   headless Chrome is the Chrome lane (`chrome_browser`);
 //! - [`conformance`]: a button's name, role and identifier, its activation and the effect read
@@ -35,27 +37,70 @@ use flui_driver::lane::macos::roles as ax_roles;
 use flui_driver::lane::windows::roles::{ROLES, expected_wire_role};
 use flui_driver::protocol::geometry::{LogicalInsets, LogicalPoint};
 use flui_driver::protocol::input::{
-    ActionSequence, DeviceClass, ImeAction, InputKind, InputSource, PointerAction, PointerButton,
-    PointerDevice, ScrollPrecision, ScrollUnit, TrackpadAction, WheelAction,
+    ActionSequence, DeviceClass, ImeAction, InputKind, InputSource, KeyAction, PointerAction,
+    PointerButton, PointerDevice, ScrollPrecision, ScrollUnit, TrackpadAction, WheelAction,
 };
-use flui_driver::protocol::report::Check;
+use flui_driver::protocol::report::{Check, CheckFailure};
 use flui_driver::protocol::report::{Outcome, Report};
 use flui_driver::protocol::semantics::SemanticsRole;
 use flui_driver::protocol::session::Platform;
-use flui_driver::protocol::tree::Node;
+use flui_driver::protocol::tree::{Node, Place, Tree};
 use flui_driver::protocol::verdict::Verdict;
+use flui_driver::protocol::wait::Expectation;
 use flui_driver::protocol::wire::Role;
 use flui_driver::testing::ScriptedSimulatorScreen;
-use flui_driver::{Driver, Error, InputPath, Launch, Locator, Result, expect};
+use flui_driver::{Driver, Error, InputPath, Launch, Locator, Result};
+#[cfg(any(target_os = "linux", windows))]
+use flui_driver::{InputPolicy, Scenario, WindowSpec, os_input::OsDevice};
 use flui_foundation::geometry::EdgeInsets;
 use flui_platform::{TargetPlatform, WindowInsets};
+use flui_testing::scenario::matcher::{checked, focused, name, value};
+use flui_testing::scenario::{TestError, TestReport, Tester, find};
 use flui_view::environment::PlatformConvention;
 
 use crate::android_lane;
-use crate::apps::{Controls, Insets, Notes, Roles, role_identifier, role_label};
+use crate::apps::{Controls, Insets, KEY_ROWS, Keys, Notes, Roles, role_identifier, role_label};
+use crate::trees::find;
+use crate::waits::{holds, meets};
 
 /// The window every scenario app opens.
 pub const WINDOW: (u32, u32) = (800, 600);
+
+/// Makes what `driver` runs next the certification run of a scenario `name` that takes
+/// `devices`, so its input goes through the OS lane or nowhere.
+#[cfg(any(target_os = "linux", windows))]
+pub fn certify(driver: &mut Driver, name: &str, devices: &[OsDevice]) {
+    let scale = driver
+        .main_window()
+        .and_then(|mut window| window.placement())
+        .expect("a placement")
+        .scale;
+    driver
+        .declare(
+            Scenario::new(name)
+                .window(WindowSpec::new(
+                    f64::from(WINDOW.0),
+                    f64::from(WINDOW.1),
+                    scale,
+                ))
+                .takes(devices.iter().copied(), std::time::Duration::from_secs(20))
+                .certification(),
+        )
+        .expect("the window is the scenario's");
+    assert_eq!(driver.input_policy(), InputPolicy::require(InputPath::Os));
+}
+
+/// Presses `chords` for whatever holds the focus.
+#[cfg(any(target_os = "linux", windows))]
+pub fn press_keys(driver: &mut Driver, chords: &[&str]) {
+    let window = driver.main_window().expect("the app's window").id();
+    driver
+        .call_value(
+            "element.press_keys",
+            serde_json::json!({ "window": window, "keys": chords }),
+        )
+        .expect("the keys reach the app");
+}
 
 /// Where the element `identifier` takes a pointer, once it is actionable.
 pub fn point_of(driver: &mut Driver, identifier: &str) -> Result<LogicalPoint> {
@@ -96,6 +141,78 @@ fn press(device: PointerDevice, at: LogicalPoint) -> ActionSequence {
     }])
 }
 
+/// Why a check did not hold: what the driver said of its lane, its journal or its trees, or what a step of a
+/// tester did.
+#[derive(Debug)]
+pub enum Failed {
+    Driver(Error),
+    Step(Box<TestError>),
+    End(TestReport),
+}
+
+impl From<Error> for Failed {
+    fn from(error: Error) -> Self {
+        Self::Driver(error)
+    }
+}
+
+impl From<TestError> for Failed {
+    fn from(error: TestError) -> Self {
+        Self::Step(Box::new(error))
+    }
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Driver(error) => error.fmt(f),
+            Self::Step(error) => error.fmt(f),
+            Self::End(report) => report.fmt(f),
+        }
+    }
+}
+
+impl CheckFailure for Failed {
+    fn is_cannot_verify(&self) -> bool {
+        match self {
+            Self::Driver(error) => error.is_cannot_verify(),
+            Self::Step(error) => error.is_cannot_verify(),
+            Self::End(report) => lacked(report).is_some(),
+        }
+    }
+
+    fn missing_capability(&self) -> Option<String> {
+        match self {
+            Self::Driver(error) => error.missing_capability(),
+            Self::Step(error) => error.missing_capability(),
+            Self::End(report) => lacked(report),
+        }
+    }
+}
+
+/// The first capability a tester's end lacked, when that is all that is wrong with it.
+fn lacked(report: &TestReport) -> Option<String> {
+    let mut lacked = None;
+    for unpassed in &report.unpassed {
+        let Outcome::CannotVerify { capability, .. } = &unpassed.check().outcome else {
+            return None;
+        };
+        lacked.get_or_insert_with(|| capability.clone().unwrap_or_else(|| "unnamed".to_owned()));
+    }
+    lacked.filter(|_| report.soft.is_empty() && report.skipped.is_none())
+}
+
+/// Does `steps` in the app's window, whatever its size and scale are on this target, by the path the session
+/// sends its input by, and leaves nothing held.
+pub fn steps(
+    driver: &mut Driver,
+    steps: impl FnOnce(&mut Tester<&mut Driver>) -> std::result::Result<(), TestError>,
+) -> std::result::Result<(), Failed> {
+    let mut t = Tester::try_attach_any(driver)?;
+    steps(&mut t)?;
+    t.try_finish().map_err(Failed::End)
+}
+
 /// The journal's entries past `since`.
 fn journal_since(driver: &mut Driver, since: u64) -> Result<Vec<(DeviceClass, InputKind)>> {
     let journal = driver.main_window()?.journal()?;
@@ -131,43 +248,33 @@ fn saw(entries: &[(DeviceClass, InputKind)], wanted: &[(DeviceClass, InputKind)]
 pub fn gallery(driver: &mut Driver, report: &mut Report) -> Result<()> {
     driver.main_window()?;
     let _ = report.check("a tap on like counts one like", || {
-        let mut window = driver.main_window()?;
-        window.locate(Locator::identifier("like")).tap()?;
-        expect(window.locate(Locator::identifier("likes"))).to_have_name("Likes: 1")
+        steps(driver, |t| {
+            t.try_tap(&find::id("like"))?;
+            t.try_expect(&find::id("likes"), name("Likes: 1"))
+        })
     });
     let _ = report.check("a tap on subscribe turns it on", || {
-        let mut window = driver.main_window()?;
-        window.locate(Locator::identifier("subscribe")).tap()?;
-        expect(window.locate(Locator::identifier("subscribe"))).to_be_checked()
+        steps(driver, |t| {
+            t.try_tap(&find::id("subscribe"))?;
+            t.try_expect(&find::id("subscribe"), checked())
+        })
     });
     let _ = report.check("text typed into comment is its value", || {
-        let mut window = driver.main_window()?;
-        window
-            .locate(Locator::identifier("comment"))
-            .type_text("hello")?;
-        expect(window.locate(Locator::identifier("comment"))).to_have_value("hello")
+        steps(driver, |t| {
+            t.try_type_text(&find::id("comment"), "hello")?;
+            t.try_expect(&find::id("comment"), value("hello"))
+        })
     });
     let _ = report.check("a tap on the pad counts one press", || {
-        let mut window = driver.main_window()?;
-        window.locate(Locator::identifier("pad")).tap()?;
-        expect(window.locate(Locator::identifier("pad"))).to_have_name("Pad: 1")
+        steps(driver, |t| {
+            t.try_tap(&find::id("pad"))?;
+            t.try_expect(&find::id("pad"), name("Pad: 1"))
+        })
     });
     Ok(())
 }
 
-/// The node `identifier` names in `nodes`.
-fn find<'a>(nodes: &'a [Node], identifier: &str) -> Option<&'a Node> {
-    nodes.iter().find_map(|node| {
-        let named = node.identifier.as_deref().or(node.automation_id.as_deref());
-        if named == Some(identifier) {
-            Some(node)
-        } else {
-            find(&node.children, identifier)
-        }
-    })
-}
-
-fn published(node: Option<&Node>, role: Role, name: &str) -> Result<()> {
+fn published(node: Option<Place<'_, Node>>, role: Role, name: &str) -> Result<()> {
     match node {
         Some(node) if node.role == role && node.name.as_deref() == Some(name) => Ok(()),
         other => Err(Error::Expectation {
@@ -186,11 +293,11 @@ pub fn accessibility(driver: &mut Driver, report: &mut Report) -> Result<()> {
     driver.main_window()?;
     let _ = report.check("like is a button named Like", || {
         let tree = driver.main_window()?.read()?;
-        published(find(&tree.roots, "like"), Role::Button, "Like")
+        published(find(&tree, "like"), Role::Button, "Like")
     });
     let _ = report.check("subscribe is a switch named Subscribe", || {
         let tree = driver.main_window()?.read()?;
-        published(find(&tree.roots, "subscribe"), Role::Switch, "Subscribe")
+        published(find(&tree, "subscribe"), Role::Switch, "Subscribe")
     });
     let _ = report.check("like is invoked through the semantic path", || {
         let mut window = driver.main_window()?;
@@ -199,12 +306,14 @@ pub fn accessibility(driver: &mut Driver, report: &mut Report) -> Result<()> {
             .require(InputPath::Semantic)
             .tap()?;
         if outcome.via != InputPath::Semantic {
-            return Err(Error::Expectation {
+            return Err(Failed::from(Error::Expectation {
                 expected: "the semantic path".to_owned(),
                 actual: outcome.via.name().to_owned(),
-            });
+            }));
         }
-        expect(window.locate(Locator::identifier("likes"))).to_have_name("Likes: 1")
+        steps(driver, |t| {
+            t.try_expect(&find::id("likes"), name("Likes: 1"))
+        })
     });
     if driver.lane_name().is_none() {
         return Ok(());
@@ -213,7 +322,7 @@ pub fn accessibility(driver: &mut Driver, report: &mut Report) -> Result<()> {
         "the OS reads like as a button with its automation id",
         || {
             let tree = driver.main_window()?.os_tree()?;
-            published(find(&tree.roots, "like"), Role::Button, "Like")
+            published(find(&tree, "like"), Role::Button, "Like")
         },
     );
     let _ = report.check("the OS tree projects to what the app published", || {
@@ -227,9 +336,10 @@ pub fn accessibility(driver: &mut Driver, report: &mut Report) -> Result<()> {
         })
     });
     let _ = report.check("like is invoked through the OS accessibility API", || {
-        let mut window = driver.main_window()?;
-        window.os_invoke("like")?;
-        expect(window.locate(Locator::identifier("likes"))).to_have_name("Likes: 2")
+        driver.main_window()?.os_invoke("like")?;
+        steps(driver, |t| {
+            t.try_expect(&find::id("likes"), name("Likes: 2"))
+        })
     });
     Ok(())
 }
@@ -274,8 +384,8 @@ pub fn roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
         // Android's tree names no identifier: its nodes are found by the lane's match, which is
         // what the rows check.
         AccessibilityApi::UiAutomator => return matched_roles(driver, report),
-        // The Simulator's bridge carries no identifier a run has confirmed: its elements are
-        // found by the lane's match too.
+        // The Simulator's bridge carries the identifier only where a recorded host serves it
+        // (DeviceHub): its elements are found by the lane's match too.
         AccessibilityApi::SimulatorAx => return simulator_roles(driver, report),
         other => {
             let _ = report.check("the OS reads each role", || -> Result<()> {
@@ -294,7 +404,7 @@ pub fn roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
 fn published_roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
     let tree = driver.main_window()?.read()?;
     let mut by_name = Vec::new();
-    collect(&tree.roots, &mut by_name);
+    collect(&tree, &mut by_name);
     for row in ROLES {
         let label = role_label(row.role);
         let expected = expected_wire_role(row);
@@ -321,8 +431,7 @@ fn os_roles(
     natives: &[(SemanticsRole, String)],
 ) -> Result<()> {
     let os = driver.main_window()?.os_tree()?;
-    let mut os_nodes = Vec::new();
-    collect_nodes(&os.roots, &mut os_nodes);
+    let os_nodes: Vec<&Node> = os.nodes.iter().map(Place::node).collect();
     for (role, native) in natives {
         let label = role_label(*role);
         let _ = report.check(
@@ -353,7 +462,7 @@ fn matched_roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
         let name = row.named.then_some(label.as_str());
         let _ = report.check(
             format!("UI Automator reads {} as {}", row.role.name(), row.class),
-            || match find(&os.roots, &role_identifier(row.role)) {
+            || match find(&os, &role_identifier(row.role)) {
                 Some(node) if node.native_role == row.class && node.name.as_deref() == name => {
                     Ok(())
                 }
@@ -362,7 +471,12 @@ fn matched_roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
                         "the node matched to {label:?}, a {} named {name:?}",
                         row.class
                     ),
-                    actual: format!("{:?}", found.map(|node| (&node.native_role, &node.name))),
+                    actual: format!(
+                        "{:?}",
+                        found
+                            .map(Place::node)
+                            .map(|node| (&node.native_role, &node.name))
+                    ),
                 }),
             },
         );
@@ -383,7 +497,7 @@ fn simulator_roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
                 "the Simulator's accessibility bridge reads {} as {native}",
                 row.role.name()
             ),
-            || match find(&os.roots, &role_identifier(row.role)) {
+            || match find(&os, &role_identifier(row.role)) {
                 Some(node)
                     if node.native_role == native
                         && (node.name.as_deref() == Some(&label)
@@ -395,7 +509,11 @@ fn simulator_roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
                     expected: format!("the element matched to {label:?}, a {native}"),
                     actual: format!(
                         "{:?}",
-                        found.map(|node| (&node.native_role, &node.name, &node.description))
+                        found.map(Place::node).map(|node| (
+                            &node.native_role,
+                            &node.name,
+                            &node.description
+                        ))
                     ),
                 }),
             },
@@ -406,19 +524,11 @@ fn simulator_roles(driver: &mut Driver, report: &mut Report) -> Result<()> {
 
 /// Each node by its name, and by its description: a role ARIA forbids a name (a paragraph, a
 /// caption) publishes its label as its description.
-fn collect(nodes: &[Node], into: &mut Vec<(String, Role)>) {
-    for node in nodes {
+fn collect(tree: &Tree, into: &mut Vec<(String, Role)>) {
+    for node in &tree.nodes {
         for text in [&node.name, &node.description].into_iter().flatten() {
             into.push((text.clone(), node.role));
         }
-        collect(&node.children, into);
-    }
-}
-
-fn collect_nodes<'a>(nodes: &'a [Node], into: &mut Vec<&'a Node>) {
-    for node in nodes {
-        into.push(node);
-        collect_nodes(&node.children, into);
     }
 }
 
@@ -523,8 +633,8 @@ pub fn ios_input(driver: &mut Driver, report: &mut Report) -> Result<()> {
     )
 }
 
-/// `safe_area`: the window reports a safe area (a top inset in portrait, where a phone's status
-/// bar or notch takes the top, and some inset in landscape), and the child of a `SafeArea` sits
+/// `safe_area`: the window reports a safe area on some side (the top of an upright phone, the right
+/// of a folded iPhone Duo, whose camera is there), and the child of a `SafeArea` sits
 /// inset from the window's top left by exactly that padding, where the marker outside it does not
 /// move. On iOS that is UIKit's `safeAreaInsets` reaching the window's `MediaQuery` and
 /// `SafeArea` (the iOS safe-area device check): a window that reports no inset fails, since a
@@ -538,34 +648,23 @@ pub fn safe_area(driver: &mut Driver, report: &mut Report) -> Result<()> {
     let _ = report.check(
         "a SafeArea insets its child by the padding the window reports",
         || {
-            let size = driver.main_window()?.placement()?.size;
             let tree = driver.main_window()?.read()?;
-            let label = find(&tree.roots, "insets")
+            let label = find(&tree, "insets")
                 .and_then(|node| node.name.clone())
                 .unwrap_or_default();
             let padding: Vec<f64> = label
                 .split(' ')
                 .filter_map(|side| side.parse::<f64>().ok())
                 .collect();
-            let &[top, right, bottom, left] = padding.as_slice() else {
+            let &[top, _, _, left] = padding.as_slice() else {
                 return Err(Error::Expectation {
                     expected: "the padding as four numbers".to_owned(),
                     actual: format!("{label:?}"),
                 });
             };
-            let portrait = size.height > size.width;
-            let reported = if portrait {
-                top > 0.0
-            } else {
-                [top, right, bottom, left].iter().any(|side| *side > 0.0)
-            };
-            if !reported {
+            if !padding.iter().any(|side| *side > 0.0) {
                 return Err(Error::Expectation {
-                    expected: if portrait {
-                        "a top inset in a portrait window".to_owned()
-                    } else {
-                        "an inset on some side".to_owned()
-                    },
+                    expected: "an inset on some side".to_owned(),
                     actual: format!("the padding {label:?}"),
                 });
             }
@@ -615,8 +714,8 @@ fn input_with(
             || {
                 let since = last_seq(driver)?;
                 driver.main_window()?.perform(press(device, pad))?;
-                expect(driver.main_window()?.locate(Locator::identifier("pad")))
-                    .to_have_name(&format!("Pad: {}", presses + 1))?;
+                let pressed = name(format!("Pad: {}", presses + 1));
+                steps(driver, |t| t.try_expect(&find::id("pad"), pressed))?;
                 saw(
                     &journal_since(driver, since)?,
                     &[
@@ -624,6 +723,7 @@ fn input_with(
                         (class, InputKind::PointerUp),
                     ],
                 )
+                .map_err(Failed::from)
             },
         );
         presses += u32::from(checked.is_ok());
@@ -632,8 +732,8 @@ fn input_with(
         driver
             .main_window()?
             .perform(press(PointerDevice::Mouse, beside))?;
-        expect(driver.main_window()?.locate(Locator::identifier("pad")))
-            .to_have_name(&format!("Pad: {presses}"))
+        let pressed = name(format!("Pad: {presses}"));
+        steps(driver, |t| t.try_expect(&find::id("pad"), pressed))
     });
     let _ = report.check("a turn of the wheel over the pad reaches the app", || {
         let since = last_seq(driver)?;
@@ -661,14 +761,10 @@ fn input_with(
     });
     let _ = report.check("Tab reaches like and Enter activates it", || {
         let since = last_seq(driver)?;
-        let window = driver.main_window()?.id();
-        // Keys to whatever holds focus, with no element pressed first.
-        driver.call_value(
-            "element.press_keys",
-            serde_json::json!({ "window": window, "keys": ["Tab", "Enter"] }),
-        )?;
-        expect(driver.main_window()?.locate(Locator::identifier("likes")))
-            .to_have_name("Likes: 1")?;
+        steps(driver, |t| {
+            t.try_press_keys(&["Tab", "Enter"])?;
+            t.try_expect(&find::id("likes"), name("Likes: 1"))
+        })?;
         saw(
             &journal_since(driver, since)?,
             &[
@@ -676,6 +772,7 @@ fn input_with(
                 (DeviceClass::Keyboard, InputKind::KeyUp),
             ],
         )
+        .map_err(Failed::from)
     });
     Ok(())
 }
@@ -705,20 +802,18 @@ fn notes_with(driver: &mut Driver, report: &mut Report, select_all: &str) -> Res
     let _ = report.check(
         "typed text, accents and ideographs included, is the note",
         || {
-            let mut window = driver.main_window()?;
-            window
-                .locate(Locator::identifier("note"))
-                .type_text("Grüße 日本")?;
-            expect(window.locate(Locator::identifier("note"))).to_have_value("Grüße 日本")?;
-            expect(window.locate(Locator::identifier("length"))).to_have_name("Length: 8")
+            steps(driver, |t| {
+                t.try_type_text(&find::id("note"), "Grüße 日本")?;
+                t.try_expect(&find::id("note"), value("Grüße 日本"))?;
+                t.try_expect(&find::id("length"), name("Length: 8"))
+            })
         },
     );
     let _ = report.check(format!("{select_all} and Backspace clear the note"), || {
-        let mut window = driver.main_window()?;
-        window
-            .locate(Locator::identifier("note"))
-            .press_keys(&[select_all, "Backspace"])?;
-        expect(window.locate(Locator::identifier("length"))).to_have_name("Length: 0")
+        steps(driver, |t| {
+            t.try_press_keys_on(&find::id("note"), &[select_all, "Backspace"])?;
+            t.try_expect(&find::id("length"), name("Length: 0"))
+        })
     });
     let _ = report.check("a composition commits its conversion", || {
         let mut window = driver.main_window()?;
@@ -743,14 +838,106 @@ fn notes_with(driver: &mut Driver, report: &mut Report, select_all: &str) -> Res
             }]),
             flui_driver::InputPolicy::require(InputPath::Synthetic),
         )?;
-        expect(window.locate(Locator::identifier("note"))).to_have_value("日本")?;
-        expect(window.locate(Locator::identifier("length"))).to_have_name("Length: 2")
+        steps(driver, |t| {
+            t.try_expect(&find::id("note"), value("日本"))?;
+            t.try_expect(&find::id("length"), name("Length: 2"))
+        })
     });
     Ok(())
 }
 
+/// The keyboard alone, over [`Keys`]: the Tab order, the rows of a list, and a key held down.
+pub fn keyboard(driver: &mut Driver, report: &mut Report) -> Result<()> {
+    // Nothing is typed at a page that is not there.
+    holds(
+        driver,
+        meets(Locator::identifier("before"), Expectation::Count(1)),
+    )?;
+    let last = format!("row-{}", KEY_ROWS - 1);
+    let _ = report.check(
+        "Tab visits each control once, the list as one, and wraps",
+        || {
+            press_and_focus(
+                driver,
+                &[
+                    ("Tab", "before"),
+                    ("Tab", "row-0"),
+                    ("Tab", "after"),
+                    ("Tab", "before"),
+                    ("Shift+Tab", "after"),
+                ],
+            )
+        },
+    );
+    let _ = report.check("the arrow keys, End and Home move between the rows", || {
+        press_and_focus(
+            driver,
+            &[
+                ("Shift+Tab", "row-0"),
+                ("ArrowDown", "row-1"),
+                ("ArrowUp", "row-0"),
+                ("End", &last),
+                ("Home", "row-0"),
+                ("ArrowDown", "row-1"),
+            ],
+        )
+    });
+    let _ = report.check(
+        "Tab leaves the list and comes back to the row it left",
+        || press_and_focus(driver, &[("Tab", "after"), ("Shift+Tab", "row-1")]),
+    );
+    let _ = report.check("a held Enter activates its row once", || {
+        let since = last_seq(driver)?;
+        let down = || KeyAction::Down {
+            key: "Enter".to_owned(),
+        };
+        driver
+            .main_window()?
+            .perform(ActionSequence::new(vec![InputSource::Keys {
+                id: "scenario.keyboard".to_owned(),
+                actions: vec![
+                    down(),
+                    down(),
+                    down(),
+                    KeyAction::Up {
+                        key: "Enter".to_owned(),
+                    },
+                ],
+            }]))?;
+        let entries = journal_since(driver, since)?;
+        let presses = entries
+            .iter()
+            .filter(|(_, kind)| *kind == InputKind::KeyDown)
+            .count();
+        if presses < 2 {
+            return Err(Failed::from(Error::Expectation {
+                expected: "the held key's repeats in the journal".to_owned(),
+                actual: format!("{entries:?}"),
+            }));
+        }
+        let chosen = name("Row 1 chosen, 1 in all");
+        steps(driver, |t| t.try_expect(&find::id("chosen"), chosen))
+    });
+    Ok(())
+}
+
+/// Presses each key for whatever holds the focus, then finds the focus on the element named
+/// beside it.
+fn press_and_focus(
+    driver: &mut Driver,
+    visits: &[(&str, &str)],
+) -> std::result::Result<(), Failed> {
+    steps(driver, |t| {
+        for (key, identifier) in visits {
+            t.try_press_keys(&[key])?;
+            t.try_expect(&find::id(*identifier), focused())?;
+        }
+        Ok(())
+    })
+}
+
 /// `web_input`: [`input`]'s pointers, wheel and keys, then an input method's composition into the
-/// comment field, every action through the session's path: on the Chrome lane, trusted BiDi input
+/// comment field, every action through the session's path: on the Chrome lane, trusted DevTools input
 /// and the DevTools input method; on the headless target, synthetic input.
 ///
 /// # Errors
@@ -773,7 +960,9 @@ pub fn web_input(driver: &mut Driver, report: &mut Report) -> Result<()> {
                 },
             ],
         }]))?;
-        expect(window.locate(Locator::identifier("comment"))).to_have_value("日本")
+        steps(driver, |t| {
+            t.try_expect(&find::id("comment"), value("日本"))
+        })
     });
     Ok(())
 }
@@ -789,20 +978,21 @@ pub fn conformance(driver: &mut Driver, report: &mut Report) -> Result<()> {
         "a button is published with its name, role and identifier",
         || {
             let tree = driver.main_window()?.read()?;
-            published(find(&tree.roots, "like"), Role::Button, "Like")
+            published(find(&tree, "like"), Role::Button, "Like")
         },
     );
     let _ = report.check("activating the button changes what it controls", || {
-        let mut window = driver.main_window()?;
-        window.locate(Locator::identifier("like")).tap()?;
-        expect(window.locate(Locator::identifier("likes"))).to_have_name("Likes: 1")
+        steps(driver, |t| {
+            t.try_tap(&find::id("like"))?;
+            t.try_expect(&find::id("likes"), name("Likes: 1"))
+        })
     });
     if driver.lane_name().is_some() {
         let _ = report.check(
             "assistive technology reads the button as the app published it",
             || {
                 let tree = driver.main_window()?.os_tree()?;
-                published(find(&tree.roots, "like"), Role::Button, "Like")
+                published(find(&tree, "like"), Role::Button, "Like")
             },
         );
     }
@@ -860,6 +1050,16 @@ fn the_input_scenario_passes_on_the_headless_target() {
 #[test]
 fn the_notes_scenario_passes_on_the_headless_target() {
     passed(&run("windows-notes", headless(|| Notes), notes));
+}
+
+#[test]
+fn the_keyboard_scenario_passes_on_the_headless_target() {
+    passed(&run("keyboard", headless(|| Keys), keyboard));
+    passed(&run(
+        "macos-keyboard",
+        headless(|| PlatformConvention::new(TargetPlatform::MacOS, Keys)),
+        keyboard,
+    ));
 }
 
 /// The macOS input scenario, and the half of the macOS roles scenario that needs no OS lane: the
@@ -943,7 +1143,7 @@ fn the_android_roles_scenario_passes_through_the_lane_on_the_headless_app() {
         .and_then(|mut window| window.read())
         .expect("the app's tree");
     for row in android_roles::ROLES {
-        let node = find(&app.roots, &role_identifier(row.role))
+        let node = find(&app, &role_identifier(row.role))
             .unwrap_or_else(|| panic!("{} is published", row.role.name()));
         assert_eq!(node.native_role, row.accesskit, "{}", row.role.name());
     }
@@ -1049,8 +1249,7 @@ fn the_ios_roles_scenario_passes_through_the_lane_on_the_headless_app() {
         .main_window()
         .and_then(|mut window| window.read())
         .expect("the app's tree");
-    let mut nodes = Vec::new();
-    collect_nodes(&app.roots, &mut nodes);
+    let nodes: Vec<&Node> = app.nodes.iter().map(Place::node).collect();
     for row in ios_roles::ROLES {
         let label = role_label(row.role);
         let node = nodes
@@ -1145,11 +1344,15 @@ fn the_ios_input_scenario_passes_on_the_headless_target() {
     passed(&run("ios-input", headless(|| Controls), ios_input));
 }
 
-/// A portrait iPhone's window, 393 by 852, with `top` and `bottom` safe-area insets as its host
-/// reports them.
+/// A portrait iPhone's window with `top` and `bottom` safe-area insets as its host reports them.
 fn phone(top: f64, bottom: f64) -> Driver {
+    inset_window(EdgeInsets::new(top, 0.0, bottom, 0.0))
+}
+
+/// A window, 393 by 852, whose host reports the safe area `insets`.
+fn inset_window(insets: EdgeInsets) -> Driver {
     let insets = WindowInsets::ZERO
-        .try_with_safe_area(EdgeInsets::new(top, 0.0, bottom, 0.0))
+        .try_with_safe_area(insets)
         .expect("finite insets");
     let launch = Launch::headless(|| Insets)
         .window_size(393, 852)
@@ -1159,7 +1362,8 @@ fn phone(top: f64, bottom: f64) -> Driver {
 }
 
 /// The placement the agent serves states the safe area the host reports, side by side, and the
-/// platform-neutral conventions a headless window follows unless it names a platform.
+/// environment the platform-neutral conventions a headless window follows unless it names a
+/// platform.
 #[test]
 fn a_placement_states_the_safe_area_the_host_reports() {
     let insets = WindowInsets::ZERO
@@ -1170,26 +1374,35 @@ fn a_placement_states_the_safe_area_the_host_reports() {
         .window_insets(insets)
         .expect("a headless window takes its insets");
     let mut driver = Driver::launch(launch).expect("the headless app starts");
-    let placement = driver
-        .main_window()
-        .and_then(|mut window| window.placement())
-        .expect("the window's placement");
+    let mut window = driver.main_window().expect("the app's window");
+    let placement = window.placement().expect("the window's placement");
     assert_eq!(
         placement.safe_area,
         Some(LogicalInsets::new(59.0, 3.0, 34.0, 7.0)),
         "{placement:?}"
     );
-    assert_eq!(placement.platform, Some(Platform::Neutral), "{placement:?}");
+    let environment = window.environment().expect("the window's environment");
+    assert_eq!(
+        environment.platform,
+        Some(Platform::Neutral),
+        "{environment:?}"
+    );
 }
 
-/// A native window's insets are its OS's: a launch of anything but a headless view refuses them.
+/// A native window's insets and its platform are its OS's: a launch of anything but a headless view
+/// refuses them.
 #[test]
-fn only_a_headless_launch_takes_window_insets() {
-    let refused = Launch::executable("app").window_insets(WindowInsets::ZERO);
-    assert!(
-        matches!(&refused, Err(Error::InvalidArgument { message, .. }) if message.contains("headless")),
-        "{refused:?}"
-    );
+fn only_a_headless_launch_takes_window_insets_and_a_platform() {
+    let refusals = [
+        Launch::executable("app").window_insets(WindowInsets::ZERO),
+        Launch::executable("app").window_platform(TargetPlatform::MacOS),
+    ];
+    for refused in refusals {
+        assert!(
+            matches!(&refused, Err(Error::InvalidArgument { message, .. }) if message.contains("headless")),
+            "{refused:?}"
+        );
+    }
 }
 
 /// The safe-area scenario in a window whose host reports an iPhone's notch and home indicator,
@@ -1203,7 +1416,7 @@ fn the_safe_area_scenario_measures_a_padded_window_on_the_headless_target() {
         .and_then(|mut window| window.read())
         .expect("the tree");
     assert_eq!(
-        find(&tree.roots, "insets").and_then(|node| node.name.as_deref()),
+        find(&tree, "insets").and_then(|node| node.node().name.as_deref()),
         Some("59 0 34 0"),
         "the app reads the window's padding"
     );
@@ -1219,28 +1432,35 @@ fn the_safe_area_scenario_measures_a_padded_window_on_the_headless_target() {
     );
 }
 
-/// A portrait window that reports no safe area fails the scenario: a padding that never arrived
-/// reads as zero, as does a `SafeArea` that ignored it.
+/// A window with an inset on one side alone passes: a phone turned on its side, or one whose camera
+/// is at an edge, has none at its top.
 #[test]
-fn the_safe_area_scenario_fails_a_portrait_window_that_reports_no_inset() {
-    for (top, bottom) in [(0.0, 34.0), (0.0, 0.0)] {
-        let report = run("ios-safe-area", phone(top, bottom), safe_area);
-        assert_eq!(report.verdict(), Verdict::Fail, "{:#?}", report.checks());
-        let failed: Vec<&Check> = report
-            .checks()
-            .iter()
-            .filter(|check| matches!(check.outcome, Outcome::Failed { .. }))
-            .collect();
-        assert!(
-            matches!(
-                failed.as_slice(),
-                [check] if check.name == "a SafeArea insets its child by the padding the window reports"
-                    && matches!(&check.outcome, Outcome::Failed { reason }
-                        if reason.contains("a top inset in a portrait window"))
-            ),
-            "the safe-area check fails for the missing top inset: {failed:#?}"
-        );
-    }
+fn the_safe_area_scenario_takes_an_inset_on_any_side() {
+    let insets = EdgeInsets::new(0.0, 44.0, 0.0, 0.0);
+    let report = run("ios-safe-area", inset_window(insets), safe_area);
+    assert_eq!(report.verdict(), Verdict::Pass, "{:#?}", report.checks());
+}
+
+/// A window that reports no safe area fails the scenario: a padding that never arrived reads as
+/// zero, as does a `SafeArea` that ignored it.
+#[test]
+fn the_safe_area_scenario_fails_a_window_that_reports_no_inset() {
+    let report = run("ios-safe-area", phone(0.0, 0.0), safe_area);
+    assert_eq!(report.verdict(), Verdict::Fail, "{:#?}", report.checks());
+    let failed: Vec<&Check> = report
+        .checks()
+        .iter()
+        .filter(|check| matches!(check.outcome, Outcome::Failed { .. }))
+        .collect();
+    assert!(
+        matches!(
+            failed.as_slice(),
+            [check] if check.name == "a SafeArea insets its child by the padding the window reports"
+                && matches!(&check.outcome, Outcome::Failed { reason }
+                    if reason.contains("an inset on some side"))
+        ),
+        "the safe-area check fails for the missing inset: {failed:#?}"
+    );
 }
 
 /// The conformance row a platform's run reports: here on the headless target, through the OS lane

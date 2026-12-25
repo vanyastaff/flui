@@ -37,6 +37,11 @@ pub(crate) struct BuilderContext {
     /// compiles; `None` signs as a project naming no `[signing.apple]` does
     /// (`apple_signing::Plan::unconfigured`).
     pub(crate) apple_signing: Option<crate::build::apple_signing::Plan>,
+    /// Who has Apple notarise the macOS bundle the build stages; `None` leaves
+    /// it as it was signed.
+    pub(crate) notary: Option<crate::build::apple_signing::Notary>,
+    /// Desktop: what the compiler optimizes a release build by.
+    pub(crate) guide: Option<crate::build::guide::Guide>,
 }
 
 impl BuilderContext {
@@ -63,7 +68,8 @@ impl BuilderContext {
 
     /// The rustflags cargo is given for `triple` on top of the author's: a
     /// release build rewrites the build machine's source paths
-    /// ([`source_paths`](crate::build::source_paths)), a debug build adds
+    /// ([`source_paths`](crate::build::source_paths)) and reads the profile of
+    /// its [`guide`](Self::guide) where it has one, a debug build adds
     /// nothing.
     ///
     /// # Errors
@@ -77,7 +83,12 @@ impl BuilderContext {
         match self.profile {
             Profile::Debug => Ok(crate::build::source_paths::CargoRustflags::default()),
             Profile::Release => {
-                crate::build::source_paths::release_rustflags(&self.workspace_root, triple)
+                let guiding = self.guide.as_ref().map(crate::build::guide::Guide::flags);
+                crate::build::source_paths::release_rustflags(
+                    &self.workspace_root,
+                    triple,
+                    guiding.as_ref().map_or(&[], |flags| flags.as_slice()),
+                )
             }
         }
     }
@@ -103,6 +114,12 @@ pub(crate) struct AppBundle {
     /// every command compiles the application with (`FLUI_APP_ID`); not for
     /// one derived from the directory, which the application never carries.
     pub(crate) declared: bool,
+    /// The icon `flui.toml` names (`[app] icon`), read and checked.
+    pub(crate) icon: Option<crate::build::app_icon::AppIcon>,
+    /// The languages `flui.toml` declares (`[app] languages`).
+    pub(crate) languages: Option<crate::languages::Languages>,
+    /// The menu sections a Linux desktop lists it under (`[linux] categories`).
+    pub(crate) categories: crate::build::linux_categories::Categories,
 }
 
 impl AppBundle {
@@ -120,12 +137,16 @@ impl AppBundle {
             version: None,
             build: None,
             declared: false,
+            icon: None,
+            languages: None,
+            categories: crate::build::linux_categories::Categories::default(),
         }
     }
 
     /// The bundle `app` (`flui.toml`'s `[app]`) declares, under `identifier`,
     /// which callers derive from its id: its names, its version and build
-    /// number, the identifier a declared one.
+    /// number, its languages, the identifier a declared one. Its icon is read beside it
+    /// ([`AppBundle::icon`]), since a file can be refused.
     #[must_use]
     pub(crate) fn of_app(app: &crate::config::AppConfig, identifier: String) -> Self {
         Self {
@@ -135,6 +156,9 @@ impl AppBundle {
             version: Some(app.version.clone()),
             build: app.build,
             declared: true,
+            icon: None,
+            languages: app.languages.clone(),
+            categories: crate::build::linux_categories::Categories::default(),
         }
     }
 

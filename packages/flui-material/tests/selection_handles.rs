@@ -71,7 +71,9 @@ fn select_a_word(theme: ThemeData, direction: TextDirection, words: &str) -> Sel
             Center::new().child(SelectionArea::new(Text::new(words))),
         ))
         .theme(theme),
-        TestWindow::new(WindowSpec::new(400, 300).platform(TargetPlatform::Android)),
+        // Unstyled text here takes the app's 48 px W900 warning style, whose
+        // synthetic bold widens it: 600 px holds the three words on one line.
+        TestWindow::new(WindowSpec::new(600, 300).platform(TargetPlatform::Android)),
     );
     let paragraph = t
         .frame()

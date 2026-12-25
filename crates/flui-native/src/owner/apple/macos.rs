@@ -8,8 +8,9 @@
 //! in their own directories and reach the owner thread through what this
 //! module re-exports. The loop holds the displays, the preference source, the
 //! notice channel and the notice sources through the hooks the table makes
-//! ([`MacosHost`]), and is the table's displays, preference and lifecycle
-//! position.
+//! ([`MacosHost`]), and is the table's displays, input, preference and
+//! lifecycle position; its input position, the keyboard layout, keeps its code
+//! in the input's directory (`input::apple::macos::keyboard_layout`).
 
 // `NSApplication.activateIgnoringOtherApps`, which the loop calls as the
 // application starts, is deprecated in favour of `activate`, a macOS 14 method.
@@ -27,7 +28,8 @@ mod wake_pump;
 
 pub(crate) use loop_control::LoopControl;
 pub(crate) use owner_lane::{
-    exec_after_on_owner, exec_async_on_owner, on_owner_thread, owner_queue, run_cleanup_guarded,
+    LaneTimer, exec_after_on_owner, exec_async_on_owner, on_owner_thread, owner_queue,
+    run_cleanup_guarded,
 };
 pub(crate) use wake_pump::WeakWakePump;
 
@@ -110,15 +112,17 @@ pub(crate) trait HostDisplays: StaleOnWake {
     fn version(&self) -> crate::version::gate::apple::MacOSVersion;
 }
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::OnceCell, rc::Rc, sync::Arc};
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSScreen};
-use rustc_hash::FxHashMap;
 
 use crate::host;
 use crate::host_window::HostWindow;
+use crate::owner::layout_callback::LayoutCallback;
+use crate::owner::window_roster::WindowRoster;
+use observation::Observation;
 
 use crate::{
     error::PlatformError,
@@ -136,17 +140,13 @@ use crate::{
 };
 use flui_platform::{DisplayId, DisplaySnapshot, PlatformWindow, SystemPreferences};
 
-/// The windows the macOS loop tracks, keyed by `NSWindow` pointer: the window
-/// feature's, which the loop holds without naming them (ADR-0151 §10). Each
-/// window adds itself when it opens and removes itself when it closes; the loop
-/// asks them for frames from the wake pump and closes them when the
-/// application stops. A window is not `Send` (ADR-0254 §5), so only the AppKit
-/// main thread, where every window is made, holds or reaches the map.
-///
-/// The key only removes a window on its own close and is never looked up: a
-/// pointer the system reuses for a later window cannot reach an earlier one,
-/// since a window leaves the map before its `NSWindow` is released.
-pub(crate) type WindowRegistry = Rc<RefCell<FxHashMap<u64, Rc<dyn HostWindow>>>>;
+/// The windows the macOS loop tracks: the window feature's, which the loop
+/// holds without naming them (ADR-0151 §10). Each window adds itself when it
+/// opens and leaves when it closes; the loop asks them for frames from the wake
+/// pump and closes them when the application stops. A window is not `Send`
+/// (ADR-0254 §5), so only the AppKit main thread, where every window is made,
+/// holds or reaches them.
+pub(crate) type WindowRegistry = Rc<WindowRoster<dyn HostWindow>>;
 
 /// A macOS window as the features beside it reach it (ADR-0151 §3): its
 /// content view, whether it has closed, and the owner lane every AppKit
@@ -192,10 +192,10 @@ pub struct MacOSLoop {
     /// What the loop delivers to the application's handler, which `run` binds.
     app_delivery: Rc<AppDelivery>,
 
-    /// The landing place for the wake deadline the application's handler
-    /// publishes — AppKit has no `ControlFlow::WaitUntil`, so this module
-    /// actuates it (see `wake_pump`). Each window holds a `Weak` back
-    /// to its ticks and arms it from `request_redraw`.
+    /// Delivers the wake deadline the application's handler asks for, since
+    /// AppKit's own loop takes no instant to wake at (see `wake_pump`). Each
+    /// window holds a `Weak` back to its ticks and arms it from
+    /// `request_redraw`.
     pub(crate) wake_pump: Rc<wake_pump::WakePump>,
 
     pub(crate) loop_control: Arc<LoopControl>,
@@ -224,6 +224,15 @@ pub struct MacOSLoop {
     /// What each window's content view dispatches to, as the table made it.
     pub(crate) view_hooks: content_view::ViewHooks,
 
+    /// The observation of the selected keyboard input source that calls
+    /// `layout_changed`, made at the first registration
+    /// (`input::apple::macos::keyboard_layout`) and removed with the loop,
+    /// before the callback goes.
+    pub(crate) layout_observation: OnceCell<Observation>,
+
+    /// The keyboard layout callback of the table's input position.
+    pub(crate) layout_changed: Rc<LayoutCallback>,
+
     /// The proof that the loop is on the AppKit main thread, which made it:
     /// the loop is neither `Send` nor `Sync`, so whoever holds it is there,
     /// and every thread-affine AppKit call it makes takes this marker.
@@ -240,7 +249,7 @@ impl std::fmt::Debug for MacOSLoop {
     // thread's; anywhere else the map reads empty.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MacOSLoop")
-            .field("windows", &self.windows.borrow().len())
+            .field("windows", &self.windows)
             .finish_non_exhaustive()
     }
 }
@@ -266,20 +275,14 @@ impl MacOSLoop {
             let app = NSApplication::sharedApplication(mtm);
 
             // Bind the fields the wake pump needs as locals first: the pump is
-            // passed a wake closure over the window map, and both must exist
+            // passed a wake closure over the windows, and both must exist
             // before the struct literal that owns them.
             let windows: WindowRegistry = Rc::default();
             let app_delivery = Rc::new(AppDelivery::new());
             let wake_pump = wake_pump::WakePump::new(Rc::clone(&app_delivery), {
                 let windows = Rc::clone(&windows);
                 Box::new(move || {
-                    // The pump wakes on the owner thread, where the map is
-                    // reached. The handles are cloned out before any of them
-                    // is asked for a frame, so no borrow of the map is held
-                    // while a window runs (ADR-0287).
-                    let open: Vec<Rc<dyn HostWindow>> =
-                        windows.borrow().values().cloned().collect();
-                    for window in open {
+                    for window in windows.walk() {
                         // A frame for a window whose surface is already
                         // gone is the renderer's to decline — this only
                         // asks, exactly as `FrameWakeHandle::wake_frame`
@@ -298,6 +301,14 @@ impl MacOSLoop {
                 Rc::downgrade(&wake_pump),
                 mtm,
             );
+            wake_pump.follow_looks({
+                let control = Arc::downgrade(&loop_control);
+                Box::new(move || {
+                    if let Some(control) = control.upgrade() {
+                        control.schedule_turn_deadline(mtm);
+                    }
+                })
+            });
             let preferences = H::preferences(&loop_control.owner_signal);
             let displays = H::displays(mtm);
             let screen_observer = NativeOwner::new(
@@ -319,6 +330,8 @@ impl MacOSLoop {
                 _screen_observer: screen_observer,
                 notices,
                 view_hooks: H::view_hooks(),
+                layout_observation: OnceCell::new(),
+                layout_changed: Rc::default(),
                 main: mtm,
             };
             Ok(platform)
@@ -394,6 +407,10 @@ impl host::Launch for MacOSLoop {
         None
     }
 
+    fn answers_the_desktop(&self) -> bool {
+        true
+    }
+
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {
         host::environment_launch_value(key)
     }
@@ -432,6 +449,11 @@ impl LifecycleHooks for MacOSLoop {
 impl Drop for MacOSLoop {
     fn drop(&mut self) {
         tracing::debug!("Dropping MacOSLoop");
+        // No change is heard once the observation goes, and the layout
+        // callback the application gave is dropped contained, not with the
+        // slot.
+        drop(self.layout_observation.take());
+        self.layout_changed.release();
         // NSApplication is a singleton, no need to release
     }
 }

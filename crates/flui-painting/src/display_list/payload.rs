@@ -13,7 +13,7 @@ use std::marker::PhantomData;
 use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect};
 
 use super::{BlendMode, ColorFilter, FilterQuality, ImageRepeat};
-use crate::paint::Path;
+use crate::paint::{Path, VertexMode};
 use crate::scene3d::{CardScene3d, Scene3d};
 use crate::styling::Color;
 
@@ -105,7 +105,7 @@ pub struct ImageRegionPlacement {
     pub tile: Option<Rect<f64>>,
     /// Repeated axes, or a single destination quad.
     pub repeat: ImageRepeat,
-    /// Filter decoded straight channels before Paint and sampling.
+    /// Filters the image's interpolated colour, before the paint's colour and opacity.
     pub filter: Option<ColorFilter>,
 }
 
@@ -161,30 +161,42 @@ impl TexturePlacement {
     }
 }
 
-/// Custom triangle mesh drawn by [`DrawOp::Vertices`](super::DrawOp::Vertices).
+/// Custom triangle mesh drawn by [`DrawOp::Vertices`](super::DrawOp::Vertices),
+/// as Flutter's `Vertices` (ADR-0457 §2).
+///
+/// The list keeps `mode` as recorded, so equality and the fingerprint tell a
+/// strip from the triangle list it expands to; the engine expands it when it
+/// records the draw.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct VertexMesh {
+    /// How [`Self::indices`] form triangles.
+    pub mode: VertexMode,
     /// Vertex positions.
     pub vertices: Vec<Point<f64>>,
     /// Optional vertex colors (must match vertices length).
     pub colors: Option<Vec<Color>>,
-    /// Optional texture coordinates (must match vertices length).
+    /// Optional points at which the paint's shader is sampled, one per vertex,
+    /// in the canvas's local coordinates (must match vertices length).
     pub tex_coords: Option<Vec<Point<f64>>>,
-    /// Triangle indices (groups of 3).
-    pub indices: Vec<u16>,
+    /// Indices into [`Self::vertices`], read as `mode` says. Each is below the
+    /// vertex count, or the engine leaves the list out of the frame with a
+    /// typed error.
+    pub indices: Vec<u32>,
 }
 
 impl VertexMesh {
     /// Creates a vertex mesh payload.
     #[must_use]
     pub const fn new(
+        mode: VertexMode,
         vertices: Vec<Point<f64>>,
         colors: Option<Vec<Color>>,
         tex_coords: Option<Vec<Point<f64>>>,
-        indices: Vec<u16>,
+        indices: Vec<u32>,
     ) -> Self {
         Self {
+            mode,
             vertices,
             colors,
             tex_coords,

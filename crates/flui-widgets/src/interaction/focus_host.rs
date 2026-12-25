@@ -23,9 +23,11 @@ use flui_foundation::panic::FirstPanic;
 use flui_foundation::{RenderId, Subscription};
 use flui_interaction::focus::{
     FocusAttachment, FocusCause, FocusManager, FocusNode, FocusNodeRegistration,
-    FocusTraversalOverrides, KeyEventHandler, KeyEventResult, NodeContext, RectProvider,
+    FocusRequestOutcome, FocusTraversalOverrides, KeyEventHandler, KeyEventResult, NodeContext,
+    RectProvider,
 };
 use flui_platform::input::keyboard::KeyEvent;
+use flui_semantics::ActionOutcome;
 use flui_view::prelude::*;
 use flui_view::{Provided, RebuildHandle};
 
@@ -867,7 +869,7 @@ impl FocusHost {
     ///
     /// Assistive technology moving focus is keyboard-like focus: the
     /// indicator shows, as it does after Tab.
-    pub(crate) fn assistive_focus_request(&self) -> Option<impl Fn() + 'static> {
+    pub(crate) fn assistive_focus_request(&self) -> Option<impl Fn() -> ActionOutcome + 'static> {
         if !self
             .shared
             .attachment
@@ -888,8 +890,18 @@ impl FocusHost {
                     .is_some_and(FocusAttachment::is_attached)
             });
             if attached {
-                let _ = node.request_focus_with(FocusCause::Assistive);
+                focus_as_asked(&node)
+            } else {
+                ActionOutcome::NotPerformed
             }
         })
+    }
+}
+
+/// Moves the focus to `node` as an assistive technology asked, and answers whether it was let.
+pub(crate) fn focus_as_asked(node: &Rc<FocusNode>) -> ActionOutcome {
+    match node.request_focus_with(FocusCause::Assistive) {
+        FocusRequestOutcome::Focused | FocusRequestOutcome::Queued => ActionOutcome::Performed,
+        _ => ActionOutcome::NotPerformed,
     }
 }

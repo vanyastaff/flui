@@ -147,44 +147,101 @@ impl SystemFallback {
     }
 
     /// Every script a fallback list is kept for, with the text to ask the
-    /// platform about it: a few characters only that script uses. The
-    /// platform layer asks once per entry.
+    /// platform about it: characters only that script uses, which a face made
+    /// for it draws.
     pub fn queries() -> impl Iterator<Item = (ScriptCode, &'static str)> {
         use parley::fontique::{Script, ScriptExt as _};
 
-        Script::all_samples()
-            .iter()
-            .map(|(script, sample)| (ScriptCode(script.to_bytes()), *sample))
+        Script::all_samples().iter().map(|(script, block)| {
+            let script = ScriptCode(script.to_bytes());
+            let letters = LETTERS.iter().find(|(of, _)| *of == script);
+            (script, letters.map_or(*block, |(_, letters)| *letters))
+        })
     }
 }
+
+/// The letters of scripts whose Unicode block does not begin with what they are
+/// written with. Fontique's sample is a block's first characters, which for
+/// these are signs, marks, archaic letters or ones Unicode added late: a face
+/// that draws every text in the script often lacks one, and the platform then
+/// names a poorer face, or none.
+///
+/// They are the basic letters of the script's main languages: Persian and Urdu
+/// do not write the Arabic kaf and yeh, so those two are left out.
+const LETTERS: &[(ScriptCode, &str)] = &[
+    (ScriptCode(*b"Arab"), "ابتثجحخدذرزسشصضطظعغفقلمنهو"),
+    (
+        ScriptCode(*b"Beng"),
+        "অআইঈউঊএঐওঔকখগঘচছজটঠডঢণতথদধনপফবভমযরলশষসহ",
+    ),
+    (
+        ScriptCode(*b"Bopo"),
+        "ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙ",
+    ),
+    (ScriptCode(*b"Cans"), "ᐁᐃᐅᐊᐯᐱᐳᐸᑌᑎᑐᑕᑫᑭᑯᑲ"),
+    (ScriptCode(*b"Cyrl"), "абвгдежзиклмнопрстуфхцчшщыьэюя"),
+    (
+        ScriptCode(*b"Deva"),
+        "अआइईउऊएऐओऔकखगघचछजटठडढणतथदधनपफबभमयरलवशषसह",
+    ),
+    (ScriptCode(*b"Geor"), "აბგდევზთიკლმნოპჟრსტუფქღყშჩცძწჭხჯჰ"),
+    (ScriptCode(*b"Grek"), "αβγδεζηθικλμνξοπρστυφχψω"),
+    (
+        ScriptCode(*b"Gujr"),
+        "અઆઇઈઉઊએઐઓઔકખગઘચછજટઠડઢણતથદધનપફબભમયરલવશષસહ",
+    ),
+    (
+        ScriptCode(*b"Guru"),
+        "ਅਆਇਈਉਊਏਐਓਔਕਖਗਘਚਛਜਟਠਡਢਣਤਥਦਧਨਪਫਬਭਮਯਰਲਵਸਹ",
+    ),
+    (ScriptCode(*b"Hebr"), "אבגדהוזחטיכלמנסעפצקרשת"),
+    (
+        ScriptCode(*b"Knda"),
+        "ಅಆಇಈಉಊಎಏಐಒಓಔಕಖಗಘಚಛಜಟಠಡಢಣತಥದಧನಪಫಬಭಮಯರಲವಶಷಸಹ",
+    ),
+    (ScriptCode(*b"Laoo"), "ກຂຄງຈຊຍດຕຖທນບປຜຝພຟມຢຣລວສຫອຮ"),
+    (
+        ScriptCode(*b"Mlym"),
+        "അആഇഈഉഊഎഏഐഒഓകഖഗഘചഛജടഠഡഢണതഥദധനപഫബഭമയരലവശഷസഹ",
+    ),
+    (ScriptCode(*b"Mong"), "ᠠᠡᠢᠣᠤᠥᠦᠨᠪᠫᠬᠭᠮᠯᠰᠱᠲᠳᠴᠵᠶᠷ"),
+    (ScriptCode(*b"Mtei"), "ꯀꯁꯂꯃꯄꯅꯆꯇꯈꯉꯊꯋꯌꯍꯎꯏꯐꯑ"),
+    (
+        ScriptCode(*b"Orya"),
+        "ଅଆଇଈଉଊଏଐଓଔକଖଗଘଚଛଜଟଠଡଢଣତଥଦଧନପଫବଭମଯରଲଶଷସହ",
+    ),
+    (
+        ScriptCode(*b"Sinh"),
+        "අආඇඈඉඊඋඌඑඒඓඔඕඖකඛගඝචජටඩණතථදධනපඵබභමයරලවශෂසහ",
+    ),
+    (ScriptCode(*b"Syrc"), "ܐܒܓܕܗܘܙܚܛܝܟܠܡܢܣܥܦܨܩܪܫܬ"),
+    (ScriptCode(*b"Taml"), "அஆஇஈஉஊஎஏஐஒஓஔகஙசஞடணதநபமயரலவழளறன"),
+    (
+        ScriptCode(*b"Telu"),
+        "అఆఇఈఉఊఎఏఐఒఓఔకఖగఘచఛజటఠడఢణతథదధనపఫబభమయరలవశషసహ",
+    ),
+    (ScriptCode(*b"Tglg"), "ᜀᜁᜂᜃᜄᜅᜆᜇᜈᜉᜊᜋᜌᜎᜏᜐᜑ"),
+    (ScriptCode(*b"Tibt"), "ཀཁགངཅཆཇཉཏཐདནཔཕབམཙཚཛཝཞཟའཡརལཤསཧཨ"),
+];
 
 /// What `ask` answers for `locale`, or no answer where it panics.
 ///
 /// The query is the platform layer's code calling the operating system; a
 /// panic in it must not take the scanned faces and FLUI's tables with it
-/// (ADR-0271 §3). The panic is logged; its payload is then discarded under
+/// (ADR-0271 §3). The panic is logged, and its payload discarded under
 /// containment, since its destructor is code of the query's too (ADR-0281).
 pub(crate) fn ask_contained(
     ask: impl FnOnce(&str) -> SystemFallback,
     locale: &str,
 ) -> SystemFallback {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a system fallback query's panic is logged and answers no fallback"
-    )]
-    match catch_unwind(AssertUnwindSafe(|| ask(locale))) {
+    match flui_foundation::panic::catch(|| ask(locale)) {
         Ok(answer) => answer,
-        Err(payload) => {
-            let text = flui_foundation::panic::payload_text(&*payload)
-                .unwrap_or("non-string panic payload");
+        Err(panic) => {
             tracing::error!(
-                panic = text,
+                panic = panic.text().unwrap_or("non-string panic payload"),
                 locale,
                 "the host's fallback query panicked; FLUI's tables alone"
             );
-            flui_foundation::panic::discard_payload(payload);
             SystemFallback::none(locale)
         }
     }
@@ -192,7 +249,7 @@ pub(crate) fn ask_contained(
 
 #[cfg(test)]
 mod tests {
-    use super::{FaceRef, ScriptCode, SystemFallback};
+    use super::{FaceRef, LETTERS, ScriptCode, SystemFallback};
 
     /// Every script asked about has a sample, the samples include Latin and
     /// Arabic, a list set twice keeps the later one, and an answer with only
@@ -217,5 +274,45 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(format!("{arab:?}"), "ScriptCode(Arab)");
+    }
+
+    /// A script of [`LETTERS`] is asked about with those: without a character
+    /// its Unicode block begins with that faces drawing its texts lack (a sign, a
+    /// mark, an archaic letter, one of 2014 or later).
+    #[test]
+    fn a_script_is_asked_about_with_its_letters() {
+        let lacked = [
+            (*b"Arab", '\u{600}'),
+            (*b"Beng", '\u{980}'),
+            (*b"Bopo", '\u{2EA}'),
+            (*b"Cans", '\u{1400}'),
+            (*b"Cyrl", '\u{400}'),
+            (*b"Deva", '\u{900}'),
+            (*b"Geor", '\u{10A0}'),
+            (*b"Grek", '\u{370}'),
+            (*b"Gujr", '\u{A81}'),
+            (*b"Guru", '\u{A01}'),
+            (*b"Hebr", '\u{591}'),
+            (*b"Knda", '\u{C84}'),
+            (*b"Laoo", '\u{E86}'),
+            (*b"Mlym", '\u{D00}'),
+            (*b"Mong", '\u{1800}'),
+            (*b"Mtei", '\u{AAE0}'),
+            (*b"Orya", '\u{B01}'),
+            (*b"Sinh", '\u{D81}'),
+            (*b"Syrc", '\u{700}'),
+            (*b"Taml", '\u{B82}'),
+            (*b"Telu", '\u{C04}'),
+            (*b"Tglg", '\u{170D}'),
+            (*b"Tibt", '\u{F00}'),
+        ];
+        assert_eq!(lacked.len(), LETTERS.len(), "every script of them is here");
+        for (script, lacked) in lacked {
+            let script = ScriptCode::from_bytes(script);
+            let mut asked = SystemFallback::queries().filter(|(asked, _)| *asked == script);
+            let (_, sample) = asked.next().expect("the script is asked about");
+            assert!(!sample.contains(lacked), "{script}: {sample}");
+            assert!(asked.next().is_none(), "{script} is asked about once");
+        }
     }
 }

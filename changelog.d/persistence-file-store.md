@@ -4,8 +4,8 @@
   persistence. One file per `StorageName` under the user's roaming data directory, or the
   `.machine-local` directory of the local one (`storage::data_dirs`), each write staged in a
   uniquely named file and moved over the target with one rename, so a crash leaves the old or the
-  new value whole. A write based on a version holds a short cross-process lock, compares lengths
-  before reading, sweeps staged files a killed writer left, and is refused with `Conflict` when the
+  new value whole; staged files a killed writer left are swept. A write based on a version holds a
+  short cross-process lock, compares lengths before reading, and is refused with `Conflict` when the
   value changed, and with `Unsupported` (`NotOnThisDevice`) where the file system has no locks. A
   Windows sharing violation or a target pending delete is `Busy`; a read-only or ACL-protected
   target is `Inaccessible` at once instead of retried. On wasm32 the same store keeps each value in the page's IndexedDB.

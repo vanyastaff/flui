@@ -56,6 +56,7 @@ where
                 &disconnect,
                 journals,
             )
+            .is_some()
         },
     )?;
 
@@ -97,8 +98,7 @@ where
             }
         };
         routes.adopt(&host);
-        let presentation_window =
-            super::presentation_window(host).with_pointer_resampling(config.pointer_resampling);
+        let presentation_window = super::configured_presentation_window(host, &config);
         let window = std::rc::Rc::clone(presentation_window.window());
 
         // 3. Mount root widget at the LOGICAL size; the paint root's DPR
@@ -121,6 +121,7 @@ where
         // Debug overlay: `Some` stats IS the enable flag, so this is the
         // single point that turns the frame path's overlay work on.
         ui_runtime.set_performance_overlay(config.show_performance_overlay);
+        ui_runtime.set_debug_overlays(config.debug_overlays);
         ui_runtime.set_motion_override(config.motion_override);
 
         // Typed frame-failure route — same wiring as the
@@ -169,8 +170,10 @@ where
         // The canvas is a slot of the loop's raster executor (ADR-0305), placed
         // once the page's GPU context arrives: the owner thread cannot wait for
         // it, so the driver awaits it and attaches then.
+        let host = super::host::APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
+        host.programs().seed_once(&config.fragment_programs);
         let raster = RasterSlot {
-            host: super::host::APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone()),
+            host,
             address: installation.dispatcher().address,
             size: (size.width as u32, size.height as u32),
             device: flui_engine::device::DeviceHealth::Healthy,
@@ -184,8 +187,7 @@ where
             textures,
             gpu_loss,
             owner_wake: wake,
-            frame_latency: config.frame_latency,
-            surface_color: config.surface_color,
+            surface_request: super::raster_host::slot_lifecycle::SurfaceRequest::of(&config),
         }))?;
 
         tracing::info!("Web platform initialized with callbacks");
@@ -254,10 +256,10 @@ pub(super) struct WebFrameDriver {
     /// Wakes the owner: the next turn draws on a rebuilt context without
     /// waiting for a frame.
     owner_wake: std::sync::Arc<dyn Fn() + Send + Sync>,
-    /// The swapchain latency the canvas's slot is given.
-    frame_latency: flui_engine::FrameLatency,
-    /// The colour capability the window asked of its surface.
-    surface_color: flui_engine::SurfaceColor,
+    /// What the application asked of the canvas's surface: its colour, its
+    /// swapchain latency and its swap mode, kept for the attach once the
+    /// device arrives.
+    surface_request: super::raster_host::slot_lifecycle::SurfaceRequest,
 }
 
 impl WebFrameDriver {
@@ -282,47 +284,60 @@ impl WebFrameDriver {
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
         liveness: super::frame_driver::FrameLiveness,
     ) {
+        // Settle late WebGPU error-scope answers first (ADR-0460 §1): a retry
+        // marks the tree dirty before the dirty gate below reads it, and an
+        // escalated `DeviceLost` marks the executor's device lost before
+        // `start_rebuild_if_owed` checks it.
+        let (_, mut caught) = self.raster.settle_late_faults(ui_runtime);
+        // Keep the web attach request aligned with any per-window swap mode or
+        // frame latency set through `WindowHandle` before the device arrives or
+        // across a context rebuild.
+        let presentation = self.raster.address.presentation_id;
+        if let Some(mode) = ui_runtime.window_swap_mode(presentation) {
+            self.surface_request.swap_mode = mode;
+        }
+        if let Some(latency) = ui_runtime.window_frame_latency(presentation) {
+            self.surface_request.latency = latency;
+        }
         // Before the dirty gate: a lost device or context needs no animation
         // frame of new content to be acted on.
-        self.start_rebuild_if_owed(&liveness);
+        let _rebuilt = caught.contain(|| self.start_rebuild_if_owed(&liveness));
         let gpu_loss = &self.gpu_loss;
-        // A moving scene's next tick is drawn by this animation frame's turn of the executor
-        // (ADR-0439 §3), so a tick owed makes the frame run.
-        let tick_owed = self
-            .raster
-            .host
-            .try_read(|host| host.track_tick_at().is_some())
-            .unwrap_or(false);
-        let action = ui_runtime.enter(|ui_runtime| {
-            // A rebuilt context draws on a canvas that starts empty.
-            if gpu_loss.take_repaint_owed() {
-                ui_runtime.mark_primary_needs_full_repaint();
-            }
-            // Owner-inbox drain: commands and worker results commit
-            // HERE, at the frame boundary while the scheduler phase
-            // is Idle — never inside the frame transaction below.
-            // Runs before the dirty gate so a command-driven redraw
-            // request is observed by the very frame its wake
-            // produced.
-            let inbox_redraw = ui_runtime.drain_owner_inbox();
 
-            let has_pending = ui_runtime.has_pending_work();
-            let dirty = inbox_redraw
-                || ui_runtime.needs_redraw()
-                || has_pending
-                || tick_owed
-                || self.raster.frame_deadline().is_some();
-            let scheduler = ui_runtime.scheduler();
-            wake_action(
-                ui_runtime.runs_frames(),
-                dirty,
-                scheduler.is_frame_scheduled(),
-                // No deferral on web: this callback is driven by the
-                // browser's own `requestAnimationFrame` loop, which
-                // already paces at the display's rate.
-                FallbackGate::default(),
-            )
-        });
+        let Some(action) = caught.contain(|| {
+            ui_runtime.enter(|ui_runtime| {
+                // A rebuilt context draws on a canvas that starts empty.
+                if gpu_loss.take_repaint_owed() {
+                    ui_runtime.mark_primary_needs_full_repaint();
+                }
+                // Owner-inbox drain: commands and worker results commit
+                // HERE, at the frame boundary while the scheduler phase
+                // is Idle, never inside the frame transaction below.
+                // Runs before the dirty gate so a command-driven redraw
+                // request is observed by the very frame its wake
+                // produced.
+                let inbox_redraw = ui_runtime.drain_owner_inbox();
+
+                let has_pending = ui_runtime.has_pending_work();
+                let dirty = inbox_redraw
+                    || ui_runtime.needs_redraw()
+                    || has_pending
+                    || self.raster.frame_deadline().is_some();
+                let scheduler = ui_runtime.scheduler();
+                wake_action(
+                    ui_runtime.runs_frames(),
+                    dirty,
+                    scheduler.is_frame_scheduled(),
+                    // No deferral on web: this callback is driven by the
+                    // browser's own `requestAnimationFrame` loop, which
+                    // already paces at the display's rate.
+                    FallbackGate::default(),
+                )
+            })
+        }) else {
+            caught.resume();
+            return;
+        };
         // The WebGL context is gone: nothing can draw until the browser
         // restores it, and the restoration owes a full repaint. The wake still
         // services commands, tasks and input without a frame.
@@ -339,17 +354,10 @@ impl WebFrameDriver {
                 // input deadlines without a visual frame. See
                 // `UiRuntime::pump_background` for the latch-first order.
                 //
-                // No `BackgroundPace` deferral here, unlike Android: this
-                // callback runs on a requested browser `requestAnimationFrame`
-                // turn (`start_raf_loop`, `flui-native`'s web backend), paced
-                // by the browser's vsync.
-                // cadence already bounds this arm's re-wake rate, so
-                // an additional deferral would be redundant. A sleep would
-                // be unsound here: `wasm32-unknown-unknown` has
-                // no real OS threads, and blocking the single JS
-                // thread with `std::thread::sleep` would hang the
-                // page rather than pace it.
-                ui_runtime.pump_background();
+                // An animation frame is paced by the browser, and the turn of
+                // a page nobody sees by `serve_unseen_runtimes`.
+                caught.contain(|| ui_runtime.pump_background());
+                caught.resume();
                 return;
             }
             WakeAction::Render => {}
@@ -369,7 +377,8 @@ impl WebFrameDriver {
         if !attached {
             // No canvas slot yet: the frame waits for the context, and the
             // owner's due work runs without it.
-            ui_runtime.pump_background();
+            caught.contain(|| ui_runtime.pump_background());
+            caught.resume();
             return;
         }
         if newly_attached {
@@ -386,12 +395,13 @@ impl WebFrameDriver {
             .window_display(ui_runtime.presentation_id())
             .and_then(|display| display.color);
         let now = crate::app::runner::run_now();
-        self.raster.show(true);
-        let mut caught = flui_foundation::panic::FirstPanic::new();
+        self.raster.show(ui_runtime, true);
         let _presented = caught.contain(|| self.raster.pump(ui_runtime, now, display));
-        if !self.window.state().is_seen() {
-            self.raster.show(false);
-        }
+        let _hidden = caught.contain(|| {
+            if !self.window.state().is_seen() {
+                self.raster.show(ui_runtime, false);
+            }
+        });
         caught.resume();
         // A device lost during the frame is bootstrapped again now rather
         // than at the next wake: the web's executor cannot rebuild it in
@@ -461,7 +471,7 @@ impl WebFrameDriver {
         let address = self.raster.address;
         let window = std::rc::Rc::clone(&self.window);
         let textures = self.textures.clone();
-        let (frame_latency, surface_color) = (self.frame_latency, self.surface_color);
+        let surface_request = self.surface_request;
         let wake = Arc::clone(&self.owner_wake);
         wasm_bindgen_futures::spawn_local(async move {
             if !authority.is_live() {
@@ -503,12 +513,16 @@ impl WebFrameDriver {
             // Read now: the page's screen may have changed while the device
             // was asked for.
             let display = super::host::display_color_of(window.as_ref());
-            let config = flui_engine::executor::SlotConfig::new()
-                .surface_color(surface_color)
-                .display_color(display)
-                .frame_latency(frame_latency);
+            let config = super::raster_host::slot_lifecycle::slot_config(
+                window.as_ref(),
+                surface_request,
+                display,
+            );
             let attached = host
                 .try_with(|host| {
+                    if let Some(budget) = surface_request.memory_budget {
+                        host.set_memory_budget(Some(budget));
+                    }
                     host.attach_bootstrapped(
                         bootstrap,
                         window.as_ref(),

@@ -67,7 +67,7 @@ schedules the same in-place update.
 The catalog is a vertical slice — it proves the whole
 `build → layout → paint → composite → reconcile` pipeline on live widget code,
 including parent-data layout (`Flexible`/`Expanded`/`Positioned`), scrolling
-(`ListView`/`SingleChildScrollView` over slivers), and animation
+(`ListView` over slivers, `SingleChildScrollView` over one box), and animation
 (`FadeTransition` driven directly at the render layer by an `Animation`).
 Interaction landed too: `Listener` (raw pointer routing — its handler rides on
 the hit-test entry, with `HitTestBehavior`: `DeferToChild` default /

@@ -10,8 +10,12 @@ use std::sync::{
 use crossbeam_channel::{Sender, TrySendError};
 #[cfg(not(target_arch = "wasm32"))]
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{SurfaceGeneration, memory::MemoryPressureLevel};
-use parking_lot::{Condvar, Mutex, MutexGuard};
+use flui_foundation::{
+    SurfaceGeneration,
+    geometry::DeviceRect,
+    memory::MemoryPressureLevel,
+    sync::{CrossThreadCondvar, CrossThreadMutex, CrossThreadMutexGuard},
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::inbox::THREADED_DEPTH;
@@ -22,8 +26,9 @@ use super::{
     },
     inbox::{INLINE_DEPTH, SlotInbox},
     sender::DeviceSnapshot,
+    snapshot::SnapshotTicket,
 };
-use crate::{PendingSurface, error::Error};
+use crate::{PendingSurface, device::DeviceReport, error::Error};
 
 /// A lifecycle command as it travels the queue: the owner's command plus the
 /// inbox it shares with the executor.
@@ -51,6 +56,13 @@ pub(crate) enum Lifecycle {
         inbox: Arc<SlotInbox>,
     },
     RetryDevice(crate::device::GpuDevice),
+    RegisterFragmentProgram(crate::ProgramDraws),
+    UnregisterFragmentProgram(flui_painting::paint::FragmentProgram),
+    Snapshot {
+        slot: SlotId,
+        ticket: SnapshotTicket,
+        region: Option<DeviceRect>,
+    },
 }
 
 impl Lifecycle {
@@ -72,6 +84,21 @@ impl Lifecycle {
             Self::Restore { slot, surface, .. } => RasterCommand::Restore { slot, surface },
             Self::Detach { slot, .. } => RasterCommand::Detach { slot },
             Self::RetryDevice(device) => RasterCommand::RetryDevice { device },
+            Self::RegisterFragmentProgram(draws) => {
+                RasterCommand::RegisterFragmentProgram { draws }
+            }
+            Self::UnregisterFragmentProgram(program) => {
+                RasterCommand::UnregisterFragmentProgram { program }
+            }
+            Self::Snapshot {
+                slot,
+                ticket,
+                region,
+            } => RasterCommand::Snapshot {
+                slot,
+                ticket,
+                region,
+            },
         }
     }
 }
@@ -89,6 +116,17 @@ pub(crate) struct DeviceRecord {
     pub(crate) snapshot: DeviceSnapshot,
     /// Why the last rebuild failed, until the owner takes it.
     pub(crate) failure: Option<Error>,
+    /// The device the backend draws on, as the executor last read it: read
+    /// again each time the health it publishes moves, so a rebuilt or adopted
+    /// device replaces it and a lost one clears it.
+    pub(crate) report: Option<DeviceReport>,
+}
+
+/// Pending memory-budget update coalesced across the owner/executor crossing.
+#[derive(Clone, Copy)]
+pub(crate) enum PendingMemoryBudget {
+    Unchanged,
+    Set(Option<u64>),
 }
 
 /// What the owner and the executor share: the lifecycle queue, the coalesced
@@ -101,9 +139,14 @@ pub(crate) struct SharedState {
     /// Lifecycle sends under way: each saw the executor running, and its
     /// message is queued once it leaves.
     sending: AtomicUsize,
+    /// The latest explicit memory budget sent since the last turn, if any.
+    memory_budget: CrossThreadMutex<PendingMemoryBudget>,
     /// The strongest trim asked for since the last turn: 0 for none.
     trim: AtomicU8,
-    device: Mutex<DeviceRecord>,
+    /// Whether an asynchronous GPU error scope reported a late fault since the
+    /// executor last drained its slots' scope events (ADR-0460 §1).
+    late_answers: AtomicBool,
+    device: CrossThreadMutex<DeviceRecord>,
     /// How many settlements a slot holds undrained (ADR-0305 §5).
     depth: usize,
     /// What wakes a raster thread: rung by every accepted send and every
@@ -111,7 +154,7 @@ pub(crate) struct SharedState {
     doorbell: Option<Doorbell>,
     /// Why the raster thread stopped serving or a turn of it failed, until
     /// the owner takes it.
-    failure: Mutex<Option<ExecutorFailure>>,
+    failure: CrossThreadMutex<Option<ExecutorFailure>>,
     /// Why the executor died, once it did: kept for every later wait.
     #[cfg_attr(
         target_arch = "wasm32",
@@ -133,7 +176,7 @@ pub(crate) struct SharedState {
     /// Runs inside a lifecycle send, between its health read and its
     /// queueing, so a test can land another thread's change in that window.
     #[cfg(test)]
-    pub(crate) during_send: Mutex<Option<Box<dyn Fn() + Send>>>,
+    pub(crate) during_send: CrossThreadMutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 const RUNNING: u8 = 0;
@@ -155,7 +198,7 @@ impl SharedState {
 
     /// The state of an executor on a raster thread, which a send wakes. The
     /// owner waits for the thread through `owner_wait` where its platform has
-    /// one (ADR-0305 §9), and on the turns' condition variable otherwise.
+    /// one (ADR-0305 §9), and on a condition variable otherwise.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn threaded(
         lifecycle: Sender<Lifecycle>,
@@ -171,6 +214,11 @@ impl SharedState {
         )
     }
 
+    /// Whether the executor runs on a thread of its own.
+    pub(super) const fn is_threaded(&self) -> bool {
+        self.doorbell.is_some()
+    }
+
     fn with_placement(
         lifecycle: Sender<Lifecycle>,
         depth: usize,
@@ -180,20 +228,22 @@ impl SharedState {
             lifecycle,
             health: AtomicU8::new(RUNNING),
             sending: AtomicUsize::new(0),
+            memory_budget: CrossThreadMutex::new(PendingMemoryBudget::Unchanged),
             trim: AtomicU8::new(0),
-            device: Mutex::new(DeviceRecord::default()),
+            late_answers: AtomicBool::new(false),
+            device: CrossThreadMutex::new(DeviceRecord::default()),
             depth,
             doorbell,
-            failure: Mutex::new(None),
+            failure: CrossThreadMutex::new(None),
             death: std::sync::OnceLock::new(),
             death_reported: AtomicBool::new(false),
             #[cfg(test)]
-            during_send: Mutex::new(None),
+            during_send: CrossThreadMutex::new(None),
         }
     }
 
     /// The device's record, locked to swap a value.
-    pub(crate) fn device(&self) -> MutexGuard<'_, DeviceRecord> {
+    pub(crate) fn device(&self) -> CrossThreadMutexGuard<'_, DeviceRecord> {
         self.device.lock()
     }
 
@@ -210,6 +260,16 @@ impl SharedState {
             SHUT_DOWN => ExecutorHealth::ShutDown,
             _ => ExecutorHealth::Died,
         }
+    }
+
+    /// Between two calls of a turn: shows that the thread is alive ([`pulse`]),
+    /// and answers whether it goes on. An executor that died during the call
+    /// before leaves the rest to its stop (ADR-0305 §9).
+    ///
+    /// [`pulse`]: crate::pulse
+    pub(crate) fn work_goes_on(&self) -> bool {
+        crate::pulse::beat();
+        self.health() != ExecutorHealth::Died
     }
 
     pub(crate) fn depth(&self) -> usize {
@@ -231,18 +291,18 @@ impl SharedState {
         }
     }
 
-    /// A raster thread finished a turn, or stopped: an owner waiting on a
-    /// slot's record or on the stop looks again. Answers whether a panic of
-    /// the platform's wait was newly held for the owner, which the thread
-    /// then wakes the owner for.
+    /// A raster thread made a step: it answered the lifecycle commands of a turn,
+    /// finished the turn, or stopped. An owner waiting on a slot's record or on the
+    /// stop looks again. Answers whether a panic of the platform's wait was newly
+    /// held for the owner, which the thread then wakes the owner for.
     #[cfg(not(target_arch = "wasm32"))]
     #[must_use = "a panic it held is owed a wake of the owner"]
     pub(crate) fn note_step(&self) -> bool {
         let Some(doorbell) = &self.doorbell else {
             return false;
         };
-        *doorbell.turns.lock() += 1;
-        doorbell.turned.notify_all();
+        *doorbell.steps.lock() += 1;
+        doorbell.stepped.notify_all();
         if let Some(wait) = &doorbell.owner_wait {
             let mut caught = FirstPanic::new();
             caught.contain(|| wait.notify());
@@ -257,31 +317,45 @@ impl SharedState {
         false
     }
 
-    /// How many turns the raster thread finished.
+    /// The pulse of the raster thread, if there is one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pulse(&self) -> Option<&Arc<crate::pulse::Pulse>> {
+        self.doorbell.as_ref().map(|doorbell| &doorbell.pulse)
+    }
+
+    /// How long the raster thread has got nothing done, for an owner that has
+    /// waited for it since `asked`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn still_since(&self, asked: web_time::Instant) -> std::time::Duration {
+        self.pulse()
+            .map_or_else(|| asked.elapsed(), |pulse| pulse.still_since(asked))
+    }
+
+    /// How many times the raster thread had its owner look again.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn steps(&self) -> u64 {
         self.doorbell
             .as_ref()
-            .map_or(0, |doorbell| *doorbell.turns.lock())
+            .map_or(0, |doorbell| *doorbell.steps.lock())
     }
 
-    /// Wait until a turn after the `seen`th finished, at most `timeout`, or
-    /// less: through the platform's wait, which serves what the owner thread
-    /// owes meanwhile and may return early, where it has one.
+    /// Wait for a step after the `seen`th, at most `timeout`, or less: through the
+    /// platform's wait, which serves what the owner thread owes meanwhile and may
+    /// return early, where it has one.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn wait_for_step(&self, seen: u64, timeout: std::time::Duration) {
         let Some(doorbell) = &self.doorbell else {
             return;
         };
         if let Some(wait) = &doorbell.owner_wait {
-            if *doorbell.turns.lock() == seen {
+            if *doorbell.steps.lock() == seen {
                 wait.wait(timeout);
             }
             return;
         }
-        let mut turns = doorbell.turns.lock();
-        if *turns == seen {
-            let _timed_out = doorbell.turned.wait_for(&mut turns, timeout);
+        let mut steps = doorbell.steps.lock();
+        if *steps == seen {
+            let _end = doorbell.stepped.wait_for(&mut steps, timeout);
         }
     }
 
@@ -407,6 +481,17 @@ impl SharedState {
         })
     }
 
+    pub(crate) fn ask_memory_budget(&self, budget: Option<u64>) {
+        *self.memory_budget.lock() = PendingMemoryBudget::Set(budget);
+    }
+
+    pub(crate) fn take_memory_budget(&self) -> PendingMemoryBudget {
+        std::mem::replace(
+            &mut *self.memory_budget.lock(),
+            PendingMemoryBudget::Unchanged,
+        )
+    }
+
     pub(crate) fn ask_trim(&self, level: MemoryPressureLevel) {
         let rank = match level {
             MemoryPressureLevel::Moderate => 1,
@@ -422,15 +507,30 @@ impl SharedState {
             _ => Some(MemoryPressureLevel::Critical),
         }
     }
+
+    pub(crate) fn note_late_answer(&self) {
+        self.late_answers.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn has_late_answers(&self) -> bool {
+        self.late_answers.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn clear_late_answers(&self) {
+        self.late_answers.store(false, Ordering::Release);
+    }
 }
 
 /// A raster thread's wake: a flag a send sets and the thread clears when it
 /// wakes, so a ring between the thread's turn and its wait is not lost; and
-/// the count of its turns, which an owner waiting on a slot's record watches.
+/// the count of its steps ([`SharedState::note_step`]), which an owner waiting on
+/// a slot's record watches.
 #[derive(Default)]
 pub(crate) struct Doorbell {
-    rung: Mutex<bool>,
-    bell: Condvar,
+    rung: CrossThreadMutex<bool>,
+    #[cfg(windows)]
+    signalled: AtomicBool,
+    bell: CrossThreadCondvar,
     #[cfg_attr(
         target_arch = "wasm32",
         expect(
@@ -438,7 +538,7 @@ pub(crate) struct Doorbell {
             reason = "the web has no raster thread: its executor turns inline (ADR-0305 §10)"
         )
     )]
-    turns: Mutex<u64>,
+    steps: CrossThreadMutex<u64>,
     #[cfg_attr(
         target_arch = "wasm32",
         expect(
@@ -446,9 +546,12 @@ pub(crate) struct Doorbell {
             reason = "the web has no raster thread: its executor turns inline (ADR-0305 §10)"
         )
     )]
-    turned: Condvar,
+    stepped: CrossThreadCondvar,
+    /// What the thread gets done inside a turn.
+    #[cfg(not(target_arch = "wasm32"))]
+    pulse: Arc<crate::pulse::Pulse>,
     /// The platform's wait the owner waits on the thread through, notified
-    /// after each turn and the stop (ADR-0305 §9).
+    /// with each step.
     #[cfg_attr(
         target_arch = "wasm32",
         expect(
@@ -461,8 +564,12 @@ pub(crate) struct Doorbell {
 
 impl Doorbell {
     fn ring(&self) {
-        *self.rung.lock() = true;
-        self.bell.notify_one();
+        let mut rung = self.rung.lock();
+        *rung = true;
+        #[cfg(windows)]
+        self.signalled.store(true, Ordering::Release);
+        drop(rung);
+        self.bell.notify_all();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -470,13 +577,54 @@ impl Doorbell {
         let mut rung = self.rung.lock();
         if !*rung {
             match timeout {
+                #[cfg(windows)]
                 Some(timeout) => {
-                    let _timed_out = self.bell.wait_for(&mut rung, timeout);
+                    // `CrossThreadCondvar::wait_for` on Windows blocks in `WaitOnAddress`,
+                    // whose timeout is quantized to the ~15.6 ms system clock
+                    // tick and overshoots a 120 Hz (8.33 ms) track cadence.
+                    // Wait on the condvar up to one coarse tick before the
+                    // deadline, then finish the sub-tick tail with
+                    // `std::thread::sleep` (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`,
+                    // ~0.5 ms) in at most 500 us slices so an intervening
+                    // `ring()` wakes promptly.
+                    const COARSE_TICK: std::time::Duration = std::time::Duration::from_millis(16);
+                    const SLICE: std::time::Duration = std::time::Duration::from_micros(500);
+                    if let Some(deadline) = std::time::Instant::now().checked_add(timeout) {
+                        if let Some(coarse) = timeout.checked_sub(COARSE_TICK)
+                            && !coarse.is_zero()
+                        {
+                            let _end = self.bell.wait_for(&mut rung, coarse);
+                        }
+                        if !*rung {
+                            drop(rung);
+                            while !self.signalled.load(Ordering::Acquire) {
+                                let Some(left) =
+                                    deadline.checked_duration_since(std::time::Instant::now())
+                                else {
+                                    break;
+                                };
+                                if left.is_zero() {
+                                    break;
+                                }
+                                std::thread::sleep(left.min(SLICE));
+                            }
+                            rung = self.rung.lock();
+                        }
+                    } else {
+                        self.bell.wait(&mut rung);
+                    }
+                }
+                #[cfg(not(windows))]
+                Some(timeout) => {
+                    let _end = self.bell.wait_for(&mut rung, timeout);
                 }
                 None => self.bell.wait(&mut rung),
             }
         }
+        #[cfg(windows)]
+        self.signalled.store(false, Ordering::Release);
         *rung = false;
+        drop(rung);
     }
 }
 
@@ -566,5 +714,141 @@ mod death_log {
             shared.take_failure(),
             Some(ExecutorFailure::Wedged { waited })
         );
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod doorbell {
+    use std::sync::{Arc, Barrier};
+    use std::time::{Duration, Instant};
+
+    use super::Doorbell;
+
+    #[test]
+    fn doorbell_sub_tick_wait_paces_120hz_and_wakes_on_ring() {
+        const ATTEMPTS: usize = 5;
+
+        let bell = Arc::new(Doorbell::default());
+
+        // Consume a prior `ring()` first so any stale `signalled` flag that
+        // `wait` failed to clear would turn subsequent timed waits into 0 ns
+        // spins.
+        bell.ring();
+        let pre_rung_start = Instant::now();
+        bell.wait(Some(Duration::from_millis(500)));
+        assert!(
+            pre_rung_start.elapsed() < Duration::from_millis(50),
+            "pre-rung wait returns without blocking"
+        );
+
+        // Nine 8.333 ms waits take >= 70 ms (proving `signalled` was cleared
+        // and the thread did not spin) and < 120 ms (below the ~140 ms a
+        // 15.6 ms coarse clock tick takes on Windows). macOS alone gives way: a
+        // guest on a hosted runner coalesces timers to tens of milliseconds, so
+        // its own sleeps pace no better, and there the waits are held to half
+        // again what nine sleeps took.
+        const TRACK: Duration = Duration::from_micros(8_333);
+        let mut paced = false;
+        let mut last = (Duration::ZERO, Duration::ZERO);
+        for _ in 0..ATTEMPTS {
+            let bound = if cfg!(target_os = "macos") {
+                let start = Instant::now();
+                for _ in 0..9 {
+                    std::thread::sleep(TRACK);
+                }
+                Duration::from_millis(120).max(start.elapsed() * 3 / 2)
+            } else {
+                Duration::from_millis(120)
+            };
+            let start = Instant::now();
+            for _ in 0..9 {
+                bell.wait(Some(TRACK));
+            }
+            let elapsed = start.elapsed();
+            last = (elapsed, bound);
+            assert!(
+                elapsed >= Duration::from_millis(70),
+                "nine 120 Hz waits returned too early after a consumed ring: {elapsed:?}"
+            );
+            if elapsed < bound {
+                paced = true;
+                break;
+            }
+        }
+        assert!(
+            paced,
+            "nine 120 Hz waits must not quantize to 15.6 ms ticks (took, bound): {last:?}"
+        );
+
+        // An intervening `ring()` interrupts a sub-`COARSE_TICK` (<= 16 ms)
+        // wait via `signalled` without waiting out the 16 ms deadline.
+        let mut woke_sub_tick = false;
+        let mut last_sub_tick = Duration::ZERO;
+        for _ in 0..ATTEMPTS {
+            let waiter_bell = Arc::clone(&bell);
+            let ready = Arc::new(Barrier::new(2));
+            let ringer_ready = Arc::clone(&ready);
+            let ringer = std::thread::spawn(move || {
+                ringer_ready.wait();
+                // Spun, not slept: a coalesced sleep would ring past the
+                // deadline the wait is to be woken before.
+                let rung_from = Instant::now();
+                while rung_from.elapsed() < Duration::from_millis(1) {
+                    std::hint::spin_loop();
+                }
+                waiter_bell.ring();
+            });
+            ready.wait();
+            let sub_start = Instant::now();
+            bell.wait(Some(Duration::from_millis(16)));
+            last_sub_tick = sub_start.elapsed();
+            ringer.join().expect("sub-tick ringer joins");
+            if last_sub_tick < Duration::from_millis(10) {
+                woke_sub_tick = true;
+                break;
+            }
+        }
+        assert!(
+            woke_sub_tick,
+            "ring() interrupts a <= 16 ms sub-tick wait before the deadline: {last_sub_tick:?}"
+        );
+
+        // An intervening `ring()` interrupts a > 16 ms coarse wait via `bell`.
+        let waiter_bell = Arc::clone(&bell);
+        let ring_start = Instant::now();
+        let ringer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2));
+            waiter_bell.ring();
+        });
+        bell.wait(Some(Duration::from_millis(500)));
+        ringer.join().expect("coarse ringer joins");
+        assert!(
+            ring_start.elapsed() < Duration::from_millis(100),
+            "ring() interrupts a coarse timed wait promptly"
+        );
+
+        // Un-rung `Duration::MAX` falls back to an unbounded condvar wait
+        // instead of overflowing `Instant::checked_add`.
+        let waiter_bell = Arc::clone(&bell);
+        let max_start = Instant::now();
+        let ringer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2));
+            waiter_bell.ring();
+        });
+        bell.wait(Some(Duration::MAX));
+        ringer.join().expect("Duration::MAX ringer joins");
+        assert!(
+            max_start.elapsed() < Duration::from_millis(100),
+            "ring() wakes an un-rung Duration::MAX wait"
+        );
+
+        // Unbounded `None` wait wakes on `ring()`.
+        let waiter_bell = Arc::clone(&bell);
+        let ringer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2));
+            waiter_bell.ring();
+        });
+        bell.wait(None);
+        ringer.join().expect("unbounded ringer joins");
     }
 }

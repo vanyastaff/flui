@@ -48,7 +48,7 @@ use crate::platform::HostPlatform;
 #[cfg(target_os = "ios")]
 use crate::preferences::apple::ios::IOSPreferences;
 #[cfg(target_os = "macos")]
-use crate::preferences::apple::macos::AppKitPreferences;
+use crate::preferences::apple::macos::appkit_preferences;
 use crate::storage::UserDataDirs;
 #[cfg(target_os = "ios")]
 use crate::text::apple::ios::IosTextSizing;
@@ -87,7 +87,7 @@ impl Host for Apple {
     #[cfg(target_os = "macos")]
     type Input = MacOSLoop;
     #[cfg(target_os = "ios")]
-    type Input = IOSLoop;
+    type Input = Absent<position::Input>;
 
     #[cfg(target_os = "macos")]
     type Text = MacOSTextInput;
@@ -142,9 +142,9 @@ impl Host for Apple {
 /// exactly once, either as a composition or commit or as a key event. The displays are read
 /// from `NSScreen.screens`, each keyed by its UUID with the refresh period of
 /// its current mode, and read again after
-/// `NSApplicationDidChangeScreenParametersNotification`. AppKit has no
-/// `ControlFlow::WaitUntil`, so the loop's wake pump actuates the registered
-/// wake deadline (`owner::apple::macos`).
+/// `NSApplicationDidChangeScreenParametersNotification`. AppKit's loop takes
+/// no instant to wake at, so the loop's wake pump delivers the wake deadline
+/// the application asks for (`owner::apple::macos`).
 ///
 /// ```rust,ignore
 /// use flui_native::{MacOSPlatform, Platform};
@@ -191,7 +191,7 @@ impl MacosHost for Apple {
     }
 
     fn preferences(signal: &Arc<OwnerSignal>) -> Box<dyn SystemPreferenceSource> {
-        Box::new(AppKitPreferences::new(signal))
+        Box::new(appkit_preferences(signal))
     }
 
     fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel> {

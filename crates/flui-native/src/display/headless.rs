@@ -150,7 +150,9 @@ pub(crate) fn laid_out(specs: Vec<DisplaySpec>) -> DisplaySnapshot {
                 DisplayDescription::from_device(id, spec.name, bounds, bounds, spec.scale_factor)
                     .expect("BUG: `DisplaySpec::new` holds every side at one pixel or more")
                     .with_primary(index == 0)
-                    .with_color(spec.color);
+                    .with_color(spec.color)
+                    // It is drawn on no panel.
+                    .with_subpixels(Ok(None));
             if let Some(period) = spec.refresh_period {
                 info = info.with_refresh_period(period);
             }

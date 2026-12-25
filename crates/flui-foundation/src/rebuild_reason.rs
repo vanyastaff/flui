@@ -42,12 +42,11 @@ pub enum RebuildReason {
 }
 
 impl RebuildReason {
-    /// Every variant in stable diagnostic order — the backing table for
-    /// [`RebuildReasons::iter`].
-    /// Number of variants — the size a per-reason table needs.
+    /// Number of variants: the size a per-reason table needs.
     pub const COUNT: usize = 11;
 
-    pub(crate) const ALL: [Self; Self::COUNT] = [
+    /// Every variant once, in stable diagnostic order, that of [`RebuildReasons::iter`].
+    pub const ALL: [Self; Self::COUNT] = [
         Self::InitialMount,
         Self::ParentUpdate,
         Self::StateChange,

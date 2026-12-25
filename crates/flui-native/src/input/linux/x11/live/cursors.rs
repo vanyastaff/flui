@@ -11,7 +11,7 @@ use x11rb::protocol::render::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{self, ConnectionExt as _, ImageFormat, ImageOrder};
 
 use super::State;
-use crate::input::linux::cursor_image::premultiplied_argb;
+use crate::input::linux::argb::premultiplied;
 use crate::owner::linux::x11::X11Connection;
 
 impl State {
@@ -151,7 +151,7 @@ fn render_cursor(
     let xcb = connection.xcb();
     let (width, height) = (image.width(), image.height());
     let least_first = xcb.setup().image_byte_order == ImageOrder::LSB_FIRST;
-    let pixels: Vec<u8> = premultiplied_argb(image)
+    let pixels: Vec<u8> = premultiplied(image.rgba())
         .flat_map(|pixel| {
             if least_first {
                 pixel.to_le_bytes()

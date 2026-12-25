@@ -4,20 +4,25 @@
 //! it was applied with (ADR-0304 §7).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use flui_foundation::RenderId;
 use flui_foundation::SurfaceGeneration;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+use flui_foundation::{RenderId, TextDirection};
 use flui_layer::Effect;
 use flui_layer::{
     AnnotatedRegionLayer, AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk,
-    ContentVersion, EntryIndex, Placement, SceneNodeId, SceneOp, SceneOwner, SceneVersion,
-    SceneWriter, SurfaceKey, TransformLayer,
+    ContentVersion, EntryIndex, Placement, ReleasedContents, ResyncReason, SceneNodeId, SceneOp,
+    SceneOwner, SceneVersion, SceneWriter, SurfaceKey, TransformLayer,
 };
+use flui_painting::glyphs::FontBytes;
 use flui_painting::styling::Color;
-use flui_painting::{Canvas, DisplayList, paint::Paint};
+use flui_painting::testing::{paragraph_with_font_bytes, record};
+use flui_painting::typography::TextSpan;
+use flui_painting::{
+    Canvas, DisplayList, DrawOp, FontCollection, TextContext, TextPainter, paint::Paint,
+};
 
 const SURFACE: SurfaceKey = SurfaceKey {
     size: (800, 600),
@@ -218,9 +223,8 @@ fn annotation(flag: &Arc<AtomicBool>) -> Effect {
 
 /// A refused composited-layer update, whether an index names no effect or
 /// names one twice, runs none of the destructors of the layers it was handed
-/// while the writer borrows the owner: the owner keeps them and drops them
-/// when the next patch opens, where an annotation's `Drop` may reach the
-/// owner again.
+/// while the writer borrows the owner: the owner keeps them, as it does what a
+/// painter discards, since an annotation's `Drop` may reach the owner again.
 #[test]
 fn a_refused_effect_update_drops_its_layers_outside_the_writer() {
     let mut scene = Scene::new();
@@ -261,6 +265,234 @@ fn a_refused_effect_update_drops_its_layers_outside_the_writer() {
             placed.load(Ordering::SeqCst) && refused.load(Ordering::SeqCst),
             "{case}: the next patch drops the layers"
         );
+    }
+}
+
+/// A value a caller lent a scene, which counts its drops.
+#[derive(Debug)]
+struct Counted(Arc<AtomicUsize>);
+
+impl AsRef<[u8]> for Counted {
+    fn as_ref(&self) -> &[u8] {
+        b""
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A recording of a paragraph whose last owner of its font bytes it is.
+fn lent_paragraph(drops: &Arc<AtomicUsize>) -> DisplayList {
+    let fonts = FontCollection::new();
+    let mut text = TextPainter::new()
+        .with_text(TextSpan::new("Ag"))
+        .with_text_direction(TextDirection::Ltr);
+    text.layout(&mut TextContext::new(&fonts), 0.0, 200.0)
+        .expect("the text lays out");
+    let bytes: FontBytes = Arc::new(Counted(Arc::clone(drops)));
+    let shaped = record(|canvas| text.paint(canvas, Offset::ZERO));
+    let paragraph = shaped
+        .iter()
+        .find_map(|command| match command.op {
+            DrawOp::Paragraph { paragraph, .. } => {
+                Some(Arc::new(paragraph_with_font_bytes(paragraph, &bytes)))
+            }
+            _ => None,
+        })
+        .expect("a laid-out painter records its paragraph");
+    record(|canvas| canvas.draw_paragraph(&paragraph, Offset::ZERO, Color::BLACK))
+}
+
+/// What a painter gives up of a caller's, a content it hands over or a run it takes out again,
+/// drops with what the next apply or completion releases, and where neither comes, when the next
+/// patch opens: never while the writer borrows the owner, or a caller holds what lent it.
+#[test]
+fn what_a_painter_gives_up_drops_with_what_the_owner_releases() {
+    type GiveUp = fn(&mut SceneWriter<'_>, &Arc<AtomicUsize>);
+    type End = fn(&mut SceneOwner) -> Option<ReleasedContents>;
+    let given_up: [(&str, GiveUp); 2] = [
+        ("a content", |writer, drops| {
+            let mut content = BoundaryContent::builder();
+            content.push_effect(
+                AnnotatedRegionLayer::new(
+                    Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+                    Arc::new(Counted(Arc::clone(drops))),
+                ),
+                RenderId::new(1),
+                0,
+            );
+            content.pop_effect();
+            writer.discard(content.finish_shared());
+        }),
+        ("a run left out", |writer, drops| {
+            let version = writer.next_content_version().expect("a version");
+            let mut content = writer.content_builder();
+            let mark = content.mark();
+            let mut commands = lent_paragraph(drops);
+            content.chunk(writer.chunk(RenderId::new(1), 0, version, &mut commands));
+            writer.truncate(&mut content, mark);
+        }),
+    ];
+    let ends: [(&str, End); 3] = [
+        ("applied", |owner| {
+            Some(owner.apply(SURFACE).expect("the patch is valid").released)
+        }),
+        ("completed", |owner| {
+            let shown = owner.current().id();
+            Some(owner.completed(Some(shown)))
+        }),
+        ("opened again", |owner| {
+            let _opened = owner.writer();
+            None
+        }),
+    ];
+    for (what, give_up) in given_up {
+        for (when, end) in ends {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let dropped = || drops.load(Ordering::SeqCst);
+            let mut owner = SceneOwner::new();
+            give_up(&mut owner.writer(), &drops);
+            assert_eq!(dropped(), 0, "{what}, before it is {when}");
+            let released = end(&mut owner);
+            let handed_back = released.is_some();
+            assert_eq!(dropped(), usize::from(!handed_back), "{what}, {when}");
+            drop(released);
+            assert_eq!(dropped(), 1, "{what}, {when} and let go");
+        }
+    }
+}
+
+/// A content of one annotation, whose value `value` is.
+fn annotated<T: std::any::Any + Send + Sync + std::fmt::Debug>(value: T) -> Arc<BoundaryContent> {
+    let mut content = BoundaryContent::builder();
+    content.push_effect(
+        AnnotatedRegionLayer::new(Rect::from_xywh(0.0, 0.0, 10.0, 10.0), Arc::new(value)),
+        RenderId::new(1),
+        0,
+    );
+    content.pop_effect();
+    content.finish_shared()
+}
+
+/// A content that only the patch held, one it retired or published again after, or one of a
+/// patch that is refused, drops with what the owner releases next: `apply` runs no destructor of
+/// a caller's, whose code may reach the owner a caller lent.
+#[test]
+fn a_content_only_the_patch_held_drops_after_the_apply() {
+    type Give = fn(&mut SceneWriter<'_>, Arc<BoundaryContent>);
+    let rows: [(&str, bool, Give); 3] = [
+        ("published and retired", true, |writer, content| {
+            let node = writer.mint_node();
+            writer.push(SceneOp::Publish { node, content });
+            writer.push(SceneOp::Retire { node });
+        }),
+        ("published over", true, |writer, content| {
+            let node = writer.current().root();
+            writer.push(SceneOp::Publish { node, content });
+            writer.push(SceneOp::Publish {
+                node,
+                content: Arc::new(BoundaryContent::default()),
+            });
+        }),
+        ("refused", false, |writer, content| {
+            let node = writer.current().root();
+            writer.push(SceneOp::Publish { node, content });
+            writer.push(SceneOp::Retire { node });
+        }),
+    ];
+    for (case, applies, give) in rows {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut owner = SceneOwner::new();
+        give(&mut owner.writer(), annotated(Counted(Arc::clone(&drops))));
+        let applied = owner.apply(SURFACE);
+        assert_eq!(applied.is_ok(), applies, "{case}: {applied:?}");
+        assert_eq!(drops.load(Ordering::SeqCst), 0, "{case}: inside the apply");
+        let released = match applied {
+            Ok(applied) => applied.released,
+            Err(_) => owner.completed(Some(owner.current().id())),
+        };
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            0,
+            "{case}: before the release"
+        );
+        owner.restock(released.reclaim());
+        assert_eq!(drops.load(Ordering::SeqCst), 1, "{case}: released");
+    }
+}
+
+/// A value whose destructor counts itself and panics with its name.
+#[derive(Debug)]
+struct Fails(&'static str, Arc<AtomicUsize>);
+
+impl Drop for Fails {
+    fn drop(&mut self) {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        panic!("{}", self.0);
+    }
+}
+
+/// Contents whose destructors panic are each let go of, the first panic going on once all are:
+/// the second does not meet the unwinding of the first, which aborts the process. The owner
+/// takes the next patch.
+#[test]
+fn contents_that_panic_as_they_drop_are_each_let_go_of() {
+    type Give = fn(&mut SceneOwner, [Arc<BoundaryContent>; 3]);
+    type LetGo = fn(&mut SceneOwner);
+    let discard: Give = |owner, contents| {
+        let mut writer = owner.writer();
+        for content in contents {
+            writer.discard(content);
+        }
+    };
+    // Three boundaries the root slots, in one leaf of the version's table.
+    let publish: Give = |owner, contents| {
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let mut slots = BoundaryContent::builder();
+        for content in contents {
+            let node = writer.mint_node();
+            slots.slot(node);
+            writer.push(SceneOp::Publish { node, content });
+        }
+        writer.push(SceneOp::Publish {
+            node: root,
+            content: slots.finish_shared(),
+        });
+        let applied = owner.apply(SURFACE).expect("the boundaries apply");
+        owner.restock(applied.released.reclaim());
+    };
+    let rows: [(&str, Give, LetGo); 3] = [
+        ("released", discard, |owner| {
+            let shown = owner.current().id();
+            let released = owner.completed(Some(shown));
+            let _ = released.reclaim();
+        }),
+        ("the next patch opens", discard, |owner| {
+            let _ = owner.writer();
+        }),
+        ("a version held them last", publish, |owner| {
+            let _ = owner.renew(ResyncReason::RasterReset).reclaim();
+        }),
+    ];
+    for (case, give, let_go) in rows {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut owner = SceneOwner::new();
+        give(
+            &mut owner,
+            ["first", "second", "third"].map(|name| annotated(Fails(name, Arc::clone(&drops)))),
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 0, "{case}");
+        let failed = flui_foundation::panic::catch(|| let_go(&mut owner))
+            .expect_err("a destructor panicked");
+        assert_eq!(failed.text(), Some("first"), "{case}");
+        assert_eq!(drops.load(Ordering::SeqCst), 3, "{case}");
+
+        let _ = repaint_root(&mut owner, 10.0);
+        assert_eq!(drops.load(Ordering::SeqCst), 3, "{case}");
     }
 }
 
@@ -315,15 +547,14 @@ fn show(owner: &mut SceneOwner) {
 }
 
 /// Once a completion hands back the content a repaint replaced, the next
-/// repaint's run is written into its chunk, commands and all, and hands back
-/// that chunk's emptied buffer for the canvas to record into; a chunk someone
-/// still holds is never taken.
+/// repaint's run is written into its chunk, into the buffer its commands stood in, and the canvas
+/// keeps its own; a chunk someone still holds is never taken.
 #[test]
 fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
     for held in [false, true] {
         let mut owner = SceneOwner::new();
-        // Two commands: one would sit in the list's inline room and leave no
-        // buffer to hand back.
+        // Two commands: one would sit in the list's inline room, with no buffer to write
+        // into.
         let (first, _, _) = repaint_root_with(&mut owner, 0, &[10.0, 10.0]);
         let first_at = Arc::as_ptr(&first);
         let kept = held.then(|| Arc::clone(&first));
@@ -350,8 +581,8 @@ fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
                 "the run is written into the reclaimed chunk"
             );
             assert!(
-                left.is_empty() && left.room() > DisplayList::new().room(),
-                "the reclaimed chunk's emptied buffer comes back for the canvas"
+                left.is_empty() && third.commands().room() > DisplayList::new().room(),
+                "the run stands in the reclaimed chunk's buffer"
             );
         }
     }
@@ -371,8 +602,8 @@ fn rects(widths: &[f64]) -> DisplayList {
 
 /// A run truncated out of the content a patch is building (the paint of a
 /// subtree a clip hides all of) goes back to the owner at once: the next run
-/// of the same patch is written into its chunk and hands its emptied buffer
-/// back, emptied. A chunk someone else holds, or one whose buffer holds room
+/// of the same patch is written into its chunk, and the list it was recorded in comes
+/// back emptied. A chunk someone else holds, or one whose buffer holds room
 /// for more than 256 commands, is not taken.
 #[test]
 fn a_run_left_out_of_a_content_is_written_as_the_next_run() {
@@ -412,19 +643,16 @@ fn a_run_left_out_of_a_content_is_written_as_the_next_run() {
                 hidden_at,
                 "{case}: the left-out chunk is taken"
             );
-            assert!(
-                left.is_empty(),
-                "{case}: the buffer handed back holds no left-out command"
-            );
+            assert!(left.is_empty(), "{case}: the list handed back is empty");
         }
         assert_eq!(
-            left.room(),
+            next.commands().room(),
             if taken {
                 room
             } else {
                 DisplayList::new().room()
             },
-            "{case}: the canvas gets the left-out chunk's emptied buffer only when it was taken"
+            "{case}: the run stands in the left-out chunk's buffer only when it was taken"
         );
         if let Some(kept) = kept {
             assert_eq!(
@@ -473,7 +701,7 @@ fn a_reclaimed_chunk_is_written_as_the_next_run_and_kept_up_to_its_room() {
         drop(first);
         drop(repaint_root(&mut owner, 20.0));
         show(&mut owner);
-        let (third, left, _) = repaint_root_with(&mut owner, 7, &[30.0]);
+        let (third, _, _) = repaint_root_with(&mut owner, 7, &[30.0]);
         assert_eq!(
             (third.owner(), third.ordinal()),
             (RenderId::new(1), 7),
@@ -485,13 +713,13 @@ fn a_reclaimed_chunk_is_written_as_the_next_run_and_kept_up_to_its_room() {
             "{rects} rects: the chunk holds the new run"
         );
         assert_eq!(
-            left.room(),
+            third.commands().room(),
             if kept {
                 room
             } else {
                 DisplayList::new().room()
             },
-            "{rects} rects: the canvas gets the reclaimed chunk's emptied buffer only when it was kept"
+            "{rects} rects: the run stands in the reclaimed chunk's buffer only when it was kept"
         );
     }
 }
@@ -700,11 +928,6 @@ fn a_content_built_into_a_spare_holds_only_what_was_built() {
     );
     assert_eq!(built.effect_layers().len(), 1, "one effect, one layer");
     assert_eq!(built.slots().count(), 0, "no slot is left");
-    assert_eq!(
-        built.commands(),
-        u64::try_from(other.commands().len()).expect("a small list"),
-        "only the run's commands"
-    );
 }
 
 /// An emptied content keeps its layer room only up to a bound: the content a
@@ -1088,8 +1311,8 @@ fn publish_root_runs(owner: &mut SceneOwner, runs: usize) {
 /// most 1 024 elements, and the entry of a content of one run sits inline, so
 /// keeping that content pins no entry room: a root content of one run comes
 /// back holding none and one of three the four entries a first growth takes.
-/// Of 512 runs it comes back holding 547, room for 512 entries and their 35
-/// chunk blocks, and of 513 without its stream, whose 1 024 entries and their
+/// Of 512 runs it comes back holding 547, room for 512 entries and the 35
+/// blocks over them, and of 513 without its stream, whose 1 024 entries and their
 /// blocks pass the bound. The first spare is the owner's first root, which
 /// held no entry.
 #[test]
@@ -1109,5 +1332,75 @@ fn an_emptied_content_keeps_its_stream_room_up_to_a_bound() {
             rooms,
             "{runs} runs: the stream room the replaced content keeps"
         );
+    }
+}
+
+/// Runs a boundary paints beside the effect that moves in
+/// [`a_moved_effect_beside_thousands_of_runs_allocates_nothing`]: their blocks
+/// outnumber the layer elements an emptied content keeps room for.
+const RUNS_BESIDE_EFFECT: usize = 5_000;
+
+/// A boundary of thousands of runs republished with its one effect moved, as
+/// an animation does each frame, asks nothing of the heap once warm: the
+/// content its frame before last let go keeps the room of the blocks over the
+/// runs, and the small boundaries that move with it leave that content to it
+/// (ADR-0304 §7).
+#[test]
+fn a_moved_effect_beside_thousands_of_runs_allocates_nothing() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    let mut scene = Scene::new();
+    let mut writer = scene.owner.writer();
+    let root = writer.current().root();
+    let version = writer.next_content_version().expect("a version");
+    let run = chunk(100, version);
+    let mut content = BoundaryContent::builder();
+    let effect = content.push_effect(translate(0.0), RenderId::new(100), 0);
+    content.chunk(Arc::clone(&run));
+    content.pop_effect();
+    for _ in 0..RUNS_BESIDE_EFFECT {
+        content.chunk(Arc::clone(&run));
+    }
+    for &child in &scene.nodes {
+        content.slot(child);
+    }
+    writer.push(SceneOp::Publish {
+        node: root,
+        content: Arc::new(content.finish()),
+    });
+    drop(scene.owner.apply(SURFACE).expect("the runs apply"));
+
+    for frame in 0..24_u32 {
+        let dx = f64::from(frame + 1);
+        // A small boundary first, whose replaced content the owner holds
+        // newest.
+        let small = scene.slide(frame as usize % NODES, dx);
+        scene.owner.restock(small.released.reclaim());
+        let content = Arc::clone(
+            scene
+                .owner
+                .current()
+                .node(root)
+                .expect("the root")
+                .content(),
+        );
+        let layer = translate(dx);
+        let mut writer = scene.owner.writer();
+        let (heap, moved) = HeapCounts::during(|| writer.with_effects(&content, [(effect, layer)]));
+        writer.push(SceneOp::Publish {
+            node: root,
+            content: moved.expect("the root's effect"),
+        });
+        drop(content);
+        let applied = scene.owner.apply(SURFACE).expect("the update applies");
+        scene.owner.restock(applied.released.reclaim());
+        let shown = scene.owner.current().id();
+        let completed = scene.owner.completed(Some(shown));
+        scene.owner.restock(completed.reclaim());
+        if frame >= 4 {
+            assert_eq!(heap.allocations, 0, "frame {frame}: {heap:?}");
+        }
     }
 }

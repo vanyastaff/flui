@@ -32,6 +32,7 @@ mod frame_partitions;
 mod gesture_alternatives;
 mod gesture_settings;
 mod interactive_viewer;
+mod keep_screen_on;
 mod keyboard_focus;
 mod keyboard_modifiers;
 mod motion_tracks;
@@ -45,6 +46,8 @@ mod transform_motion;
 
 #[path = "absorb_pointer.rs"]
 mod absorb_pointer;
+#[path = "action_outcome.rs"]
+mod action_outcome;
 #[path = "actions.rs"]
 mod actions;
 #[path = "activity_indicator.rs"]
@@ -77,6 +80,8 @@ mod back_root;
 )]
 #[path = "binding_animation.rs"]
 mod binding_animation;
+#[path = "blend_group.rs"]
+mod blend_group;
 #[path = "block_semantics.rs"]
 mod block_semantics;
 #[path = "carousel.rs"]
@@ -115,6 +120,8 @@ mod dismissible;
 mod drag_and_drop;
 #[path = "editable_text.rs"]
 mod editable_text;
+#[path = "editable_text_apple_keys.rs"]
+mod editable_text_apple_keys;
 #[path = "editable_text_clipboard.rs"]
 mod editable_text_clipboard;
 #[expect(
@@ -123,6 +130,10 @@ mod editable_text_clipboard;
 )]
 #[path = "editable_text_handles.rs"]
 mod editable_text_handles;
+#[path = "editable_text_history.rs"]
+mod editable_text_history;
+#[path = "editable_text_lines.rs"]
+mod editable_text_lines;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -131,6 +142,8 @@ mod editable_text_handles;
 mod editable_text_platform_selection;
 #[path = "equal_views.rs"]
 mod equal_views;
+#[path = "filtered.rs"]
+mod filtered;
 #[path = "first_click.rs"]
 mod first_click;
 #[path = "first_that_fits.rs"]
@@ -177,6 +190,7 @@ mod image_display_size;
 )]
 #[path = "implicit_animations.rs"]
 mod implicit_animations;
+mod intent_arguments;
 #[path = "layer_inspection.rs"]
 mod layer_inspection;
 #[path = "layout_builder.rs"]
@@ -236,6 +250,7 @@ mod page_view_events;
 mod parent_data_ancestry;
 #[path = "particles.rs"]
 mod particles;
+mod performs;
 #[path = "raw_button.rs"]
 mod raw_button;
 #[path = "routable_derive.rs"]
@@ -341,6 +356,8 @@ mod text;
 mod text_field;
 #[path = "text_field_widget.rs"]
 mod text_field_widget;
+#[path = "text_overflow.rs"]
+mod text_overflow;
 #[path = "text_store_kit.rs"]
 mod text_store_kit;
 #[path = "toolbar_items.rs"]
@@ -373,6 +390,8 @@ mod visibility_observer;
 mod widgets_app;
 #[path = "widgets_app_router.rs"]
 mod widgets_app_router;
+#[path = "window_background.rs"]
+mod window_background;
 #[path = "window_chrome.rs"]
 mod window_chrome;
 #[path = "wrap.rs"]

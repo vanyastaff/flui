@@ -18,8 +18,12 @@ mod animation_pipeline;
 mod attach_detach_lifecycle;
 #[path = "baseline_reads.rs"]
 mod baseline_reads;
+#[path = "bounded_drawings.rs"]
+mod bounded_drawings;
 #[path = "box_predictions.rs"]
 mod box_predictions;
+#[path = "composite_scopes.rs"]
+mod composite_scopes;
 #[path = "cross_protocol_layout.rs"]
 mod cross_protocol_layout;
 #[path = "custom_paint_text.rs"]
@@ -30,6 +34,7 @@ mod dispose_eviction;
 mod dpr_pipeline;
 #[path = "effect_descriptor_poison.rs"]
 mod effect_descriptor_poison;
+mod filter_reach;
 #[path = "hit_test_pipeline.rs"]
 mod hit_test_pipeline;
 #[path = "intrinsics_cache.rs"]
@@ -38,6 +43,8 @@ mod intrinsics_cache;
 mod layout_cycle_guard;
 #[path = "layout_dirty_root.rs"]
 mod layout_dirty_root;
+#[path = "snapshot_paints.rs"]
+mod snapshot_paints;
 #[path = "subscriber_panics.rs"]
 mod subscriber_panics;
 #[path = "text_contrast.rs"]
@@ -57,6 +64,11 @@ mod child_geometry;
 mod child_parent_data;
 #[path = "layout_poison.rs"]
 mod layout_poison;
+mod left_out_boundaries;
+mod left_out_children;
+#[path = "mark_wakes.rs"]
+mod mark_wakes;
+mod measured_children;
 
 #[path = "render_inspect_reentry.rs"]
 mod render_inspect_reentry;
@@ -70,18 +82,30 @@ mod nested_boundary_capture;
 #[path = "boundary_contents.rs"]
 mod boundary_contents;
 
+#[path = "described_scroll_position.rs"]
+mod described_scroll_position;
+#[path = "kept_semantics.rs"]
+mod kept_semantics;
+#[path = "kept_under_clips.rs"]
+mod kept_under_clips;
+mod nested_turns;
 #[path = "paint_before_layout.rs"]
 mod paint_before_layout;
 #[path = "paint_fragment_snapshot.rs"]
 mod paint_fragment_snapshot;
+#[path = "paint_panic.rs"]
+mod paint_panic;
 #[path = "paint_reach.rs"]
 mod paint_reach;
 #[path = "pipeline_scenarios.rs"]
 mod pipeline_scenarios;
 #[path = "presented_placement.rs"]
 mod presented_placement;
+mod random_edits;
 #[path = "render_viewport.rs"]
 mod render_viewport;
+#[path = "resized_scroll_position.rs"]
+mod resized_scroll_position;
 #[path = "seam_records.rs"]
 mod seam_records;
 #[path = "semantics_assembly.rs"]
@@ -136,3 +160,6 @@ mod virtualizer;
 
 #[path = "frame_reads.rs"]
 mod frame_reads;
+
+#[path = "configured_objects.rs"]
+mod configured_objects;

@@ -5,4 +5,4 @@
 
 ### Changed
 
-- `flui-native`: move `MacOSClipboard` and `IOSClipboard` off the owner thread onto a dedicated background worker (`AppleClipboardWorker`) with bounded queues so lazy pasteboard providers do not block the UI loop.
+- `flui-native`: move `MacOSClipboard` and `IOSClipboard` off the owner thread onto a background thread with a bounded queue so lazy pasteboard providers do not block the UI loop.

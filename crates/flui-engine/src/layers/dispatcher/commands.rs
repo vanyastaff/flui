@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
 use flui_painting::{
-    paint::{BlendMode, Image, Paint, Path, PointMode},
+    paint::{BlendMode, FilterQuality, Image, Paint, Path, PointMode},
     styling::Color,
 };
 
@@ -109,7 +109,13 @@ impl LayerDispatcher<'_> {
         });
     }
 
-    /// Record a set of points.
+    /// Record a set of points; each mode reads `paint` whatever its style.
+    ///
+    /// - `Points`: a filled disc for a round cap, else a filled square, `stroke_width` across;
+    ///   a width of 0 or less is a hairline point one device pixel across (ADR-0098 §6).
+    /// - `Lines`: each pair of points is a stroked segment with its own caps.
+    /// - `Polygon`: one open polyline, stroked as one path, so each corner takes the paint's
+    ///   join and is covered once.
     pub(crate) fn render_points(
         &mut self,
         mode: PointMode,
@@ -117,43 +123,97 @@ impl LayerDispatcher<'_> {
         paint: &Paint,
         transform: &Matrix4,
     ) {
+        use flui_painting::paint::{PaintStyle, StrokeCap};
+
         self.with_transform(transform, |painter| match mode {
             PointMode::Points => {
-                let radius = paint.stroke_width / 2.0;
-                for point in points {
-                    painter.draw_circle(*point, radius as f32, paint);
+                let width = paint.stroke_width;
+                if !width.is_finite() {
+                    return;
+                }
+                if width <= 0.0 {
+                    // A hairline segment of no length draws its caps alone, half a device
+                    // pixel each way, and has no length for a dash pattern to cut, so the
+                    // pattern is dropped; a butt cap would draw nothing, so it is squared.
+                    let mut hairline = paint.clone();
+                    hairline.style = PaintStyle::Stroke;
+                    hairline.stroke_width = 0.0;
+                    hairline.dash_pattern = None;
+                    if hairline.stroke_cap == StrokeCap::Butt {
+                        hairline.stroke_cap = StrokeCap::Square;
+                    }
+                    for point in points {
+                        painter.draw_line(*point, *point, &hairline);
+                    }
+                    return;
+                }
+                let mut fill_paint = paint.clone();
+                fill_paint.style = PaintStyle::Fill;
+                let half = width * 0.5;
+                match paint.stroke_cap {
+                    StrokeCap::Round => {
+                        for point in points {
+                            painter.draw_circle(*point, half as f32, &fill_paint);
+                        }
+                    }
+                    StrokeCap::Butt | StrokeCap::Square => {
+                        for point in points {
+                            let square =
+                                Rect::from_xywh(point.x - half, point.y - half, width, width);
+                            painter.draw_rect(square, &fill_paint);
+                        }
+                    }
                 }
             }
             PointMode::Lines => {
-                for i in (0..points.len()).step_by(2) {
-                    if i + 1 < points.len() {
-                        painter.draw_line(points[i], points[i + 1], paint);
+                if points.len() >= 4 && painter.stroke_requires_single_coverage(paint) {
+                    // Fold paired segments into one multi-subpath stroked Path so
+                    // crossing segments share one depth step (ADR-0481 §1).
+                    let mut lines = Path::new();
+                    for &[start, end] in points.as_chunks::<2>().0 {
+                        lines.move_to(start);
+                        lines.line_to(end);
+                    }
+                    let mut stroke_paint = paint.clone();
+                    stroke_paint.style = PaintStyle::Stroke;
+                    painter.draw_path(&lines, &stroke_paint);
+                } else {
+                    for &[start, end] in points.as_chunks::<2>().0 {
+                        painter.draw_line(start, end, paint);
                     }
                 }
             }
             PointMode::Polygon => {
-                for i in 0..points.len().saturating_sub(1) {
-                    painter.draw_line(points[i], points[i + 1], paint);
+                let Some((first, rest)) = points.split_first() else {
+                    return;
+                };
+                if rest.is_empty() {
+                    return;
                 }
-                if points.len() > 2 {
-                    painter.draw_line(points[points.len() - 1], points[0], paint);
+                let mut polyline = Path::new();
+                polyline.move_to(*first);
+                for point in rest {
+                    polyline.line_to(*point);
                 }
+                let mut stroke_paint = paint.clone();
+                stroke_paint.style = PaintStyle::Stroke;
+                painter.draw_path(&polyline, &stroke_paint);
             }
         });
     }
 
-    /// Record a shaped paragraph with its top-left at `offset`; `color`
-    /// paints every glyph that carries no span colour of its own.
+    /// Record a shaped paragraph with its top-left at `offset`; `fill`
+    /// paints every glyph that carries no fill of its own.
     pub(crate) fn render_paragraph(
         &mut self,
         paragraph: &Arc<flui_painting::ShapedParagraph>,
         offset: Offset<f64>,
-        color: Color,
+        fill: &flui_painting::GlyphFill,
         transform: &Matrix4,
     ) {
         let position = Point::new(offset.dx, offset.dy);
         self.with_transform(transform, |painter| {
-            painter.draw_paragraph(paragraph, position, color);
+            painter.draw_paragraph(paragraph, position, fill.clone());
         });
     }
 
@@ -236,9 +296,12 @@ impl LayerDispatcher<'_> {
         paint: Option<&Paint>,
         transform: &Matrix4,
     ) {
-        let tint = Paint::fill(paint.map_or(Color::WHITE, |p| p.color)).with_blend_mode(blend_mode);
+        // `blend_mode` combines each colour with its sprite; the paint's own
+        // mode composites the result.
+        let unpainted = Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::Low);
+        let paint = paint.unwrap_or(&unpainted);
         self.with_transform(transform, |painter| {
-            painter.draw_atlas_painted(image, sprites, transforms, colors, Some(&tint));
+            painter.draw_atlas_painted(image, sprites, transforms, colors, blend_mode, Some(paint));
         });
     }
 
@@ -336,63 +399,63 @@ impl LayerDispatcher<'_> {
         });
     }
 
-    /// Record an inner shadow clipped to `silhouette`.
-    pub(crate) fn render_inset_shadow(
+    /// Record the shadow of a box on `side` of its edge.
+    pub(crate) fn render_box_shadow(
         &mut self,
         silhouette: RRect,
+        side: flui_painting::BoxShadowSide,
         offset: Offset<f64>,
         sigma: flui_painting::BlurSigma,
-        spread: f64,
         color: Color,
         transform: &Matrix4,
     ) {
         self.with_transform(transform, |painter| {
-            painter.draw_inset_shadow(silhouette, offset, sigma, spread, color);
+            painter.draw_box_shadow(silhouette, side, offset, sigma, color);
         });
     }
 
-    /// Fill the whole viewport with a color.
+    /// Fill the whole active clip or filter demand with a color.
     pub(crate) fn render_color(
         &mut self,
         color: Color,
         blend_mode: BlendMode,
         _transform: &Matrix4,
     ) {
-        let viewport_bounds = self.painter.viewport_bounds();
+        let target_bounds = self.painter.clip_bounds();
         // `DrawOp::Color` fills the entire active clip/viewport regardless
         // of the current transform; carry the command's blend mode so
         // destructive modes (e.g. `Clear`) punch out the full clipped area.
         let paint = Paint::fill(color).with_blend_mode(blend_mode);
         let saved = self.painter.ctm();
         self.painter.set_ctm(crate::record::ctm::Ctm::IDENTITY);
-        self.painter.draw_rect(viewport_bounds, &paint);
+        self.painter.draw_rect(target_bounds, &paint);
         self.painter.set_ctm(saved);
     }
 
-    /// Fill the whole viewport with a paint (shaders, blend modes).
+    /// Fill the whole active clip or filter demand with a paint (shaders, blend modes).
     pub(crate) fn render_paint(&mut self, paint: &Paint, transform: &Matrix4) {
         if paint.shader.is_none() {
-            let viewport_bounds = self.painter.viewport_bounds();
+            let target_bounds = self.painter.clip_bounds();
             let saved = self.painter.ctm();
             self.painter.set_ctm(crate::record::ctm::Ctm::IDENTITY);
-            self.painter.draw_rect(viewport_bounds, paint);
+            self.painter.draw_rect(target_bounds, paint);
             self.painter.set_ctm(saved);
         } else {
             self.with_transform(transform, |painter| {
-                let viewport_bounds = painter.viewport_bounds();
+                let target_bounds = painter.clip_bounds();
                 // Keep the CTM so local-space shaders evaluate at their authored
-                // coordinates while covering the full viewport.
+                // coordinates while covering the full active domain.
                 let ctm = painter.current_transform_matrix();
                 let rect = ctm
                     .try_inverse()
-                    .map(|inv| inv.transform_rect(&viewport_bounds))
+                    .map(|inv| inv.transform_rect(&target_bounds))
                     .filter(|r| {
                         r.left().is_finite()
                             && r.top().is_finite()
                             && r.right().is_finite()
                             && r.bottom().is_finite()
                     })
-                    .unwrap_or(viewport_bounds);
+                    .unwrap_or(target_bounds);
                 painter.draw_rect(rect, paint);
             });
         }
@@ -401,15 +464,13 @@ impl LayerDispatcher<'_> {
     /// Record custom vertex geometry.
     pub(crate) fn render_vertices(
         &mut self,
-        vertices: &[Point<f64>],
-        colors: Option<&[Color]>,
-        tex_coords: Option<&[Point<f64>]>,
-        indices: &[u16],
+        mesh: &flui_painting::VertexMesh,
+        blend_mode: flui_painting::paint::VertexBlendMode,
         paint: &Paint,
         transform: &Matrix4,
     ) {
         self.with_transform(transform, |painter| {
-            painter.draw_vertices(vertices, colors, tex_coords, indices, paint);
+            painter.draw_vertices(mesh, blend_mode, paint);
         });
     }
 
@@ -543,7 +604,10 @@ impl LayerDispatcher<'_> {
         transform: &Matrix4,
     ) {
         self.with_transform(transform, |painter| {
-            crate::scene3d::record_spatial_draw(painter, dst, spatial);
+            crate::painter::scene3d::record_spatial_draw(painter, dst, spatial, |p, list| {
+                let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(p);
+                crate::layers::routing::dispatch_commands(list, &mut dispatcher);
+            });
         });
     }
 }

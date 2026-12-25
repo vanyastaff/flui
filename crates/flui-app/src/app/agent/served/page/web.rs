@@ -7,18 +7,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Poll, Waker};
 
 use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::{MonotonicClock, SystemClock};
 use flui_native::PlatformError;
 use flui_native::page_export::{
     PageConnection, PageExport, PageExportHandler, PageLine, PageTimer,
 };
 use flui_protocol::events::ReloadEvent;
 use flui_protocol::framing::MAX_LINE;
-use flui_protocol::session::AppDescription;
+use flui_protocol::session::Epoch;
 use flui_runtime::agent::{Service, ServiceConfig};
 use flui_view::dev_agent::AgentWindow;
 use web_time::Instant;
 
 use super::super::super::Disconnect;
+use super::super::account::Composed;
 use super::super::launch::Launch;
 use super::{Conversation, Peer, converse};
 
@@ -47,6 +49,11 @@ struct ExportTask {
 }
 
 impl Running {
+    /// The service the page admits its conversations to.
+    pub(in super::super) fn service(&self) -> Service {
+        self.service.clone()
+    }
+
     /// Serve `window` to the drivers that connect.
     pub(in super::super) fn window_opened(&self, window: AgentWindow) {
         self.service.window_opened(window);
@@ -79,7 +86,8 @@ impl Drop for Running {
 /// Define the global `launch` names and start accepting the connections its scripts open.
 pub(in super::super) fn listen(
     launch: &Launch,
-    app: AppDescription,
+    epoch: Epoch,
+    composed: Composed,
     disconnect: Option<Arc<Disconnect>>,
     records_native: bool,
 ) -> Result<Running, PlatformError> {
@@ -87,8 +95,11 @@ pub(in super::super) fn listen(
         .map(|disconnect| -> Box<dyn Fn() + Send + Sync> { Box::new(move || disconnect.fire()) });
     let service = Service::new(ServiceConfig {
         records_native,
+        config: composed.config,
+        serves_window_screenshot: true,
         token: launch.token.clone(),
-        app,
+        epoch,
+        app: composed.app,
         limits: launch.limits,
         on_driver_gone,
     });
@@ -131,11 +142,10 @@ struct Accepting {
 
 impl PageExportHandler for Accepting {
     fn connect(&self, line: PageLine) -> Result<Rc<dyn PageConnection>, String> {
-        let session = self
-            .service
-            .accept(Instant::now())
+        // The page's clock, which its timer runs on.
+        let clock: Rc<dyn MonotonicClock> = Rc::new(SystemClock);
+        let conversation = Conversation::accept(&self.service, Rc::clone(&clock))
             .map_err(|refused| refused.to_string())?;
-        let conversation = Conversation::new(session);
         let woken = Rc::downgrade(&conversation);
         let timer = PageTimer::try_new(move || {
             if let Some(conversation) = woken.upgrade() {
@@ -145,7 +155,7 @@ impl PageExportHandler for Accepting {
         .map_err(|error| error.to_string())?;
         wasm_bindgen_futures::spawn_local(converse(
             Rc::clone(&conversation),
-            Script { line, timer },
+            Script { line, timer, clock },
         ));
         Ok(conversation)
     }
@@ -156,6 +166,8 @@ impl PageExportHandler for Accepting {
 struct Script {
     line: PageLine,
     timer: PageTimer,
+    /// The conversation's clock, which tells how far off a deadline is.
+    clock: Rc<dyn MonotonicClock>,
 }
 
 impl Peer for Script {
@@ -173,7 +185,7 @@ impl Peer for Script {
             return true;
         };
         self.timer
-            .arm(deadline.saturating_duration_since(Instant::now()))
+            .arm(deadline.saturating_duration_since(self.clock.now()))
             .is_ok()
     }
 }

@@ -3,13 +3,13 @@
 //! # Thread model
 //!
 //! Every `NSPasteboard` IPC operation runs serially on the process's one background
-//! pasteboard lane ([`AppleClipboardWorker`]) rather than on the owner or main
+//! pasteboard thread ([`Pasteboard`]) rather than on the owner or main
 //! thread. A lazy `NSPasteboardItemDataProvider` or Universal Clipboard handoff
 //! from another process therefore never blocks the UI loop, while reads,
 //! writes, and conditional clears stay strictly FIFO-ordered.
 //!
 //! No raw Objective-C object crosses threads: the pasteboard is resolved inside
-//! `autoreleasepool` on the lane for each operation.
+//! `autoreleasepool` on the thread for each operation.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,20 +23,22 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSPasteboard, NSPasteboardContentsOptions, NSPasteboardType};
 use objc2_foundation::{NSData, NSString};
 
+use crate::clipboard::lane::ServedClipboard;
 use crate::host::{
     ClearDecision, ExpiredClear, ExpiredEntry, ExpiringRecord, NativeClipboard,
     admit_payload_bytes, admit_text, host_text,
 };
 use crate::owner::apple::MacOSLoop;
 
-use super::worker::{AppleClipboardWorker, ApplePasteboardOps, uti_for_format, uti_for_mime};
+use super::lane::Pasteboard;
+use super::uti::{uti_for_format, uti_for_mime};
 
 /// macOS `NSPasteboard`-backed clipboard driven on the process's
-/// pasteboard lane.
+/// pasteboard thread.
 pub struct MacOSClipboard {
-    worker: AppleClipboardWorker,
+    pasteboard: Pasteboard,
     #[cfg(test)]
-    pasteboard: Option<String>,
+    board: Option<String>,
 }
 
 impl std::fmt::Debug for MacOSClipboard {
@@ -50,7 +52,7 @@ fn string_type() -> Retained<NSPasteboardType> {
     NSPasteboardType::from_str("public.utf8-plain-text")
 }
 
-/// Resolve the pasteboard object for a board name on the lane.
+/// Resolve the pasteboard object for a board name on the thread.
 fn resolve(name: Option<&str>) -> Retained<NSPasteboard> {
     match name {
         None => NSPasteboard::generalPasteboard(),
@@ -62,17 +64,17 @@ fn resolve(name: Option<&str>) -> Retained<NSPasteboard> {
 }
 
 struct MacOSPasteboard {
-    pasteboard: Option<String>,
+    board: Option<String>,
     expiring: ExpiringRecord<isize>,
 }
 
 impl MacOSPasteboard {
     fn with_pasteboard<R>(&self, f: impl FnOnce(&NSPasteboard) -> R) -> R {
-        objc2::rc::autoreleasepool(|_pool| f(&resolve(self.pasteboard.as_deref())))
+        objc2::rc::autoreleasepool(|_pool| f(&resolve(self.board.as_deref())))
     }
 }
 
-impl ApplePasteboardOps for MacOSPasteboard {
+impl ServedClipboard for MacOSPasteboard {
     fn read_text(&mut self) -> ClipboardRead {
         self.with_pasteboard(|pasteboard| {
             let string_type = string_type();
@@ -90,7 +92,7 @@ impl ApplePasteboardOps for MacOSPasteboard {
         })
     }
 
-    fn read_payload(&mut self, ask: &ClipboardAsk) -> ClipboardPayloadRead {
+    fn read(&mut self, ask: &ClipboardAsk) -> ClipboardPayloadRead {
         self.with_pasteboard(|pasteboard| {
             let Some(types) = pasteboard.types() else {
                 return Ok(None);
@@ -175,21 +177,28 @@ impl ApplePasteboardOps for MacOSPasteboard {
             }
 
             for payload in extra {
-                match payload {
-                    TransferPayload::Text(t) => {
-                        let s = NSString::from_str(&t);
-                        let _ = pasteboard.setString_forType(&s, &string_type);
+                let (landed, uti) = match &payload {
+                    TransferPayload::Text(text) => {
+                        let text = NSString::from_str(text);
+                        (
+                            pasteboard.setString_forType(&text, &string_type),
+                            Retained::clone(&string_type),
+                        )
                     }
                     TransferPayload::Html(html) => {
-                        let s = NSString::from_str(&html);
-                        let html_type = NSPasteboardType::from_str("public.html");
-                        let _ = pasteboard.setString_forType(&s, &html_type);
+                        let html = NSString::from_str(html);
+                        let uti = NSPasteboardType::from_str("public.html");
+                        (pasteboard.setString_forType(&html, &uti), uti)
                     }
                     TransferPayload::Custom { mime, bytes } => {
-                        let uti = NSPasteboardType::from_str(uti_for_mime(&mime));
-                        let data = NSData::with_bytes(&bytes);
-                        let _ = pasteboard.setData_forType(Some(&data), &uti);
+                        let data = NSData::with_bytes(bytes);
+                        let uti = NSPasteboardType::from_str(uti_for_mime(mime));
+                        (pasteboard.setData_forType(Some(&data), &uti), uti)
                     }
+                };
+                if !landed {
+                    tracing::error!(%uti, "the pasteboard refused a representation of a write");
+                    return Err(ClipboardError::Unavailable);
                 }
             }
 
@@ -216,16 +225,16 @@ impl ApplePasteboardOps for MacOSPasteboard {
 
 impl MacOSClipboard {
     /// Create a new clipboard instance backed by the general pasteboard on the
-    /// process's pasteboard lane.
+    /// process's pasteboard thread.
     pub fn new() -> Self {
-        tracing::debug!("Created macOS clipboard (NSPasteboard lane)");
+        tracing::debug!("Created macOS clipboard");
         Self {
-            worker: AppleClipboardWorker::new(MacOSPasteboard {
-                pasteboard: None,
+            pasteboard: Pasteboard::new(MacOSPasteboard {
+                board: None,
                 expiring: ExpiringRecord::default(),
             }),
             #[cfg(test)]
-            pasteboard: None,
+            board: None,
         }
     }
 
@@ -233,11 +242,11 @@ impl MacOSClipboard {
     fn for_test(name: impl Into<String>) -> Self {
         let name = name.into();
         Self {
-            worker: AppleClipboardWorker::new(MacOSPasteboard {
-                pasteboard: Some(name.clone()),
+            pasteboard: Pasteboard::new(MacOSPasteboard {
+                board: Some(name.clone()),
                 expiring: ExpiringRecord::default(),
             }),
-            pasteboard: Some(name),
+            board: Some(name),
         }
     }
 }
@@ -256,15 +265,15 @@ impl crate::host::Clipboard<MacOSLoop> for MacOSClipboard {
 
 impl NativeClipboard for MacOSClipboard {
     fn read_text(&self, answer: Resolver<ClipboardRead>) {
-        self.worker.read_text(answer);
+        self.pasteboard.read_text(answer);
     }
 
     fn read(&self, ask: ClipboardAsk, answer: Resolver<ClipboardPayloadRead>) {
-        self.worker.read(ask, answer);
+        self.pasteboard.read(ask, answer);
     }
 
     fn write(&self, write: ClipboardWrite, answer: Resolver<ClipboardWritten>) {
-        self.worker.write(write, answer);
+        self.pasteboard.write(write, answer);
     }
 
     fn concealment(&self) -> Concealment {
@@ -276,11 +285,11 @@ impl NativeClipboard for MacOSClipboard {
     }
 
     fn clear_expired(&self, entry: ExpiredEntry, answer: Resolver<ExpiredClear>) {
-        self.worker.clear_expired(entry, answer);
+        self.pasteboard.clear_expired(entry, answer);
     }
 
     fn clear_expired_before_exit(&self, within: Duration) -> ExpiredClear {
-        self.worker.clear_expired_before_exit(within)
+        self.pasteboard.clear_expired_before_exit(within)
     }
 }
 
@@ -296,6 +305,20 @@ const CONCEALMENT_TYPES: [&str; 2] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How long the pasteboard lane may take to answer.
+    const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+
+    /// What `ask` is answered, settled as an owner turn settles it.
+    fn settled<T: Send + 'static>(ask: impl FnOnce(Resolver<T>)) -> T {
+        let owner = crate::testing::clipboard::SettlingOwner::new();
+        let (mut done, answer) = owner.pending::<T>();
+        ask(answer);
+        owner
+            .settle_within(&mut done, ANSWER_WITHIN)
+            .expect("the pasteboard lane answers in time")
+            .expect("the ask is answered, not abandoned")
+    }
 
     /// Unique board name per test name and per test process.
     fn test_board(name: &str) -> String {
@@ -317,7 +340,7 @@ mod tests {
             Ok(())
         );
         let marked = objc2::rc::autoreleasepool(|_pool| {
-            let pasteboard = resolve(clipboard.pasteboard.as_deref());
+            let pasteboard = resolve(clipboard.board.as_deref());
             let types = pasteboard.types();
             CONCEALMENT_TYPES.iter().all(|marker| {
                 types.as_ref().is_some_and(|types| {
@@ -358,7 +381,7 @@ mod tests {
                     crate::testing::clipboard::read_within(Duration::from_secs(2))(&clipboard);
                 assert!(
                     read.is_some(),
-                    "Read must never be None on the serialized pasteboard lane"
+                    "Read must never be None on the serialized pasteboard thread"
                 );
                 assert!(
                     known_payloads
@@ -380,5 +403,111 @@ mod tests {
             crate::testing::clipboard::read_within(Duration::from_secs(2))(&final_guard).as_deref(),
             Some("final")
         );
+    }
+
+    /// What is written beside the text is read back through the system's
+    /// pasteboard under its own type: the markup, and the bytes of a media
+    /// type the system has no name for. A read is held to its byte limit.
+    #[test]
+    fn markup_and_a_custom_type_cross_the_pasteboard_whole() {
+        use flui_platform::transfer::data::{Mime, TransferLimits};
+
+        let clipboard = MacOSClipboard::for_test(test_board("rich"));
+        let custom = Mime::new("application/x-flui-clipboard-test");
+        let bytes: Arc<[u8]> = Arc::from([0xDE_u8, 0xAD, 0x00, 0xEF, 0x42]);
+        crate::testing::clipboard::write_unobserved(
+            &clipboard,
+            ClipboardWrite::text("plain")
+                .with(TransferPayload::Html("<b>marked</b>".into()))
+                .with(TransferPayload::Custom {
+                    mime: custom.clone(),
+                    bytes: Arc::clone(&bytes),
+                }),
+        );
+        let read = |formats: Vec<ClipboardFormat>, limits: TransferLimits| {
+            settled(|answer| clipboard.read(ClipboardAsk::new(formats, limits), answer))
+        };
+        assert_eq!(
+            read(
+                vec![
+                    ClipboardFormat::Media(Mime::new("image/png")),
+                    ClipboardFormat::Html,
+                    ClipboardFormat::Text,
+                ],
+                TransferLimits::default(),
+            ),
+            Ok(Some(TransferPayload::Html("<b>marked</b>".into()))),
+            "no image is there, and the markup is asked before the text"
+        );
+        assert_eq!(
+            read(
+                vec![ClipboardFormat::Media(custom.clone())],
+                TransferLimits::default(),
+            ),
+            Ok(Some(TransferPayload::Custom {
+                mime: custom.clone(),
+                bytes,
+            }))
+        );
+        assert_eq!(
+            read(
+                vec![ClipboardFormat::Media(custom)],
+                TransferLimits::default().with_max_bytes(2),
+            ),
+            Err(ClipboardError::TooLarge)
+        );
+        assert_eq!(
+            crate::testing::clipboard::read_within(ANSWER_WITHIN)(&clipboard).as_deref(),
+            Some("plain")
+        );
+    }
+
+    /// An expiring entry is cleared while the pasteboard still holds it, and
+    /// neither twice nor from under a later copy: the change count tells
+    /// another owner's copy from the application's own.
+    #[test]
+    fn an_expiring_entry_clears_only_while_the_pasteboard_still_holds_it() {
+        let clipboard = MacOSClipboard::for_test(test_board("expiring"));
+        let read = || crate::testing::clipboard::read_within(ANSWER_WITHIN)(&clipboard);
+        let expiring = || {
+            let write = ClipboardWrite::text("expiring secret").expires_after(
+                flui_platform::ClipboardExpiry::try_new(Duration::from_secs(30))
+                    .expect("thirty seconds expire"),
+            );
+            let entry = write.entry().expect("an expiring write");
+            crate::testing::clipboard::write_unobserved(&clipboard, write);
+            entry
+        };
+        let clear =
+            |entry| settled(|answer| clipboard.clear_expired(ExpiredEntry::Entry(entry), answer));
+
+        let entry = expiring();
+        assert_eq!(read().as_deref(), Some("expiring secret"));
+        assert_eq!(clear(entry), ExpiredClear::Cleared);
+        assert_eq!(read(), None, "the entry is gone");
+        assert_eq!(clear(entry), ExpiredClear::NotHeld, "cleared once");
+
+        let entry = expiring();
+        assert_eq!(read().as_deref(), Some("expiring secret"));
+        objc2::rc::autoreleasepool(|_pool| {
+            let pasteboard = resolve(clipboard.board.as_deref());
+            pasteboard.clearContents();
+            assert!(
+                pasteboard.setString_forType(&NSString::from_str("another's copy"), &string_type())
+            );
+        });
+        assert_eq!(clear(entry), ExpiredClear::NotHeld);
+        assert_eq!(
+            read().as_deref(),
+            Some("another's copy"),
+            "the later copy survives"
+        );
+
+        let _entry = expiring();
+        assert_eq!(
+            clipboard.clear_expired_before_exit(ANSWER_WITHIN),
+            ExpiredClear::Cleared
+        );
+        assert_eq!(read(), None);
     }
 }

@@ -109,11 +109,13 @@ outvotes and a promotion of a load already queued.
 
 ## KTX2 containers
 
-A `KTX 2.0` container decodes like any encoded image (`Image::decode_at`, ADR-0431 §3): at its own
-size whatever its requests ask, with its blocks and mip levels kept for the GPU upload, and its
-first level as RGBA8 where its format decodes on the CPU. The `ktx2-software-decode` feature
-forwards to `flui-painting`'s, which decodes `BC7`, `ETC2` and `ASTC 4x4` too.
-`ktx2_assets_decode_on_the_lanes_at_their_own_size` loads one of each through an asset bundle.
+A `KTX 2.0` container loads like any encoded image (`Image::decode_at`, ADR-0431 §3): at its own
+size whatever its requests ask, as its blocks and mip levels for the GPU upload and no pixels
+(ADR-0474). An entry is charged the blocks of its levels
+(`the_image_cache_charges_a_ktx2_entry_its_blocks`). The `ktx2-software-decode` feature forwards
+to `flui-painting`'s, which lets the engine decode `BC7`, `ETC2` and `ASTC 4x4` levels for a
+device without the format. `ktx2_assets_decode_on_the_lanes_at_their_own_size` loads one of each
+through an asset bundle.
 
 ## One entry per source, at the size its requests need
 
@@ -158,8 +160,8 @@ none, since its key holds its bytes already, and the key's bytes are charged onc
 ## Decoded images are kept, shared and cancelled by their cache
 
 Each cache keeps the decoded images of its loads in its own LRU, one entry per source, bounded by
-the bytes each entry holds (its pixels, the encoded bytes it keeps, and a memory source's key
-bytes) (`ImageCacheConfig::budget`; 256 MiB, 64 MiB on Android, iOS and the web); an entry
+the bytes each entry holds (its pixels with a gain map's samples, `Image::held_bytes`, the encoded
+bytes it keeps, and a memory source's key bytes) (`ImageCacheConfig::budget`; 256 MiB, 64 MiB on Android, iOS and the web); an entry
 whose pixels and key bytes alone pass the budget is handed to its waiters and not kept.
 `get` is the synchronous probe a frame makes before it starts a load: it answers the entry when
 the entry covers the request.
@@ -279,8 +281,10 @@ slot forever, and its 256 MiB body limit; the host's built-in client also gives
 up on a connection and on a silent response after 30 seconds.
 
 Every image decode reads the header first and refuses an
-image whose RGBA8 pixels would pass 256 MiB (128 MiB on Android, iOS and the
-web), which is also the decoder's allocation limit: an image that compresses
+image whose pixels would pass 256 MiB (128 MiB on Android, iOS and the
+web) at their stored depth: four bytes a pixel as RGBA8, eight as the `Rgba16Float`
+copy of an HDR image or one its profile makes wider than sRGB, which is refused before
+that copy is allocated; a JPEG's gain map is decoded only into what its base leaves. This is also the decoder's allocation limit: an image that compresses
 small but decodes huge fails with a typed error instead of allocating. With at
 most four decodes at once, their transient memory stays a few times that.
 `decoded_pixels_are_bounded_before_decoding` decodes a header that declares

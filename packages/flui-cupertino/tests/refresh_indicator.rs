@@ -13,6 +13,7 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_sdk::animation::{Curve, curves};
 use flui_sdk::geometry::Size;
 use flui_sdk::painting::DrawOp;
+use flui_sdk::rendering::layout::Mounted;
 use flui_sdk::widgets::{
     Alternative, ControlSpec, GestureAlternatives, RefreshController, RefreshIndicator,
     RefreshIntent, ScrollController, ScrollView, SingleChildScrollView, SizedBox,
@@ -82,7 +83,7 @@ pub fn a_cupertino_app_refresh_shows_the_activity_indicator() {
     assert!(early > 0.0 && early < 0.35, "an early pull: {early}");
     let opacity = t
         .frame()
-        .read::<RenderOpacity, f64>(&find::root(), RenderOpacity::opacity)
+        .read::<Mounted<RenderOpacity>, f64>(&find::root(), |node| node.configuration().opacity())
         .expect("one indicator fading in");
     assert!(
         (opacity - curves::EASE_IN_OUT.transform(early / 0.35)).abs() < 1e-9,

@@ -2,15 +2,10 @@
 //! delivery, ended in the order of the inbox with a place kept outside its bound, and every
 //! hold released in the owner turn that serves the end.
 
-#![cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the window's own error object is the answer these helpers return"
-    )
-)]
+use std::num::NonZeroU32;
 
 use flui_foundation::PresentationId;
+use flui_foundation::trail::Trail;
 use flui_protocol::clock::{ClockParams, ClockRequest};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::events::{EventFilter, EventName, SubscribeParams, Subscription};
@@ -18,7 +13,7 @@ use flui_protocol::input::{ActionSequence, InputParams, InputSource, JournalPara
 use flui_protocol::method;
 use flui_protocol::overlay::{BuildState, BuildStatusParams};
 use flui_protocol::perf::PerfStartParams;
-use flui_protocol::record::{RecordParams, RecordStopParams, Recording};
+use flui_protocol::record::{RecordParams, RecordStopParams, Recording, RecordingNumber};
 use flui_protocol::session::ClientRole;
 use flui_protocol::tree::WindowId;
 use flui_scheduler::{DemandKind, DemandMask};
@@ -35,7 +30,7 @@ fn shown() -> (UiRuntime, AgentWindow) {
         .attach_root_widget(&SizedBox::new(40.0, 40.0))
         .expect("root attaches");
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .dev_agent_window(ui_runtime.presentation_id(), &Trail::new())
         .expect("the runtime hosts its primary presentation");
     (ui_runtime, window)
 }
@@ -231,7 +226,7 @@ fn a_lease_end_releases_every_hold_in_one_owner_turn() {
     let id = ui_runtime.presentation_id();
     let other_id = ui_runtime.install_second_presentation_for_test();
     let other = ui_runtime
-        .dev_agent_window(other_id)
+        .dev_agent_window(other_id, &Trail::new())
         .expect("the second presentation is vended");
     let watcher = open(&ui_runtime, &other, ClientRole::Observer).expect("an observer");
     let shown = watcher
@@ -408,6 +403,50 @@ fn a_lease_restores_only_the_rate_it_holds() {
     );
 }
 
+/// The registry a window's tree reads says at once whether a run started now moves with the frame
+/// clock: not while a driver holds the motion clock at another rate, nor under reduced motion, nor
+/// in a muted subtree.
+///
+/// Fails if a change of the rate or of the policy does not reach the registry before the next build.
+#[test]
+fn the_registry_knows_whether_runs_move_with_the_clock() {
+    let (ui_runtime, window) = shown();
+    let id = ui_runtime.presentation_id();
+    let state = ui_runtime.presentations.get(id).expect("open");
+    let below = flui_animation::Vsync::new();
+    assert!(!below.runs_in_real_time(), "driven by nobody");
+    let _seat = state.vsync().attach_child(&below).expect("a child");
+    let real = || below.runs_in_real_time();
+    assert!(real(), "as the window begins");
+
+    let lease = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    for (rate, moves) in [(0.0, false), (1.0, true), (0.5, false)] {
+        served(
+            &ui_runtime,
+            lease
+                .call::<method::ClockSet>(clock_rate(window.id(), rate))
+                .expect("room"),
+        )
+        .expect("the rate is set");
+        assert_eq!(real(), moves, "at {rate}");
+    }
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+    assert!(real(), "the lease gave the rate back");
+
+    ui_runtime.set_motion_override(flui_animation::MotionOverride::Reduce);
+    assert!(!real(), "reduced");
+    ui_runtime.set_motion_override(flui_animation::MotionOverride::Full);
+    assert!(real(), "in full");
+    state.set_motion_override(flui_animation::MotionOverride::FollowSystem);
+    state.set_system_motion(flui_platform::MotionPreference::Reduce);
+    assert!(!real(), "reduced by the system");
+    state.set_system_motion(flui_platform::MotionPreference::NoPreference);
+
+    state.vsync().set_muted(true);
+    assert!(!real(), "below a muted registry");
+}
+
 /// The end of the lease whose build status the window draws clears it and asks for the frame
 /// that draws the window without it.
 ///
@@ -555,7 +594,7 @@ fn a_subscription_is_one_hold_of_one_lease() {
             .and_then(|answer| served(&ui_runtime, answer))
     };
 
-    let elsewhere = WindowId::new(std::num::NonZeroU64::new(at.get() + 1).expect("past zero"));
+    let elsewhere = WindowId::from_u64(at.as_u64() + 1).expect("another window");
     let refused =
         subscribe(subscribe_frames(elsewhere)).expect_err("a filter naming another window");
     assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
@@ -706,7 +745,10 @@ fn a_stop_names_its_window_and_answers_the_taps_summary() {
     let refused = served(
         &ui_runtime,
         lease
-            .call::<method::RecordingStop>(RecordStopParams::new(at, recording.recording + 7))
+            .call::<method::RecordingStop>(RecordStopParams::new(
+                at,
+                RecordingNumber::new(NonZeroU32::MAX),
+            ))
             .expect("room"),
     )
     .expect_err("a number the window never gave");
@@ -715,7 +757,7 @@ fn a_stop_names_its_window_and_answers_the_taps_summary() {
         (
             ErrorCode::UnknownHandle,
             Some(flui_protocol::error::HandleKind::Recording),
-            Some((recording.recording + 7).to_string().as_str()),
+            Some(NonZeroU32::MAX.to_string().as_str()),
         ),
         "{refused:?}"
     );
@@ -769,7 +811,11 @@ fn a_runtime_admits_as_many_leases_as_it_keeps_end_places_for() {
     let mut windows = vec![window];
     for _ in 0..MAX_RUNTIME_LEASES {
         let id = ui_runtime.install_second_presentation_for_test();
-        windows.push(ui_runtime.dev_agent_window(id).expect("vended"));
+        windows.push(
+            ui_runtime
+                .dev_agent_window(id, &Trail::new())
+                .expect("vended"),
+        );
     }
     let spare = windows.pop().expect("one window more than the leases");
     let leases: Vec<WindowLease> = windows
@@ -888,7 +934,9 @@ fn a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait() {
     for ending in ["close", "runtime drop"] {
         let (mut ui_runtime, _window) = shown();
         let id = ui_runtime.install_second_presentation_for_test();
-        let window = ui_runtime.dev_agent_window(id).expect("vended");
+        let window = ui_runtime
+            .dev_agent_window(id, &Trail::new())
+            .expect("vended");
         let at = window.id();
         let lease = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
         let recording: Recording = served(
@@ -985,7 +1033,9 @@ fn a_runtime_drop_runs_no_application_tap_before_every_window_is_withdrawn() {
 
     let (mut ui_runtime, window) = shown();
     let second = ui_runtime.install_second_presentation_for_test();
-    let sibling = ui_runtime.dev_agent_window(second).expect("vended");
+    let sibling = ui_runtime
+        .dev_agent_window(second, &Trail::new())
+        .expect("vended");
     let lease = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
     let recording: Recording = served(
         &ui_runtime,
@@ -1194,7 +1244,7 @@ fn a_refused_hold_spends_no_number() {
     )
     .expect("the last subscription ends");
     let next = subscribe().expect("a place came back");
-    assert_eq!(next.subscription, last + 1, "{next:?}");
+    assert_eq!(next.subscription.get(), last.get() + 1, "{next:?}");
 }
 
 /// A recording refused because the runtime registers no more input taps spends no number: after
@@ -1227,7 +1277,7 @@ fn a_recording_refused_for_its_tap_spends_no_number() {
             .expect("room"),
     )
     .expect("the subscription is made");
-    assert_eq!(first.subscription, 1, "{first:?}");
+    assert_eq!(first.subscription.get(), 1, "{first:?}");
 }
 
 /// A window numbers its recordings and subscriptions below 2^32, so a JSON reader that holds a
@@ -1254,7 +1304,7 @@ fn a_hold_number_is_minted_below_two_to_the_thirty_two() {
         )
     };
     let last = subscribe().expect("the last number");
-    assert_eq!(last.subscription, u64::from(u32::MAX), "{last:?}");
+    assert_eq!(last.subscription.get(), u32::MAX, "{last:?}");
     let refused = subscribe().expect_err("past the last number");
     assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
     assert_eq!(
@@ -1303,7 +1353,9 @@ impl Drop for PanicsWhenDropped {
 fn a_lease_dropped_with_its_readers_waker_lets_no_panic_out() {
     let (mut ui_runtime, _window) = shown();
     let id = ui_runtime.install_second_presentation_for_test();
-    let window = ui_runtime.dev_agent_window(id).expect("vended");
+    let window = ui_runtime
+        .dev_agent_window(id, &Trail::new())
+        .expect("vended");
     let lease = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
     assert!(
         ui_runtime.close_presentation_entered(id),
@@ -1396,7 +1448,11 @@ fn a_runtime_admits_thirty_two_observers_and_a_driver_past_them() {
     let mut windows = vec![window];
     for _ in 0..MAX_RUNTIME_OBSERVERS / MAX_WINDOW_OBSERVERS {
         let id = ui_runtime.install_second_presentation_for_test();
-        windows.push(ui_runtime.dev_agent_window(id).expect("vended"));
+        windows.push(
+            ui_runtime
+                .dev_agent_window(id, &Trail::new())
+                .expect("vended"),
+        );
     }
     let observers: Vec<WindowLease> = (0..MAX_RUNTIME_OBSERVERS)
         .map(|n| {
@@ -1476,4 +1532,39 @@ fn a_recording_whose_start_answer_was_dropped_writes_to_the_stream() {
             .any(|row| matches!(row, flui_protocol::input_recording::Row::Preferences(_))),
         "{rows:?}"
     );
+}
+
+/// A recording whose start was withdrawn after the window took it writes its rows into the
+/// lease's stream and is among the lease's holds, so the client that was told the start may have
+/// run finds it and can stop it.
+///
+/// Fails if withdrawing a call the window had taken undoes it, or leaves a hold nobody names.
+#[test]
+fn a_recording_whose_start_was_withdrawn_still_writes_to_its_stream_and_is_listed() {
+    use flui_protocol::events::Event;
+    use flui_view::dev_agent::Withdrawal;
+
+    let (ui_runtime, window) = shown();
+    let at = window.id();
+    let lease = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    let asked = lease
+        .call::<method::RecordingStart>(RecordParams::input(Some(at)))
+        .expect("room");
+    let _report = ui_runtime.drain_commands();
+    assert!(
+        matches!(asked.withdraw(), Withdrawal::Taken),
+        "the window took the call as it drained"
+    );
+    ui_runtime.record_preferences(
+        1,
+        std::sync::Arc::new(flui_platform::SystemPreferences::default()),
+    );
+    let _report = ui_runtime.drain_commands();
+    let recorded = std::iter::from_fn(|| lease.stream().try_next()).any(|event| {
+        matches!(event, Event::RecordingRow(row)
+            if matches!(row.row, flui_protocol::input_recording::Row::Preferences(_)))
+    });
+    assert!(recorded, "the rows are in the stream");
+    let holds = served(&ui_runtime, lease.holds().expect("room")).expect("the holds");
+    assert_eq!(holds.recordings.len(), 1, "{holds:?}");
 }

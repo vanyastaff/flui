@@ -1,81 +1,51 @@
-//! Pipelines for the separable Gaussian and Dual Kawase blur filter passes.
-//!
-//! [`BlurPipeline`] pre-compiles all three blur fragment entry points from one
-//! shared `ShaderModule` (`crate::shaders::BLUR`) at startup:
-//! - `pipeline` (`fs_main`): separable 1D Gaussian H/V pass with full `TileMode`.
-//! - `kawase_down_pipeline` (`fs_kawase_down`): 5-tap Dual Kawase 2x downsample.
-//! - `kawase_up_pipeline` (`fs_kawase_up`): 8-tap Dual Kawase tent 2x upsample.
+//! The pipelines of a blur's passes, one for each entry point of the shader.
 
 use super::generated::blur;
+use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
 
-const _GENERATED_BLUR_UNIFORMS_SIZE_CHECK: () = {
-    assert!(std::mem::size_of::<blur::BlurUniforms>() == 48);
+const _: () = {
+    assert!(std::mem::size_of::<blur::BlurUniforms>() == 160);
+    assert!(std::mem::offset_of!(blur::BlurUniforms, scale) == 0);
+    assert!(std::mem::offset_of!(blur::BlurUniforms, origin) == 8);
+    assert!(std::mem::offset_of!(blur::BlurUniforms, content) == 16);
+    assert!(std::mem::offset_of!(blur::BlurUniforms, interior) == 32);
+    assert!(std::mem::offset_of!(blur::BlurUniforms, texel) == 48);
+    assert!(std::mem::offset_of!(blur::BlurUniforms, direction) == 56);
+    assert!(std::mem::offset_of!(blur::BlurUniforms, tile_mode) == 64);
+    assert!(std::mem::offset_of!(blur::BlurUniforms, far) == 68);
+    assert!(std::mem::offset_of!(blur::BlurUniforms, centre) == 72);
+    assert!(std::mem::offset_of!(blur::BlurUniforms, taps) == 80);
 };
 
-const _GENERATED_BLUR_TEXTURE_SIZE_OFFSET_CHECK: () = {
-    assert!(std::mem::offset_of!(blur::BlurUniforms, texture_size) == 0);
-};
-
-const _GENERATED_BLUR_SIGMA_OFFSET_CHECK: () = {
-    assert!(std::mem::offset_of!(blur::BlurUniforms, sigma) == 8);
-};
-
-const _GENERATED_BLUR_DIRECTION_OFFSET_CHECK: () = {
-    assert!(std::mem::offset_of!(blur::BlurUniforms, direction) == 12);
-};
-
-const _GENERATED_BLUR_CONTENT_RECT_UV_OFFSET_CHECK: () = {
-    assert!(std::mem::offset_of!(blur::BlurUniforms, content_rect_uv) == 16);
-};
-
-const _GENERATED_BLUR_KAWASE_OFFSET_CHECK: () = {
-    assert!(std::mem::offset_of!(blur::BlurUniforms, kawase_offset) == 32);
-};
-
-const _GENERATED_BLUR_TILE_MODE_OFFSET_CHECK: () = {
-    assert!(std::mem::offset_of!(blur::BlurUniforms, tile_mode) == 40);
-};
-
-const _GENERATED_BLUR_PASS_FLAGS_OFFSET_CHECK: () = {
-    assert!(std::mem::offset_of!(blur::BlurUniforms, pass_flags) == 44);
-};
-
-/// AOT-compiled render pipelines for Gaussian and Dual Kawase blur passes.
+/// The pipelines of a blur's passes.
 #[derive(Clone)]
 pub(crate) struct BlurPipeline {
-    /// Separable Gaussian H/V render pipeline (`fs_main`).
-    pub(crate) pipeline: wgpu::RenderPipeline,
-    /// Dual Kawase 5-tap 2x downsample render pipeline (`fs_kawase_down`).
-    pub(crate) kawase_down_pipeline: wgpu::RenderPipeline,
-    /// Dual Kawase 8-tap 2x upsample render pipeline (`fs_kawase_up`).
-    pub(crate) kawase_up_pipeline: wgpu::RenderPipeline,
-    /// Cached group-0 bind-group layout reused across blur passes.
-    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
-    /// Shared linear `ClampToEdge` sampler reused across blur passes.
+    /// Averages the source down to half its size (`fs_halve`).
+    pub(crate) halve: wgpu::RenderPipeline,
+    /// Weighs a row or a column (`fs_gauss`).
+    pub(crate) gauss: wgpu::RenderPipeline,
+    /// Enlarges the source to twice its size (`fs_double`).
+    pub(crate) double: wgpu::RenderPipeline,
+    pub(crate) bind_group_layout: GroupLayout,
+    /// The bilinear clamping sampler every filter shares.
     pub(crate) sampler: wgpu::Sampler,
 }
 
 impl BlurPipeline {
-    /// Build all three blur pipelines for `surface_format` from one `ShaderModule`.
+    /// Builds the pipelines for targets of `surface_format`.
     pub(crate) fn new(
-        gpu: crate::pipelines::PipelineDevice<'_>,
+        gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         samplers: &crate::filters::pass::FilterSamplers,
     ) -> Self {
-        let device = gpu.device();
-        let bind_group_layout = blur::WgpuBindGroup0::get_bind_group_layout(device);
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Blur Pipeline Layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Blur Shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(crate::shaders::BLUR)),
-        });
-
-        let build_variant = |label: &'static str, fs_entry: &'static str| {
+        let bind_group_layout = gpu.bind_group_layout(
+            "Blur Bind Group Layout",
+            blur::WgpuBindGroup0::LAYOUT_DESCRIPTOR.entries,
+        );
+        let pipeline_layout =
+            gpu.pipeline_layout("Blur Pipeline Layout", &[Some(&bind_group_layout)]);
+        let shader = gpu.shader("Blur Shader", crate::shaders::BLUR);
+        let build = |label: &'static str, fs_entry: &'static str| {
             crate::filters::pass::create_fullscreen_replace_pipeline_from_module(
                 gpu,
                 &pipeline_layout,
@@ -86,15 +56,10 @@ impl BlurPipeline {
                 &[],
             )
         };
-
-        let pipeline = build_variant("Blur Gaussian Pipeline", "fs_main");
-        let kawase_down_pipeline = build_variant("Blur Kawase Down Pipeline", "fs_kawase_down");
-        let kawase_up_pipeline = build_variant("Blur Kawase Up Pipeline", "fs_kawase_up");
-
         Self {
-            pipeline,
-            kawase_down_pipeline,
-            kawase_up_pipeline,
+            halve: build("Blur Halve Pipeline", "fs_halve"),
+            gauss: build("Blur Gaussian Pipeline", "fs_gauss"),
+            double: build("Blur Double Pipeline", "fs_double"),
             bind_group_layout,
             sampler: samplers.linear.clone(),
         }

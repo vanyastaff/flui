@@ -2,57 +2,75 @@
 //! method, or one [`Annotate`] impl per method that only annotates, and one place,
 //! [`UiRuntime::serve_lease_call`], that runs any of them through the lease they were asked through.
 //!
-//! Every call reaches the owner as one [`WindowCall`] in one command. What every method needs
-//! around its own work is written once here: the presentation looked up, a panic contained and
-//! answered before it continues, the request counted as invoked or stale, the answer's element
-//! handles recorded, and an error turned into the protocol's error object with the handle it is
-//! about. The dispatch is generated from the protocol's table
-//! ([`flui_protocol::for_each_window_method!`]), so a window method the table gains does not
-//! compile here until it has an impl: one that answers it, or one in `not_answered!` that
+//! Every call reaches the owner as one [`WindowCall`](flui_view::__runtime::WindowCall) in one
+//! command. What every method needs around its own work is written once, in `dispatch`: the
+//! presentation looked up, a panic contained and answered before it continues, the request counted
+//! as invoked or stale, the answer's element handles recorded, and an error turned into the
+//! protocol's error object with the handle it is about. The dispatch is generated from the
+//! protocol's table ([`flui_protocol::for_each_window_method!`]), so a window method the table gains
+//! does not compile here until it has an impl: one that answers it, or one in `not_answered!` that
 //! refuses it `not_supported`.
+//!
+//! # What a handler may leave
+//!
+//! The table names the one kind of hold a method plays through, sets or makes (ADR-0421 §3). Its
+//! handler is given that hold of the call's lease as [`Held`], and [`Held`] of [`hold::Nothing`] where
+//! the method leaves nothing: the dispatch compiles only when the kind the handler asks for is the
+//! one the table names.
 //!
 //! # Annotations
 //!
-//! A method whose effect is [`MethodEffect::Annotates`] changes only what the development tools
-//! draw over the window, and an observer may call it (ADR-0395), so it must reach nothing
-//! else. Its row is dispatched to [`Annotate`], whose handler is given the presentation's
-//! [`BuildBanner`] and its parameters, never a [`ServeContext`], the runtime or the
-//! presentation; and `run_window_method` does not build for an annotating method (an assertion
-//! evaluated when it is instantiated, so `cargo build` reports it and `cargo check` does not), so
-//! a [`Serve`] impl of one is never run. The answer is sent before the frame the change owes is
-//! requested, under the same containment and stale-presentation rules as every other method.
+//! A method whose effect is [`MethodEffect::Annotates`](method::MethodEffect::Annotates) changes
+//! only what the development tools draw over the window, and an observer may call it (ADR-0395), so
+//! it must reach nothing else. Its row is dispatched to [`Annotate`], whose handler is given the
+//! presentation's [`Annotations`] (the build status and the debug overlays asked for) and its
+//! parameters, never a [`ServeContext`], the runtime or the presentation. The dispatch of the other
+//! methods does not build for an annotating one (an assertion evaluated when it is instantiated, so
+//! `cargo build` reports it and `cargo check` does not), so a [`Serve`] impl of one is never run.
+//! The answer is sent before the frame the change owes is requested, under the same containment and
+//! stale-presentation rules as every other method.
 
-use flui_foundation::panic::catch;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
-use flui_foundation::PresentationId;
+use flui_foundation::DebugOverlays;
+use flui_foundation::geometry::{DeviceRect, Size};
 use flui_foundation::panic::FirstPanic;
-use flui_protocol::method::{self, Method, MethodEffect, WindowMethod};
+use flui_protocol::method::{self, Method, WindowMethod};
 use flui_protocol::{
-    act::ActOutcome, act::ActParams, act::ActionRequest, act::ActionabilityParams,
-    clock::ClockParams, clock::ClockState, error::ErrorObject, events::AnnouncementJournal,
-    events::AnnouncementsParams, geometry::LogicalInsets, geometry::LogicalSize,
-    input::InputParams, input::InputPath, input::Journal, input::JournalParams, input::Released,
-    inspect::InspectParams, inspect::InspectReading, locator::LocateParams, locator::Locator,
-    locator::Matches, locator::Target, log::LogJournal, log::LogParams, overlay::BuildStatusParams,
-    session::ClientRole, session::Empty, session::Placement, session::Platform,
-    session::WindowHolds, session::WindowParams, tree::ReadParams, tree::Tree, tree::WindowId,
+    act::ActOutcome, act::ActParams, act::ActionabilityParams, clock::ClockParams,
+    clock::ClockState, events::AnnouncementJournal, events::AnnouncementsParams,
+    geometry::LogicalInsets, geometry::LogicalRect, geometry::LogicalSize, input::InputParams,
+    input::InputPath, input::Journal, input::JournalParams, input::Released,
+    inspect::InspectParams, inspect::InspectReading, locator::DerivedLocator,
+    locator::LocateParams, locator::Locator, locator::LocatorParams, locator::Matches,
+    locator::Target, log::LogJournal, log::LogParams, overlay::BuildState,
+    overlay::BuildStatusParams, overlay::DebugOverlaysParams, session::ClientRole, session::Empty,
+    session::Placement, session::WindowParams, tree::ReadParams, tree::Tree, tree::WindowId,
     wait::Condition, wait::FramesParams, wait::SettledParams, wait::WaitOutcome, wait::WaitParams,
+    window::CaptureSource, window::Environment, window::Pixels, window::Screenshot,
+    window::ScreenshotParams,
 };
-use flui_view::__runtime::{LeaseId, Reply, WindowCall};
+use flui_view::__runtime::LeaseId;
+
+mod dispatch;
+
+pub(super) use dispatch::Dispatching;
+pub(crate) use dispatch::window_answers;
 
 use super::UiRuntime;
 use super::agent::{
     self, AgentError, IssuedHandles, ReplySender, Served, record_issued, record_issued_matches,
     record_issued_outcome, record_issued_wait, send_reply,
 };
+use super::agent_environment;
 use super::agent_input;
 use super::agent_inspect::InspectTarget;
 use super::agent_journal;
+use super::agent_lease::{Held, Kind, hold};
 use super::agent_log;
-use super::commands::DrainReport;
-use crate::build_overlay::{BuildBanner, UnknownBuildState};
+use crate::build_overlay::UnknownBuildState;
 use crate::presentation::PresentationState;
 
 /// What serving a request came to.
@@ -89,7 +107,7 @@ impl PanicAnswer {
 }
 
 /// What a handler serves one request with. Owner thread only.
-pub(super) struct ServeContext<'a, T> {
+pub(super) struct ServeContext<'a, T, K = hold::Nothing> {
     pub(super) runtime: &'a UiRuntime,
     pub(super) state: &'a PresentationState,
     pub(super) window: WindowId,
@@ -101,7 +119,10 @@ pub(super) struct ServeContext<'a, T> {
     /// A panic a step caught and handed back instead of unwinding (the hit-test's): the first
     /// failure, resumed once the request is answered.
     pub(super) caught: FirstPanic,
-    /// The lease the call was asked through: what the call leaves is its.
+    /// The hold its row names, of the lease the call was asked through, and no other of it.
+    pub(super) held: Held<'a, K>,
+    /// That lease, whose end answers what the call parks. It opens no hold: a [`Held`] is made by
+    /// the dispatch alone.
     pub(super) lease: LeaseId,
     /// The role the lease was opened in.
     pub(super) role: ClientRole,
@@ -109,7 +130,7 @@ pub(super) struct ServeContext<'a, T> {
     wake_after: bool,
 }
 
-impl<T> ServeContext<'_, T> {
+impl<T, K> ServeContext<'_, T, K> {
     /// The reply, for a handler that answers later. The context keeps a clone, so a panic
     /// after this still answers; the first answer sent is the one taken.
     pub(super) fn park(&self) -> ReplySender<T> {
@@ -130,6 +151,10 @@ impl<T> ServeContext<'_, T> {
 
 /// How the owner answers a window method.
 pub(super) trait Serve: WindowMethod {
+    /// The kind of hold the row leaves, plays through, sets or makes, as the table names it: the
+    /// dispatch compiles for no other (ADR-0421 §3).
+    type Hold: Kind;
+
     /// Whether this build's windows answer it. A method in `not_answered!` does not.
     const ANSWERS: bool = true;
 
@@ -138,61 +163,66 @@ pub(super) trait Serve: WindowMethod {
 
     /// Serve `params` in `ctx`'s presentation.
     fn serve(
-        ctx: &mut ServeContext<'_, Self::Output>,
+        ctx: &mut ServeContext<'_, Self::Output, Self::Hold>,
         params: Self::Params,
     ) -> Answer<Self::Output>;
 }
 
-/// Runs one row of the table's window methods: a row whose effect is `Annotates` through
-/// `run_annotation`, which needs an [`Annotate`] impl, and any other through
-/// `run_window_method`, which needs a [`Serve`] impl.
-macro_rules! run_row {
-    (Annotates, $runtime:expr, $ty:ident, $presentation:ident, $params:ident, $lease:ident, $role:ident, $reply:ident, $report:ident) => {
-        $runtime.run_annotation::<method::$ty>($presentation, $params, $lease, $reply, $report)
-    };
-    ($effect:ident, $runtime:expr, $ty:ident, $presentation:ident, $params:ident, $lease:ident, $role:ident, $reply:ident, $report:ident) => {
-        $runtime.run_window_method::<method::$ty>(
-            $presentation,
-            $params,
-            $lease,
-            $role,
-            $reply,
-            $report,
-        )
-    };
-}
-
-/// Whether this build's windows answer one row of the table's window methods: an annotating
-/// row always, since dispatch does not compile without its [`Annotate`] impl, and any other as
-/// its [`Serve`] impl says.
-macro_rules! answers_row {
-    (Annotates, $ty:ident) => {
-        true
-    };
-    ($effect:ident, $ty:ident) => {
-        <method::$ty as Serve>::ANSWERS
-    };
-}
-
 /// How the owner answers a window method that only annotates the window
-/// ([`MethodEffect::Annotates`]): from the presentation's annotations alone (module docs,
+/// ([`MethodEffect::Annotates`](method::MethodEffect::Annotates)): from the presentation's annotations alone (module docs,
 /// "Annotations").
 pub(super) trait Annotate: WindowMethod {
-    /// Applies `params` to `banner`: the answer, and whether what the window draws changed.
+    /// The kind of hold the row leaves, as the table names it: the dispatch compiles for no other.
+    type Hold: Kind;
+
+    /// Applies `params` to `annotations`: the answer, and whether what the window draws
+    /// changed.
     fn annotate(
-        banner: &BuildBanner,
+        annotations: Annotations<'_, Self::Hold>,
         params: Self::Params,
     ) -> Result<(Self::Output, bool), AgentError>;
 }
 
+/// What the development tools draw over one window, and nothing else of it.
+pub(super) struct Annotations<'a, K> {
+    presentation: &'a PresentationState,
+    /// The hold the row names, of the lease the call was asked through.
+    held: Held<'a, K>,
+}
+
+impl Annotations<'_, hold::Overlay> {
+    /// Shows `state` as the build status, the latest report whichever lease reported before; the
+    /// lease whose report it is clears it when it ends (ADR-0421 §1). Whether what the window draws
+    /// changed.
+    fn report(&self, state: BuildState) -> Result<bool, UnknownBuildState> {
+        let banner = &self.presentation.build_banner;
+        let changed = banner.report(state)?;
+        self.held.show(banner.is_shown());
+        Ok(changed)
+    }
+}
+
+impl<K> Annotations<'_, K> {
+    /// Asks the raster side for `overlays` over the window's frames; whether they changed.
+    fn set_debug_overlays(&self, overlays: DebugOverlays) -> bool {
+        let changed = self.presentation.debug_overlays() != overlays;
+        if changed {
+            self.presentation.set_debug_overlays(overlays);
+        }
+        changed
+    }
+}
+
 impl Annotate for method::OverlayShowBuildStatus {
+    type Hold = hold::Overlay;
+
     /// Shows the report; `Succeeded` clears what is shown. A report the window refuses changes
     /// nothing.
     fn annotate(
-        banner: &BuildBanner,
+        annotations: Annotations<'_, Self::Hold>,
         params: BuildStatusParams,
     ) -> Result<(Empty, bool), AgentError> {
-        match banner.report(params.state) {
+        match annotations.report(params.state) {
             Ok(changed) => Ok((Empty::default(), changed)),
             Err(UnknownBuildState) => Err(AgentError::InvalidArgument {
                 reason: "this app's windows do not know that build state",
@@ -201,285 +231,27 @@ impl Annotate for method::OverlayShowBuildStatus {
     }
 }
 
-impl UiRuntime {
-    /// Runs the annotating method `M` on `params` in `presentation` and answers `reply`: the
-    /// handler is given the presentation's annotations and nothing else, and the frame a change
-    /// owes is requested once the answer is sent (module docs, "Annotations").
-    fn run_annotation<M: Annotate>(
-        &self,
-        presentation: PresentationId,
-        params: M::Params,
-        lease: LeaseId,
-        reply: Reply<M::Output>,
-        report: &mut DrainReport,
-    ) {
-        const {
-            assert!(
-                matches!(<M as Method>::EFFECT, MethodEffect::Annotates),
-                "only a method that annotates is served from the annotations alone"
-            );
-        };
-        let window = super::agent::window_of(presentation);
-        let Some(state) = self.presentations.get(presentation) else {
-            // Accepted earlier, but the presentation closed first.
-            reply.send(Err(AgentError::PresentationGone.into_error(window)));
-            report.dropped_stale += 1;
-            return;
-        };
-        // An annotation reports no element handle.
-        let reply = ReplySender::new(reply, window, super::agent::issued_of(state), |_, _| {});
-        let annotated = catch(|| M::annotate(&state.build_banner, params));
-        match annotated {
-            Ok(result) => {
-                report.invoked += 1;
-                let changed = matches!(result, Ok((_, true)));
-                if result.is_ok() {
-                    // The window draws the latest report, and the lease whose report it is
-                    // clears it when it ends (ADR-0421 §1).
-                    let shown = state.build_banner.is_shown();
-                    Self::with_leases(state, |leases| leases.set_overlay(shown.then_some(lease)));
-                }
-                send_reply(&reply, None, result.map(|(output, _)| output));
-                if changed {
-                    // The wake reaches the platform, which must not stand between the request
-                    // and its answer.
-                    self.request_redraw_for(state);
-                }
-            }
-            Err(payload) => {
-                self.fail_agent_job(&reply, None, Err(AgentError::Panicked), payload);
-            }
-        }
-    }
+impl Annotate for method::OverlaySetDebugOverlays {
+    type Hold = hold::Nothing;
 
-    /// Runs `M` on `params` in `presentation` and answers `reply`: see the module docs.
-    fn run_window_method<M: Serve>(
-        &self,
-        presentation: PresentationId,
-        params: M::Params,
-        lease: LeaseId,
-        role: ClientRole,
-        reply: Reply<M::Output>,
-        report: &mut DrainReport,
-    ) {
-        // An annotating method is served from the annotations alone (`run_annotation`), never
-        // with the context a `Serve` handler gets.
-        const {
-            assert!(
-                !matches!(<M as Method>::EFFECT, MethodEffect::Annotates),
-                "a method that annotates is served by `Annotate`, not `Serve`"
-            );
-        };
-        let window = super::agent::window_of(presentation);
-        let Some(state) = self.presentations.get(presentation) else {
-            // Accepted earlier, but the presentation closed first.
-            reply.send(Err(AgentError::PresentationGone.into_error(window)));
-            report.dropped_stale += 1;
-            return;
-        };
-        if !role.may_call(<M as Method>::EFFECT) {
-            // Only the window's driver lease acts (ADR-0421 §1): an observer's lease holds no
-            // input and no clock rate.
-            reply.send(Err(
-                AgentError::NotDriver { method: M::NAME }.into_error(window)
-            ));
-            report.invoked += 1;
-            return;
-        }
-        let issued = super::agent::issued_of(state);
-        let mut ctx = ServeContext {
-            runtime: self,
-            state,
-            window,
-            reply: ReplySender::new(reply, window, Rc::clone(&issued), M::record),
-            issued,
-            if_panics: PanicAnswer(RefCell::new(AgentError::Panicked)),
-            caught: FirstPanic::new(),
-            lease,
-            role,
-            wake_after: false,
-        };
-        let served = catch(|| M::serve(&mut ctx, params));
-        let ServeContext {
-            reply,
-            if_panics,
-            caught,
-            wake_after,
-            ..
-        } = ctx;
-        match (served, caught.into_caught()) {
-            (Ok(answer), None) => {
-                let stale = matches!(answer, Answer::Now(Err(AgentError::PresentationGone)));
-                if stale {
-                    report.dropped_stale += 1;
-                } else {
-                    report.invoked += 1;
-                }
-                if let Answer::Now(result) = answer {
-                    send_reply(&reply, None, result);
-                }
-                if wake_after {
-                    self.wake_frame();
-                }
-            }
-            // A step caught a panic and answered with its own failure: that answer goes, and the
-            // caught panic continues.
-            (Ok(Answer::Now(result)), Some(payload)) => {
-                self.fail_agent_job(&reply, None, result, payload);
-            }
-            // The handler answered its reply or handed it on (to a held act, a queued
-            // injection, a parked reading) before the panic was caught: what has it answers
-            // it, once, so nothing is answered here and the panic continues.
-            (Ok(Answer::Later), Some(payload)) => {
-                report.invoked += 1;
-                let mut first = FirstPanic::from(payload);
-                if wake_after || self.has_queued_work() {
-                    first.contain(|| self.sender_prototype.wake_owner());
-                }
-                first.resume();
-            }
-            // A caught panic is the first failure; one after it is discarded, contained.
-            (Err(second), Some(payload)) => {
-                drop(second);
-                self.fail_agent_job(&reply, None, Err(if_panics.take()), payload);
-            }
-            (Err(payload), None) => {
-                self.fail_agent_job(&reply, None, Err(if_panics.take()), payload);
-            }
-        }
+    /// Draws exactly the overlays whose flag is set, and none of the others.
+    fn annotate(
+        annotations: Annotations<'_, Self::Hold>,
+        params: DebugOverlaysParams,
+    ) -> Result<(Empty, bool), AgentError> {
+        let flags = [
+            (params.damage, DebugOverlays::DAMAGE),
+            (params.recorded, DebugOverlays::RECORDED),
+            (params.layer_bounds, DebugOverlays::LAYER_BOUNDS),
+        ];
+        let overlays = flags
+            .into_iter()
+            .filter(|(wanted, _)| *wanted)
+            .fold(DebugOverlays::NONE, |shown, (_, overlay)| {
+                shown.union(overlay)
+            });
+        Ok((Empty::default(), annotations.set_debug_overlays(overlays)))
     }
-
-    /// Answers `call`, asked through `lease`, at the owner's drain: the window method it is, run
-    /// in `presentation`. A lease no longer in the table (its end or the window's close took it)
-    /// is answered `gone`.
-    pub(super) fn serve_lease_call(
-        &self,
-        presentation: PresentationId,
-        lease: LeaseId,
-        call: WindowCall,
-        report: &mut DrainReport,
-    ) {
-        // The ask of what the lease holds is the one call that is no window method.
-        let call = match call.open_holds() {
-            Ok(reply) => return self.serve_holds(presentation, lease, &reply, report),
-            Err(call) => call,
-        };
-        let window = super::agent::window_of(presentation);
-        let state = self.presentations.get(presentation);
-        let role = state
-            .and_then(|state| Self::with_leases(state, |leases| leases.role_of(lease)).flatten());
-        let Some(role) = role else {
-            let gone = if state.is_some() {
-                AgentError::LeaseEnded
-            } else {
-                AgentError::PresentationGone
-            };
-            refuse_call(call, &gone.into_error(window));
-            report.dropped_stale += 1;
-            return;
-        };
-        macro_rules! dispatch {
-            ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {{
-                $(
-                    let call = match call.open::<method::$ty>() {
-                        Ok((params, reply)) => {
-                            return run_row!(
-                                $effect, self, $ty, presentation, params, lease, role, reply, report
-                            );
-                        }
-                        Err(call) => call,
-                    };
-                )+
-                unreachable!("BUG: a window call is one of the table's window methods: {call:?}");
-            }};
-        }
-        flui_protocol::for_each_window_method!(dispatch)
-    }
-
-    /// Answers the ask of what `lease` holds in `presentation` (`session.holds`, ADR-0421 §6) in
-    /// the drain that takes it: the lease's record and the input it holds now, with
-    /// `input_queued` set while input its earlier calls queued is still to play. A lease no
-    /// longer in the table is answered `gone`. A panic while the record is read answers the ask
-    /// `platform` (`AgentError::Panicked`) before it continues, so the asker never finds the reply
-    /// dropped unsent while the owner lives.
-    fn serve_holds(
-        &self,
-        presentation: PresentationId,
-        lease: LeaseId,
-        reply: &Reply<WindowHolds>,
-        report: &mut DrainReport,
-    ) {
-        let window = super::agent::window_of(presentation);
-        let read = catch(|| {
-            if self.presentations.get(presentation).is_none() {
-                return Err(AgentError::PresentationGone);
-            }
-            self.lease_holds(presentation, lease)
-                .ok_or(AgentError::LeaseEnded)
-        });
-        match read {
-            Ok(answer) => {
-                if answer.is_ok() {
-                    report.invoked += 1;
-                } else {
-                    report.dropped_stale += 1;
-                }
-                // The asker's waker runs contained inside the send.
-                reply.send(answer.map_err(|error| error.into_error(window)));
-            }
-            Err(payload) => {
-                report.invoked += 1;
-                let mut first = FirstPanic::from(payload);
-                first.contain(|| reply.send(Err(AgentError::Panicked.into_error(window))));
-                if self.has_queued_work() {
-                    // The owner wake runs contained before the panic continues.
-                    first.contain(|| self.sender_prototype.wake_owner());
-                }
-                first.resume();
-            }
-        }
-    }
-}
-
-/// Answers `call` with `error`, whichever window method it is, or the ask of a lease's holds.
-fn refuse_call(call: WindowCall, error: &ErrorObject) {
-    let call = match call.open_holds() {
-        Ok(reply) => {
-            reply.send(Err(error.clone()));
-            return;
-        }
-        Err(call) => call,
-    };
-    macro_rules! refuse {
-        ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {{
-            $(
-                let call = match call.open::<method::$ty>() {
-                    Ok((_, reply)) => {
-                        reply.send(Err(error.clone()));
-                        return;
-                    }
-                    Err(call) => call,
-                };
-            )+
-            unreachable!("BUG: a window call is one of the table's window methods: {call:?}");
-        }};
-    }
-    flui_protocol::for_each_window_method!(refuse)
-}
-
-/// Whether this build's windows answer the window method named `name`: a method of the table
-/// with an impl that answers it.
-#[must_use]
-pub fn window_answers(name: &str) -> bool {
-    macro_rules! answers {
-        ($($ty:ident = $name:literal, $effect:ident, $tier:ident, $params:ty => $output:ty;)+) => {
-            match name {
-                $($name => answers_row!($effect, $ty),)+
-                _ => false,
-            }
-        };
-    }
-    flui_protocol::for_each_window_method!(answers)
 }
 
 /// Window methods this build's windows do not answer yet: each answers `not_supported`, naming
@@ -487,6 +259,8 @@ pub fn window_answers(name: &str) -> bool {
 macro_rules! not_answered {
     ($($ty:ident),+ $(,)?) => {$(
         impl Serve for method::$ty {
+            type Hold = hold::Nothing;
+
             const ANSWERS: bool = false;
 
             fn serve(_: &mut ServeContext<'_, Self::Output>, _: Self::Params) -> Answer<Self::Output> {
@@ -499,14 +273,194 @@ macro_rules! not_answered {
     )+};
 }
 
-not_answered!(WindowScreenshot, WindowRenderedScreenshot,);
+not_answered!(WindowRenderedScreenshot,);
+
+impl Serve for method::WindowScreenshot {
+    type Hold = hold::Nothing;
+
+    /// Copies the window's retained working image without drawing a frame,
+    /// converting to 8-bit sRGB RGBA and answering with
+    /// [`CaptureSource::Presented`] (ADR-0472 §4). Hosts that draw no pixels
+    /// (headless) install no snapshot handler and keep answering
+    /// `not_supported`.
+    fn serve(
+        ctx: &mut ServeContext<'_, Screenshot>,
+        params: ScreenshotParams,
+    ) -> Answer<Screenshot> {
+        let Some(handler) = ctx.runtime.window_snapshot.clone() else {
+            return Answer::Now(Err(AgentError::NotSupported {
+                capability: Self::NAME,
+                reason: "this host draws no pixels",
+            }));
+        };
+        let media = ctx.state.media_query.snapshot();
+        let scale = media.device_pixel_ratio;
+        let captured = params
+            .region
+            .map(|asked| captured_region(asked, media.size, scale))
+            .transpose();
+        let (region, device_region) = match captured {
+            Ok(captured) => captured.unzip(),
+            Err(refused) => return Answer::Now(Err(refused)),
+        };
+        let address = flui_foundation::PresentationAddress {
+            ui_runtime_id: ctx.runtime.id(),
+            presentation_id: ctx.state.id(),
+        };
+        let reply = ctx.park();
+        handler(
+            address,
+            device_region,
+            Box::new(move |answer| {
+                let outcome = match answer {
+                    crate::snapshot::WindowSnapshotAnswer::Pixels(pixels) => {
+                        match pixels.to_rgba8_srgb() {
+                            Some(srgb_bytes) => {
+                                let screenshot = Screenshot::new(
+                                    CaptureSource::Presented,
+                                    pixels.width,
+                                    pixels.height,
+                                    scale,
+                                    Pixels::rgba8(srgb_bytes),
+                                )
+                                .frame(Some(pixels.frame_epoch))
+                                .region(region);
+                                Ok(screenshot)
+                            }
+                            None => Err(AgentError::SnapshotGone {
+                                reason: "unsupported snapshot pixel format",
+                            }),
+                        }
+                    }
+                    crate::snapshot::WindowSnapshotAnswer::Refused(refusal) => Err(match refusal {
+                        crate::snapshot::WindowSnapshotRefusal::NoImage => {
+                            AgentError::SnapshotGone {
+                                reason: "the window is covered or hidden and kept no picture, or a plugin draws it",
+                            }
+                        }
+                        crate::snapshot::WindowSnapshotRefusal::DeviceLost => {
+                            AgentError::SnapshotGone {
+                                reason: "GPU device lost",
+                            }
+                        }
+                        crate::snapshot::WindowSnapshotRefusal::SlotGone => {
+                            AgentError::SnapshotGone {
+                                reason: "window slot is gone",
+                            }
+                        }
+                        crate::snapshot::WindowSnapshotRefusal::TimedOut => {
+                            AgentError::SnapshotTimedOut
+                        }
+                        crate::snapshot::WindowSnapshotRefusal::Busy => AgentError::SnapshotBusy,
+                        crate::snapshot::WindowSnapshotRefusal::TooLarge => {
+                            AgentError::InvalidArgument {
+                                reason: "requested snapshot exceeds maximum size",
+                            }
+                        }
+                    }),
+                };
+                send_reply(&reply, None, outcome);
+            }),
+        );
+        Answer::Later
+    }
+}
+
+/// The part of `asked` inside a window of `size` logical pixels, and the device pixels it covers
+/// at `scale`: a capture says which region it holds, so a pixel of one that reached past the
+/// window's edge is still found in the window.
+fn captured_region(
+    asked: LogicalRect,
+    size: Size,
+    scale: f64,
+) -> Result<(LogicalRect, DeviceRect), AgentError> {
+    let edges = [asked.x, asked.y, asked.width, asked.height];
+    if !edges.iter().all(|edge| edge.is_finite()) || asked.width <= 0.0 || asked.height <= 0.0 {
+        return Err(AgentError::InvalidArgument {
+            reason: "screenshot region has zero area or non-finite bounds",
+        });
+    }
+    let (right, bottom) = (asked.x + asked.width, asked.y + asked.height);
+    let inside = asked.x >= 0.0 && asked.y >= 0.0 && right <= size.width && bottom <= size.height;
+    let part = if inside {
+        // As it was asked for: a width found again from its edges can differ in its last digit.
+        asked
+    } else {
+        let (left, top) = (asked.x.max(0.0), asked.y.max(0.0));
+        LogicalRect::new(
+            left,
+            top,
+            right.min(size.width) - left,
+            bottom.min(size.height) - top,
+        )
+    };
+    let device = logical_to_device_region(part, scale).ok_or(AgentError::InvalidArgument {
+        reason: "screenshot region lies outside the window",
+    })?;
+    Ok((part, device))
+}
+
+/// Converts a logical screenshot region to device pixels at `scale`, rounded
+/// out (`floor` for origin, `ceil` for far edge), returning `None` for
+/// non-finite or zero-area regions (ADR-0472 §4).
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "finite device coordinates clamped into i32 range"
+)]
+fn logical_to_device_region(logical: LogicalRect, scale: f64) -> Option<DeviceRect> {
+    if !scale.is_finite()
+        || scale <= 0.0
+        || !logical.x.is_finite()
+        || !logical.y.is_finite()
+        || !logical.width.is_finite()
+        || !logical.height.is_finite()
+        || logical.width <= 0.0
+        || logical.height <= 0.0
+    {
+        return None;
+    }
+    let left = (logical.x * scale).floor();
+    let top = (logical.y * scale).floor();
+    let right = ((logical.x + logical.width) * scale).ceil();
+    let bottom = ((logical.y + logical.height) * scale).ceil();
+    if !left.is_finite() || !top.is_finite() || !right.is_finite() || !bottom.is_finite() {
+        return None;
+    }
+    let min_i = f64::from(i32::MIN);
+    let max_i = f64::from(i32::MAX);
+    if left < min_i || top < min_i || right > max_i || bottom > max_i {
+        return None;
+    }
+    let min_x = left as i32;
+    let min_y = top as i32;
+    let max_x = right as i32;
+    let max_y = bottom as i32;
+    let width = max_x.checked_sub(min_x)?;
+    let height = max_y.checked_sub(min_y)?;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some(DeviceRect::from_min_max(
+        flui_foundation::geometry::Point::new(min_x, min_y),
+        flui_foundation::geometry::Point::new(max_x, max_y),
+    ))
+}
+
+impl Serve for method::WindowEnvironment {
+    type Hold = hold::Nothing;
+
+    fn serve(ctx: &mut ServeContext<'_, Environment>, _: WindowParams) -> Answer<Environment> {
+        Answer::Now(agent_environment::read(ctx.runtime, ctx.state, ctx.window))
+    }
+}
 
 impl Serve for method::WindowPlacement {
+    type Hold = hold::Nothing;
+
     /// The surface's logical size, scale and safe area as the presentation's root media query
-    /// holds them, the platform whose conventions the runtime installs above its root, and
-    /// whether the window is shown and focused as the host last reported. Where the surface
-    /// sits on screen is the platform's to say, which this runtime is not told, so `position` is
-    /// left out: an OS lane locates the window itself.
+    /// holds them, and whether the window is shown and focused as the host last reported. Where
+    /// the surface sits on screen is the platform's to say, which this runtime is not told, so
+    /// `position` is left out: an OS lane locates the window itself.
     fn serve(ctx: &mut ServeContext<'_, Placement>, _: WindowParams) -> Answer<Placement> {
         let media = ctx.state.media_query.snapshot();
         let size = LogicalSize::new(media.size.width, media.size.height);
@@ -520,30 +474,13 @@ impl Serve for method::WindowPlacement {
                 safe.bottom,
                 safe.left,
             ));
-        Answer::Now(Ok(match wire_platform(ctx.state.platform) {
-            Some(platform) => placement.platform(platform),
-            None => placement,
-        }))
+        Answer::Now(Ok(placement))
     }
 }
 
-/// The wire's name for the platform whose conventions a presentation follows; `None` for one a
-/// later contract adds that the wire does not name yet.
-fn wire_platform(platform: flui_platform::TargetPlatform) -> Option<Platform> {
-    use flui_platform::TargetPlatform;
-    Some(match platform {
-        TargetPlatform::Android => Platform::Android,
-        TargetPlatform::iOS => Platform::Ios,
-        TargetPlatform::Linux => Platform::Linux,
-        TargetPlatform::MacOS => Platform::Macos,
-        TargetPlatform::Windows => Platform::Windows,
-        TargetPlatform::Fuchsia => Platform::Fuchsia,
-        TargetPlatform::Unknown => Platform::Neutral,
-        _ => return None,
-    })
-}
-
 impl Serve for method::WindowSnapshot {
+    type Hold = hold::Nothing;
+
     fn record(tree: &Tree, issued: &mut IssuedHandles) {
         record_issued(tree, issued);
     }
@@ -556,14 +493,19 @@ impl Serve for method::WindowSnapshot {
 }
 
 impl Serve for method::InputInject {
+    type Hold = hold::Input;
+
     fn record(outcome: &ActOutcome, issued: &mut IssuedHandles) {
         record_issued_outcome(outcome, issued);
     }
 
     /// Plays the actions through the call's lease, one tick per frame boundary, and answers once
     /// a frame has passed since the last one, with the reading the call asks for.
-    fn serve(ctx: &mut ServeContext<'_, ActOutcome>, params: InputParams) -> Answer<ActOutcome> {
-        let lease = ctx.lease;
+    fn serve(
+        ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
+        params: InputParams,
+    ) -> Answer<ActOutcome> {
+        let through = ctx.held.through();
         if params
             .via
             .is_some_and(|via| via.require && via.prefer != InputPath::Synthetic)
@@ -581,12 +523,15 @@ impl Serve for method::InputInject {
             Err(error) => return Answer::Now(Err(error)),
         };
         let injecting = agent_input::Injecting {
-            lease,
+            through,
             script,
             element: None,
             snapshot: params.snapshot,
             before,
+            trail: None,
             deadline: None,
+            follows: None,
+            value_of: None,
         };
         ctx.runtime
             .queue_injection(ctx.state, injecting, ctx.park());
@@ -595,15 +540,22 @@ impl Serve for method::InputInject {
 }
 
 impl Serve for method::InputReleaseActions {
+    type Hold = hold::Input;
+
     /// Lets go what the call's lease holds once the work queued before it has run.
-    fn serve(ctx: &mut ServeContext<'_, Released>, _: WindowParams) -> Answer<Released> {
-        let lease = ctx.lease;
-        ctx.runtime.queue_release(ctx.state, lease, ctx.park());
+    fn serve(
+        ctx: &mut ServeContext<'_, Released, hold::Input>,
+        _: WindowParams,
+    ) -> Answer<Released> {
+        let through = ctx.held.through();
+        ctx.runtime.queue_release(ctx.state, through, ctx.park());
         Answer::Later
     }
 }
 
 impl Serve for method::ElementLocate {
+    type Hold = hold::Nothing;
+
     fn record(matches: &Matches, issued: &mut IssuedHandles) {
         record_issued_matches(matches, issued);
     }
@@ -613,7 +565,30 @@ impl Serve for method::ElementLocate {
     }
 }
 
+impl Serve for method::ElementLocator {
+    type Hold = hold::Nothing;
+
+    fn serve(
+        ctx: &mut ServeContext<'_, DerivedLocator>,
+        params: LocatorParams,
+    ) -> Answer<DerivedLocator> {
+        let issued = ctx.was_issued(params.element.element);
+        Answer::Now(agent::derive_locator(
+            ctx.state,
+            ctx.window,
+            params.element,
+            issued,
+        ))
+    }
+}
+
+/// How long a window that draws has for the frame that takes an action's reading, before the action
+/// is answered without it. Far past a frame of any display: it is for a window hidden meanwhile.
+const FRAME_COMES_WITHIN: Duration = Duration::from_secs(1);
+
 impl Serve for method::ElementPerformAction {
+    type Hold = hold::Nothing;
+
     fn record(outcome: &ActOutcome, issued: &mut IssuedHandles) {
         record_issued_outcome(outcome, issued);
     }
@@ -621,10 +596,10 @@ impl Serve for method::ElementPerformAction {
     /// The target is resolved and the action run in this one turn, so the element acted on is
     /// the one the locator matched on the tree the action starts on.
     fn serve(ctx: &mut ServeContext<'_, ActOutcome>, params: ActParams) -> Answer<ActOutcome> {
-        let (element, issued) = match params.target {
+        let (element, issued) = match &params.target {
             Target::Element(element) => (element.element, ctx.was_issued(element.element)),
             // The element comes from the tree the action runs on.
-            Target::Locator(locator) => match resolve(ctx, &locator) {
+            Target::Locator(locator) => match resolve(ctx, locator) {
                 Ok(element) => (element, true),
                 Err(error) => return Answer::Now(Err(error)),
             },
@@ -640,14 +615,14 @@ impl Serve for method::ElementPerformAction {
                 }));
             }
         };
-        let mut request = ActionRequest::new(element, params.action);
-        request.value = params.value;
+        let snapshot = params.snapshot;
+        let request = params.request(element);
         ctx.if_panics.set(AgentError::ResolvePanicked { element });
         let served = agent::act(
             ctx.state,
             ctx.window,
             &request,
-            params.snapshot,
+            snapshot,
             issued,
             &ctx.if_panics,
         );
@@ -657,9 +632,18 @@ impl Serve for method::ElementPerformAction {
                 // The reading is owed once the effect settled; the reply waits with it.
                 let reply = ctx.park();
                 let (runtime, state) = (ctx.runtime, ctx.state);
-                // No act holds it, so it has no deadline of its own: a window that draws no
-                // frame answers it when a newer reading displaces it or the window closes.
-                runtime.park_act_read(state, owed, ctx.lease, None, reply, &mut ctx.caught);
+                // The action has run. A window that draws no frame answers without the reading a
+                // frame's time from now, so an action on a hidden window is not left unanswered.
+                // One that draws takes it at its next frame, which an owner turn may come before
+                // (on iOS every wake is one), and answers without it only if it stops drawing.
+                let now = state.clock().now();
+                let answer_by = if runtime.draws_agent_frames(state) {
+                    now.checked_add(FRAME_COMES_WITHIN).unwrap_or(now)
+                } else {
+                    now
+                };
+                let owed_until = Some(answer_by);
+                runtime.park_act_read(state, owed, ctx.lease, owed_until, reply, &mut ctx.caught);
                 Answer::Later
             }
             Err(error) => Answer::Now(Err(error)),
@@ -676,6 +660,8 @@ fn resolve<T>(
 }
 
 impl Serve for method::ElementActionability {
+    type Hold = hold::Nothing;
+
     fn serve(
         ctx: &mut ServeContext<'_, flui_protocol::act::Actionability>,
         params: ActionabilityParams,
@@ -690,6 +676,8 @@ impl Serve for method::ElementActionability {
 }
 
 impl Serve for method::WaitUntil {
+    type Hold = hold::Nothing;
+
     fn record(outcome: &WaitOutcome, issued: &mut IssuedHandles) {
         record_issued_wait(outcome, issued);
     }
@@ -698,6 +686,11 @@ impl Serve for method::WaitUntil {
     /// frame or turn that makes it hold, or from the host's list after a turn (settledness, its
     /// deadline, the idle end).
     fn serve(ctx: &mut ServeContext<'_, WaitOutcome>, params: WaitParams) -> Answer<WaitOutcome> {
+        if let Some(refused) =
+            super::agent_events::refuse_awaited_events(ctx.window, &params.condition)
+        {
+            return Answer::Now(Err(refused));
+        }
         ctx.if_panics.set(AgentError::Malformed);
         ctx.runtime
             .park_agent_wait(ctx.state, params, ctx.lease, ctx.park(), &ctx.if_panics);
@@ -706,6 +699,8 @@ impl Serve for method::WaitUntil {
 }
 
 impl Serve for method::WaitSettled {
+    type Hold = hold::Nothing;
+
     fn record(outcome: &WaitOutcome, issued: &mut IssuedHandles) {
         record_issued_wait(outcome, issued);
     }
@@ -726,6 +721,8 @@ impl Serve for method::WaitSettled {
 }
 
 impl Serve for method::WaitFrames {
+    type Hold = hold::Nothing;
+
     fn record(outcome: &WaitOutcome, issued: &mut IssuedHandles) {
         record_issued_wait(outcome, issued);
     }
@@ -754,6 +751,8 @@ fn inspect_now(
 }
 
 impl Serve for method::InspectWidgetTree {
+    type Hold = hold::Nothing;
+
     fn serve(
         ctx: &mut ServeContext<'_, InspectReading>,
         params: InspectParams,
@@ -763,6 +762,8 @@ impl Serve for method::InspectWidgetTree {
 }
 
 impl Serve for method::InspectRenderTree {
+    type Hold = hold::Nothing;
+
     fn serve(
         ctx: &mut ServeContext<'_, InspectReading>,
         params: InspectParams,
@@ -772,6 +773,8 @@ impl Serve for method::InspectRenderTree {
 }
 
 impl Serve for method::InspectLayerTree {
+    type Hold = hold::Nothing;
+
     /// Parked for the next scene the window shows.
     fn serve(
         ctx: &mut ServeContext<'_, InspectReading>,
@@ -784,36 +787,29 @@ impl Serve for method::InspectLayerTree {
 }
 
 impl Serve for method::ClockSet {
-    fn serve(ctx: &mut ServeContext<'_, ClockState>, params: ClockParams) -> Answer<ClockState> {
-        let applied = ctx.state.apply_motion(params.request);
-        let result = match applied {
-            Ok((state, demand)) => {
-                // The rate is the driver lease's hold: its end puts the clock back at its own.
-                let leased = ctx.state.leased_motion_rate();
-                let lease = ctx.lease;
-                UiRuntime::with_leases(ctx.state, |leases| {
-                    if let Some(holds) = leases.driver_mut(lease) {
-                        holds.clock = leased;
-                    }
-                });
-                if demand {
-                    // An accepted inspection sample outlives animation pause or run completion.
-                    ctx.state
-                        .clock()
-                        .mark_demand(flui_scheduler::DemandKind::Host);
-                    ctx.wake_frame_after();
-                }
-                Ok(state)
+    type Hold = hold::Clock;
+
+    fn serve(
+        ctx: &mut ServeContext<'_, ClockState, hold::Clock>,
+        params: ClockParams,
+    ) -> Answer<ClockState> {
+        let result = ctx.held.apply(params.request).map(|(state, demand)| {
+            if demand {
+                // An accepted inspection sample outlives animation pause or run completion.
+                ctx.state
+                    .clock()
+                    .mark_demand(flui_scheduler::DemandKind::Host);
+                ctx.wake_frame_after();
             }
-            Err(_) => Err(AgentError::InvalidArgument {
-                reason: "motion rate must be finite and non-negative",
-            }),
-        };
+            state
+        });
         Answer::Now(result)
     }
 }
 
 impl Serve for method::WindowAnnouncements {
+    type Hold = hold::Nothing;
+
     fn serve(
         ctx: &mut ServeContext<'_, AnnouncementJournal>,
         params: AnnouncementsParams,
@@ -827,12 +823,16 @@ impl Serve for method::WindowAnnouncements {
 }
 
 impl Serve for method::InputJournal {
+    type Hold = hold::Nothing;
+
     fn serve(ctx: &mut ServeContext<'_, Journal>, params: JournalParams) -> Answer<Journal> {
         Answer::Now(Ok(agent_journal::read(ctx.state, &params)))
     }
 }
 
 impl Serve for method::WindowLog {
+    type Hold = hold::Nothing;
+
     fn serve(ctx: &mut ServeContext<'_, LogJournal>, params: LogParams) -> Answer<LogJournal> {
         Answer::Now(Ok(agent_log::read(ctx.state, &params)))
     }

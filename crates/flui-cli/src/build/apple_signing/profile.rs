@@ -119,6 +119,12 @@ pub(crate) struct ProvisioningProfile {
     application_identifier: String,
     /// `ExpirationDate`.
     expires: plist::Date,
+    /// `ProvisionedDevices`: whether the profile lists the devices that run
+    /// what it signs, as a development and an ad hoc one do.
+    lists_devices: bool,
+    /// `ProvisionsAllDevices`: whether any device runs what it signs, an
+    /// enterprise's own applications.
+    all_devices: bool,
     /// `Entitlements`: the allowlist of what a bundle may claim.
     entitlements: plist::Dictionary,
 }
@@ -199,6 +205,11 @@ impl ProvisioningProfile {
             certificates,
             application_identifier,
             expires,
+            lists_devices: top.contains_key("ProvisionedDevices"),
+            all_devices: top
+                .get("ProvisionsAllDevices")
+                .and_then(plist::Value::as_boolean)
+                .unwrap_or(false),
             entitlements,
         })
     }
@@ -211,6 +222,13 @@ impl ProvisioningProfile {
         self.application_identifier
             .split_once('.')
             .map_or(self.application_identifier.as_str(), |(prefix, _)| prefix)
+    }
+
+    /// Whether the App Store takes what this profile signs: it names no
+    /// device, neither one by one nor all of them.
+    #[must_use]
+    pub(crate) fn is_for_the_app_store(&self) -> bool {
+        !self.lists_devices && !self.all_devices
     }
 
     /// The profile's own `get-task-allow` on `platform`, which the bundle

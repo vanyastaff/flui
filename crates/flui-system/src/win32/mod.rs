@@ -28,6 +28,8 @@ mod autostart;
 #[expect(unsafe_code, reason = "the common item dialogs are COM objects")]
 mod dialogs;
 mod grants;
+#[expect(unsafe_code, reason = "an icon made of two GDI bitmaps")]
+mod icon;
 #[expect(unsafe_code, reason = "the jump list is a COM object")]
 mod jump_list;
 #[expect(unsafe_code, reason = "the shell's launch, reveal and trash calls")]
@@ -36,12 +38,21 @@ pub(crate) mod launcher;
 mod message_box;
 #[expect(unsafe_code, reason = "a dialog thread's dismissal window")]
 mod modal;
+#[expect(unsafe_code, reason = "the application's name in the registry")]
+mod notifications;
 #[expect(unsafe_code, reason = "the version and system information calls")]
 mod os;
+#[expect(unsafe_code, reason = "the data protection calls and their memory")]
+mod secrets;
 #[expect(unsafe_code, reason = "the share sheet's interop call")]
 mod share;
 #[expect(unsafe_code, reason = "RegisterHotKey and its message-only window")]
 pub(crate) mod shortcuts;
+#[expect(
+    unsafe_code,
+    reason = "Shell_NotifyIcon, a menu and the window that hears them"
+)]
+pub(crate) mod status_icons;
 #[expect(
     unsafe_code,
     reason = "ITaskbarList3, the button's subclass and its icon"
@@ -59,7 +70,7 @@ use std::os::windows::ffi::OsStrExt as _;
 
 use flui_platform::capability::{ProviderContext, WindowRef};
 use flui_platform::launch::Launcher;
-use flui_platform::{SystemFailure, Unsupported};
+use flui_platform::{AppDataDir, SystemFailure, Unsupported};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
 
@@ -67,10 +78,16 @@ use crate::autostart::Autostart;
 use crate::dialog::{FileDialogs, MessageBoxes};
 use crate::grant::Grants;
 use crate::jump_list::JumpList;
+use crate::notifications::Notifications;
+use crate::notifications::lane::LaneNotifications;
+use crate::off_owner::OffOwner;
 use crate::os::Os;
-use crate::providers::{Providers, Provision};
+use crate::providers::{NO_APP_ID, Providers, Provision};
+use crate::secrets::Secrets;
+use crate::secrets::lane::{LaneSecrets, blocking};
 use crate::share::Share;
 use crate::shortcuts::GlobalShortcuts;
+use crate::status_icon::StatusIcons;
 use crate::taskbar::TaskbarEntry;
 use crate::user_dirs::UserDirs;
 
@@ -187,6 +204,42 @@ pub(crate) fn providers() -> Providers {
         grants: Provision::provided(|ctx: &ProviderContext<'_>| {
             Ok::<_, Unsupported>(Grants::new(
                 grants::WindowsGrants::new(ctx.runtime_local::<ShellThreads>()),
+                ctx,
+            ))
+        }),
+        notifications: Provision::provided(|ctx: &ProviderContext<'_>| {
+            let app = ctx.app_id().ok_or(Unsupported::new(NO_APP_ID))?;
+            let name = ctx.app_name().unwrap_or_else(|| app.as_str().to_owned());
+            Notifications::try_new(
+                LaneNotifications::new(
+                    ctx,
+                    crate::notifications::lane::blocking(
+                        OffOwner::clone(&OffOwner::of(ctx)),
+                        move || notifications::Toasts::new(app.clone(), name.clone()),
+                    ),
+                ),
+                ctx,
+            )
+        }),
+        status_icons: Provision::provided(|ctx: &ProviderContext<'_>| {
+            Ok::<_, Unsupported>(StatusIcons::new(
+                status_icons::WindowsStatusArea::new(
+                    ctx.runtime_local::<status_icons::StatusThread>(),
+                ),
+                ctx,
+            ))
+        }),
+        secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
+            let app = ctx.app_id().ok_or(Unsupported::new(NO_APP_ID))?;
+            let app =
+                AppDataDir::try_new(app.as_str()).expect("BUG: an application's id names a folder");
+            Ok::<_, Unsupported>(Secrets::new(
+                LaneSecrets::new(
+                    ctx,
+                    blocking(OffOwner::clone(&OffOwner::of(ctx)), move || {
+                        secrets::store(&app)
+                    }),
+                ),
                 ctx,
             ))
         }),

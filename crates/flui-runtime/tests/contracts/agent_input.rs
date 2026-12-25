@@ -14,22 +14,31 @@ use flui_interaction::events::{
     Code, InputValueError, PointerEvent, PointerKind, make_down_event, make_move_event,
     make_up_event,
 };
+use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::testing::input::KeyEventBuilder;
-use flui_platform::PlatformInput;
+use flui_platform::input::keyboard::{
+    ImeComposition, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
+};
+use flui_platform::text::store::{
+    LockGrant, LockTiming, TextStoreEdit,
+    utf16::{Utf16Offset, Utf16Range},
+};
+use flui_platform::{EventTime, ImeEvent, PlatformInput};
 use flui_protocol::method::{self, InputInject, InputReleaseActions};
 use flui_protocol::{
     act::ActOutcome, act::EffectKind, act::EffectUnit, act::JournalSpan, error::ErrorCode,
     error::ErrorObject, events::Event, events::EventFilter, events::EventName,
-    geometry::LogicalPoint, input::ActionSequence, input::DeviceClass, input::InputKind,
-    input::InputParams, input::InputPath, input::InputPolicy, input::InputSource, input::Journal,
-    input::JournalEntry, input::JournalParams, input::KeyAction, input::PointerAction,
-    input::PointerButton, input::PointerDevice, input::Released, input::TrackpadAction,
-    session::ClientRole, session::WindowParams,
+    geometry::LogicalPoint, input::ActionSequence, input::DeviceClass, input::InputCount,
+    input::InputKind, input::InputParams, input::InputPath, input::InputPolicy, input::InputSource,
+    input::Journal, input::JournalEntry, input::JournalParams, input::KeyAction,
+    input::PointerAction, input::PointerButton, input::PointerDevice, input::Released,
+    input::TrackpadAction, session::ClientRole, session::WindowParams, wait::Condition,
+    wait::WaitEnd, wait::WaitParams,
 };
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
-use flui_widgets::{Listener, SizedBox};
+use flui_widgets::{EditableText, Listener, SizedBox, TextEditingController};
 
 /// What the window's listener saw, in order.
 type Seen = Rc<RefCell<Vec<&'static str>>>;
@@ -52,12 +61,25 @@ fn opened<V>(view: &V) -> (HeadlessHost, HeadlessDevAgent, AgentWindow)
 where
     V: flui_view::View + Clone + 'static,
 {
+    opened_in(HeadlessWindow::new(200, 200), view)
+}
+
+/// `shown`, filled by `view`, as [`opened`] opens a window.
+fn opened_in<V>(shown: HeadlessWindow, view: &V) -> (HeadlessHost, HeadlessDevAgent, AgentWindow)
+where
+    V: flui_view::View + Clone + 'static,
+{
+    let (mut host, agent, window) = handed_over(HeadlessHost::new(shown));
+    host.attach(view).expect("mount");
+    let _ = host.pump(Duration::from_millis(16));
+    (host, agent, window)
+}
+
+/// `host`, whose window an agent is handed now.
+fn handed_over(host: HeadlessHost) -> (HeadlessHost, HeadlessDevAgent, AgentWindow) {
     let windows = Arc::new(CrossThreadMutex::new(Vec::new()));
     let mut agent = HeadlessDevAgent::attach(Windows(Arc::clone(&windows)));
-    let host = HeadlessHost::new(HeadlessWindow::new(200, 200)).with_dev_agent(&mut agent);
-    host.attach(view).expect("mount");
-    let mut host = host;
-    let _ = host.pump(Duration::from_millis(16));
+    let host = host.with_dev_agent(&mut agent);
     let window = windows
         .lock()
         .pop()
@@ -1532,6 +1554,199 @@ fn step(entry: &JournalEntry) -> (DeviceClass, InputKind, Option<(f64, f64)>, bo
     )
 }
 
+/// The counts are of what the platform delivered, one act the same on every platform: an agent's
+/// own input is journaled and left out, a text counts its UTF-16 code units and not the keys that
+/// typed it, and what only some keyboards add counts nothing.
+#[test]
+fn the_counts_are_the_platforms_input_and_the_text_it_typed() {
+    let (mut host, _agent, window, _seen) = shown();
+    let lease = host
+        .lease(&window, ClientRole::Driver)
+        .expect("an open window leases its input");
+    let mut tap = inject(
+        &lease,
+        vec![
+            pointer(vec![to(50.0, 50.0), down(), up()]),
+            InputSource::Text { text: "ab".into() },
+        ],
+    );
+    answered(&mut host, &mut tap, 10).0.expect("the act plays");
+    let injected = read_journal(&mut host, &window, None, None);
+    assert!(!injected.entries.is_empty() && injected.entries.iter().all(|entry| entry.injected));
+    assert_eq!((&injected.counts[..], injected.typed), (&[][..], 0));
+
+    const FIRST: KeyState = KeyState::Down(KeyPress::First);
+    const NONE: Modifiers = Modifiers::NONE;
+    let event = |state, key: Key, modifiers| {
+        KeyEvent::new(state, key, Code::Unidentified, EventTime::from_nanos(1))
+            .with_modifiers(modifiers)
+    };
+    let key = |state, key, modifiers| PlatformInput::Keyboard(event(state, key, modifiers));
+    let char = |text: &str| Key::character(text);
+    let named = Key::Named;
+    let composing = event(FIRST, char("n"), NONE).with_composition(ImeComposition::Active);
+    let alt_gr = Modifiers::CONTROL | Modifiers::ALT;
+    let repeat = KeyState::Down(KeyPress::AutoRepeat);
+    // What was delivered, the text it types and the kind it counts as.
+    let rows = [
+        (
+            "a character",
+            key(FIRST, char("É"), Modifiers::SHIFT),
+            1,
+            None,
+        ),
+        // macOS hands a window with no field a run of text as one key.
+        (
+            "a word as one key",
+            key(FIRST, char("Hello"), NONE),
+            5,
+            None,
+        ),
+        ("held down", key(repeat, char("é"), NONE), 0, None),
+        ("let go", key(KeyState::Up, char("é"), NONE), 0, None),
+        ("Shift", key(FIRST, named(NamedKey::Shift), NONE), 0, None),
+        (
+            "Shift let go",
+            key(KeyState::Up, named(NamedKey::Shift), NONE),
+            0,
+            None,
+        ),
+        (
+            "a shortcut",
+            key(FIRST, char("a"), Modifiers::CONTROL),
+            0,
+            Some(InputKind::KeyDown),
+        ),
+        (
+            "a shortcut let go",
+            key(KeyState::Up, char("a"), Modifiers::CONTROL),
+            0,
+            None,
+        ),
+        (
+            "AltGr as Windows says it",
+            key(FIRST, char("@"), alt_gr),
+            1,
+            None,
+        ),
+        ("Enter", key(FIRST, named(NamedKey::Enter), NONE), 1, None),
+        (
+            "Enter let go",
+            key(KeyState::Up, named(NamedKey::Enter), NONE),
+            0,
+            Some(InputKind::KeyUp),
+        ),
+        ("Tab", key(FIRST, named(NamedKey::Tab), NONE), 1, None),
+        (
+            "Escape",
+            key(FIRST, named(NamedKey::Escape), NONE),
+            0,
+            Some(InputKind::KeyDown),
+        ),
+        ("a space", key(FIRST, char(" "), NONE), 1, None),
+        (
+            "a space let go, which presses a button",
+            key(KeyState::Up, char(" "), NONE),
+            0,
+            Some(InputKind::KeyUp),
+        ),
+        (
+            "a key an input method composes with",
+            PlatformInput::Keyboard(composing),
+            0,
+            None,
+        ),
+        (
+            "a commit",
+            PlatformInput::Ime(ImeEvent::Commit("日本😀".into())),
+            4,
+            None,
+        ),
+    ];
+    let (mut typed, mut counts) = (0, Vec::<InputCount>::new());
+    for (what, input, types, counted) in rows {
+        host.dispatch(input);
+        typed += types;
+        if let Some(kind) = counted {
+            match counts.iter_mut().find(|count| count.kind == kind) {
+                Some(count) => count.count += 1,
+                None => counts.push(InputCount::new(kind, 1)),
+            }
+        }
+        let journal = read_journal(&mut host, &window, None, Some(0));
+        assert_eq!(journal.typed, typed, "{what}");
+        assert_eq!(journal.counts, counts, "{what}");
+    }
+    let mut wait = |units| {
+        let params = WaitParams::new(window.id(), Condition::Typed(units)).timeout_ms(1);
+        let mut reply = lease
+            .call::<method::WaitUntil>(params)
+            .expect("the inbox has room");
+        answered(&mut host, &mut reply, 4).0.expect("an answer").end
+    };
+    assert_eq!(wait(typed), WaitEnd::Satisfied);
+    assert_eq!(wait(typed + 1), WaitEnd::Unsatisfied);
+}
+
+/// A text the platform writes into the focused field itself, as Windows, macOS and the mobile
+/// systems do, is typed text though no input of the window carries it: a wait for it ends once it is
+/// there. What was written before the agent was handed the window is not counted.
+#[test]
+fn a_text_the_platform_writes_into_a_field_is_typed() {
+    let node = FocusNode::new();
+    let controller = TextEditingController::new();
+    let field = EditableText::new(controller.clone(), Rc::clone(&node));
+    let shown = HeadlessWindow::new(200, 200).with_text_store_host();
+    let mut host = HeadlessHost::new(shown);
+    host.attach(&field).expect("mount");
+    let _ = host.pump(Duration::from_millis(16));
+    let _ = node.request_focus();
+    let _ = host.pump(Duration::from_millis(16));
+    let write = |host: &HeadlessHost, at: usize, text: &'static str| {
+        let store = host
+            .text_store_host()
+            .and_then(|host| host.focused_store())
+            .expect("the field's store is focused");
+        let at = Utf16Offset::new(at);
+        let range = Utf16Range::try_new(at, at).expect("a caret");
+        let _ = store
+            .request_lock(
+                LockGrant::read_write(move |session: &mut dyn TextStoreEdit| {
+                    session
+                        .replace(range, text)
+                        .expect("the caret is in the text");
+                }),
+                LockTiming::Sync,
+            )
+            .expect("nothing else holds the store");
+    };
+    write(&host, 0, "earlier ");
+    let (mut host, _agent, window) = handed_over(host);
+    let typed = |host: &mut HeadlessHost| read_journal(host, &window, None, Some(0)).typed;
+    assert_eq!(typed(&mut host), 0);
+
+    let lease = host
+        .lease(&window, ClientRole::Driver)
+        .expect("an open window leases its input");
+    let params = WaitParams::new(window.id(), Condition::Typed(4)).timeout_ms(1_000);
+    let mut wait = lease
+        .call::<method::WaitUntil>(params)
+        .expect("the inbox has room");
+    write(&host, 8, "日本");
+    let _ = host.pump(Duration::from_millis(16));
+    assert_eq!(typed(&mut host), 2);
+    write(&host, 10, "😀");
+    let ended = answered(&mut host, &mut wait, 4).0.expect("an answer").end;
+    assert_eq!(ended, WaitEnd::Satisfied);
+    assert_eq!(controller.text(), "earlier 日本😀");
+    let journal = read_journal(&mut host, &window, None, None);
+    assert_eq!(
+        (journal.typed, journal.entries.len()),
+        (4, 0),
+        "{journal:?}"
+    );
+}
+
 /// The journal lists the input the window was delivered, the platform's and the agent's alike,
 /// in order, each with the next sequence number; the agent's are marked injected, and an
 /// injection's answer names the entries it made.
@@ -1579,6 +1794,54 @@ fn the_journal_lists_what_the_window_was_delivered_and_an_injection_names_its_en
         Some(JournalSpan { from: 4, to: 5 }),
         "the injection names the entries its ticks made"
     );
+}
+
+/// What a client that sends input by another road asks: how much the window was delivered so
+/// far, with no entry listed, and an answer held until it was delivered more.
+#[test]
+fn a_wait_for_input_ends_with_the_input_that_makes_its_count() {
+    let (mut host, _agent, window, _seen) = shown();
+    let at = Offset::new(20.0, 30.0);
+    host.dispatch(native(make_down_event(at, PointerKind::Mouse)));
+    host.dispatch(native(make_up_event(at, PointerKind::Mouse)));
+    let before = read_journal(&mut host, &window, None, Some(0));
+    assert!(before.entries.is_empty() && before.span.is_none());
+    assert_eq!(before.last, 2);
+    assert_eq!(
+        before.counts,
+        [
+            InputCount::new(InputKind::PointerDown, 1),
+            InputCount::new(InputKind::PointerUp, 1),
+        ]
+    );
+    assert_eq!(before.count(InputKind::KeyDown), 0);
+
+    let lease = host
+        .lease(&window, ClientRole::Observer)
+        .expect("an observer's lease");
+    let presses = |count| {
+        let condition = Condition::Input(InputCount::new(InputKind::PointerDown, count));
+        lease
+            .call::<method::WaitUntil>(WaitParams::new(window.id(), condition).timeout_ms(60_000))
+            .expect("the inbox has room")
+    };
+    let mut already = presses(1);
+    let ended = answered(&mut host, &mut already, 1).0.expect("an answer");
+    assert_eq!(
+        ended.end,
+        WaitEnd::Satisfied,
+        "it was delivered before the wait began"
+    );
+
+    let mut second = presses(3);
+    let _ = host.pump(Duration::from_millis(16));
+    host.dispatch(native(make_down_event(at, PointerKind::Mouse)));
+    let _ = host.pump(Duration::from_millis(16));
+    assert!(second.try_take().is_none(), "two presses of three");
+    host.dispatch(native(make_up_event(at, PointerKind::Mouse)));
+    host.dispatch(native(make_down_event(at, PointerKind::Mouse)));
+    let ended = answered(&mut host, &mut second, 2).0.expect("an answer");
+    assert_eq!(ended.end, WaitEnd::Satisfied);
 }
 
 /// A virtual pointer is injected as a pointer of no physical device: the window sees a contact

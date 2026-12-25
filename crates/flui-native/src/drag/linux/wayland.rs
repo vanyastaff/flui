@@ -22,11 +22,14 @@
 //!   3; copy before it) against the cached feedback; a refusal, or no
 //!   action, ends the hover and the window hears `Exited`. An accepted drop
 //!   keeps the offer until the target concludes it, which `finish`es it
-//!   (version 3) and destroys it.
+//!   (version 3) and destroys it. One whose target went without the data it
+//!   asked for is destroyed unfinished, which cancels its source. Before
+//!   version 3 an offer has no `finish` and drops only copies, so its end
+//!   says nothing of the data and no source deletes anything for it.
 //! - **Fetching.** A request asks the offer to write the representation's
 //!   type into a pipe (`receive`), which a thread of its own reads, bounded
 //!   by the request's limit and [`TRANSFER_TIMEOUT`]. At most
-//!   [`MAX_FETCHES`] read at once and more wait their turn; a fetch whose
+//!   [`MAX_TRANSFERS`] read at once and more wait their turn; a fetch whose
 //!   offer retires answers [`TransferError::SourceGone`] at once, and keeps
 //!   its place until the loop's turn after its thread ends. The thread only
 //!   reads: it hands its outcome back (`SourceGone` if it unwinds first) and
@@ -55,16 +58,15 @@ use std::rc::{self, Rc};
 use rustc_hash::FxHashMap;
 use std::os::fd::AsFd as _;
 use std::sync::Arc;
-use std::time::Duration;
 
 use flui_foundation::geometry::Point;
 use flui_foundation::panic::{FirstPanic, discard_payload};
 use flui_foundation::sync::CrossThreadMutex as Mutex;
 use flui_foundation::{DataTransferId, IdMint};
 use flui_platform::transfer::data::{
-    DataTransferOffer, DragTransport, DropFeedback, RepresentationDescriptor, RepresentationIndex,
-    TransferActions, TransferCompleter, TransferError, TransferLimits, TransferPayload,
-    TransferRequest,
+    DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor,
+    RepresentationIndex, TransferActions, TransferCompleter, TransferError, TransferLimits,
+    TransferPayload, TransferRequest,
 };
 use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{DragDropEvent, PlatformInput, WindowId};
@@ -76,24 +78,13 @@ use wayland_client::protocol::wl_seat::WlSeat;
 use web_time::Instant;
 
 use crate::drag::offers::{Kind, OfferTable, representations, too_large};
+use crate::host::{MAX_TRANSFERS, MAX_WAITING_TRANSFERS, TRANSFER_TIMEOUT};
 use crate::owner::linux::wayland::{DragWindow, LastInput, WaylandDrag};
 use crate::owner::window_delivery::WindowDelivery;
 use crate::transfer::linux::wayland::pipe::{self, PipeError};
 use crate::transfer::linux::wayland::{DataDevices, DragListener, DragWire, OfferTold};
 
 mod source;
-
-/// How long a fetch waits for the source to write its answer.
-const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// The most fetches reading at once, a thread each; more wait.
-/// At most this many fetches run at once on a seat; more wait in `waiting`.
-const MAX_FETCHES: usize = 4;
-
-/// At most this many requests wait for a fetch slot; a request past this cap
-/// is refused [`TransferError::Busy`]. Dropped requests are pruned before
-/// checking the cap so cancelled waiters do not starve new ones.
-const MAX_WAITING: usize = 64;
 
 /// `wl_data_offer.set_actions` and `finish` exist from version 3.
 const ACTIONS_VERSION: u32 = 3;
@@ -165,6 +156,8 @@ struct Offer {
     answered: Option<(Option<TransferActions>, Option<String>)>,
     /// The action the drop took, once dropped.
     dropped: Option<TransferActions>,
+    /// The target has the drop's data: its source may be told that it is done.
+    taken: bool,
 }
 
 impl Offer {
@@ -194,14 +187,15 @@ impl Offer {
         self.answered = Some(answer);
     }
 
-    /// The offer goes: `finish`ed when the drop took an action the source
-    /// was told it accepts (version 3), then destroyed.
+    /// The offer goes: `finish`ed where the target has the data and the source was
+    /// told that its action is accepted, then destroyed. Destroyed unfinished, it
+    /// cancels its source. Both are of version 3.
     fn end(self) {
         let accepted = self
             .answered
             .as_ref()
             .is_some_and(|(action, mime)| action.is_some() && mime.is_some());
-        if self.dropped.is_some() && accepted && self.proxy.version() >= ACTIONS_VERSION {
+        if self.taken && accepted && self.proxy.version() >= ACTIONS_VERSION {
             self.proxy.finish();
         }
         self.proxy.destroy();
@@ -239,7 +233,7 @@ struct State {
     windows: Vec<(WindowId, wayland_client::protocol::wl_surface::WlSurface)>,
     hover: Option<Hover>,
     offers: FxHashMap<DataTransferId, Offer>,
-    /// The fetches reading, at most [`MAX_FETCHES`].
+    /// The fetches reading, at most [`MAX_TRANSFERS`].
     fetches: Vec<Fetch>,
     /// Requests waiting for a fetch to end.
     waiting: VecDeque<Wanted>,
@@ -348,7 +342,7 @@ impl State {
 /// once its pipe is read, posts its ticket and outcome here and wakes the
 /// loop, whose turn answers the request and starts the next waiting fetch
 /// ([`SeatDrag::deliver`]). It holds one outcome per fetch at most, so
-/// [`MAX_FETCHES`]; once the drag is released it keeps none.
+/// [`MAX_TRANSFERS`]; once the drag is released it keeps none.
 struct Fetched {
     /// Wakes the loop, which delivers the outcomes.
     wake: Box<dyn Fn() + Send + Sync>,
@@ -470,7 +464,7 @@ impl DragListener for SeatDrag {
 impl SeatDrag {
     /// Start the waiting requests the fetches have room for.
     fn start_waiting(&self, state: &mut State, after: &mut After) {
-        while state.fetches.len() < MAX_FETCHES {
+        while state.fetches.len() < MAX_TRANSFERS {
             let Some(wanted) = state.waiting.pop_front() else {
                 return;
             };
@@ -545,7 +539,7 @@ impl SeatDrag {
     ) -> Rc<Self> {
         let drag = Rc::new(Self {
             state: RefCell::default(),
-            writers: pipe::Writers::new(source::MAX_WRITERS),
+            writers: pipe::Writers::new(MAX_TRANSFERS),
             fetched: Arc::new(Fetched {
                 wake,
                 mailbox: Mutex::default(),
@@ -685,6 +679,7 @@ impl SeatDrag {
                         position,
                         answered: None,
                         dropped: None,
+                        taken: false,
                     },
                 );
                 state.hover = Some(Hover {
@@ -842,9 +837,8 @@ impl SeatDrag {
                 .offers
                 .get(&id)
                 .is_some_and(|offer| offer.dropped.is_some())
-                && let Some(mut offer) = state.retire(id, &mut after)
+                && let Some(offer) = state.retire(id, &mut after)
             {
-                offer.dropped = None;
                 after.ended.push(offer);
             }
         }
@@ -997,8 +991,7 @@ impl WaylandDrag for SeatDrag {
             }
             let ids: Vec<DataTransferId> = state.offers.keys().copied().collect();
             for id in ids {
-                if let Some(mut offer) = state.retire(id, &mut after) {
-                    offer.dropped = None;
+                if let Some(offer) = state.retire(id, &mut after) {
                     after.ended.push(offer);
                 }
             }
@@ -1046,7 +1039,7 @@ impl DragTransport for SeatDrag {
                     index: representation,
                 }));
             };
-            // Prune cancelled waiters before enforcing `MAX_WAITING`, dropping
+            // Prune cancelled waiters before enforcing `MAX_WAITING_TRANSFERS`, dropping
             // cancelled completers after the borrow ends (ADR-0287).
             let mut pruned_completers = Vec::new();
             let mut kept = std::collections::VecDeque::with_capacity(state.waiting.len());
@@ -1058,7 +1051,7 @@ impl DragTransport for SeatDrag {
                 }
             }
             state.waiting = kept;
-            let busy = state.waiting.len() >= MAX_WAITING;
+            let busy = state.waiting.len() >= MAX_WAITING_TRANSFERS;
             let request = if busy {
                 TransferRequest::ready(Err(TransferError::Busy))
             } else {
@@ -1098,11 +1091,14 @@ impl DragTransport for SeatDrag {
         }
     }
 
-    fn conclude_drop(&self, id: DataTransferId) {
+    fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion) {
         let mut after = After::default();
         {
             let mut state = self.state.borrow_mut();
-            if let Some(offer) = state.retire(id, &mut after) {
+            if let Some(mut offer) = state.retire(id, &mut after) {
+                // Finishing an offer that never dropped is an error of the protocol.
+                let dropped = offer.dropped.is_some();
+                offer.taken = dropped && conclusion == DropConclusion::Taken;
                 match state.hover.as_mut() {
                     // Concluded while it hovers: refused from now on, its
                     // offer kept until the drag leaves.

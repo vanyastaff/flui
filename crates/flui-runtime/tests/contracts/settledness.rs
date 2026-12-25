@@ -12,6 +12,7 @@ use std::time::Duration;
 use flui_foundation::panic::payload_text;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::{CountingWaker, panicking_waker};
+use flui_foundation::trail::Trail;
 use flui_foundation::{ManualClock, MonotonicClock};
 use flui_platform::PlatformWindow;
 use flui_protocol::method::{WaitFrames, WaitSettled, WaitUntil};
@@ -19,7 +20,7 @@ use flui_protocol::wait::{
     ClearedBy, Condition, FramesParams, SettleScope, SettledParams, UnsettledReason, WaitEnd,
     WaitOutcome, WaitParams,
 };
-use flui_protocol::{locator::Locator, tree::WindowId};
+use flui_protocol::{input::InputCount, input::InputKind, locator::Locator, tree::WindowId};
 use flui_runtime::dev_agent::{AgentWindowSource, DevAgentHost};
 use flui_runtime::owner::{OwnerEffects, OwnerHost, RecoveryState, RuntimeOperation};
 use flui_runtime::presentation::PresentationWindow;
@@ -155,7 +156,11 @@ fn mounted_runtime_built(
     runtime
         .attach_root_widget(&flui_widgets::SizedBox::square(10.0))
         .expect("the root mounts");
-    let agent = DevAgentHost::attach(AgentWindowSource::dev_agent(), [Box::new(Serving) as _]);
+    let agent = DevAgentHost::attach(
+        AgentWindowSource::dev_agent(),
+        Trail::new(),
+        [Box::new(Serving) as _],
+    );
     let window = agent
         .vend(&runtime, runtime.presentation_id())
         .expect("a serving hook is vended the window");
@@ -308,6 +313,27 @@ fn only_a_complete_half_of_test_causes_ends_a_wait_idle() {
         assert_eq!(outcome.end, WaitEnd::Unsatisfied, "{}", row.name);
         assert_eq!(outcome.scope, scope, "{}", row.name);
     }
+}
+
+/// A wait for input holds out where nothing is left that the application could do: another program
+/// sends it.
+#[test]
+fn a_wait_for_input_is_never_idle() {
+    let clock = ManualClock::new();
+    let (mut runtime, _agent, window) = idle_runtime(&clock, true);
+    let press = Condition::Input(InputCount::new(InputKind::PointerDown, 1));
+    let mut reply = wait_until(&window, press, 50);
+    let _ = runtime.drain_owner_inbox();
+    let nothing = Unsettled::new(clock.now());
+    runtime.answer_settled(clock.now(), HostHalf::Complete(&nothing));
+    assert!(reply.try_take().is_none(), "the wait holds out");
+    clock.advance(Duration::from_millis(50));
+    runtime.answer_settled(clock.now(), HostHalf::Complete(&nothing));
+    let outcome = reply
+        .try_take()
+        .expect("its deadline answers")
+        .expect("an answer");
+    assert_eq!(outcome.end, WaitEnd::Unsatisfied);
 }
 
 /// A runtime whose host composes no half answers its settled waits itself at the end of each

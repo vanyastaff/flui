@@ -15,30 +15,13 @@ var<uniform> viewport: Viewport;
 // Per-batch SDF clip. Tessellated geometry has no instances to hang a clip
 // slot on, so the clip is bound once per `TessellatedBatch` — the granularity
 // the batcher already splits at, since it refuses to merge across a clip change.
-struct ClipUniform {
-    bounds: vec4<f32>,  // Clip-local [x, y, w, h]; device_to_local maps into it
-    radii: vec4<f32>,   // [tl, tr, br, bl]
-    kind: vec4<u32>,    // [kind, _, _, _]: 0 = none, 1 = rrect, 2 = rsuperellipse
-    device_to_local: vec4<f32>, // [a, b, c, d], columns first
-    local_origin: vec4<f32>,    // [tx, ty, 0, 0]
-}
-
 @group(1) @binding(0)
-var<uniform> clip: ClipUniform;
+var<uniform> clip: ClipShape;
 
 struct VertexInput {
     @location(0) position: vec2<f32>,  // Position in pixel coordinates
     @location(1) color: vec4<f32>,     // RGBA color [0-1]
     @location(2) uv: vec2<f32>,        // UV coordinates (unused for now)
-}
-
-struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) color: vec4<f32>,
-    // Device-space position, carried for the clip SDF, which maps it
-    // into clip-local space itself. `clip_position` is in
-    // NDC by the time the fragment stage sees it, so it cannot serve here.
-    @location(1) world_pos: vec2<f32>,
 }
 
 fn vertexStage(input: VertexInput) -> VertexOutput {
@@ -58,24 +41,15 @@ fn vertexStage(input: VertexInput) -> VertexOutput {
 // Fragment shading
 //
 // `include/coverage.wgsl` owns `ShadedFragment` and `premultipliedSource`, and
-// `include/fragment_folded.wgsl` / `include/fragment_second_source.wgsl` own the
+// `include/fragment_folded.wgsl` / `include/fragment_weighted.wgsl` own the
 // two entry points. All this module owes them is `shadeFragment`.
 
 fn shadeFragment(input: VertexOutput) -> ShadedFragment {
     var shaded: ShadedFragment;
     shaded.color = input.color;
     // Tessellated geometry has no SDF of its own, so the clip is the only
-    // source of partial coverage — see `clipAlpha` in `include/clip.wgsl`.
-    shaded.coverage = clipAlpha(
-        input.clip_position.xy,
-        input.world_pos,
-        clip.bounds,
-        clip.radii,
-        // Bit 2 carries the clip layer's Clip mode; `clipAlpha` unpacks it.
-        clip.kind.x | (clip.kind.z << 2u),
-        clip.device_to_local,
-        clip.local_origin,
-    );
+    // source of partial coverage; see `clipAlpha` in `include/clip.wgsl`.
+    shaded.coverage = clipAlpha(input.clip_position.xy, input.world_pos, clip);
     return shaded;
 }
 

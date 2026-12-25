@@ -95,14 +95,6 @@ impl TableCellParentData {
         }
     }
 
-    /// Builder: set cell position.
-    #[must_use]
-    pub const fn at_cell(mut self, x: usize, y: usize) -> Self {
-        self.x = x;
-        self.y = y;
-        self
-    }
-
     /// Builder: set an explicit vertical alignment, overriding the table's default.
     #[must_use]
     pub const fn with_alignment(mut self, alignment: TableCellVerticalAlignment) -> Self {
@@ -115,13 +107,6 @@ impl TableCellParentData {
     pub const fn with_offset(mut self, offset: Offset) -> Self {
         self.offset = offset;
         self
-    }
-
-    /// Check if this is the first cell.
-    #[inline]
-    #[must_use]
-    pub const fn is_first_cell(&self) -> bool {
-        self.x == 0 && self.y == 0
     }
 
     /// Get cell position as tuple.

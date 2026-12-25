@@ -637,7 +637,10 @@ impl RenderSliver for RenderSliverFloatingHeader {
                 .retarget_hiding_snap(self.extent.min(last), extent.min(constraints.scroll_offset));
         }
         self.extent = extent;
-        let effective = self.floating.advance(&constraints, extent);
+        // The one part that can fail, the measurement, is behind.
+        let step = self.floating.step(&constraints, extent);
+        let effective = step.effective;
+        self.floating.commit(step);
         if self.floating.take_owed_settle().is_some() {
             self.settle(constraints.scroll_offset);
         }
@@ -655,7 +658,6 @@ impl RenderSliver for RenderSliverFloatingHeader {
             extent,
         );
         ctx.position_child(0, offset);
-        self.floating.finish_layout(constraints.scroll_offset);
         if self.measured {
             self.frame.commit(HeaderLayout {
                 min_extent: 0.0,

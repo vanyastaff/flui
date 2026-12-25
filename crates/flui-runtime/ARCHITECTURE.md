@@ -118,7 +118,9 @@ host.
   `a_sibling_animation_admission_replaces_ready_text_before_geometry_publication`
   pins accepted sibling input, withheld completion and the repaired glyph size.
   Native service receives an owned frontier after Runtime checkout returns and settles
-  through the exact addressed owner FIFO. Lost receipts retain bounded retry
+  through the exact addressed owner FIFO. A frame whose sizes are answered before its
+  delivery ends runs again in it, at most eight times (`owner/text_sizing.rs`, `FrameRun`);
+  a later answer asks the window for a frame. Lost receipts retain bounded retry
   debt; held expired receipts park geometry and permit document edits, while
   matching late replies can heal. Waiting requires the installed producer's
   readiness or park cue. Incomplete geometry is unavailable to IME, hit-testing
@@ -154,7 +156,10 @@ host.
   unknown fallback and the seed seen by a later runtime's first build.
   `preferred_locales_select_resources_and_direction` checks actual localized
   resources and direction after publication and on a late runtime's first build
-  (ADR-0173).
+  (ADR-0173). The languages the build declares (`[app] languages` of `flui.toml`)
+  stand beside them from the first build on, read by the runtime and not by a
+  runner, so a test of an application resolves the language its window does
+  (`ui_runtime/application_locales.rs`).
   `bold_text_changes_the_painted_glyphs` checks actual painted font instances for
   Text, `Text::rich` and EditableText, live restoration, subtree overrides and late
   runtime seeds.
@@ -338,8 +343,10 @@ host.
   frame time projected through each presentation's motion clock before `Vsync`
   controllers tick (see "`Vsync` controllers tick at the
   frame's timestamp" below).
-  Scheduler execution runs through `DriveFrame::drive_frame` (`flui_scheduler::__runtime`, imported by the runtime as `DriveFrame as _`). A wake with
-  frames disabled runs `OwnerFrame::pump_background` instead: consume old
+  Scheduler execution runs through `DriveFrame::drive_frame` (`flui_scheduler::__runtime`, imported by the runtime as `DriveFrame as _`). A wake while
+  frames are disabled, or are asked for and do not come
+  (`UiRuntime::owner_turn_due`, ADR-0507 §1), runs
+  `OwnerFrame::pump_background` instead: consume old
   demand, drain commands and service runtime gesture geometry, acknowledge the
   drained redraw request, then poll ready tasks once and advance due input
   deadlines without animation sampling or a presentation segment. Preparation runs
@@ -784,9 +791,16 @@ and on the UI runtime side by `surface_lost_keeps_needs_redraw_armed_for_a_retry
 ### An idle frame publishes nothing; a texture frame publishes the held version
 
 A frame whose segment paints nothing publishes nothing (ADR-0304 §8): the retained
-scene already holds what the window shows. Two cases publish the current version again
-with nothing painted: a version the surface withheld (above), and a frame of an external
-texture. A texture frame or retirement waits in the presentation's `TextureRegistry` and
+scene already holds what the window shows. These cases publish the current version again
+with nothing painted: a version the surface withheld (above), a frame of an external
+texture, the frame a window that lost what it showed is owed, and the frame a window whose
+background changed is owed. The last one publishes a version of its own carrying the new
+`SceneBackground` with full damage (ADR-0469 §1): a colour set through `WindowHandle` or a
+backdrop a published snapshot reports runs the window source's hook, which asks for the frame,
+and until a frame publishes it the presentation owes it (`PresentationState::owes_background`,
+`background_change_publishes_and_damages_whole_frame`). The last three are one answer,
+`PresentationState::owes_publication`, which the runner's gate, the frame work a settlement or
+a shown window wakes for, an unseen window's owed frame and sampling admission all read. A texture frame or retirement waits in the presentation's `TextureRegistry` and
 wakes the runtime, as Flutter's `markTextureFrameAvailable` schedules a frame. One predicate
 says whether the held version owes a publication for it
 (`PresentationState::owes_texture_frame`, over `PresentationScene::owes_texture_frame`): the
@@ -901,13 +915,20 @@ record folds then, so a presentation keeps no more records pending than the sink
 The UI runtime then keeps a `PendingFrame` for the frame, captured when it was submitted: the
 tree revision it was painted from, its input regions, the layer reads parked for its scene, its
 haptic cut and its segment's span. The host later hands the raster side's
-`FrameSettlement { address, epoch, verdict, counters }` to `UiRuntime::settle_frame`, which
+`FrameSettlement { address, epoch, verdict, counters, fault }` to `UiRuntime::settle_frame`, which
 applies that verdict to the record its address and epoch name, by the same code an inline verdict
 runs, so the settlement commits the frame it names and not the tree as it is by then. Its
 `counters` are the raster counters the frame settled with (`FrameSettlement::counters`), which
 the runtime records on the frame's `FrameSnapshot::raster`; a sink that presents a frame inline
 hands them over through `FrameSink::take_raster_counters`, which the runtime asks once the
-sink answered the frame inline, and a sink that reports none keeps its default `None`. A frame
+sink answered the frame inline, and a sink that reports none keeps its default `None`. Its
+`fault` is the `GpuFault` the GPU refused the frame's work with (`FrameSettlement::fault`,
+ADR-0460 §2); an inline sink hands it over through `FrameSink::take_gpu_fault`, asked beside the
+counters. A verdict with a fault is reported as `FrameFailureKind::GpuFault` after the verdict's
+own consequences (its retry armed, its own report delivered), and the frame counts once into
+`consecutive_failures`: a frame its verdict counted (`Failed`, `DeviceLost`) is reported with the
+streak as it stands, a retried one is counted by the report
+(`each_verdict_with_a_gpu_fault_reports_it_with_the_frames_count`). A frame
 the sink replaced in its inbox folds when the frame that replaced it is queued (`QueuedReplacing`), and
 records still queued before a settled one fold into it (the raster side settles a slot's frames
 in order, except that a render still running when its executor dies settles after the inbox frame
@@ -1095,10 +1116,11 @@ the lease has a job queued or playing (`AgentInput::has_work_of`) or an act held
 (`HeldActs::holds_for`). A panic while it reads is answered `platform` before it continues.
 `run_window_method` does what every method shares: the presentation lookup, panic containment,
 the record of issued handles and the conversion of an `AgentError` to the protocol's
-`ErrorObject` with its handle. A row whose effect is `Annotates` (`overlay.show_build_status`) takes another
-route: the dispatch sends it to its `Annotate` impl through `run_annotation`, whose handler is
-handed the presentation's `BuildBanner` and its parameters and nothing else (no `ServeContext`,
-runtime or presentation), under the same lookup, containment and error conversion, and the frame
+`ErrorObject` with its handle. A row whose effect is `Annotates` (`overlay.show_build_status`,
+`overlay.set_debug_overlays`) takes another route: the dispatch sends it to its `Annotate` impl
+through `run_annotation`, whose handler is handed the presentation's `Annotations` (its
+`BuildBanner` and the debug overlays asked for) and its parameters and nothing else (no
+`ServeContext`, runtime or presentation), under the same lookup, containment and error conversion, and the frame
 a change owes is requested once the answer is sent. `run_window_method` asserts at compile time
 that its method does not annotate (a post-monomorphization error, so a build reports it and
 `cargo check` does not). A table method this runtime does not serve answers
@@ -1153,7 +1175,9 @@ falls behind has the overflow counted and the next line that fits is preceded by
 (`src/ui_runtime/tests/lease_table.rs`) and `tests/contracts/agent_service.rs`.
 **Locate and actionability.** `element.locate` and `element.actionability` are served like
 `window.snapshot`. A locate resolves the locator over the committed tree
-(`SemanticsOwner::locate_wire`) and records the handles it reports like a read. A
+(`SemanticsOwner::locate_wire`) and records the handles it reports like a read, and
+`element.locator` answers the other way, a locator for a handle
+(`SemanticsOwner::derive_locator_wire`, ADR-0497). A
 `element.perform_action` whose target is a locator resolves it in the same owner turn that runs the
 action, so the element acted on is the one the locator matched on the tree the action starts on:
 no match is `not_found` (retry when it appears), and a strict pick that matches several is
@@ -1185,7 +1209,7 @@ completes in `drive_frame`, right after the frame the effect landed in (before t
 the new tree against the snapshot (`TreeSnapshot::delta_to`): appeared, gone and changed nodes
 (name, value, description, state, actions; bounds only when asked), a role change counting as
 appeared, capped at 256 entries with `truncated`. A presentation that closes first answers each
-owed reading with the effect `ran`, since the action was delivered, and `readback_failed` when a
+owed reading with the effect its handler answered, and `readback_failed` when a
 snapshot was asked for. A gesture's answer waits in the same place for the frame after its input
 or its semantics action, and carries the end of its act's promise (the deadline, and the time its
 input takes to play past it): an owner turn without a frame a frame's time past it answers it
@@ -1295,7 +1319,8 @@ leaves the next windows' waits answered. The stability check remembers the two e
 held act reads and room for polls beside them (`AgentStability`), forgetting the element read
 longest ago.
 
-An act's deadline is a promise: every act is answered by it, the input it queued included. The
+An act's deadline is a promise: every act is answered by it, the input it queued included (an act
+that types moves it on, once, by the time its focus takes to play and to show). The
 input an act queues (a gesture's injection, `type_text` and `press_keys`, a scroll step) carries
 the act's deadline. At the first pass at or past it (an owner turn without a frame in a window
 that draws none, after the acts whose deadline passed are attempted; a frame boundary, after its
@@ -1349,16 +1374,39 @@ panic in app code an attempt reaches (a hit-test, a semantics handler) answers t
 the step that failed, before it continues
 (`app_code_that_panics_in_a_held_acts_attempt_answers_the_act_once`). `scroll_until_visible` turns the wheel at the scrollable's visible centre a viewport at a time,
 each step an injection whose answer the next attempt waits for, until the locator resolves under
-the scrollable to an element that shows, or the scrollable's descendants and their bounds are
-unchanged after a step (`ScrollEnded`, `not_found`), so a scrollable that does not move ends the
-search; a call that names no direction scrolls down, then right when the first step down moves
-nothing. At its deadline a step not played yet is withdrawn and the window is looked at once more,
-so no scroll goes out after the answer; a read of more than 4096 descendants or matches is
+the scrollable to an element that shows, or a step leaves the scrollable's descendants where they were in
+it and what took the wheel where it stood (`ScrollEnded`, `not_found`), so a scrollable that does not
+move ends the search. The scrollable nearest the pointer with room that way takes the wheel, and a step
+is as long as what shows of it, so nothing on its way passes unseen; one that turns what is around the
+target is no longer than the target is cut off, and none is made once nothing more of the target comes
+out. A call that names no direction goes the ways that the scrollables the wheel meets say bring out more
+of the target (`ways_to_scroll`): those in which one hid something when the search first met it, while it
+is met (`Ways`). Where all of the target shows it makes no step; where none says that it scrolls, it goes
+down and then right. A direction the call names is taken at its word where nothing in the target says that
+it scrolls: a guess, which ends with the first step that moves nothing in the target, or moves the target.
+While no wheel reaches the target it waits, and answers `not_actionable` at its deadline.
+An element that shows under a pinned header or a floating bar, found by the hit test a tap makes, is
+brought to the scrollable's middle by one more step, along an axis where nothing lies over that place;
+where there is none, under a dialog or at the content's end, no step is made. At its deadline a step not
+played yet is withdrawn, the wheel gesture of one under way is taken back, and the window is looked at
+once more, so no scroll goes out after the answer; a read of more than 4096 descendants or matches is
 refused, never taken for the whole. The conversation asks every window it calls through one
 lease in its role, opened on the window's first call (`Leases` in `agent/dispatch.rs`), and
 counts a gesture's act timeout and the time its input plays in the reply's deadline
 (`Routed::holds_for`). Pinned by `tests/contracts/agent_gestures.rs` and
 `tests/contracts/agent_gesture_unwinding.rs`.
+
+**Acts that type.** `element.type_text`, and `element.press_keys` with a target, are held as a
+gesture is, and then until their target holds the keyboard focus (`agent_typing.rs`, ADR-0400 §2).
+The committed tree answers whether it does, and only while it shows the focus the window has:
+`FocusManager::transitions` counts the moves of the focus, and a frame that completed notes the
+count it began at (`PresentationState::focus_drawn`). A tree behind that count holds the act for the
+next frame, unless no frame is owed: a move inside a frame that the rest of it drew, or one nothing
+shows, asks for no other. One held act of a window moves the focus at a time
+(`HeldAct::moves_focus`), and the input starts in the attempt that passed the check, at a boundary
+with nothing of the window queued ahead of it. That boundary's turn is then spent
+(`UiRuntime::play_injection`), so a key pressed there is released in a later frame. Pinned by
+`tests/contracts/agent_typing.rs`.
 
 **Input journal.** Once `dev_agent_window` has made the presentation's agent slot, every input
 routed to the presentation is journaled in the slot (`agent_journal.rs`): the platform's and the
@@ -1370,8 +1418,24 @@ the next sequence number, from 1, and is emitted as an `input.entry_added` event
 the last 4096 entries; `input.journal` reads the ones after `since` and counts in `dropped` those
 it no longer holds. Input that is not a step a driver plays (enter, leave, a revision, a device
 change, drag-and-drop, capabilities, an input method turning on or off) is routed without an
-entry. An injection's answer carries `observed`, the span of the window's entries its ticks made,
-measured around each batch it sent. Pinned by `tests/contracts/agent_input.rs`.
+entry. The journal also counts what the platform delivered, by kind and for good, and answers both
+with each read; the agent's own input is journaled and not counted, since its injection answers for
+it. The counts say the same of one act on every platform. What a press or a release of a key counts
+is `flui_protocol::input::counting::KeyCount`, the function a driver expects by too: a key that
+types counts the UTF-16 code units of its text and not itself, and what only some platforms deliver
+counts nothing. The journal leaves out a repeat and a key an input method composes with besides.
+A text the platform writes into a field itself never passes the input path, so it is counted where
+it is written: the presentation's text-input backend wraps a pull host in
+`flui_interaction::text_input::WrittenText::counting`, which adds up what each lock on the focused
+store leaves committed there, and what the presentation commits for a host that could not end its
+composition; the journal adds what was written since the agent was first handed the window.
+`Condition::Input` and `Condition::Typed` hold once the count they name is reached: they are
+evaluated at the owner's wake the input arrived in, and a wait that names one ends at its deadline
+and never `idle`, because an idle application can still be given input. An injection's answer
+carries `observed`, the span of the window's entries its ticks made, measured around each batch it
+sent. Pinned by `tests/contracts/agent_input.rs`, `tests/contracts/settledness.rs`, for the written
+text `flui-interaction`'s `tests/written_text.rs`, and for a key `flui-protocol`'s
+`tests/key_counts.rs`.
 
 **Log journal.** Once the slot exists, every `FrameFailureReport` the runtime makes for the
 presentation is also an entry of the slot's log (`agent_log.rs`), journaled through
@@ -1409,7 +1473,8 @@ A recording of the `native` layer also joins the `NativeLines` the host attached
 runtime nobody attached refuses the layer `not_supported`). The fan-out is shared with the
 journal's thread, so it is behind a mutex that is held only to queue or keep a line, never across
 a waker: the queues it filled are woken after it lets go. It keeps each stream's header and last 64 setup
-lines in both forms, so a recording that joins later begins each stream with them, after a
+lines in both forms, of the rows about one state the last of each kind (a read that failed leaves
+the last one observed), so a recording that joins later begins each stream with them, after a
 `gap` for what the bound let go, and `wants()` tells the journal which forms of an ordinary row
 the live recordings want, so a form nobody wants is not made. Native lines share the
 lease's stream but take at most 768 of its places: past that a line is counted against its
@@ -1419,20 +1484,24 @@ events, counted apart as `native_lost_rows`.
 
 **Waits.** `wait.until`, `wait.settled` (`Condition::Settled`) and `wait.frames`
 (`Condition::Frames`) park a condition on the presentation (`agent_waits`) instead of polling it.
-A condition that holds without reading settledness is evaluated when it arrives, so one that holds
-already answers at the drain; after each frame `drive_frame` ran, which also counts that frame
-for `Frames`; and at every owner wake that ran none (`drain_owner_inbox`). The tree part of a
-condition is a pure function of the committed tree (`SemanticsOwner::evaluate_wait`). A condition
-that contains `Settled`, every wait's timeout and the idle end are answered only from the list of
-what keeps the application from being idle (ADR-0400 §3, below), so no host's answer can be made
-from a half it does not see. A condition that counts frames asks for a redraw while it is parked,
-because an idle window presents none. The deadline is on the presentation's clock (a manual clock
-expires it deterministically) and is a wake of the list (`Unsettled::wake_at`), so a window that
-draws nothing still times out; a timeout is an answer, ending `unsatisfied` with the last
-observation and the causes, and the window closing answers `gone`. A presentation holds 256
-waits: the next is refused with `TooManyWaits` (`busy`, retry `soon`), never dropped and never in
-place of an older one. A condition on an event holds once the window emitted an event of that kind
-after the wait began (see Events). Pinned by `src/ui_runtime/tests/agent_wait.rs`,
+A condition that holds without reading settledness is evaluated when it arrives, so one that
+holds already answers at the drain; after each frame `drive_frame` ran, which also counts that
+frame for `Frames`; and at every owner wake that ran none (`drain_owner_inbox`). The tree part
+of a condition is a pure function of the committed tree, read once for each state the tree is
+in (`flui_semantics::Watch`), so a wait parked on an idle window costs its turns no walk of
+it. A condition that contains `Settled`, every wait's timeout and the idle end are answered
+only from the list of what keeps the application from being idle (ADR-0400 §3, below), so
+no host's answer can be made from a half it does not see. A condition that counts frames asks
+for a redraw while it is parked, because an idle window presents none. The deadline is on the
+presentation's clock (a manual clock expires it deterministically) and is a wake of the list
+(`Unsettled::wake_at`), so a window that draws nothing still times out; a timeout is an answer,
+ending `unsatisfied` with the last observation and the causes. The window closing answers `gone`,
+unless the close is what the wait held out for: its `window.closed`, or the input that closed it.
+A tree that cannot be read keeps its waits parked for the frame that mends it, and
+a wait that ends on one still broken answers `platform`. A presentation holds 256 waits:
+the next is refused with `TooManyWaits` (`busy`, retry `soon`), never dropped and never in
+place of an older one. A condition on an event holds once the window emitted an event of
+that kind after the wait began (see Events). Pinned by `src/ui_runtime/tests/agent_wait.rs`,
 `tests/contracts/settledness.rs` and `crates/flui-semantics/tests/wait.rs`.
 
 **Settledness** (ADR-0400 §3). The host that runs the runtime's turns owns one list
@@ -1448,7 +1517,8 @@ asks for (`wake_at_once`, from `UiRuntime::request_agent_frame_for`: a held act'
 frame-counting wait's frames, an owed reading), which drive a frame without marking a
 presentation's work. The runtime's half: a redraw, a scheduled frame, work a frame takes (tree
 work, due work, pointer motion) and each presentation's running animation (`Ticker`, painted or
-not) are the next turn's while frames are on, and not listed with frames off. A cause of a
+not) are the next turn's while frames are on, and not listed with frames off. A motion track the
+raster side draws is a `Ticker` of its shown window with a deadline, the time it comes to rest. A cause of a
 presentation whose dropped frame's retry is ahead is listed at that retry, and another
 presentation's retry holds nothing of it: `UiRuntime::list_for_next_turn` is that one rule, which
 the headless host's own causes follow too. A redraw, a scheduled frame, tree work and motion carry
@@ -1485,9 +1555,11 @@ registry that knows it runs does not expose where its controller was made.
 **Events.** A subscription is a hold of the lease `events.subscribe` was asked through
 (`agent_events.rs`, ADR-0421 §1): its filters sit in the lease's `ObserverHolds`, and the events
 they select go to the lease's one stream, beside its recordings' rows; `events.unsubscribe` or the
-lease's end ends it. After each frame `drive_frame` ran, the presentation emits what the frame
-left: a `window.frame` event per frame presented or dropped since the last report, and a
-`window.snapshot_changed` event when the tree's revision changed. Closing pushes a last
+lease's end ends it. A `window.frame` event goes out as a presentation counts a frame it presented or
+dropped, whichever turn that is in: a sink with a raster thread of its own settles a frame after its
+pump, and an application gone idle runs no other. The settlement then evaluates the waits parked on
+the window as well (`AgentSide::after_settlement`). After each frame `drive_frame` ran, a
+`window.snapshot_changed` event goes out when the tree's revision changed. Closing pushes a last
 `window.closed` to each lease whose subscriptions select it, past the stream's bound, before the
 lease ends. Each emission also notes the event's name on the waits parked on the window, which is
 what a `Condition::Event` reads, so a wait and a subscription see one stream. A window with nothing
@@ -1495,25 +1567,43 @@ to draw presents no frame and emits nothing. A subscription names its lease's wi
 that window's events only; one naming another window, or `app.reloaded`, is `invalid_argument`, as
 is one with no filter. A lease holds 16 subscriptions and a window 64 (`TooManySubscriptions`,
 `busy`, retry `soon`). Only events after the registration are delivered, never a replay.
-`input.entry_added` comes from the input journal (above); `window.opened` and
-`window.announcement_added` are accepted as filters and not emitted yet (the second comes from the
-announcement fan-out); `time_us` of a `window.frame` is not filled yet. Pinned by
-`src/ui_runtime/tests/agent_events.rs` and `a_subscription_is_one_hold_of_one_lease` (`src/ui_runtime/tests/lease_table.rs`). `app.reloaded` is no
+`input.entry_added` comes from the input journal (above), and `window.announcement_added` from the
+announcement journal, after the frame that sent the message. A filter for `window.opened`, which
+nothing emits, is `not_supported`, and for an event sent unasked `invalid_argument`; a wait whose condition
+names either is refused the same. Pinned by `src/ui_runtime/tests/agent_events.rs` and `a_subscription_is_one_hold_of_one_lease` (`src/ui_runtime/tests/lease_table.rs`). `app.reloaded` is no
 window's: a conversation subscribes to it on a cursor of its own, which holds nothing in a window,
 and the agent service streams it from one bounded log of the application's events, which
 `Service::code_reloaded` feeds and each such cursor reads from where it subscribed, with an
 `events.gap { missed }` for what the log let go before it read it (`src/agent/process_events.rs`;
 `tests/contracts/agent_service.rs`).
 
+A `window.frame` says what the frame took (`FrameWork`) and what led to it: the entries of the input
+journal, and the part of the application's trail, that came since the last frame that presented and
+before this one was painted. Where the two logs stood is noted as the frame is painted (`FrameCut`)
+and told with the sink's verdict, so what runs while a frame waits in a raster thread's queue is the
+next frame's; so is a pointer's input that waits for a frame to show the tree it is for, and what
+came after it. A frame that was not shown leaves what led to it to the next one as well. One that the
+GPU reports lost after it was told as presented (ADR-0460 §1) is told again under its own number, as
+one that was not, and its causes go to the next one unless a later frame has shown them. The event
+names spans and copies neither log: whoever watches the frames reads one with `app.trail` or
+`input.journal`.
+
 **Inspect.** `inspect.widget_tree` and `inspect.render_tree` answer at the owner with the typed
 snapshot a tree describes itself with (`flui_foundation::inspect`): `inspect_elements` for
-widgets, `inspect_render` for render objects. The snapshot becomes the protocol's owned
-`InspectNode` tree in `agent_inspect.rs` (the protocol crate has no foundation edge), with an
-iterative walk so a deep chain costs no Rust stack; at most 4096 nodes are reported whatever the
-caller asks. Ids on the wire are the tree's own handles (`v3.2`, `r12`); a `root` may be a
-`NodeRef` (`p3/v3.2`), which must name this presentation: a reference to another or a closed
-window is `UnknownPresentation` (`unknown_handle`, kind window) and is never looked up here, and
-a handle of another tree is `invalid_argument`. A root that left its tree is `NodeGone`
+widgets, `inspect_render` for render objects. The snapshot becomes the protocol's `InspectReading` in
+`agent_inspect.rs` (the protocol crate has no foundation edge), a list in the tree's order whose nodes
+say their depth, written with an iterative walk: a deep chain costs no Rust stack here and no nesting
+in the JSON, which a reader follows 128 levels down at most. At most 4096 nodes are reported whatever
+the caller asks. A render object says where the window shows it (`InspectNode::shown`) from
+`PipelineOwner::presented_nodes`: one walk over all the window draws, however small the part of the
+tree asked for, since a place in the paint order is known only from the whole. A window whose layout
+is withdrawn answers no places, and neither does one with a render object that panics when asked
+where it is drawn: that panic is logged and the tree is answered. A reading names the window's last
+frame that is in it (`InspectReading::frame`), by the number `window.frame` tells, so a client that
+follows the frames reads again after a later one and not after the frame it has read: a layer tree is
+read by asking for a frame, and a client that took that frame for news would ask forever. Ids on the
+wire are the tree's own handles (`v3.2`, `r12`), an `InspectHandle`; a
+`root` that is a node of another tree is `invalid_argument`. A root that left its tree is `NodeGone`
 (`gone`); a tree a frame holds is `TreeBusy` (`busy`, retry `soon`). `inspect.layer_tree` is read from
 the next scene the window shows: the sink takes the scene a frame paints and the window keeps no
 copy, so the read parks on the presentation (at most 16, then `TreeBusy` with the reason),
@@ -1521,9 +1611,10 @@ the root render object is marked for paint and a frame is requested. The frame r
 the sink takes it and answers once the sink shows it; a scene the surface withholds, retries or
 fails leaves the read parked for the next one, and a reply that panics does not cost the others
 theirs. A window that closes first answers `PresentationGone`.
-Pinned by `src/ui_runtime/tests/agent_inspect.rs` and, for the
-reference's text, `a_node_reference_prints_and_parses_as_one_text` in `flui-foundation`. A render
-object or view that panics while the tree is read (`kind`, `inspect`) answers
+Pinned by `src/ui_runtime/tests/agent_inspect.rs`; the text of a handle by
+`a_link_prints_and_parses_as_one_text` in `flui-foundation` and `a_node_has_one_name` in
+`flui-protocol`, and the depth by `an_inspected_tree_is_read_to_its_last_level` in `flui-driver`. A
+render object or view that panics while the tree is read (`kind`, `inspect`) answers
 `InspectPanicked` (`platform`) first and then continues on the owner thread, as an action does;
 pinned by `a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes`.
 
@@ -1552,8 +1643,11 @@ lease whose span runs is `invalid_argument`. After each frame
 `AgentSide::after_frame` takes, for each running span, the snapshots the frame clock recorded
 since the span's cursor; `perf.stop` takes the last ones and answers. Only presented frames count;
 a frame's time is its segment (build to the end of paint), without the submit, whose instant holds
-the vsync wait where the present blocks; raster work is not counted. Each frame is judged against
-the period of its display when taken: past one period it is dropped, and a dropped frame past
+the vsync wait where the present blocks; raster work is not counted. A draw of the scene that only
+moves its motion tracks on (ADR-0439 §3) is no frame of the span: `track_ticks` counts those apart,
+with those that were due between them and did not come, from the host's running count
+(`RuntimeHostServices::with_track_ticks`). Each frame is judged against
+the interval of its window when taken (`frame_interval`): past one it is dropped, and a dropped frame past
 `jank_multiplier` periods is janky too; both counts are `None` once a frame had no known period,
 and `refresh_period_ms` is the period every frame was judged against (`None` when it changed). The
 span keeps the times of its last 3600 frames and the 64 slowest at most, so its memory is fixed at
@@ -1566,6 +1660,11 @@ counts it. A frame the span took unshown waits among its last 16 such frames
 (`MAX_LATENCIES`). A frame a raster thread presented records its submit when the owner drains
 its settlement, so its showing can come first: the latency runs to the showing and its
 submit-to-showing phase is 0.
+A span also holds a `BuildProfile` of the window's build owner (`agent_perf/view_costs.rs`, ADR-0448 §4):
+`perf.stop` names the views whose own builds took the longest, 10 unless `views` asks for another
+number and 64 at most, with their causes and what keeps each from being skipped. With `views` at 0
+no build is timed. The profile keeps one entry per view type and place of creation, which the
+app's code bounds.
 `perf.start` refuses a `jank_multiplier` that is not finite and at least 1, reports at most 64 of
 the `worst` frames asked for and refuses a second start through the same lease `invalid_argument`;
 `perf.stop` through a lease with no span is `invalid_argument` and touches no other
@@ -1665,7 +1764,7 @@ session never reads, writes, sleeps, spawns or reads a clock. A transport hands 
 (`receive`, `peer_closed`) with the current instant, writes what `transmit` gives, and calls
 `poll` again when the waker it passed is woken or `next_deadline` passes; it closes the
 connection once `status` is `Closed`. Framing, the hello, the constant-time token compare, the
-version check, refusals and the linger after one, the queue cap (waiting, running and
+version check, refusals and the linger after one, the queue cap (waiting, running, withdrawn and
 untransmitted answers), timeouts (`reply_timeout` plus a wait's own), subscriptions and the
 dispatch over the protocol's table are the session's. Requests run in order, one at a time.
 Events are taken between answers, in turn from each stream, while fewer than 64 lines wait; past
@@ -1673,9 +1772,18 @@ Events are taken between answers, in turn from each stream, while fewer than 64 
 the driver's seat at a time: a hello naming no role, or `driver`, takes it, a second is refused
 `not_driver`, and an observer reads, subscribes and annotates beside it: it may call a method
 whose effect is `read_only` or `annotates`, and is refused `not_driver` for any other
-(`ClientRole::may_call`, which `dispatch::may_call` reads, ADR-0288 §8). A timeout answers an annotating method as it answers a read,
-retry `soon`: the window keeps only the last annotation, so a resend shows what the queued one
-does. The driver's obligation runs once, contained, when the driver's conversation
+(`ClientRole::may_call`, which `dispatch::may_call` reads, ADR-0288 §8).
+
+A request nobody waits for is withdrawn (ADR-0421 §4): its budget ended, a `cancel` line named
+it, or its client went. The asker and the owner race for the call's `Claim`
+(`flui_view::__runtime`), one atomic step, so a call the owner had not taken never runs, whatever
+its row, and is answered `timeout`, retry `soon`, with no effect. One it had taken is answered with
+retry `soon` when it repeats (`Method::repeats`: it changes nothing of the app and passes or sets
+its hold) and with `may_have_run` when it does not. A withdrawn request keeps its place in the
+queue cap until the owner's drain has passed over its command, so asking and withdrawing in a loop
+fills no inbox.
+
+The driver's obligation runs once, contained, when the driver's conversation
 is dropped while the service is not stopped. A waker the session registers is woken by the seam
 after the answer or event is in place (`flui_view` §"The development-agent hook lives here too"); the registry wakes
 it when a window opens and when the service stops, after its lock is released.
@@ -1686,7 +1794,8 @@ web has no thread to block on an answer. Below the transports and above the seam
 the one place all of them reach (ADR-0288). It is always compiled: a feature could not follow
 `debug_assertions`, and an app that starts no agent creates no service, so it pays nothing at run
 time (`flui-app`'s `an_app_launched_without_an_endpoint_starts_no_agent`). Pinned by
-`tests/contracts/agent_service.rs` and `flui-app`'s `the_driver_agent_contains_every_failure`.
+`tests/contracts/agent_service.rs`, `tests/contracts/agent_withdrawal.rs` and `flui-app`'s
+`the_driver_agent_contains_every_failure`.
 
 ### A font change reaches a UI runtime through its owner turn, on its next frame
 
@@ -1814,7 +1923,7 @@ at this exact outer boundary; the registered report handler and real frame drive
 are the production paths.
 
 A dropped frame that retries backs off (ADR-0258 §6). After the `k`-th consecutive
-drop the presentation waits `T · 2^min(k − 1, 10)`, `T` its display's refresh period,
+drop the presentation waits `T · 2^min(k − 1, 10)`, `T` the interval of its frames,
 capped at `FAILURE_RETRY_CAP` (1 s); the exponent is bounded before the shift. The
 wait is a deadline on the presentation that `UiRuntime::next_wake` reports, not a
 frame asked for: until it ends the presentation's segment is not admitted, its
@@ -1843,7 +1952,7 @@ failures in competition.
 
 Each presentation owns a `HapticsHost` (ADR-0210 §4) on its gesture clock,
 playing on its window's actuator through a weak reference, with the platform
-row's deadline factor and the window's current refresh period. A frame the sink
+row's deadline factor and the current interval of the window's frames. A frame the sink
 reports `Presented` plays the requests queued before it was submitted (its `HapticCut`) whose deadline has not passed; a
 frame that paints nothing, one the backend found no damage in (`NoPresent`: the
 screen keeps the previous frame) and one it could not show (`NotShown`) present
@@ -1879,16 +1988,19 @@ window, the gesture-geometry barrier, a redraw) and stores the value last, so a 
 that fails part-way leaves the previous value and the next delivery, even of an equal
 value, applies it again; an unchanged value does nothing.
 
-`UiRuntime::refresh_interval` is the one reader's answer: the display's period, or
+`UiRuntime::frame_interval` is the one reader's answer: what the host told with the window's
+last frame, where it shows each for several refreshes (`FrameRequest::interval`,
+[ADR-0518](../../docs/adr/ADR-0518-on-a-machine-that-saves-energy-a-frame-is-shown-for-several-refreshes-and-the-host-tells-their-interval.md)),
+else the display's period, or
 `DEFAULT_REFRESH_PERIOD` (60 Hz, a policy of this crate, never a value the snapshot
 carries) while it is unknown, and it falls back when the window moves to a display that
 reports nothing. The scheduler labels its frames with the shortest interval among the
 runtime's shown presentations in the pump's preparation, before the frame begins, so the
-frame's span carries the period of the display it is produced for
+frame's span carries the interval of the window it is produced for
 (`frame_period_follows_the_current_display`,
-`shared_frame_period_is_the_shortest_one`). The presentation shares its stored
-`WindowDisplay` with its haptics host, whose frame deadline is ADR-0212's metric:
-`flui_interaction::haptic_frame_deadline` multiplies the display's period by the
+`shared_frame_period_is_the_shortest_one`). The presentation shares its
+`WindowPace` with its haptics host, whose frame deadline is ADR-0212's metric:
+`flui_interaction::haptic_frame_deadline` multiplies that interval by the
 preset's factor, and a period that is unknown or whose product overflows uses the 60 Hz
 fallback with a diagnostic (`unknown_refresh_period_uses_the_60_hz_fallback`). No tick or
 media-query field carries the period: nothing in animation reads it from there.
@@ -1898,14 +2010,18 @@ media-query field carries the period: nothing in animation reads it from there.
 Each frame states the cadence its scene's motion tracks are sampled on
 ([ADR-0439](../../docs/adr/ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md)
 §3): `render_frame` anchors a `TrackCadence` at the frame's time on the runtime's clock, every
-`refresh_interval` of the presentation's display, and sets it on the `ScenePublication` the sink
+`frame_interval` of the presentation, seen at the request's `target_present` where it
+names one, and sets it on the `ScenePublication` the sink
 receives, from which the host builds the raster side's snapshot
-(`presentation/tracks.rs`). The presentation keeps the same value, so a pointer route maps its
-event's `EventTime`, which counts from the same epoch, onto the tick of that cadence at or
-before it and hit-tests with `HitQuery::at` (§4): the node is found where the raster side drew
-it for that event. Before its first frame a presentation states none, and its hit tests read
-every track at rest, as a snapshot without a cadence is drawn. An event that carries no time
-(an OS drag, a hover refresh after a frame) is read at the tick of now.
+(`presentation/tracks.rs`). The presentation keeps the value stated last, so a pointer route maps its
+event's `EventTime`, which counts from the same epoch, onto the tick drawn at that time, and
+hit-tests with `HitQuery::at` (§4): the node is found where the raster side drew it for that event.
+Where the sink says that the window's frames move the tracks (`FrameSink::draw_tracks`, asked in each
+frame once its scene is submitted), the hit test reads the time of the last frame that did, and
+`render_frame` asks for the next one while a track moves. Before its first frame a presentation
+states no cadence, and its hit tests read every track at rest, as a snapshot without a cadence is
+drawn. An event that carries no time (an OS drag, a hover refresh after a frame) is read where the
+window shows the tracks now.
 
 The raster side's report that a scene's tracks came to rest reaches the tree through
 `UiRuntime::settle_tracks(address, at)`, which a host calls in its owner turn: an address of

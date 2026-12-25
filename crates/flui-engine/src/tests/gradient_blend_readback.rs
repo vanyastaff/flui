@@ -19,14 +19,17 @@ use flui_layer::SceneBuilder;
 use flui_painting::{Canvas, paint::BlendMode, paint::Paint};
 use flui_painting::{
     paint::{Shader, TileMode},
-    styling::Color,
+    styling::{Color, ColorRamp},
 };
 
 use crate::{
     headless::HeadlessRenderer,
     pipelines::effects::GradientKind,
-    pipelines::variants::PORTER_DUFF_MODES,
-    tests::blend_oracle::{SIDE, assert_pixel, blend, premultiplied, to_rgba8},
+    shaders::keys::COEFFICIENT_MODES,
+    tests::{
+        blend_oracle::{SIDE, assert_pixel, blend, premultiplied, to_rgba8},
+        support::straight_srgb,
+    },
 };
 
 /// The destination every oracle blends into.
@@ -36,7 +39,7 @@ use crate::{
 /// `SrcAtop`'s source factor is `DstAlpha`, which is `1` against an opaque
 /// destination, leaving it the same `(One, OneMinusSrcAlpha)` pair as
 /// `SrcOver`. Every mode's prediction is its own at this alpha —
-/// `a_linear_gradient_renders_every_porter_duff_mode` asserts exactly that
+/// `every_gradient_kind_renders_every_mode_drawn_in_place` asserts exactly that
 /// before it compares a pixel.
 const DESTINATION: Color = Color::rgba(200, 120, 60, 160);
 
@@ -98,30 +101,26 @@ const GRADIENT_KINDS: [GradientKind; 3] = [
 /// the whole surface: a radius of `SIDE` from the centre reaches every corner,
 /// and a full turn leaves no unswept wedge.
 fn gradient(kind: GradientKind, from: Color, to: Color) -> Shader {
-    let colors = vec![from, to];
-    let stops = Some(vec![0.0, 1.0]);
+    let ramp = ColorRamp::from([from, to]);
     let centre = Offset::new(f64::from(SIDE) / 2.0, f64::from(SIDE) / 2.0);
     match kind {
         GradientKind::Linear => Shader::LinearGradient {
             from: Offset::new(0.0, 0.0),
             to: Offset::new(f64::from(SIDE), 0.0),
-            colors,
-            stops,
+            ramp,
             tile_mode: TileMode::Clamp,
         },
         GradientKind::Radial => Shader::RadialGradient {
             center: centre,
             radius: f64::from(SIDE),
-            colors,
-            stops,
+            ramp,
             tile_mode: TileMode::Clamp,
             focal: None,
             focal_radius: None,
         },
         GradientKind::Sweep => Shader::SweepGradient {
             center: centre,
-            colors,
-            stops,
+            ramp,
             tile_mode: TileMode::Clamp,
             start_angle: 0.0,
             end_angle: f64::from(std::f32::consts::TAU),
@@ -223,7 +222,7 @@ fn each_gradient_kind_paints_through_its_own_pipeline() {
     }
 }
 
-/// Every non-`SrcOver` Porter-Duff mode renders as itself on a gradient.
+/// Every mode a device draws in place, but `SrcOver`, renders as itself on a gradient.
 ///
 /// ## Why a pass here cannot be an accident
 ///
@@ -236,7 +235,7 @@ fn each_gradient_kind_paints_through_its_own_pipeline() {
 /// The sampled pixel is the surface centre, where coverage is 1 in both the
 /// gradient's own SDF and the (absent) clip. That keeps this half independent
 /// of the coverage correction: it asserts the mode, not the feathering.
-fn every_porter_duff_mode_renders_as_itself(kind: GradientKind) {
+fn every_mode_drawn_in_place_renders_as_itself(kind: GradientKind) {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
@@ -245,7 +244,7 @@ fn every_porter_duff_mode_renders_as_itself(kind: GradientKind) {
     let source = premultiplied(SOURCE, 1.0);
     let as_srcover = to_rgba8(blend(BlendMode::SrcOver, source, destination));
 
-    for mode in PORTER_DUFF_MODES {
+    for mode in COEFFICIENT_MODES {
         if mode == BlendMode::SrcOver {
             continue;
         }
@@ -270,15 +269,17 @@ fn every_porter_duff_mode_renders_as_itself(kind: GradientKind) {
     }
 }
 
-fn a_linear_gradient_renders_every_porter_duff_mode() {
-    every_porter_duff_mode_renders_as_itself(GradientKind::Linear);
+/// Each kind's own pipeline renders every mode: the modes a two-source
+/// device weighs read the mode from the instance's flags, which each kind's
+/// batch writes on its own (ADR-0527 §2). Partial coverage under the
+/// modes is read in `coverage_blend_readback`.
+fn every_gradient_kind_renders_every_mode_drawn_in_place() {
+    for kind in GRADIENT_KINDS {
+        every_mode_drawn_in_place_renders_as_itself(kind);
+    }
 }
 
-// ── Acceptance 2: partial coverage feathers, or falls back and says so ───────
-
-// ── Acceptance 3: SrcOver must not move ──────────────────────────────────────
-
-// ── Acceptance 3: a rounded gradient keeps each corner's own radius ──────────
+// ── Acceptance 2: a rounded gradient keeps each corner's own radius ──────────
 
 /// A gradient-filled `RRect` reaches the GPU as the same shader-rect dispatch
 /// a colour fill takes, with the rounded rect's real `[tl, tr, br, bl]`.
@@ -481,13 +482,22 @@ fn ninth_gradient_stop_is_not_silently_clamped() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let mut colors = vec![Color::rgb(255, 0, 0); 8];
-    colors.push(Color::rgb(0, 0, 255));
+    let red = Color::rgb(255, 0, 0);
+    let ramp = ColorRamp::from([
+        (0.0, red),
+        (0.05, red),
+        (0.1, red),
+        (0.15, red),
+        (0.2, red),
+        (0.25, red),
+        (0.3, red),
+        (0.35, red),
+        (0.5, Color::rgb(0, 0, 255)),
+    ]);
     let shader = Shader::LinearGradient {
         from: Offset::new(0.0, 0.0),
         to: Offset::new(f64::from(SIDE), 0.0),
-        colors,
-        stops: Some(vec![0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.5]),
+        ramp,
         tile_mode: TileMode::Clamp,
     };
     let pixels = render_gradient_over_destination(&renderer, shader, BlendMode::SrcOver);
@@ -526,8 +536,8 @@ fn gradient_stops_past_the_first_texture_row_read_back() {
         let shader = Shader::LinearGradient {
             from: Offset::new(0.0, 0.0),
             to: Offset::new(f64::from(SIDE), 0.0),
-            colors: vec![color; count],
-            stops: None,
+            ramp: ColorRamp::try_even(std::iter::repeat_n(color, count))
+                .expect("each draw has stops"),
             tile_mode: TileMode::Clamp,
         };
         canvas.draw_rect(column(index), &shader_paint(shader, BlendMode::SrcOver));
@@ -545,7 +555,7 @@ fn gradient_stops_past_the_first_texture_row_read_back() {
     }
 }
 
-// ── Acceptance 4: a shader on an arbitrary path paints the path ──────────────
+// ── Acceptance 3: a shader on an arbitrary path paints the path ──────────────
 
 const RAMP_START: Color = Color::rgb(255, 0, 0);
 const RAMP_END: Color = Color::rgb(0, 0, 255);
@@ -554,30 +564,26 @@ const RAMP_END: Color = Color::rgb(0, 0, 255);
 /// point the path rows read. The radial centre sits on the left edge so a
 /// concentric arc still crosses distinct radii.
 fn ramp(kind: GradientKind) -> Shader {
-    let colors = vec![RAMP_START, RAMP_END];
-    let stops = Some(vec![0.0, 1.0]);
+    let ramp = straight_srgb([RAMP_START, RAMP_END]);
     let side = f64::from(SIDE);
     match kind {
         GradientKind::Linear => Shader::LinearGradient {
             from: Offset::new(0.0, 0.0),
             to: Offset::new(side, 0.0),
-            colors,
-            stops,
+            ramp,
             tile_mode: TileMode::Clamp,
         },
         GradientKind::Radial => Shader::RadialGradient {
             center: Offset::new(0.0, side / 2.0),
             radius: side,
-            colors,
-            stops,
+            ramp,
             tile_mode: TileMode::Clamp,
             focal: None,
             focal_radius: None,
         },
         GradientKind::Sweep => Shader::SweepGradient {
             center: Offset::new(side / 2.0, side / 2.0),
-            colors,
-            stops,
+            ramp,
             tile_mode: TileMode::Clamp,
             start_angle: 0.0,
             end_angle: std::f64::consts::TAU,
@@ -802,15 +808,16 @@ fn path_shader_respects_clips() {
     );
 }
 
-/// The advanced (destination-reading) and portable-coverage routes carry the
-/// path's shader too. Over white, `Multiply` returns the source; over black,
-/// `Plus` does.
+/// Every way a blend mode is drawn carries the path's shader: mixed with a copy of what is
+/// under it, weighed by a second blend source, and with the coverage beside the colour. Over
+/// white, `Darken` and `Multiply` return the source; over black, `Plus` does.
 fn path_shader_reaches_every_blend_route() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
     let kind = GradientKind::Linear;
     for (mode, backdrop) in [
+        (BlendMode::Darken, Color::rgb(255, 255, 255)),
         (BlendMode::Multiply, Color::rgb(255, 255, 255)),
         (BlendMode::Plus, Color::rgb(0, 0, 0)),
     ] {
@@ -872,36 +879,7 @@ fn path_and_rect_gradients_keep_their_own_geometry() {
     }
 }
 
-/// A gradient without colors has no stops to paint; a path declines it to the
-/// solid route and paints `Paint::color`, as a rectangle does.
-fn colorless_gradient_path_paints_its_paint_color() {
-    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
-        return;
-    };
-    let mut colorless = ramp(GradientKind::Linear);
-    if let Shader::LinearGradient { colors, stops, .. } = &mut colorless {
-        colors.clear();
-        *stops = None;
-    }
-    let pixels = render(&renderer, |canvas| {
-        canvas.draw_rect(
-            Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
-            &shader_paint(colorless.clone(), BlendMode::SrcOver),
-        );
-        canvas.draw_path(&triangle(), &shader_paint(colorless, BlendMode::SrcOver));
-    });
-    let base = [1.0, 1.0, 0.0, 1.0];
-    assert_pixel(pixel_at(&pixels, (4, 4)), base, "colorless gradient rect");
-    for point in TRIANGLE_SAMPLES {
-        assert_pixel(
-            pixel_at(&pixels, point),
-            base,
-            &format!("colorless gradient path at {point:?} paints the paint colour"),
-        );
-    }
-}
-
-// ── Acceptance 5: closed-form shapes off the rounded-box route ───────────────
+// ── Acceptance 4: closed-form shapes off the rounded-box route ───────────────
 
 /// Draws a shape with a ramp of each kind and reads the ramp at `inside`, on
 /// the shape, and the white surface at `outside`, off it.
@@ -1109,6 +1087,11 @@ fn gradients_read_back_as_specified() {
     run_gradient_cases(&[
         #[cfg(feature = "testing")]
         (
+            "twenty_segments_stop_rows",
+            twenty_gradient_segments_sample_their_own_stop_rows_across_ordered_and_early_z,
+        ),
+        #[cfg(feature = "testing")]
+        (
             "large_stop_refusal_recovery",
             excessive_gradient_work_refuses_then_next_frame_renders,
         ),
@@ -1119,7 +1102,7 @@ fn gradients_read_back_as_specified() {
         ),
         (
             "porter_duff_modes",
-            a_linear_gradient_renders_every_porter_duff_mode,
+            every_gradient_kind_renders_every_mode_drawn_in_place,
         ),
         (
             "gradient_pipeline_kinds",
@@ -1146,10 +1129,6 @@ fn gradients_read_back_as_specified() {
         (
             "path_and_rect_geometry",
             path_and_rect_gradients_keep_their_own_geometry,
-        ),
-        (
-            "path_colorless_gradient",
-            colorless_gradient_path_paints_its_paint_color,
         ),
         ("shape_rect_stroke", shape_rect_stroke),
         ("shape_rrect_stroke", shape_rrect_stroke),
@@ -1187,16 +1166,16 @@ fn excessive_gradient_work_refuses_then_next_frame_renders() {
             .expect("bounded gradient frame begins");
         let mut shader = constant_gradient(kind, Color::rgb(255, 0, 0));
         match &mut shader {
-            Shader::LinearGradient { colors, stops, .. }
-            | Shader::RadialGradient { colors, stops, .. }
-            | Shader::SweepGradient { colors, stops, .. } => {
-                *colors = vec![Color::rgb(255, 0, 0); 100_000];
-                *stops = None;
+            Shader::LinearGradient { ramp, .. }
+            | Shader::RadialGradient { ramp, .. }
+            | Shader::SweepGradient { ramp, .. } => {
+                *ramp = ColorRamp::try_even(std::iter::repeat_n(Color::rgb(255, 0, 0), 100_000))
+                    .expect("the ramp has colours");
             }
             _ => unreachable!("gradient fixture always supplies a gradient"),
         }
         painter.draw_rect(full_surface(), &shader_paint(shader, BlendMode::SrcOver));
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
         assert!(
             matches!(
                 painter.render_to_view(&view, &mut encoder),
@@ -1227,7 +1206,7 @@ fn excessive_gradient_work_refuses_then_next_frame_renders() {
             BlendMode::SrcOver,
         ),
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut encoder)
         .expect("next valid gradient encodes");
@@ -1241,4 +1220,116 @@ fn excessive_gradient_work_refuses_then_next_frame_renders() {
         [0, 255, 0, 255],
         "valid frame progresses after gradient work refusal"
     );
+}
+
+#[cfg(feature = "testing")]
+fn twenty_gradient_segments_sample_their_own_stop_rows_across_ordered_and_early_z() {
+    use flui_painting::paint::Clip;
+
+    const SEGMENTS: u32 = 20;
+    const STRIP_W: u32 = 10;
+    const W: u32 = SEGMENTS * STRIP_W;
+    const H: u32 = 40;
+
+    let (device, queue) = crate::tests::support::test_device_and_queue("twenty gradient segments");
+    let (target, view) = crate::tests::support::create_target(
+        &device,
+        "twenty gradient segments",
+        W,
+        H,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let mut painter = crate::painter::FramePainter::with_shared_device(
+        std::sync::Arc::clone(&device),
+        std::sync::Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        (W, H),
+    );
+
+    let expected_color = |idx: u32, early_z: bool| -> [u8; 4] {
+        let base = idx as u8;
+        if early_z {
+            [240_u8.saturating_sub(base * 10), 30 + base * 9, 180, 255]
+        } else {
+            [20 + base * 11, 220_u8.saturating_sub(base * 9), 70, 255]
+        }
+    };
+
+    painter
+        .begin_frame()
+        .expect("twenty-segment gradient frame begins");
+
+    // Top band (`y in 0..20`): 20 clipped ordered segments cycling Linear/Radial/Sweep.
+    for idx in 0..SEGMENTS {
+        let [r, g, b, _] = expected_color(idx, false);
+        let x = f64::from(idx * STRIP_W);
+        let bounds = Rect::from_xywh(x, 0.0, f64::from(STRIP_W), 20.0);
+        let kind = GRADIENT_KINDS[(idx as usize) % GRADIENT_KINDS.len()];
+        painter.save();
+        painter.clip_rrect(
+            flui_foundation::geometry::RRect::from_rect_and_radius(
+                bounds,
+                flui_foundation::geometry::Radius::circular(1.0),
+            ),
+            Clip::AntiAlias,
+        );
+        painter.draw_rect(
+            bounds,
+            &shader_paint(
+                constant_gradient(kind, Color::rgb(r, g, b)),
+                BlendMode::SrcOver,
+            ),
+        );
+        painter.restore();
+        painter.finish_current_segment();
+    }
+
+    // Bottom band (`y in 20..40`): 20 unclipped Early-Z segments (4 opaque rects + 1 linear gradient).
+    for idx in 0..SEGMENTS {
+        let [r, g, b, _] = expected_color(idx, true);
+        let x = f64::from(idx * STRIP_W);
+        for sub in 0..4_u32 {
+            painter.draw_rect(
+                Rect::from_xywh(x + f64::from(sub * 2), 20.0, 2.0, 8.0),
+                &Paint::fill(Color::rgb(10, 10, 10)),
+            );
+        }
+        painter.draw_rect(
+            Rect::from_xywh(x, 30.0, f64::from(STRIP_W), 10.0),
+            &shader_paint(
+                constant_gradient(GradientKind::Linear, Color::rgb(r, g, b)),
+                BlendMode::SrcOver,
+            ),
+        );
+        painter.finish_current_segment();
+    }
+
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_view_with_load(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK), &mut encoder)
+        .expect("twenty-segment gradient frame encodes");
+    painter
+        .submit_encoder(encoder)
+        .expect("twenty-segment gradient frame submits");
+    painter.finish_frame();
+
+    let rgba = crate::tests::support::readback_bytes(&device, &queue, &target, W, H);
+    let px = |x: u32, y: u32| -> [u8; 4] {
+        let off = ((y * W + x) * 4) as usize;
+        [rgba[off], rgba[off + 1], rgba[off + 2], rgba[off + 3]]
+    };
+    for idx in 0..SEGMENTS {
+        let cx = idx * STRIP_W + STRIP_W / 2;
+        assert_eq!(
+            px(cx, 10),
+            expected_color(idx, false),
+            "ordered segment {idx} must sample its own stop row"
+        );
+        assert_eq!(
+            px(cx, 35),
+            expected_color(idx, true),
+            "early-z segment {idx} must sample its own stop row"
+        );
+    }
 }

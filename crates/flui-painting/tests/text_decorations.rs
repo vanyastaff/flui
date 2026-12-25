@@ -9,7 +9,7 @@ use flui_painting::paint::PaintStyle;
 use flui_painting::styling::Color;
 use flui_painting::typography::{
     DecorationThickness, TextBaseline, TextDecoration, TextDecorationLines, TextDecorationStyle,
-    TextSpan, TextStyle,
+    TextFill, TextSpan, TextStyle,
 };
 use flui_painting::{
     Canvas, DisplayList, DrawOp, FontCollection, Invalidation, ShapedParagraph, TextContext,
@@ -138,10 +138,7 @@ pub(crate) fn an_underline_lies_where_the_font_puts_it() {
     let fonts = FontCollection::new();
     let painter = painter_of(
         &fonts,
-        middle_span(TextStyle {
-            color: Some(Color::BLUE),
-            ..decorated(TextDecoration::UNDERLINE)
-        }),
+        middle_span(decorated(TextDecoration::UNDERLINE).with_color(Color::BLUE)),
     );
     let at = Offset::new(10.0, 20.0);
     let list = record(&painter, at);
@@ -312,44 +309,6 @@ pub(crate) fn trailing_whitespace_and_breaks_are_not_decorated() {
     );
 }
 
-/// An ellipsis takes the decoration of the span it follows.
-pub(crate) fn an_ellipsis_takes_its_spans_decoration() {
-    let fonts = FontCollection::new();
-    let text = TextSpan::styled("", style())
-        .with_child(TextSpan::new("Plain "))
-        .with_child(TextSpan::styled(
-            "words that wrap onto more lines than one",
-            decorated(TextDecoration::UNDERLINE),
-        ));
-    let painter = laid_out(
-        &fonts,
-        TextPainter::new()
-            .with_text(text)
-            .with_max_lines(Some(1))
-            .with_ellipsis(Some("\u{2026}".to_owned())),
-        700.0,
-    );
-    assert!(painter.did_exceed_max_lines(), "the fixture is ellipsized");
-    let list = record(&painter, Offset::ZERO);
-    let ellipsis = text_paragraph(&list)
-        .runs()
-        .flat_map(|run| run.glyphs().iter().map(|glyph| f64::from(glyph.x)))
-        .fold(f64::NEG_INFINITY, f64::max);
-    let lines = bars(&list);
-    assert_eq!(lines.len(), 1, "one underline: {lines:?}");
-    assert!(
-        lines[0].right() > ellipsis + 1.0,
-        "the underline runs under the ellipsis: ends at {}, ellipsis at {ellipsis}",
-        lines[0].right()
-    );
-    let plain = extent(&painter, 0, 5);
-    assert!(
-        lines[0].left() >= plain.1 - 1e-3,
-        "the undecorated span stays bare: {:?}, \"Plain\" {plain:?}",
-        lines[0]
-    );
-}
-
 /// Adding, changing or clearing a decoration keeps the measured layout: the
 /// painter repaints without laying out, and the new paint shows.
 pub(crate) fn a_decoration_only_change_repaints_without_relayout() {
@@ -363,10 +322,7 @@ pub(crate) fn a_decoration_only_change_repaints_without_relayout() {
     let mut painter = painter_of(&fonts, middle_span(style()));
     let measured = text_paragraph(&record(&painter, Offset::ZERO));
     for decoration in steps {
-        let child = TextStyle {
-            decoration,
-            ..style()
-        };
+        let child = style().with_decoration(decoration);
         let answer = painter.set_text(Some(middle_span(child).into()));
         assert_eq!(answer, Invalidation::Paint, "{decoration:?} is paint only");
         assert!(painter.has_layout(), "{decoration:?} keeps the layout");
@@ -409,10 +365,7 @@ pub(crate) fn a_decoration_takes_its_glyphs_colour_unless_it_names_one() {
     for (glyphs, decoration, wanted) in rows {
         let painter = painter_of(
             &fonts,
-            middle_span(TextStyle {
-                color: glyphs,
-                ..decorated(decoration)
-            }),
+            middle_span(decorated(decoration).with_fill(glyphs.map(TextFill::Color))),
         );
         let colors = drawn(&record(&painter, Offset::ZERO))
             .into_iter()
@@ -434,10 +387,7 @@ pub(crate) fn a_decoration_takes_its_glyphs_colour_unless_it_names_one() {
 /// every span inherits, and back to the colour the text was shaped with.
 pub(crate) fn a_recoloured_decoration_takes_its_glyphs_new_colour() {
     let fonts = FontCollection::new();
-    let underlined = |color: Color| TextStyle {
-        color: Some(color),
-        ..decorated(TextDecoration::UNDERLINE)
-    };
+    let underlined = |color: Color| decorated(TextDecoration::UNDERLINE).with_color(color);
     let own = |color: Color| middle_span(underlined(color));
     let inherited = |color: Color| TextSpan::styled("abcdef", underlined(color));
     let cases: [(&str, &dyn Fn(Color) -> TextSpan); 2] = [
@@ -608,7 +558,7 @@ pub(crate) fn decorations_interpolate_their_colour_and_thickness() {
     );
     let mid = from
         .lerp_to(&to, 0.5)
-        .decoration
+        .decoration()
         .expect("both ends decorate");
     assert_eq!(
         mid.color,
@@ -617,8 +567,8 @@ pub(crate) fn decorations_interpolate_their_colour_and_thickness() {
     );
     assert!(close(f64::from(mid.thickness.get()), 2.0), "{mid:?}");
     let other = TextStyle::new().with_decoration(TextDecoration::LINE_THROUGH);
-    assert_eq!(from.lerp_to(&other, 0.4).decoration, from.decoration);
-    assert_eq!(from.lerp_to(&other, 0.6).decoration, other.decoration);
+    assert_eq!(from.lerp_to(&other, 0.4).decoration(), from.decoration());
+    assert_eq!(from.lerp_to(&other, 0.6).decoration(), other.decoration());
 }
 
 /// A pattern is placed step by step from its stretch's start, so text

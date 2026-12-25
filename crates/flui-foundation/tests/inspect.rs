@@ -14,7 +14,7 @@ use flui_foundation::inspect::{
     Change, DiffOptions, Field, FieldError, Fields, INSPECT_FAILED, Inspect, InspectId,
     InspectTree, Level, Link, Links, MatchError, Meta, NodePath, NodeView, OwnedValue, Plain, Rgba,
     SceneLayer, Seq, Shared, Sink, SnapshotError, SnapshotNode, SnapshotQuery, ToValue, Unit,
-    Untyped, Value, Variant, diff, kind_args_of, kind_of, render, snapshot,
+    Untyped, Value, Variant, diff, kind_args_of, kind_of, module_of, render, snapshot,
 };
 use flui_foundation::{ElementId, RenderId, SemanticsId};
 
@@ -176,13 +176,13 @@ fn each_field_type_maps_to_its_value_and_compact_text() {
             "layer link",
             scene_layer(4, 1, None, 7).into_boxed(),
             "link",
-            "l4@7",
+            "l7:4",
         ),
         (
             "layer entry, later generation",
             scene_layer(4, 2, Some(3), 7).into_boxed(),
             "link",
-            "l4.2:3@7",
+            "l7:4.2:3",
         ),
         (
             "semantics link",
@@ -1278,23 +1278,35 @@ fn a_variant_field_reads_as_its_names() {
     );
 }
 
-/// Erased nodes name their kind from the type name: the last path segment, with its type
-/// arguments reported apart.
+/// Erased nodes name their kind from the type name: the last path segment, with its module and its
+/// type arguments reported apart.
 #[test]
-fn a_type_name_spells_its_kind_and_type_arguments() {
-    let cases: [(&'static str, &str, &[&str]); 5] = [
-        ("Padding", "Padding", &[]),
-        ("flui_widgets::basic::Padding", "Padding", &[]),
-        ("a::Builder<b::C>", "Builder", &["b::C"]),
+fn a_type_name_spells_its_module_kind_and_type_arguments() {
+    let cases: [(&'static str, &str, &str, &[&str]); 5] = [
+        ("Padding", "", "Padding", &[]),
+        (
+            "flui_widgets::basic::Padding",
+            "flui_widgets::basic",
+            "Padding",
+            &[],
+        ),
+        ("a::Builder<b::C>", "a", "Builder", &["b::C"]),
         (
             "a::Map<b::K, c::V<d::W, e::X>>",
+            "a",
             "Map",
             &["b::K", "c::V<d::W, e::X>"],
         ),
-        ("a::F<fn(u8) -> u8, b::T>", "F", &["fn(u8) -> u8", "b::T"]),
+        (
+            "a::F<fn(u8) -> u8, b::T>",
+            "a",
+            "F",
+            &["fn(u8) -> u8", "b::T"],
+        ),
     ];
-    for (type_name, kind, args) in cases {
+    for (type_name, module, kind, args) in cases {
         assert_eq!(kind_of(type_name), kind, "{type_name}");
+        assert_eq!(module_of(type_name), module, "{type_name}");
         let mut seen = Vec::new();
         kind_args_of(type_name, &mut |arg| seen.push(arg));
         assert_eq!(seen, args, "{type_name}");
@@ -1536,40 +1548,24 @@ fn a_node_whose_facts_and_description_both_panic_records_each_with_its_part() {
     );
 }
 
-/// A link or a window-qualified reference reads back as the text that printed it, and text that
+/// A link reads back as the text that printed it, and text that
 /// is not one spelling of a node is refused.
 #[test]
-fn a_node_reference_prints_and_parses_as_one_text() {
-    use flui_foundation::PresentationId;
-    use flui_foundation::inspect::NodeRef;
-
+fn a_link_prints_and_parses_as_one_text() {
     let layer = Link::Layer(scene_layer(4, 2, Some(3), 37));
     let node = Link::Layer(scene_layer(0, 1, None, 1));
     let links = [
         (Link::Element(ElementId::new_gen(3, nz32(2))), "v3.2"),
         (Link::Element(ElementId::new_gen(12, nz32(1))), "v12"),
         (Link::Render(RenderId::new_gen(12, nz32(4))), "r12.4"),
-        (layer, "l4.2:3@37"),
-        (node, "l0@1"),
+        (layer, "l37:4.2:3"),
+        (node, "l1:0"),
         (Link::Semantics(SemanticsId::new(7)), "s7"),
     ];
     for (link, text) in links {
         assert_eq!(link.to_string(), text);
         assert_eq!(text.parse::<Link>(), Ok(link), "{text}");
     }
-
-    let window = PresentationId::new_gen(3, nz32(1));
-    let reference = NodeRef::new(window, Link::Element(ElementId::new_gen(12, nz32(4))));
-    assert_eq!(reference.to_string(), "p3/v12.4");
-    assert_eq!("p3/v12.4".parse::<NodeRef>(), Ok(reference));
-    let reused = NodeRef::new(PresentationId::new_gen(3, nz32(2)), links[5].0);
-    assert_eq!(reused.to_string(), "p3.2/s7");
-    assert_eq!("p3.2/s7".parse::<NodeRef>(), Ok(reused));
-    assert_ne!(
-        reused,
-        NodeRef::new(window, links[5].0),
-        "a reused slot is another window"
-    );
 
     for text in [
         "",
@@ -1583,26 +1579,18 @@ fn a_node_reference_prints_and_parses_as_one_text() {
         "v3.2.1",
         "s7.2",
         "l0",
-        "l0@0",
-        "l0@01",
-        "l0:@1",
-        "l0:01@1",
-        "l0.1@1",
-        "l0:1",
-        "l0@1@1",
+        "l0:0",
+        "l01:0",
+        "l1:0:",
+        "l1:0:01",
+        "l1:0.1",
+        "l0@1",
+        "l1:0:1:1",
         "s0",
         "v99999999999",
         " v3",
     ] {
         assert!(text.parse::<Link>().is_err(), "`{text}` is not a link");
-    }
-    for text in [
-        "v3", "p3", "p3/", "/v3", "q3/v3", "p/v3", "p3.1/v3", "p3/x3", "p3/v3/v4",
-    ] {
-        assert!(
-            text.parse::<NodeRef>().is_err(),
-            "`{text}` is not a node reference"
-        );
     }
 }
 

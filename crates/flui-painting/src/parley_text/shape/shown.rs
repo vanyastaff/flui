@@ -1,0 +1,262 @@
+//! The kept lines of a paragraph as they are seen: where each stands, and what it shows from its
+//! left end to its right one, an ellipsis in the place of the text it stands for (ADR-0503 §3).
+//!
+//! Painting, carets, hit tests and line metrics all read the lines here, so a cut line is one
+//! line to each of them.
+
+use std::ops::Range;
+
+use parley::Layout;
+
+use super::cutting::{CutLine, Hidden};
+use super::display::Placed;
+use super::kept_line::{KeptCluster, KeptLine};
+use super::label::Label;
+use super::{ParagraphLayout, Unpainted};
+
+/// A kept line and the box it stands in.
+pub(super) struct Standing<'l> {
+    line: KeptLine<'l>,
+    cut: Option<&'l CutLine>,
+    top: f32,
+    pub(super) baseline: f32,
+    pub(super) bottom: f32,
+    pub(super) height: f32,
+    /// Where the next line starts.
+    pub(super) below: f32,
+}
+
+/// `height` in `f32`, as Parley keeps the lines it adds up in `f64`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a height in logical pixels, which Parley answers in `f32`"
+)]
+fn narrow(height: f64) -> f32 {
+    height as f32
+}
+
+/// The first `count` lines of `layout` one below the other, the last of them cut as `cuts` says.
+pub(super) fn standing<'l>(
+    layout: &'l Layout<Unpainted>,
+    count: usize,
+    cuts: &'l [CutLine],
+) -> impl Iterator<Item = Standing<'l>> {
+    let whole = count - cuts.len().min(count);
+    let mut bottom = 0.0_f64;
+    // Set below the first line that is lower than Parley set it.
+    let mut moved = false;
+    layout
+        .lines()
+        .take(count)
+        .enumerate()
+        .map(move |(index, line)| {
+            let metrics = line.metrics();
+            let cut = index.checked_sub(whole).and_then(|index| cuts.get(index));
+            let top = if moved {
+                narrow(bottom)
+            } else {
+                metrics.block_min_coord
+            };
+            let mut stands = Standing {
+                line: KeptLine::Set(line),
+                cut,
+                top,
+                baseline: metrics.baseline,
+                bottom: metrics.block_max_coord,
+                height: metrics.line_height,
+                below: 0.0,
+            };
+            if let Some(line_box) = cut.and_then(|cut| cut.line_box) {
+                stands.baseline = top + line_box.over;
+                stands.bottom = stands.baseline + line_box.under;
+                stands.height = line_box.height();
+                moved = true;
+            } else if moved {
+                stands.baseline = top + (metrics.baseline - metrics.block_min_coord);
+                stands.bottom = top + (metrics.block_max_coord - metrics.block_min_coord);
+            }
+            bottom += f64::from(stands.height);
+            stands.below = narrow(bottom);
+            stands
+        })
+}
+
+/// The line of `label`, which starts at `start`.
+fn alone(label: &Label, start: f32) -> Standing<'_> {
+    let line = label.line;
+    Standing {
+        line: KeptLine::Label { label, start },
+        cut: None,
+        top: line.top,
+        baseline: line.baseline,
+        bottom: line.bottom,
+        height: line.height,
+        below: line.height,
+    }
+}
+
+/// A kept line where it is seen.
+pub(in crate::parley_text) struct ShownLine<'l> {
+    pub(in crate::parley_text) line: KeptLine<'l>,
+    pub(in crate::parley_text) top: f32,
+    pub(in crate::parley_text) baseline: f32,
+    pub(in crate::parley_text) bottom: f32,
+    /// Where its first cluster from the left starts.
+    pub(in crate::parley_text) start: f32,
+    /// How wide what is seen of it is, the white space that hangs past its end left out,
+    pub(in crate::parley_text) width: f32,
+    /// and how far that hangs.
+    pub(in crate::parley_text) hang: f32,
+    pub(super) hidden: Option<&'l Hidden>,
+    pub(super) ellipsis_width: f32,
+}
+
+/// What stands beside each other on a line.
+pub(in crate::parley_text) struct Piece<'l> {
+    pub(in crate::parley_text) left: f32,
+    pub(in crate::parley_text) right: f32,
+    pub(in crate::parley_text) rtl: bool,
+    pub(in crate::parley_text) shows: Shows<'l>,
+}
+
+pub(in crate::parley_text) enum Shows<'l> {
+    Cluster(KeptCluster<'l>),
+    /// The ellipsis, for these bytes of the text.
+    Ellipsis(&'l Range<usize>),
+}
+
+impl<'l> ShownLine<'l> {
+    /// What the line shows, from the left.
+    pub(in crate::parley_text) fn pieces(&self) -> impl Iterator<Item = Piece<'l>> + use<'l> {
+        let (hidden, ellipsis_width) = (self.hidden, self.ellipsis_width);
+        let mut right = self.start;
+        self.line.clusters().filter_map(move |cluster| {
+            let rtl = cluster.is_rtl();
+            let (advance, shows) = match hidden {
+                Some(hidden) if hidden.bytes.contains(&cluster.text_range().start) => {
+                    if cluster.text_range().start != hidden.at {
+                        return None;
+                    }
+                    (ellipsis_width, Shows::Ellipsis(&hidden.bytes))
+                }
+                Some(hidden) if hidden.carriage_return == Some(cluster.text_range().start) => {
+                    (0.0, Shows::Cluster(cluster))
+                }
+                _ => (cluster.advance(), Shows::Cluster(cluster)),
+            };
+            let left = right;
+            right += advance;
+            Some(Piece {
+                left,
+                right,
+                rtl,
+                shows,
+            })
+        })
+    }
+
+    /// Adds to `placed`, for each glyph of the line in the order its runs come in, what `place`
+    /// makes of the byte its cluster starts at and how far it is moved: `across` until what is
+    /// hidden, and past it by what the ellipsis is wider than that. `None` for a hidden one.
+    /// Answers where the ellipsis stands.
+    pub(super) fn place_glyphs(
+        &self,
+        mut across: f32,
+        place: impl Fn(usize, f32) -> Option<Placed>,
+        placed: &mut impl Extend<Option<Placed>>,
+    ) -> Option<f32> {
+        let mut ellipsis_at = None;
+        let mut set = self.start - across;
+        for cluster in self.line.clusters() {
+            let (start, advance) = (cluster.text_range().start, cluster.advance());
+            let hidden = self.hidden.filter(|hidden| hidden.bytes.contains(&start));
+            if let Some(hidden) = hidden {
+                if start == hidden.at {
+                    ellipsis_at = Some(set + across);
+                    across += self.ellipsis_width;
+                }
+                across -= advance;
+            }
+            set += advance;
+            let to = hidden.is_none().then(|| place(start, across)).flatten();
+            placed.extend((0..cluster.glyph_count()).map(|_| to));
+            let is_carriage_return = |hidden: &Hidden| hidden.carriage_return == Some(start);
+            if self.hidden.is_some_and(is_carriage_return) {
+                across -= advance;
+            }
+        }
+        ellipsis_at
+    }
+
+    /// Where its text ends for a reader, `end` being where the kept text does: with what an
+    /// ellipsis stands for below the line.
+    pub(in crate::parley_text) fn text_range(&self, end: usize) -> Range<usize> {
+        let range = self.line.text_range();
+        let shown = self
+            .hidden
+            .map_or(range.end, |hidden| range.end.max(hidden.bytes.end));
+        let end = shown.min(end);
+        range.start.min(end)..end
+    }
+}
+
+impl ParagraphLayout {
+    /// The kept lines as they are seen, from the top.
+    pub(in crate::parley_text) fn shown_lines(&self) -> impl Iterator<Item = ShownLine<'_>> {
+        let cutting = self.cutting.as_deref();
+        let ellipsis_width = cutting.map_or(0.0, |cutting| cutting.ellipsis_width);
+        let cuts = cutting.map_or(&[][..], |cutting| &cutting.lines);
+        let set = self
+            .parley_lines()
+            .into_iter()
+            .flat_map(move |layout| standing(layout, self.kept(), cuts));
+        let label = self
+            .shaping
+            .label()
+            .map(|label| alone(label, self.line_start(label.line.advance)));
+        set.chain(label).map(move |stands| {
+            let (start, width, hang) = match (stands.cut, &stands.line) {
+                (Some(cut), _) => (self.start_of(cut), cut.shown, cut.hang),
+                (None, KeptLine::Set(line)) => (
+                    stands.line.origin().0,
+                    Self::visible_line_width(line),
+                    line.metrics().hanging_advance,
+                ),
+                (None, KeptLine::Label { label, start }) => (*start, label.advances(), 0.0),
+            };
+            ShownLine {
+                line: stands.line,
+                top: stands.top,
+                baseline: stands.baseline,
+                bottom: stands.bottom,
+                start,
+                width,
+                hang,
+                hidden: stands.cut.and_then(|cut| cut.hidden.as_ref()),
+                ellipsis_width,
+            }
+        })
+    }
+
+    /// The ranges of the text an ellipsis stands for, in order.
+    pub(crate) fn hidden_text(&self) -> impl Iterator<Item = Range<usize>> {
+        let cuts = self
+            .cutting
+            .as_ref()
+            .map_or(&[][..], |cutting| &cutting.lines);
+        cuts.iter()
+            .filter_map(|cut| Some(cut.hidden.as_ref()?.bytes.clone()))
+    }
+
+    /// Where a line that shows `cut` starts in the paragraph's box, the white space it ends with
+    /// among it.
+    fn start_of(&self, cut: &CutLine) -> f32 {
+        // White space hangs past the end the text reads to: of right-to-left text, the left one.
+        let hanging = if self.shaping.is_rtl() {
+            -cut.hang
+        } else {
+            0.0
+        };
+        hanging + self.line_start(cut.shown)
+    }
+}

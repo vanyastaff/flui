@@ -1,0 +1,152 @@
+//! An iPad's trackpad and mouse, as UIKit's gesture recognizers report
+//! them. A recognizer reports a value cumulative since its gesture began
+//! (a pan's translation, a pinch's scale, a rotation's angle) where the
+//! assembly takes each event's change, so each gesture keeps the value it
+//! last reported.
+
+#![forbid(unsafe_code)]
+
+use crate::input::assembly::GesturePhase;
+
+/// Where a recognizer's gesture is, from its state: `None` for a state
+/// that reports nothing (possible, failed).
+pub(crate) fn phase(state: isize) -> Option<GesturePhase> {
+    // UIGestureRecognizerState: possible, began, changed, ended,
+    // cancelled, failed.
+    match state {
+        1 => Some(GesturePhase::Began),
+        2 => Some(GesturePhase::Changed),
+        3 => Some(GesturePhase::Ended),
+        4 => Some(GesturePhase::Cancelled),
+        _ => None,
+    }
+}
+
+/// The last cumulative value of each indirect gesture.
+#[derive(Debug, Default)]
+pub(crate) struct IndirectGestures {
+    translation: Option<(f64, f64)>,
+    scale: Option<f64>,
+    rotation: Option<f64>,
+}
+
+impl IndirectGestures {
+    /// A pan's change in `phase` to `translation`; a non-finite
+    /// translation moves nothing.
+    pub(crate) fn translate(&mut self, phase: GesturePhase, translation: (f64, f64)) -> (f64, f64) {
+        let last = self.translation.unwrap_or((0.0, 0.0));
+        let finite = translation.0.is_finite() && translation.1.is_finite();
+        let now = if finite { translation } else { last };
+        self.translation = keep(phase, now);
+        (now.0 - last.0, now.1 - last.1)
+    }
+
+    /// A pinch's change in `phase` to `scale`, as a ratio; a scale that
+    /// is not positive and finite changes nothing.
+    pub(crate) fn scale(&mut self, phase: GesturePhase, scale: f64) -> f64 {
+        let last = self.scale.unwrap_or(1.0);
+        let now = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            last
+        };
+        self.scale = keep(phase, now);
+        now / last
+    }
+
+    /// A rotation's change in `phase` to `radians`, clockwise.
+    pub(crate) fn rotate(&mut self, phase: GesturePhase, radians: f64) -> f64 {
+        let last = self.rotation.unwrap_or(0.0);
+        let now = if radians.is_finite() { radians } else { last };
+        self.rotation = keep(phase, now);
+        now - last
+    }
+}
+
+/// The value a gesture keeps after `phase`: none once it is over.
+fn keep<T>(phase: GesturePhase, value: T) -> Option<T> {
+    matches!(phase, GesturePhase::Began | GesturePhase::Changed).then_some(value)
+}
+
+/// The button an indirect press is, from its event's `buttonMask`.
+pub(crate) fn button(mask: isize) -> flui_platform::input::pointer::PointerButton {
+    use flui_platform::input::pointer::PointerButton;
+    // UIEventButtonMask: primary 1 << 0, secondary 1 << 1.
+    if mask & 0b10 != 0 && mask & 0b01 == 0 {
+        PointerButton::SECONDARY
+    } else {
+        PointerButton::PRIMARY
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IndirectGestures, button, phase};
+    use crate::input::assembly::GesturePhase::{Began, Cancelled, Changed, Ended};
+    use flui_platform::input::pointer::PointerButton;
+
+    #[test]
+    fn cumulative_recognizer_values_become_changes() {
+        let mut gestures = IndirectGestures::default();
+        assert_eq!(gestures.translate(Began, (2.0, -1.0)), (2.0, -1.0));
+        assert_eq!(gestures.translate(Changed, (5.0, -1.0)), (3.0, 0.0));
+        assert_eq!(
+            gestures.translate(Changed, (f64::NAN, 0.0)),
+            (0.0, 0.0),
+            "no reading"
+        );
+        assert_eq!(gestures.translate(Ended, (6.0, 1.0)), (1.0, 2.0));
+        assert_eq!(
+            gestures.translate(Began, (1.0, 1.0)),
+            (1.0, 1.0),
+            "the next pan starts from rest"
+        );
+
+        assert_eq!(gestures.scale(Began, 2.0), 2.0);
+        assert_eq!(gestures.scale(Changed, 3.0), 1.5);
+        assert_eq!(gestures.scale(Changed, 0.0), 1.0, "no reading");
+        assert_eq!(gestures.scale(Cancelled, 1.5), 0.5);
+        assert_eq!(gestures.scale(Began, 1.25), 1.25);
+
+        assert_eq!(gestures.rotate(Began, 0.5), 0.5);
+        assert_eq!(gestures.rotate(Changed, 0.25), -0.25);
+        assert_eq!(gestures.rotate(Ended, 0.25), 0.0);
+        assert_eq!(gestures.rotate(Began, 0.1), 0.1);
+    }
+
+    #[test]
+    fn a_wheel_notch_reads_as_notched_points_and_a_trackpad_as_precise() {
+        use flui_platform::input::pointer::{ScrollPrecision, ScrollUnit};
+        let (notch, precision) =
+            crate::input::apple::wheel::notched_points(0.0, 12.0).expect("a finite step");
+        assert_eq!(precision, ScrollPrecision::Notched);
+        assert_eq!(notch.unit(), ScrollUnit::Pixels);
+        let (_, precision) =
+            crate::input::apple::wheel::step(None, true, 0.0, 12.0).expect("a finite step");
+        assert_eq!(precision, ScrollPrecision::Precise);
+    }
+
+    #[test]
+    fn recognizer_states_and_buttons_read_as_uikit_documents_them() {
+        let phases = [0, 1, 2, 3, 4, 5].map(phase);
+        assert_eq!(
+            phases,
+            [
+                None,
+                Some(Began),
+                Some(Changed),
+                Some(Ended),
+                Some(Cancelled),
+                None
+            ]
+        );
+        assert_eq!(button(0b01), PointerButton::PRIMARY);
+        assert_eq!(button(0b10), PointerButton::SECONDARY);
+        assert_eq!(
+            button(0b11),
+            PointerButton::PRIMARY,
+            "the first press leads"
+        );
+        assert_eq!(button(0), PointerButton::PRIMARY, "no mask: a tap");
+    }
+}

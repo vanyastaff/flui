@@ -7,12 +7,17 @@ use std::time::Duration;
 
 use flui_protocol::act::ActionabilityCheck;
 use flui_protocol::audit::AuditReport;
-use flui_protocol::error::ErrorObject;
+use flui_protocol::client::CallError;
+use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::locator::Locator;
+use flui_protocol::report::CheckFailure;
+use flui_protocol::session::Placement;
 use flui_protocol::wait::{Condition, Observation, UnsettledCause, WaitEnd};
+use flui_protocol::window::Environment;
 
 use super::capture::StepCapture;
 use super::report::Registration;
+use super::window::WindowSpec;
 
 /// Why a verb failed. Each carries the [`Diagnosis`] of the step that failed.
 ///
@@ -54,6 +59,15 @@ pub enum TestError {
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
+    /// The element offers what it was asked for and did not do it: its action is off, or had nowhere left
+    /// to go.
+    #[non_exhaustive]
+    Declined {
+        /// What was acted on.
+        find: Box<Locator>,
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
     /// An expectation's condition did not hold within its limit, or the application went idle
     /// with it false.
     #[non_exhaustive]
@@ -80,7 +94,29 @@ pub enum TestError {
     #[non_exhaustive]
     Agent {
         /// The protocol's error object.
-        error: Box<ErrorObject>,
+        error: ErrorObject,
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
+    /// The window [`Tester::attach`](super::Tester::attach) was given is not the one its spec
+    /// describes, and no step ran.
+    #[non_exhaustive]
+    WindowMismatch {
+        /// The window the scenario is written for.
+        spec: Box<WindowSpec>,
+        /// The window the application has.
+        placement: Box<Placement>,
+        /// What it follows, read when the spec names a platform.
+        environment: Option<Box<Environment>>,
+        /// The step.
+        diagnosis: Box<Diagnosis>,
+    },
+    /// The target cannot do what the step asked: a gesture an input lane does not send, a method
+    /// the application does not serve. The error names the capability it lacks.
+    #[non_exhaustive]
+    NotSupported {
+        /// The protocol's error object.
+        error: ErrorObject,
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
@@ -162,15 +198,41 @@ pub enum TestError {
 }
 
 impl TestError {
+    /// The error of a step whose call of the target failed with `error` and names no find.
+    pub(super) fn of_call(error: CallError, diagnosis: Diagnosis) -> Self {
+        let diagnosis = Box::new(diagnosis);
+        match error {
+            CallError::Unanswered {
+                may_have_run,
+                released,
+            } => Self::Unanswered {
+                may_have_run,
+                released,
+                diagnosis,
+            },
+            CallError::Failed(error) if error.code == ErrorCode::NotSupported => {
+                Self::NotSupported { error, diagnosis }
+            }
+            CallError::Failed(error) => Self::Agent { error, diagnosis },
+            other => Self::Agent {
+                error: ErrorObject::new(ErrorCode::Platform, other.to_string()),
+                diagnosis,
+            },
+        }
+    }
+
     /// The diagnosis of the step that failed, to fill in before the error is raised.
     pub(crate) fn diagnosis_mut(&mut self) -> &mut Diagnosis {
         match self {
             Self::NotFound { diagnosis, .. }
             | Self::Ambiguous { diagnosis, .. }
             | Self::NotActionable { diagnosis, .. }
+            | Self::Declined { diagnosis, .. }
             | Self::Unsatisfied { diagnosis, .. }
             | Self::NotSettled { diagnosis, .. }
             | Self::Agent { diagnosis, .. }
+            | Self::WindowMismatch { diagnosis, .. }
+            | Self::NotSupported { diagnosis, .. }
             | Self::AuditFailed { diagnosis, .. }
             | Self::NoRenderObject { diagnosis, .. }
             | Self::RenderObjectCount { diagnosis, .. }
@@ -188,9 +250,12 @@ impl TestError {
             Self::NotFound { diagnosis, .. }
             | Self::Ambiguous { diagnosis, .. }
             | Self::NotActionable { diagnosis, .. }
+            | Self::Declined { diagnosis, .. }
             | Self::Unsatisfied { diagnosis, .. }
             | Self::NotSettled { diagnosis, .. }
             | Self::Agent { diagnosis, .. }
+            | Self::WindowMismatch { diagnosis, .. }
+            | Self::NotSupported { diagnosis, .. }
             | Self::AuditFailed { diagnosis, .. }
             | Self::NoRenderObject { diagnosis, .. }
             | Self::RenderObjectCount { diagnosis, .. }
@@ -214,19 +279,22 @@ impl TestError {
 
     fn headline(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotFound { find, .. } => write!(f, "nothing matches {find:?}"),
+            Self::NotFound { find, .. } => write!(f, "nothing matches {find}"),
             Self::Ambiguous { find, matched, .. } => write!(
                 f,
-                "{matched} elements match {find:?}, which names one; narrow it, or pick one with \
+                "{matched} elements match {find}, which names one; narrow it, or pick one with \
                  `.all().first()`, `.nth(..)` or `.last()`"
             ),
+            Self::Declined { find, .. } => {
+                write!(f, "{find} offers it and did not do it when asked")
+            }
             Self::NotActionable {
                 find,
                 check,
                 covered_by,
                 ..
             } => {
-                write!(f, "{find:?} did not become actionable")?;
+                write!(f, "{find} did not become actionable")?;
                 if let Some(check) = check {
                     write!(f, ": not {}", check.name())?;
                 }
@@ -247,7 +315,7 @@ impl TestError {
                 };
                 write!(
                     f,
-                    "expected {condition:?}: {ended}; {} element(s) matched",
+                    "expected {condition}: {ended}; {} element(s) matched",
                     observation.count
                 )
             }
@@ -255,6 +323,20 @@ impl TestError {
                 write!(f, "the application did not settle within {limit:?}")
             }
             Self::Agent { error, .. } => write!(f, "the window answered {error}"),
+            Self::WindowMismatch {
+                spec,
+                placement,
+                environment,
+                ..
+            } => {
+                f.write_str("the scenario is written for another window")?;
+                let differences = spec.differences(placement, environment.as_deref());
+                for (index, difference) in differences.iter().enumerate() {
+                    write!(f, "{} {difference}", if index == 0 { ":" } else { ";" })?;
+                }
+                Ok(())
+            }
+            Self::NotSupported { error, .. } => write!(f, "the target cannot do it: {error}"),
             Self::AuditFailed { report, .. } => {
                 write!(
                     f,
@@ -277,7 +359,7 @@ impl TestError {
             }
             Self::NoRenderObject { find, .. } => write!(
                 f,
-                "no render object forms the element {find:?} names: a read in process starts at one"
+                "no render object forms the element {find} names: a read in process starts at one"
             ),
             Self::RenderObjectCount {
                 render_type,
@@ -286,7 +368,7 @@ impl TestError {
                 ..
             } => {
                 match find {
-                    Some(find) => write!(f, "{found} `{render_type}` at or under {find:?}")?,
+                    Some(find) => write!(f, "{found} `{render_type}` at or under {find}")?,
                     None => write!(f, "{found} `{render_type}` in the frame")?,
                 }
                 f.write_str(", where the read takes exactly one")
@@ -339,6 +421,26 @@ impl fmt::Display for TestError {
 }
 
 impl std::error::Error for TestError {}
+
+/// A check a tester made is cannot-verify when its target lacks what the step needed, as a step through an
+/// input lane the host cannot run is; any other error is the check failing.
+impl CheckFailure for TestError {
+    fn is_cannot_verify(&self) -> bool {
+        matches!(self, Self::NotSupported { .. })
+    }
+
+    fn missing_capability(&self) -> Option<String> {
+        let Self::NotSupported { error, .. } = self else {
+            return None;
+        };
+        Some(
+            error
+                .capability
+                .clone()
+                .unwrap_or_else(|| "unnamed".to_owned()),
+        )
+    }
+}
 
 /// What a failed step was and what the window showed (ADR-0400 §2): the journal step and its
 /// caller, the frame and the time, the nearest candidates, an outline excerpt, and for a wait the

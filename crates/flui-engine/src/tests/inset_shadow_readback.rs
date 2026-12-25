@@ -1,11 +1,11 @@
-//! GPU readback and `GpuWork` tests for analytical `InsetShadow` and `DrawOp::Shadow`.
+//! GPU readback and `GpuWork` tests for analytical `DrawOp::BoxShadow` and `DrawOp::Shadow`.
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use flui_foundation::geometry::{Offset, RRect, RSuperellipse, Radius, Rect};
 use flui_layer::{DamageRegion, FullReason, SceneBuilder};
 use flui_painting::{
-    BoxShape, Canvas,
+    BoxShadowSide, BoxShape, Canvas,
     paint::{Paint, Path},
     styling::{
         Border, BorderRadius, BorderRadiusExt, BorderSide, BorderStyle, BoxDecoration, BoxShadow,
@@ -13,7 +13,7 @@ use flui_painting::{
     },
 };
 
-use crate::frame::encoder::GpuWork;
+use crate::device::encoder::GpuWork;
 
 fn pixel_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let idx = ((y * width + x) * 4) as usize;
@@ -81,14 +81,19 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     sp_capture
         .render_scene(&sp_scene)
         .expect("render single-pass inset shadow");
+    let gpu = sp_capture.counters().gpu;
     assert_eq!(
-        sp_capture.counters().gpu,
+        gpu,
         GpuWork::default()
             .render_passes(1)
             .pipeline_binds(2)
             .bind_group_binds(1)
-            .draws(2),
-        "borderless rounded inset shadow must execute with 0 offscreen passes and 0 tessellation"
+            .draws(2)
+            .texture_creations(1)
+            .bind_group_creations(1)
+            .uploaded_bytes(gpu.uploaded_bytes),
+        "borderless rounded inset shadow must execute with 0 offscreen passes and 0 tessellation \
+         (the 1 texture and 1 bind group are the cold frame's Early-Z depth buffer and viewport)"
     );
 
     // 2. Pin `spread_radius`: `spread = 12.0` contracts the lit cutout inward so `(48, 28)` is
@@ -184,7 +189,7 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
         "2px-blur inset shadow must start inside the 8px padding edge at y=26: {just_inside_border:?}"
     );
 
-    // 4. Quarter-turn (`90°`) and `30°` rotated `InsetShadow`: must rotate cleanly with the box
+    // 4. Quarter-turn (`90°`) and `30°` rotated inset shadow: must rotate cleanly with the box
     //    instead of vanishing (`outer_w < 0`) or bleeding outside the rotated silhouette.
     let mut c_rot = Canvas::new();
     c_rot.draw_rect(
@@ -235,11 +240,11 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
         RRect::from_rect_circular(Rect::from_xywh(-30.0, -15.0, 60.0, 30.0), 6.0),
         &Paint::fill(Color::WHITE),
     );
-    c_rot30.draw_inset_shadow(
+    c_rot30.draw_box_shadow(
         RRect::from_rect_circular(Rect::from_xywh(-30.0, -15.0, 60.0, 30.0), 6.0),
+        BoxShadowSide::Inset { spread: 2.0 },
         Offset::new(6.0, 6.0),
         flui_painting::BlurSigma::try_new(4.0).unwrap(),
-        2.0,
         Color::BLACK,
     );
     c_rot30.restore();
@@ -319,13 +324,16 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     cap3.render_scene(&b3.build())
         .expect("render analytic shadows");
     let drop_bytes = cap3.read_rgba().expect("read analytic drop shadows");
+    let gpu3 = cap3.counters().gpu;
     assert_eq!(
-        cap3.counters().gpu,
+        gpu3,
         GpuWork::default()
             .render_passes(1)
             .pipeline_binds(1)
             .bind_group_binds(1)
             .draws(1)
+            .bind_group_creations(1)
+            .uploaded_bytes(gpu3.uploaded_bytes)
     );
     assert!(
         pixel_at(&drop_bytes, 64, 16, 18)[0] < 220
@@ -374,7 +382,8 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     );
 
     // 6. Edge cases:
-    //    - Anisotropic `scale(4.0, 1.0)` drop shadow chooses the nearest face in device space (no penumbra jump).
+    //    - Anisotropic `scale(4.0, 1.0)` drop shadow stays continuous across the local face diagonal
+    //      (its values against the convolution are `shape_blurs_match_the_convolution_of_each_shape`'s).
     //    - Negative-width `Path::rectangle(Rect::from_xywh(40, 20, -20, 20))` still casts its shadow.
     //    - Oversized single corner `TL = 56` on `64x64`: collapsed cutout excludes `(36, 1)` past midpoint,
     //      and zero-spread cutout preserves `TL = 56` penumbra at `(24, 10)`.
@@ -431,11 +440,11 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &Paint::fill(Color::rgb(0, 255, 0)),
     );
-    c_zone.draw_inset_shadow(
+    c_zone.draw_box_shadow(
         big_tl,
+        BoxShadowSide::Inset { spread: 40.0 },
         Offset::ZERO,
         flui_painting::BlurSigma::ZERO,
-        40.0,
         Color::BLACK,
     );
     let mut b_zone = SceneBuilder::new();
@@ -451,11 +460,11 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
 
     let mut c_zero_spread = Canvas::new();
     c_zero_spread.draw_rrect(big_tl, &Paint::fill(Color::WHITE));
-    c_zero_spread.draw_inset_shadow(
+    c_zero_spread.draw_box_shadow(
         big_tl,
+        BoxShadowSide::Inset { spread: 0.0 },
         Offset::ZERO,
         flui_painting::BlurSigma::try_new(2.0).unwrap(),
-        0.0,
         Color::BLACK,
     );
     let mut b_zs = SceneBuilder::new();
@@ -474,11 +483,11 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &Paint::fill(Color::WHITE),
     );
-    c_shared.draw_inset_shadow(
+    c_shared.draw_box_shadow(
         RRect::from_rect_circular(Rect::from_xywh(8.0, 8.0, 48.0, 48.0), 0.0),
+        BoxShadowSide::Inset { spread: 0.0 },
         Offset::new(8.0, 0.0),
         flui_painting::BlurSigma::ZERO,
-        0.0,
         Color::BLACK,
     );
     let mut b_shared = SceneBuilder::new();

@@ -1,6 +1,7 @@
 //! [`ScrollPositionScope`] — provides the enclosing scrollable's shared
 //! [`ScrollPosition`] to its subtree.
 
+use flui_foundation::CreationSite;
 use flui_rendering::view::ScrollPosition;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, InheritedView, impl_inherited_view};
@@ -32,17 +33,20 @@ pub struct ScrollPositionScope {
     controller: ScrollController,
     position: ScrollPosition,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl ScrollPositionScope {
     /// Wrap `child` in a scope providing `controller`'s position to its
     /// descendants.
     #[must_use]
+    #[track_caller]
     pub fn new(controller: &ScrollController, child: impl IntoView) -> Self {
         Self {
             controller: controller.clone(),
             position: controller.position(),
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
@@ -90,4 +94,4 @@ impl InheritedView for ScrollPositionScope {
     }
 }
 
-impl_inherited_view!(ScrollPositionScope);
+impl_inherited_view!(ScrollPositionScope, site = site);

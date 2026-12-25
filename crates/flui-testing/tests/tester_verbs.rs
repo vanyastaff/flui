@@ -10,14 +10,13 @@ use std::time::Duration;
 use flui_foundation::panic::payload_text;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_platform::TargetPlatform;
-use flui_protocol::input::Direction;
+use flui_protocol::input::{Direction, TypeMode};
 use flui_protocol::locator::StateFilter;
-use flui_protocol::tree::Node;
 use flui_protocol::wait::UnsettledReason;
 use flui_protocol::wire::Role;
 use flui_semantics::{SemanticsRole, Toggled};
 use flui_testing::scenario::matcher::{self, Matcher};
-use flui_testing::scenario::{Find, TestError, TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{Find, Locator, TestError, TestWindow, Tester, WindowSpec, find};
 use flui_view::prelude::*;
 use flui_widgets::{
     ActivityIndicator, Column, EditableText, GestureDetector, ListView, RawButton, Semantics,
@@ -136,7 +135,7 @@ fn a_secondary_tap_has_no_semantic_form() {
         options
     };
     let refused = t.with(semantic()).try_secondary_tap(&find::text("Note"));
-    let Err(TestError::Agent {
+    let Err(TestError::NotSupported {
         error, diagnosis, ..
     }) = &refused
     else {
@@ -198,6 +197,61 @@ fn a_fling_runs_the_list_on_past_its_stroke() {
     t.finish();
 }
 
+/// A swipe ends slowly, so what it scrolls stops with it: the list stands where the stroke left it, short of
+/// where a fling takes it.
+#[test]
+fn a_swipe_scrolls_the_list_no_further_than_its_stroke() {
+    let mut t = items();
+    let top = |t: &mut Tester| t.rect(&find::text("Item 5")).y;
+    let before = top(&mut t);
+    t.swipe(&find::text("Items"), Direction::Up);
+    let after = top(&mut t);
+    assert!(after < before, "the list went up: {before} to {after}");
+    t.settle();
+    assert!((top(&mut t) - after).abs() < 0.5, "and stays there");
+    t.finish();
+}
+
+/// Two taps of `double_tap` are one double tap to what listens for one.
+#[test]
+fn a_double_tap_is_one_gesture_of_two_taps() {
+    let doubles = Rc::new(Cell::new(0));
+    let heard = Rc::clone(&doubles);
+    let mut t = Tester::mount(
+        Semantics::new().container(true).label("Pad").child(
+            GestureDetector::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_double_tap(move |_| heard.set(heard.get() + 1))
+                .child(SizedBox::new(80.0, 40.0)),
+        ),
+    );
+    t.double_tap(&find::text("Pad"));
+    t.settle();
+    assert_eq!(doubles.get(), 1);
+    t.finish();
+}
+
+/// `press_keys_on` moves the focus to the field it names and its keys go there.
+#[test]
+fn keys_pressed_on_a_field_go_to_it_and_not_to_the_one_in_focus() {
+    let field = |name: &'static str| {
+        let focus = flui_interaction::focus::FocusNode::with_debug_label(name);
+        let editor = EditableText::new(TextEditingController::new(), focus).semantic_label(name);
+        SizedBox::new(300.0, 40.0).child(editor)
+    };
+    let mut t = Tester::mount(Column::new((field("Title"), field("Body"))));
+    let named = |name: &str| Find::from_locator(Locator::role(Role::TextInput).name(name));
+    t.type_text(&named("Title"), "ab");
+    t.type_text(&named("Body"), "cd");
+    t.press_keys_on(&named("Title"), &["Backspace"]);
+    t.expect(&named("Title"), matcher::focused());
+    t.expect(&named("Title"), matcher::value("a"));
+    t.expect(&named("Body"), matcher::value("cd"));
+    let missing = t.try_press_keys_on(&find::text("Nowhere"), &["Tab"]);
+    assert!(missing.is_err(), "{missing:?}");
+    t.finish();
+}
+
 /// `scroll_into_view` scrolls a row built past the viewport into it, and `scroll_until_visible`
 /// scrolls a scrollable a viewport at a time until a row not built yet shows.
 #[test]
@@ -222,7 +276,7 @@ fn a_scroll_brings_the_element_it_names_into_view() {
 }
 
 #[test]
-fn typed_text_is_committed_into_the_field_it_names() {
+fn typed_text_takes_the_place_of_what_its_field_holds_or_goes_in_at_the_caret() {
     let field = EditableText::new(
         TextEditingController::new(),
         flui_interaction::focus::FocusNode::with_debug_label("title"),
@@ -233,6 +287,13 @@ fn typed_text_is_committed_into_the_field_it_names() {
     t.type_text(&title, "Notes");
     t.expect(&title, matcher::value("Notes"));
     t.expect(&title, matcher::focused());
+    // Typed again it takes the place of what the field holds; inserted, it goes in at the caret.
+    t.type_text(&title, "Notes");
+    t.expect(&title, matcher::value("Notes"));
+    t.type_text_with(&title, " on Rust", TypeMode::Insert);
+    t.expect(&title, matcher::value("Notes on Rust"));
+    t.type_text(&title, "");
+    t.expect(&title, matcher::value(""));
     t.finish();
 }
 
@@ -469,11 +530,6 @@ fn each_matcher_holds_exactly_where_its_name_says() {
     t.finish();
 }
 
-/// Whether `node` or a node under it is named `name`.
-fn names(node: &Node, name: &str) -> bool {
-    node.name.as_deref() == Some(name) || node.children.iter().any(|child| names(child, name))
-}
-
 /// The reads answer from the published tree: every match of a `Find<Many>`, the one match's
 /// rectangle, the whole tree, and the settled frame.
 #[test]
@@ -487,9 +543,11 @@ fn the_reads_answer_from_the_published_tree() {
     );
     let tree = t.snapshot();
     assert!(
-        tree.roots.iter().any(|root| names(root, "Volume")),
+        tree.nodes
+            .iter()
+            .any(|node| node.name.as_deref() == Some("Volume")),
         "{}",
-        flui_protocol::tree::outline(&tree.roots)
+        flui_protocol::tree::outline(&tree.nodes)
     );
     assert!(
         matches!(

@@ -3,9 +3,54 @@
 
 use std::num::NonZeroUsize;
 
+use flui_foundation::FrameEpoch;
 use web_time::Instant;
 
 use super::{FailureRetry, PresentationState};
+
+/// How many of the last shown frames a fault the GPU reports late may still correct.
+pub(crate) const RECENT_SHOWN_CAP: usize = 16;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ShownRecord {
+    epoch: FrameEpoch,
+    /// The number it was counted as; `None` for one that changed nothing.
+    number: Option<u64>,
+    serial: u64,
+    faulted: bool,
+}
+
+/// Sliding window of the presentation's most recently shown frames, so a late
+/// GPU fault answer (browser WebGPU error scopes, ADR-0460 §1) can correct an
+/// already-settled frame once and carry consecutive fault runs across the
+/// optimistic commit that reset [`PresentationState::frame_failure_streak`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RecentShownFrames {
+    next_serial: u64,
+    head: usize,
+    entries: [ShownRecord; RECENT_SHOWN_CAP],
+    last_fault: Option<(u64, u32)>,
+}
+
+impl Default for RecentShownFrames {
+    fn default() -> Self {
+        Self {
+            next_serial: 0,
+            head: 0,
+            entries: [ShownRecord::default(); RECENT_SHOWN_CAP],
+            last_fault: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LateFaultContext {
+    /// The number the frame was counted as; `None` for one that changed nothing.
+    pub(crate) number: Option<u64>,
+    pub(crate) serial: u64,
+    pub(crate) prior_streak: u32,
+    pub(crate) later_clean_shown: bool,
+}
 
 impl PresentationState {
     /// Record one more consecutive dropped frame and return the new streak
@@ -14,6 +59,96 @@ impl PresentationState {
         let streak = self.frame_failure_streak.get().saturating_add(1);
         self.frame_failure_streak.set(streak);
         streak
+    }
+
+    /// Set the consecutive frame-drop count directly when restoring a streak
+    /// before applying a late GPU fault correction.
+    pub(crate) fn set_frame_failure_streak(&self, streak: u32) {
+        self.frame_failure_streak.set(streak);
+    }
+
+    /// Record that `epoch` settled as shown when the presentation's streak
+    /// stood at `streak_before`, before the optimistic commit resets the
+    /// streak: `Presented`, to be counted as frame `number`, or `NoPresent`,
+    /// which is not counted.
+    pub(crate) fn record_shown_frame(
+        &self,
+        epoch: FrameEpoch,
+        number: Option<u64>,
+        streak_before: u32,
+    ) {
+        let mut recent = self.recent_shown_frames.get();
+        recent.next_serial = recent.next_serial.saturating_add(1);
+        let serial = recent.next_serial;
+        if streak_before > 0 {
+            let prev = serial - 1;
+            if recent.last_fault.is_none_or(|(s, _)| s != prev) {
+                recent.last_fault = Some((prev, streak_before));
+            }
+        }
+        recent.entries[recent.head] = ShownRecord {
+            epoch,
+            number,
+            serial,
+            faulted: false,
+        };
+        recent.head = (recent.head + 1) % RECENT_SHOWN_CAP;
+        self.recent_shown_frames.set(recent);
+    }
+
+    /// Claim the settled shown record of `epoch` for a late GPU fault,
+    /// returning `None` if `epoch` never settled as shown in the retained
+    /// window or was already corrected.
+    pub(crate) fn begin_late_fault(&self, epoch: FrameEpoch) -> Option<LateFaultContext> {
+        if epoch == FrameEpoch::ZERO {
+            return None;
+        }
+        let mut recent = self.recent_shown_frames.get();
+        let index = recent
+            .entries
+            .iter()
+            .position(|entry| entry.serial != 0 && entry.epoch == epoch && !entry.faulted)?;
+        recent.entries[index].faulted = true;
+        let ShownRecord { serial, number, .. } = recent.entries[index];
+        let prior_streak = match recent.last_fault {
+            Some((prev_serial, streak)) if prev_serial.saturating_add(1) == serial => streak,
+            _ => 0,
+        };
+        let later_clean_shown = recent
+            .entries
+            .iter()
+            .any(|entry| entry.serial > serial && !entry.faulted);
+        self.recent_shown_frames.set(recent);
+        Some(LateFaultContext {
+            number,
+            serial,
+            prior_streak,
+            later_clean_shown,
+        })
+    }
+
+    /// Record the streak reached after correcting `serial` with a late GPU
+    /// fault, restoring `live_streak` if a newer frame already settled cleanly
+    /// after `serial` and preserving at least `live_streak` otherwise so a
+    /// synchronous failure run after `serial` is never erased.
+    pub(crate) fn finish_late_fault(
+        &self,
+        serial: u64,
+        streak: u32,
+        later_clean_shown: bool,
+        live_streak: u32,
+    ) {
+        let mut recent = self.recent_shown_frames.get();
+        if recent
+            .last_fault
+            .is_none_or(|(prev_serial, _)| serial >= prev_serial)
+        {
+            recent.last_fault = Some((serial, streak));
+        }
+        self.recent_shown_frames.set(recent);
+        if later_clean_shown || self.frame_failure_streak.get() < live_streak {
+            self.frame_failure_streak.set(live_streak);
+        }
     }
 
     /// Current consecutive frame-drop count without changing it.
@@ -84,9 +219,8 @@ impl PresentationState {
     }
 
     /// Whether this presentation has work a frame would do: demand its clock keeps, a redraw it
-    /// was asked for, a build or a dirty node, completion callbacks that wait, a texture frame
-    /// the held version owes ([`Self::owes_texture_frame`]), or the frame a window that lost what
-    /// it showed is owed ([`Self::owes_lost_content`]). What a
+    /// was asked for, a build or a dirty node, completion callbacks that wait, or a version a
+    /// frame that paints nothing publishes ([`Self::owes_publication`]). What a
     /// settlement that frees an in-flight place wakes the loop for, unless a dropped frame's
     /// backoff or an abandoned device holds the presentation (ADR-0305 §5).
     pub(crate) fn has_frame_work(&self) -> bool {
@@ -94,8 +228,7 @@ impl PresentationState {
             || self.redraw_pending.get()
             || self.has_pending_work_snapshot()
             || self.has_eligible_completion()
-            || self.owes_texture_frame()
-            || self.owes_lost_content()
+            || self.owes_publication()
     }
 
     /// Whether the runtime's next frame serves this presentation's [frame work](Self::has_frame_work):

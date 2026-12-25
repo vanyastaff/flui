@@ -2,11 +2,11 @@
 
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::Radius;
-use flui_objects::RenderClipRSuperellipse;
+use flui_objects::{RSuperellipseClip, RenderClipRSuperellipse};
 use flui_painting::paint::Clip;
 use flui_painting::styling::BorderRadius;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Clips its child to a rounded superellipse whose corners follow
 /// `border_radius` and blend continuously into the straight edges.
@@ -25,14 +25,17 @@ pub struct ClipRSuperellipse {
 }
 
 impl Default for ClipRSuperellipse {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl ClipRSuperellipse {
-    fn at(site: CreationSite) -> Self {
+    /// A superellipse clip with zero radius and the default `AntiAlias`
+    /// behavior: chain [`border_radius`](Self::border_radius) to round it.
+    #[track_caller]
+    pub fn new() -> Self {
         Self {
             border_radius: BorderRadius {
                 top_left: Radius::ZERO,
@@ -42,15 +45,8 @@ impl ClipRSuperellipse {
             },
             clip_behavior: Clip::AntiAlias,
             child: Child::empty(),
-            site,
+            site: CreationSite::here(),
         }
-    }
-
-    /// A superellipse clip with zero radius and the default `AntiAlias`
-    /// behavior — chain [`border_radius`](Self::border_radius) to round it.
-    #[track_caller]
-    pub fn new() -> Self {
-        Self::at(CreationSite::here())
     }
 
     /// A superellipse clip with the same circular `radius` on all corners.
@@ -87,24 +83,16 @@ impl ClipRSuperellipse {
     }
 }
 
-impl RenderView for ClipRSuperellipse {
+impl ConfiguredView for ClipRSuperellipse {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderClipRSuperellipse;
+    type Render = RenderClipRSuperellipse;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        RenderClipRSuperellipse::new(self.clip_behavior).with_border_radius(self.border_radius)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_clip_behavior(self.clip_behavior)
-            | render_object.set_border_radius(Some(self.border_radius))
+        _: &RenderObjectContext<'_>,
+        _: Option<&RenderClipRSuperellipse>,
+    ) -> RenderClipRSuperellipse {
+        RenderClipRSuperellipse::of(RSuperellipseClip(self.border_radius), self.clip_behavior)
     }
 
     flui_view::single_child_view_children!();

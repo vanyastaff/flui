@@ -395,10 +395,10 @@ missing:
 
 1. **The hook.** `RenderSliver::apply_paint_transform` *(proposed)*, forwarded by the blanket
    implementation, defaulting to today's behaviour.
-2. **Hit testing.** `RawSliverHitTestContext::push_transform` and `pop_transform` are no-ops
-   today (`crates/flui-rendering/src/protocol/sliver_protocol.rs`, "Only the box protocol does
-   this"). The sliver hit-test context's transform reaches the driver as the box context's
-   does, so a hit entry under a transformed sliver child carries the transform.
+2. **Hit testing.** A sliver's `HitTestContext` has no transform scope: `with_transform` and
+   `with_offset` are the box's (`crates/flui-rendering/src/context/hit_test.rs`). *(Proposed)* a
+   sliver gets them too and its walk pushes the transform the callback carries, so a hit entry
+   under a transformed sliver child carries it.
 3. **A child painted twice is walked once.** Paint admits two `paint_child` calls for one child
    (`a_render_object_painted_twice_owes_paint_on_both_paints`), and `last_child_paint_orders`
    then holds two entries for the slot. The input-region walk and the presented-node walk visit
@@ -630,8 +630,8 @@ placed, a header's child rebuilds when its frame changes, a wrap relabels its in
 has an owner that knows when the value changes, so none looks for the change. `main` has both
 forms.
 
-- **Placement the paint decided: `LeaderWatch`.** The pipeline owner compares each live
-  watch against every applied `SceneVersion` and queues one post-frame delivery when the
+- **Placement the paint decided: `LeaderWatch`.** The pipeline owner reads the watches whose
+  leader an applied `SceneVersion` may have moved and queues one post-frame delivery when the
   leader's `LeaderGeometry` (its size, origin, transform into the window and paint clip) changed
   by more than rounding
   (`crates/flui-rendering/src/pipeline/owner/leader_watch.rs`); it is a `Listenable`, and the
@@ -652,9 +652,9 @@ forms.
   builds during layout instead (ADR-0017, with ADR-0308's bound) and says so.
 - **Rejected: a loop that re-registers a post-frame callback and compares.**
   `PostFrameHandle::schedule` asks for no frame (ADR-0367), so such a loop is free while the
-  presentation is idle, and otherwise costs about what the owner's pass costs each watch on
-  each applied scene; it also adds a registration per observer on every frame, which the
-  owner's pass avoids by queuing a delivery only for a leader that changed. A tap region does not need the
+  presentation is idle, and otherwise costs a registration and a read per observer on every
+  frame, where the owner's pass reads only the leaders under what the frame changed and queues a
+  delivery only for one that moved. A tap region does not need the
   value over time at all: it is asked once, at the down (W12).
 
 ## Covered by a different design
@@ -960,10 +960,8 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   so a row the header paints over is not clipped away, as W19 counts no sibling painted over
   the child. The cost of the leaders was measured by
   `perf_observers_under_a_spinner_report_nothing_while_nothing_moves`: a few hundred leaders
-  leave a frame's scene work as it is over plain rows, and each leader is a layer that an
-  animation's composited-layer update copies, so the heap grows faster than the observers
-  ([gaps.md](../../../gaps.md), "A composited-layer update copies every observer's leader in
-  its boundary").
+  leave a frame's scene work as it is over plain rows, and only the watches under what an
+  applied scene changed are read after it.
 - **Layout after build for a roster edit (W9).** The tree's snapshot is replaced in
   `update`, in the build that follows an edit. That no layout of the sliver can run between
   the edit and that build with rows built from the newer roster was argued from the frame

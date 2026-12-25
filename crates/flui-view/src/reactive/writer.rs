@@ -26,8 +26,13 @@
 //! [`LifecycleContext::writer_source`]: crate::LifecycleContext::writer_source
 
 use std::any::Any;
+use std::cell::Cell;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
+
+use flui_foundation::CreationSite;
+use flui_foundation::trail::{Ran, is_framework_type};
+use flui_semantics::ActionOutcome;
 
 use super::{Reactive, ReadGraph, SignalError, SignalSlot};
 
@@ -54,11 +59,43 @@ pub(super) mod sealed {
 /// through the [`EventContext`] a [`WriterSource`] opens.
 pub struct Writer {
     graph: Reactive,
+    opening: Opening,
 }
 
 impl Writer {
-    pub(crate) fn new(graph: Reactive) -> Self {
-        Self { graph }
+    pub(super) fn new(graph: Reactive, opening: Opening) -> Self {
+        Self { graph, opening }
+    }
+
+    /// Say in the trail that whoever opened this context runs, unless a handler of it already did.
+    fn enter_opening(&self) {
+        if CreationSite::KEPT && !self.opening.entered.replace(true) {
+            let Opening { site, function, .. } = self.opening;
+            self.graph.ran(site, Ran::Handler { function });
+        }
+    }
+}
+
+/// Who opened an [`EventContext`] and to run what: a closure of the application's own is a handler
+/// the trail names before it runs. One of the framework's mostly calls the application's, which
+/// [`Handler`](crate::handler::Handler) names; it is told itself only where none was entered, so that
+/// a widget that keeps a callback without one shows as the framework's code (ADR-0496 §1).
+pub(super) struct Opening {
+    site: CreationSite,
+    function: &'static str,
+    /// Whether the trail has an entry for this context.
+    entered: Cell<bool>,
+}
+
+impl Opening {
+    /// Opened by the caller, to run `function`.
+    #[track_caller]
+    pub(super) fn of<F>(_function: &F) -> Self {
+        Self {
+            site: CreationSite::here(),
+            function: std::any::type_name::<F>(),
+            entered: Cell::new(false),
+        }
     }
 }
 
@@ -66,7 +103,7 @@ impl fmt::Debug for Writer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Writer")
             .field("graph", &self.graph.id())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -136,6 +173,15 @@ pub enum EventError {
 impl<'a> EventContext<'a> {
     pub(crate) fn new(writer: &'a mut Writer) -> Self {
         Self { writer }
+    }
+
+    /// Say in the trail that the callback `function`, given to a widget at `site`, runs with this
+    /// context.
+    pub(crate) fn enter_handler(&self, site: CreationSite, function: &'static str) {
+        if CreationSite::KEPT {
+            self.writer.opening.entered.set(true);
+            self.writer.graph.ran(site, Ran::Handler { function });
+        }
     }
 }
 
@@ -219,15 +265,26 @@ impl WriterSource {
         Ok(())
     }
 
+    /// Say in the window's trail that a key went down, and whether anyone took it.
+    pub(crate) fn enter_key(&self, taken: bool) {
+        self.graph.ran(CreationSite::unknown(), Ran::Key { taken });
+    }
+
     /// Open one [`EventContext`] for the duration of `f`.
     ///
     /// The run-time guard still applies: a write made through it while an
     /// element is building is refused with
     /// [`SignalError::WrittenDuringBuild`].
+    #[track_caller]
     pub fn write<R>(&self, f: impl FnOnce(&mut EventContext<'_>) -> R) -> R {
-        let mut writer = Writer::new(self.graph.clone());
+        let mut writer = Writer::new(self.graph.clone(), Opening::of(&f));
+        if self.graph.is_followed() && !is_framework_type(writer.opening.function) {
+            writer.enter_opening();
+        }
         let mut ctx = EventContext::new(&mut writer);
-        f(&mut ctx)
+        let answer = f(&mut ctx);
+        writer.enter_opening();
+        answer
     }
 }
 
@@ -253,7 +310,8 @@ impl fmt::Debug for WriterSource {
     note = "outside a callback, acquire a `WriterSource` in `init_state` and call `source.write(|ctx| ..)`; `build` has none"
 )]
 pub trait WriteTarget: sealed::Sealed {
-    /// The graph the write lands in. Callable only inside `flui-view`.
+    /// The graph the write lands in; the trail has whoever writes from here on. Callable only
+    /// inside `flui-view`.
     #[doc(hidden)]
     fn graph(&self, token: sealed::Token) -> &Reactive;
 }
@@ -261,20 +319,23 @@ pub trait WriteTarget: sealed::Sealed {
 impl sealed::Sealed for Writer {}
 impl WriteTarget for Writer {
     fn graph(&self, _: sealed::Token) -> &Reactive {
+        self.enter_opening();
         &self.graph
     }
 }
 
 impl sealed::Sealed for EventContext<'_> {}
 impl WriteTarget for EventContext<'_> {
-    fn graph(&self, _: sealed::Token) -> &Reactive {
-        &self.writer.graph
+    fn graph(&self, token: sealed::Token) -> &Reactive {
+        self.writer.graph(token)
     }
 }
 
-/// What an event callback may return: `()`, or a `Result` with
-/// [`SignalError`], [`EventContextError`] or their union [`EventError`].
-/// Thus `move |ctx| count.set(ctx, v)` needs no `let _`.
+/// What an event callback may return: `()`, the [`ActionOutcome`] of what it
+/// was asked for, or a `Result` of either with [`SignalError`],
+/// [`EventContextError`] or their union [`EventError`].
+/// Thus `move |ctx| count.set(ctx, v)` needs no `let _`, nor does a write that answers whether it changed
+/// anything (`set_if_changed`).
 ///
 /// Sealed. A refused write is not lost silently: [`EventOutcome::report`]
 /// logs it at the dispatch boundary, the same way the guard logs a write
@@ -283,46 +344,74 @@ impl WriteTarget for EventContext<'_> {
 /// application, rather than implicitly discarded into a warning log.
 pub trait EventOutcome: sealed::Sealed {
     /// Hand the outcome to the dispatch boundary: a refused write becomes a
-    /// `tracing::warn!` on the `flui.signals` target.
-    fn report(self);
+    /// `tracing::warn!` on the `flui.signals` target. The answer is what came of
+    /// the callback: the outcome it states, in an `Ok` too, and `Performed` where
+    /// it states none. A refused write is `Performed` as well: what the callback did before
+    /// the refusal is not known, so it is not said to have done nothing.
+    fn report(self) -> ActionOutcome;
 }
 
 impl sealed::Sealed for () {}
 impl EventOutcome for () {
-    fn report(self) {}
-}
-
-impl<T> sealed::Sealed for Result<T, SignalError> {}
-impl<T> EventOutcome for Result<T, SignalError> {
-    fn report(self) {
-        if let Err(error) = self {
-            tracing::warn!(
-                target: "flui.signals",
-                %error,
-                "an event callback's signal write was refused"
-            );
-        }
+    fn report(self) -> ActionOutcome {
+        ActionOutcome::Performed
     }
 }
 
-impl<T> sealed::Sealed for Result<T, EventContextError> {}
-impl<T> EventOutcome for Result<T, EventContextError> {
-    fn report(self) {
-        if let Err(error) = self {
-            tracing::warn!(
-                target: "flui.signals",
-                %error,
-                "an event callback's owner-bound operation was refused"
-            );
-        }
+impl sealed::Sealed for ActionOutcome {}
+impl EventOutcome for ActionOutcome {
+    fn report(self) -> ActionOutcome {
+        self
     }
 }
 
-impl<T> sealed::Sealed for Result<T, EventError> {}
-impl<T> EventOutcome for Result<T, EventError> {
-    fn report(self) {
+impl<T: EventOutcome> sealed::Sealed for Result<T, SignalError> {}
+impl<T: EventOutcome> EventOutcome for Result<T, SignalError> {
+    fn report(self) -> ActionOutcome {
+        self.map_or_else(
+            |error| {
+                tracing::warn!(
+                    target: "flui.signals",
+                    %error,
+                    "an event callback's signal write was refused"
+                );
+                ActionOutcome::Performed
+            },
+            T::report,
+        )
+    }
+}
+
+impl sealed::Sealed for Result<bool, SignalError> {}
+/// A write that says whether the value changed: it is the one asked for either way.
+impl EventOutcome for Result<bool, SignalError> {
+    fn report(self) -> ActionOutcome {
+        self.map(|_changed| ()).report()
+    }
+}
+
+impl<T: EventOutcome> sealed::Sealed for Result<T, EventContextError> {}
+impl<T: EventOutcome> EventOutcome for Result<T, EventContextError> {
+    fn report(self) -> ActionOutcome {
+        self.map_or_else(
+            |error| {
+                tracing::warn!(
+                    target: "flui.signals",
+                    %error,
+                    "an event callback's owner-bound operation was refused"
+                );
+                ActionOutcome::Performed
+            },
+            T::report,
+        )
+    }
+}
+
+impl<T: EventOutcome> sealed::Sealed for Result<T, EventError> {}
+impl<T: EventOutcome> EventOutcome for Result<T, EventError> {
+    fn report(self) -> ActionOutcome {
         match self {
-            Ok(_) => {}
+            Ok(did) => did.report(),
             Err(EventError::Signal(error)) => Err::<(), _>(error).report(),
             Err(EventError::Context(error)) => Err::<(), _>(error).report(),
         }

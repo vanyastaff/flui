@@ -1,30 +1,14 @@
 # ADR-0256: A window asks for a surface colour capability, the renderer paints in one working space and converts at presentation
 
 - **Status:** Accepted (2026-10-26)
-- **Amended:** 2026-10-28 — §2, §5 and §6, decided by the coordinator of the platform-layer
-  feature, to whom the owner left the architecture, once the platform layer reports each
-  display's colour (`DisplayDescription::color`: a `SurfaceColorSpace` and a `Headroom`).
-  (1) §2: the display's state is the platform's report where there is one, and wgpu's
-  `DisplayHdrInfo` only without it, because the platform reads the display (DXGI, `NSScreen`,
-  Android's `Display`, the Wayland image description) while the surface's report is what wgpu
-  derives from the same sources less completely. A high-range display whose headroom is no
-  more than SDR white is SDR, whatever range it reports: Windows with the SDR brightness above
-  the panel's peak and a Wayland output whose target peak is below its reference white both
-  report that. The gamut decides `WideGamut`: a display the platform reports in sRGB gets the
-  8-bit sRGB surface (a wider one would show nothing more and costs the working target), a
-  P3 or BT.2020 one the wide surface. (2) §5: on Apple the headroom is the screen's *potential*
-  extended-range headroom, because the current one stays at white until a layer asks for
-  extended range, so reading it would never grant the surface that asks. (3) §6: hosts now
-  report profile changes as display snapshot revisions, and a window's `WindowDisplay` carries
-  its display's colour; the window's slot takes the new colour before the next frame
-  (`RasterBackend::set_display_color`), configures its held surface again when it was set up for
-  another, and resolves every later recreation and recovery against the newest report, so a
-  window dragged from an HDR monitor to an SDR one leaves HDR.
 - **Date:** 2026-10-26
+- **Superseded-by:** [ADR-0470](ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md)
+  for §2 only in the pair `WideGamut` takes (a 10-bit or FP16 `DisplayP3` pair before the 8-bit
+  one), and for §4 only in the PQ white (the display's reported SDR white, 203 nits without one).
 - **Related:** [ADR-0254](ADR-0254-window-contract.md) (the per-window configuration the request
   joins), [ADR-0244](ADR-0244-os-version-floors-and-gates.md) (capabilities are asked for, never
   derived from a version)
-- **Sources:** wgpu 30.0.1 `wgpu/src/lib.rs` ("Surface color spaces and HDR output": what each
+- **Sources:** wgpu 31.0 `wgpu/src/lib.rs` ("Surface color spaces and HDR output": what each
   `SurfaceColorSpace` expects the shader to write) and `wgpu-types` `DisplayHdrInfo::tone_map_headroom`;
   ITU-R BT.2408 (203 nits reference white for HDR10 graphics); ITU-R BT.2100 (PQ).
 
@@ -74,10 +58,10 @@ at `warn` on target `flui.gpu` (`event = "surface_color_downgraded"`) and `is_do
 
 ### §2. Selection reads the surface's capabilities and the display's state
 
-`ResolvedSurfaceColor::resolve(requested, caps, hdr, working_renderable)` is the one place the pair
+`ResolvedSurfaceColor::resolve(requested, caps, display, hdr, working_renderable)` is the one place the pair
 is chosen. For `Hdr`, in order: `Rgba16Float` with `ExtendedDisplayP3`, `ExtendedSrgbLinear`,
-`ExtendedSrgb`, then `Rgb10a2Unorm` with `Bt2100Pq`. `WideGamut` takes an 8-bit format with
-`DisplayP3`. `Srgb8` takes `Bgra8Unorm`, `Rgba8Unorm` or `Rgb10a2Unorm` and paints into it; a surface that lists only `Bgra8UnormSrgb` or `Rgba8UnormSrgb` is painted through an `Rgba8Unorm` working target and the blit writes the decoded values for the format to encode again. Three conditions skip the wider pairs and fall back:
+`ExtendedSrgb`, then `Rgb10a2Unorm` with `Bt2100Pq`. `WideGamut` takes `Rgb10a2Unorm` or `Rgba16Float` with
+`DisplayP3` where the surface lists one, then an 8-bit format with `DisplayP3`. `Srgb8` takes `Bgra8Unorm`, `Rgba8Unorm` or `Rgb10a2Unorm` and paints into it; a surface that lists only `Bgra8UnormSrgb` or `Rgba8UnormSrgb` is painted through an `Rgba8Unorm` working target and the blit writes the decoded values for the format to encode again. Three conditions skip the wider pairs and fall back:
 the adapter cannot render to and blend `Rgba16Float`; the display reports no headroom over SDR white
 (`DisplayHdrInfo::tone_map_headroom() <= 1.0`, which wgpu derives from a definitively-SDR display;
 the engine reads the same from a figure it cannot believe: a headroom multiplier that is not
@@ -85,6 +69,15 @@ finite, or a peak or SDR white luminance that is not finite and positive);
 the surface lists no such pair. A surface with none of those sRGB pairs is refused with
 `flui_engine::Error::UnsupportedSurfaceColorConfiguration` whatever was requested, as before. A colour
 space is never chosen by `Auto`: an FP16 surface would otherwise brighten encoded values.
+
+The display's state is the platform's report (`DisplayDescription::color`: a `SurfaceColorSpace`
+and a `Headroom`) where there is one, and wgpu's `DisplayHdrInfo` only without it: the platform
+reads the display (DXGI, `NSScreen`, Android's `Display`, the Wayland image description) and wgpu
+derives its report from the same sources less completely. A high-range display whose headroom is
+no more than SDR white is SDR, whatever range it reports: Windows with the SDR brightness above the
+panel's peak and a Wayland output whose target peak is below its reference white both report that.
+The gamut decides `WideGamut`: a display the platform reports in sRGB gets the 8-bit sRGB surface,
+a P3 or BT.2020 one the wide surface.
 
 ### §3. One working space: extended-range sRGB-encoded, premultiplied, blended encoded
 
@@ -108,7 +101,7 @@ The blit that writes the retained target to the swapchain (`encode_presentation`
 | `ExtendedDisplayP3` | P3 | sRGB-encoded, range kept |
 | `ExtendedSrgb` | BT.709 | sRGB-encoded, range kept |
 | `ExtendedSrgbLinear` | BT.709 | linear, `1.0` = SDR white |
-| `Bt2100Pq` | BT.2020 | PQ of `linear × 203 / 10000` |
+| `Bt2100Pq` | BT.2020 | PQ of `linear × white / 10000`, `white` the display's reported SDR white in nits, 203 without one |
 
 Blit pipelines are cached per swapchain format. A recreated surface that moves only the swapchain
 format reuses the painter; one that moves the working format rebuilds it, as for any format change.
@@ -119,7 +112,9 @@ For the brightest channel `p > 1` and `h` the display headroom (a multiple of SD
 `x = (p - 1) / (h - 1)`, the channel maps to `1 + (h - 1) · x / (1 + x)` and the other two scale by
 the same factor. The curve is the identity up to `1.0`, continuous in slope there, and bounded by `h`.
 SDR outputs use `h = 1.0`, which clips the peak to white while keeping hue. An HDR display whose
-peak is not reported uses `h = 4.0`. The headroom is read when the surface is configured.
+peak is not reported uses `h = 4.0`. The headroom is read when the surface is configured; on Apple
+it is the screen's potential extended-range headroom, because the current one stays at white until a
+layer asks for extended range.
 
 ### §6. Failure paths
 
@@ -129,7 +124,9 @@ peak is not reported uses `h = 4.0`. The headroom is read when the surface is co
   capabilities and the newest display report; `surface_color()` follows the surface.
 - The display entering or leaving HDR mode, or the window moving to another display, reaches the
   window as a changed `WindowDisplay`; before the next frame the renderer takes the display's new
-  colour and configures its held surface again (amended 2026-10-28). A released surface takes it
+  colour (`RasterBackend::set_display_color`), configures its held surface again when it was set
+  up for another, and resolves every later recreation and recovery against the newest report, so a
+  window dragged from an HDR monitor to an SDR one leaves HDR. A released surface takes it
   at its recreation.
 
 ## Pros and cons of the options
@@ -156,8 +153,8 @@ peak is not reported uses `h = 4.0`. The headroom is read when the surface is co
 - Good: P3 and extended-range displays can be driven; nothing changes for an app that does not ask.
 - Good: the conversion is a pure function with a CPU reference, tested on a software adapter.
 - Bad: a non-`Srgb8` frame costs an `Rgba16Float` target and a full-screen pass.
-- Bad: wide-gamut and HDR sources (P3 images, video, HDR images) still enter as sRGB values; the
-  working format has room for them, the sources are future work.
+- Bad: video still enters as sRGB values; wide-gamut images enter through ADR-0470 and HDR images
+  through ADR-0477.
 - Neutral: [No HDR, wide gamut or colour management](../gaps.md#no-hdr-wide-gamut-or-colour-management) narrows to the platform-layer headroom read, change events,
   Apple hardware runs and wide-gamut sources.
 
@@ -166,7 +163,8 @@ peak is not reported uses `h = 4.0`. The headroom is read when the surface is co
 - `the_presentation_blit_matches_the_reference_conversion` (every transfer and gamut against
   `convert_pixel`, an over-white highlight, a translucent pixel).
 - `a_wide_gamut_frame_reaches_the_surface_through_the_working_target` (the painter in
-  `Rgba16Float`, presented to an 8-bit P3 surface).
+  `Rgba16Float`, presented to a P3 surface), `wide_gamut_prefers_a_deeper_p3_pair` and
+  `pq_white_follows_the_display` (the pair and the PQ white ADR-0470 §5 sets).
 - `hdr_takes_the_first_extended_pair_in_preference_order`,
   `hdr_on_a_display_without_headroom_falls_to_wide_gamut_then_srgb`,
   `an_adapter_that_cannot_blend_the_working_format_gets_srgb8`,

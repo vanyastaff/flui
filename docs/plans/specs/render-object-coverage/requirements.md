@@ -718,8 +718,7 @@ No recorded defect was found for `invertColors` or `filterQuality` alone.
 
 ### R11. A widget filters the colours or the pixels of its subtree
 
-Widgets `ColorFiltered` and `ImageFiltered`. Closes the gap "No widget filters its subtree's
-colours or pixels" ([gaps.md](../../../gaps.md)).
+Widgets `ColorFiltered` and `ImageFiltered`.
 
 - A filter built from the box (a matrix about its centre) is a function of the box's size,
   evaluated again when the size changes, never of its offset.
@@ -731,9 +730,9 @@ Acceptance: a readback row per filter kind, `a_filtered_subtree_is_hit_where_it_
 `a_filtered_subtree_at_an_offset_paints_at_that_offset`,
 `a_blurred_subtree_at_a_fractional_scroll_offset_repaints_without_an_edge`,
 `a_disabled_image_filter_pushes_no_layer`,
-`a_filter_change_does_not_repaint_the_child`, and in `flui-rendering`'s tests
-`a_node_with_a_clip_and_a_filter_cuts_the_filters_output` (the order the ADR fixes, on a test
-object that returns both).
+`a_filter_change_does_not_repaint_the_child`, and for the order the ADR fixes
+`a_node_with_a_clip_and_a_filter_pushes_the_clip_outside_the_filter` in `flui-rendering`'s tests (a
+test object that returns both) and the readback `a_clip_outside_a_blur_cuts_the_halo`.
 
 Flutter's record (no recorded defect was found for hit testing under a filter, for `enabled` or
 for the interplay with opacity; the searches returned backend noise, so those rows pin FLUI's
@@ -1504,15 +1503,15 @@ Widgets `BlendGroup` and `Mask`.
   mode. Inside the group, children blend with each other and not with what is behind it.
 - A mask multiplies its content by the alpha of a second child. The mask child is laid out at
   the content's size, is not hit and is not published.
-- Hit testing and layout are the content's. A group that is fully transparent or empty pushes
-  no layer.
+- Hit testing and layout are the content's. A group that is empty, or fully transparent, under a mode
+  that keeps the destination composites nothing.
 - A blend mode and an opacity on one node are one composite: the group is drawn once and
   composited with that alpha and that mode.
 
 Acceptance: readback rows `a_blend_group_blends_as_a_whole_with_what_is_behind_it`,
 `a_half_transparent_blend_group_composites_once_against_the_page` (a multiply group at half
 opacity over a coloured page; the samples are those of one composite with that alpha and mode,
-and the row records one offscreen group),
+in the passes the group takes at full opacity),
 `children_of_a_blend_group_do_not_blend_with_the_backdrop`,
 `a_mask_multiplies_its_content_by_the_masks_alpha`,
 `a_mask_at_a_fractional_offset_leaves_no_edge`; `a_masked_subtree_is_hit_where_its_content_is`,

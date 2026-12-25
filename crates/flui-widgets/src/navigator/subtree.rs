@@ -19,7 +19,7 @@
 //! | Id | Published at | Cleared at |
 //! |---|---|---|
 //! | [`RouteSubtree::element_id`] | `ViewState::init_state` | `ViewState::dispose` |
-//! | [`RouteSubtree::render_id`] | `RenderBox::attach` | `RenderBox::detach` |
+//! | [`RouteSubtree::render_id`] | the insertion of the render object | its removal |
 //!
 //! [`RouteSubtreeAnchor`] is the view that owns both hooks. Its element is the
 //! route's subtree context; the [`RenderSubtreeAnchor`] it builds is the route's
@@ -31,7 +31,7 @@
 //! exactly the page subtree, so no observable behaviour depends on the offset.
 //!
 //! **Not a repaint boundary.** [`RenderSubtreeAnchor`] is identity without any
-//! compositing side effect (`flui_objects`, module docs).
+//! compositing side effect.
 //!
 //! # Resolution is two-stage, and the second stage is not here
 //!
@@ -167,7 +167,7 @@ impl StatefulView for RouteSubtreeAnchor {
 }
 
 /// Publishes the element half of the identity. The render half is published by
-/// `RenderSubtreeAnchor::attach`, which is the only hook where its id exists.
+/// the mounted `RenderSubtreeAnchor`, since its id exists from its insertion on.
 pub(crate) struct RouteSubtreeAnchorState {
     cell: RouteSubtreeCell,
 }

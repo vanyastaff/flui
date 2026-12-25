@@ -764,20 +764,6 @@ impl AndroidLane {
             first: None,
         })
     }
-
-    /// Wait out `pause` whole, looking at the guard between slices.
-    fn pause(&mut self, pause: Duration) -> Result<()> {
-        for slice in crate::lane::pacing::slices(pause) {
-            if let Some(foreign) = self.guard.as_mut().and_then(ActivityGuard::foreign_input) {
-                return Err(Error::InterruptedByUser {
-                    lane: LANE.to_owned(),
-                    event: foreign.description,
-                });
-            }
-            std::thread::sleep(slice);
-        }
-        Ok(())
-    }
 }
 
 impl PenDevice {
@@ -958,9 +944,6 @@ impl Lane for AndroidLane {
     /// reached the device is counted, one whose answer was lost included, as the lane's own record
     /// keeps it.
     fn send_counted(&mut self, event: &OsEvent, delivered: &mut Delivered) -> Result<()> {
-        if let OsEvent::Pause(duration) = event {
-            return self.pause(*duration);
-        }
         let abilities = self.abilities();
         let commands = self
             .held

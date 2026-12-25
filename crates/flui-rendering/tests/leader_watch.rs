@@ -8,6 +8,7 @@ use flui_foundation::Listenable;
 use flui_foundation::geometry::Size;
 use flui_layer::LayerLink;
 use flui_objects::{RenderFlex, RenderLeaderLayer, RenderSizedBox};
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     pipeline::{LeaderWatch, PipelineCell, PipelineOwner},
@@ -41,7 +42,7 @@ impl Scene {
             box_node(RenderFlex::row())
                 .child(box_node(RenderSizedBox::fixed(0.0, 10.0)).label("lead"))
                 .child(
-                    box_node(RenderLeaderLayer::new(link))
+                    box_node(Mounted::new(RenderLeaderLayer::new(link)))
                         .child(box_node(RenderSizedBox::fixed(10.0, height)).label("sized")),
                 ),
         );
@@ -320,9 +321,11 @@ fn a_replaced_version_drops_outside_the_pipeline_borrow() {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, registry) = tree::mount(
             &mut owner,
-            box_node(RenderAnnotatedRegion::new(Arc::new(DropProbe)))
-                .label("region")
-                .child(box_node(RenderSizedBox::fixed(10.0, 10.0))),
+            box_node(Mounted::new(RenderAnnotatedRegion::new(Arc::new(
+                DropProbe,
+            ))))
+            .label("region")
+            .child(box_node(RenderSizedBox::fixed(10.0, 10.0))),
         );
         owner.set_root_id(Some(root));
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(50.0, 50.0))));
@@ -339,8 +342,8 @@ fn a_replaced_version_drops_outside_the_pipeline_borrow() {
                 .renew(flui_layer::ResyncReason::RasterReset),
         );
         cell.with_mut(|owner| {
-            update_render_object::<RenderAnnotatedRegion>(owner, region, |region| {
-                region.set_value(Arc::new(DropProbe))
+            update_render_object::<Mounted<RenderAnnotatedRegion>>(owner, region, |region| {
+                region.update(&mut RenderAnnotatedRegion::new(Arc::new(DropProbe)))
             });
         });
         frame(&mut host, &cell);
@@ -357,8 +360,8 @@ fn a_replaced_version_drops_outside_the_pipeline_borrow() {
 
 /// A patch painted and never reported applied holds the only copy of what it
 /// recorded once the annotation it read is replaced. The next paint gives it
-/// up; the annotation drops when the next patch opens, with the pipeline
-/// free.
+/// up; the annotation drops with the next patch the scene applies or releases,
+/// or when one opens, with the pipeline free.
 ///
 /// Red-check: drop the unapplied patch's records inside the paint pass (the
 /// drop finds the pipeline borrowed).
@@ -371,10 +374,12 @@ fn an_unapplied_patch_drops_outside_the_pipeline_borrow() {
     // Under a boundary of its own, so its content is a record the patch keeps.
     let (root, registry) = tree::mount(
         &mut owner,
-        box_node(RenderRepaintBoundary::new()).child(
-            box_node(RenderAnnotatedRegion::new(Arc::new(DropProbe)))
-                .label("region")
-                .child(box_node(RenderSizedBox::fixed(10.0, 10.0))),
+        box_node(Mounted::new(RenderRepaintBoundary)).child(
+            box_node(Mounted::new(RenderAnnotatedRegion::new(Arc::new(
+                DropProbe,
+            ))))
+            .label("region")
+            .child(box_node(RenderSizedBox::fixed(10.0, 10.0))),
         ),
     );
     owner.set_root_id(Some(root));
@@ -385,8 +390,8 @@ fn an_unapplied_patch_drops_outside_the_pipeline_borrow() {
     WATCHED.with(|watched| *watched.borrow_mut() = (Some(cell.downgrade()), Vec::new()));
     let replace = || {
         cell.with_mut(|owner| {
-            update_render_object::<RenderAnnotatedRegion>(owner, region, |region| {
-                region.set_value(Arc::new(DropProbe))
+            update_render_object::<Mounted<RenderAnnotatedRegion>>(owner, region, |region| {
+                region.update(&mut RenderAnnotatedRegion::new(Arc::new(DropProbe)))
             });
         });
     };
@@ -497,7 +502,7 @@ fn absence_epoch_advances_across_deferred_offstage_round_trip() {
     let (root, registry) = tree::mount(
         &mut owner,
         box_node(RenderOffstage::new(false)).label("gate").child(
-            box_node(RenderLeaderLayer::new(link))
+            box_node(Mounted::new(RenderLeaderLayer::new(link)))
                 .child(box_node(RenderSizedBox::fixed(10.0, 20.0))),
         ),
     );
@@ -551,22 +556,23 @@ fn absence_epoch_advances_across_deferred_offstage_round_trip() {
 #[test]
 fn a_leader_watch_reports_a_change_of_its_clip_and_transform() {
     use flui_foundation::geometry::{Matrix4, Rect};
-    use flui_objects::{RenderAlign, RenderClipRect, RenderColoredBox, RenderTransform};
+    use flui_objects::{RectClip, RenderAlign, RenderClipRect, RenderColoredBox, RenderTransform};
     use flui_painting::Alignment;
+    use flui_painting::paint::Clip;
 
     let link = LayerLink::new();
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, registry) = tree::mount(
         &mut owner,
         box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
-            box_node(
-                RenderClipRect::hard_edge()
-                    .with_clip_shape(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0)),
-            )
+            box_node(Mounted::new(RenderClipRect::of(
+                RectClip(Some(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0))),
+                Clip::HardEdge,
+            )))
             .label("clip")
             .child(
                 box_node(RenderTransform::identity()).label("turn").child(
-                    box_node(RenderLeaderLayer::new(link))
+                    box_node(Mounted::new(RenderLeaderLayer::new(link)))
                         .child(box_node(RenderColoredBox::red(80.0, 60.0))),
                 ),
             ),
@@ -596,8 +602,11 @@ fn a_leader_watch_reports_a_change_of_its_clip_and_transform() {
     assert_eq!(first.transform, Some(Matrix4::IDENTITY));
 
     cell.with_mut(|owner| {
-        update_render_object::<RenderClipRect>(owner, clip, |clip| {
-            clip.set_clip_shape(Some(Rect::from_ltrb(0.0, 0.0, 40.0, 30.0)))
+        update_render_object::<Mounted<RenderClipRect>>(owner, clip, |clip| {
+            clip.update(&mut RenderClipRect::of(
+                RectClip(Some(Rect::from_ltrb(0.0, 0.0, 40.0, 30.0))),
+                Clip::HardEdge,
+            ))
         });
     });
     frame_of(&cell);
@@ -696,7 +705,7 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
     }
 
     let leader = |link: LayerLink| {
-        box_node(RenderLeaderLayer::new(link))
+        box_node(Mounted::new(RenderLeaderLayer::new(link)))
             .label("leader")
             .child(box_node(RenderColoredBox::red(80.0, 60.0)))
     };
@@ -721,7 +730,7 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
             "a clip cuts it",
             |leader| {
                 box_node(RenderPadding::new(EdgeInsets::only_left(20.0))).child(
-                    box_node(RenderClipRect::new(Clip::HardEdge))
+                    box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
                         .child(sized(50.0, 30.0).child(leader)),
                 )
             },
@@ -730,10 +739,10 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
         (
             "two nested clips",
             |leader| {
-                box_node(RenderClipRect::new(Clip::HardEdge)).child(
+                box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
                     sized(70.0, 70.0).child(
                         box_node(RenderPadding::new(EdgeInsets::only_left(30.0))).child(
-                            box_node(RenderClipRect::new(Clip::HardEdge))
+                            box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
                                 .child(sized(60.0, 40.0).child(leader)),
                         ),
                     ),
@@ -748,7 +757,7 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
                     Matrix4::translation(100.0, 20.0, 0.0) * Matrix4::rotation_z(0.5),
                 ))
                 .child(
-                    box_node(RenderClipRect::new(Clip::HardEdge))
+                    box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
                         .child(sized(50.0, 30.0).child(leader)),
                 )
             },
@@ -806,7 +815,7 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
             let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
             let (root, registry) = tree::mount(
                 &mut owner,
-                box_node(RenderRepaintBoundary::new()).child(
+                box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(build(leader(link))),
                 ),
             );
@@ -916,7 +925,7 @@ fn geometry_in(
     let (root, _registry) = tree::mount(
         &mut owner,
         box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(build(
-            box_node(RenderLeaderLayer::new(link))
+            box_node(Mounted::new(RenderLeaderLayer::new(link)))
                 .child(box_node(RenderColoredBox::red(80.0, 60.0))),
         )),
     );
@@ -944,7 +953,8 @@ fn geometry_in(
 #[test]
 fn a_watch_cuts_its_leaders_clip_by_the_window() {
     use flui_foundation::geometry::{Matrix4, Rect};
-    use flui_objects::{RenderClipRect, RenderTransform};
+    use flui_objects::{RectClip, RenderClipRect, RenderTransform};
+    use flui_painting::paint::Clip;
 
     let close = |a: Rect, b: Rect| {
         (a.left() - b.left()).abs() < 1e-9
@@ -970,7 +980,7 @@ fn a_watch_cuts_its_leaders_clip_by_the_window() {
             box_node(RenderTransform::new(Matrix4::translation(
                 250.0, 150.0, 0.0,
             )))
-            .child(box_node(RenderClipRect::hard_edge()).child(leader))
+            .child(box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(leader))
         })
         .expect("the leader is painted");
         let expected = Rect::from_ltrb(250.0, 150.0, 300.0, 200.0);
@@ -981,10 +991,10 @@ fn a_watch_cuts_its_leaders_clip_by_the_window() {
         );
 
         let touching = geometry_in(Size::new(300.0, 200.0), dpr, |leader| {
-            box_node(
-                RenderClipRect::hard_edge()
-                    .with_clip_shape(Rect::from_ltrb(-300.0, 0.0, 0.0, 200.0)),
-            )
+            box_node(Mounted::new(RenderClipRect::of(
+                RectClip(Some(Rect::from_ltrb(-300.0, 0.0, 0.0, 200.0))),
+                Clip::HardEdge,
+            )))
             .child(leader)
         })
         .expect("the leader is painted");
@@ -1006,17 +1016,18 @@ fn a_watch_cuts_its_leaders_clip_by_the_window() {
 #[test]
 fn a_clip_behind_the_eye_gives_the_leader_no_place() {
     use flui_foundation::geometry::{Matrix4, Rect};
-    use flui_objects::{RenderClipRect, RenderTransform};
+    use flui_objects::{RectClip, RenderClipRect, RenderTransform};
+    use flui_painting::paint::Clip;
 
     // w = 1 + x / 100: at or behind the eye left of x = -100.
     let mut perspective = Matrix4::IDENTITY;
     perspective.m[3] = 0.01;
     let behind = geometry_in(Size::new(300.0, 200.0), 1.0, |leader| {
         box_node(RenderTransform::new(perspective)).child(
-            box_node(
-                RenderClipRect::hard_edge()
-                    .with_clip_shape(Rect::from_ltrb(-200.0, 0.0, 100.0, 100.0)),
-            )
+            box_node(Mounted::new(RenderClipRect::of(
+                RectClip(Some(Rect::from_ltrb(-200.0, 0.0, 100.0, 100.0))),
+                Clip::HardEdge,
+            )))
             .child(leader),
         )
     })
@@ -1026,10 +1037,10 @@ fn a_clip_behind_the_eye_gives_the_leader_no_place() {
 
     let in_front = geometry_in(Size::new(300.0, 200.0), 1.0, |leader| {
         box_node(RenderTransform::new(perspective)).child(
-            box_node(
-                RenderClipRect::hard_edge()
-                    .with_clip_shape(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0)),
-            )
+            box_node(Mounted::new(RenderClipRect::of(
+                RectClip(Some(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0))),
+                Clip::HardEdge,
+            )))
             .child(leader),
         )
     })
@@ -1063,8 +1074,11 @@ impl Watched {
         clip: flui_foundation::geometry::Rect,
         shift: flui_foundation::geometry::Matrix4,
     ) -> Self {
-        use flui_objects::{RenderAlign, RenderClipRect, RenderColoredBox, RenderTransform};
+        use flui_objects::{
+            RectClip, RenderAlign, RenderClipRect, RenderColoredBox, RenderTransform,
+        };
         use flui_painting::Alignment;
+        use flui_painting::paint::Clip;
 
         let link = LayerLink::new();
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
@@ -1072,14 +1086,17 @@ impl Watched {
             &mut owner,
             box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
                 box_node(RenderTransform::new(perspective)).child(
-                    box_node(RenderClipRect::hard_edge().with_clip_shape(clip))
-                        .label("clip")
-                        .child(
-                            box_node(RenderTransform::new(shift)).label("shift").child(
-                                box_node(RenderLeaderLayer::new(link))
-                                    .child(box_node(RenderColoredBox::red(80.0, 60.0))),
-                            ),
+                    box_node(Mounted::new(RenderClipRect::of(
+                        RectClip(Some(clip)),
+                        Clip::HardEdge,
+                    )))
+                    .label("clip")
+                    .child(
+                        box_node(RenderTransform::new(shift)).label("shift").child(
+                            box_node(Mounted::new(RenderLeaderLayer::new(link)))
+                                .child(box_node(RenderColoredBox::red(80.0, 60.0))),
                         ),
+                    ),
                 ),
             ),
         );
@@ -1133,10 +1150,16 @@ impl Watched {
     }
 
     fn set_clip(&mut self, clip: flui_foundation::geometry::Rect) {
+        use flui_objects::{RectClip, RenderClipRect};
+        use flui_painting::paint::Clip;
+
         let id = self.clip;
         self.cell.with_mut(|owner| {
-            update_render_object::<flui_objects::RenderClipRect>(owner, id, |shape| {
-                shape.set_clip_shape(Some(clip))
+            update_render_object::<Mounted<RenderClipRect>>(owner, id, |shape| {
+                shape.update(&mut RenderClipRect::of(
+                    RectClip(Some(clip)),
+                    Clip::HardEdge,
+                ))
             });
         });
         self.frame();
@@ -1413,4 +1436,214 @@ fn a_corner_past_the_finite_in_logical_pixels_has_no_origin() {
         .expect("the leader is painted");
         assert_eq!(geometry.origin, None, "past the finite along {axis}");
     }
+}
+
+/// Leaders in a row, each under a transform of its own, beside a square under one that spins:
+/// each in a repaint boundary, or all in one. With the frame the watches deliver in.
+struct RowOfLeaders {
+    cell: PipelineCell,
+    host: SceneHost,
+    scheduler: UpdateScheduler,
+    frame: OwnerFrame,
+    links: Vec<LayerLink>,
+    /// The transform over each leader, and the spinner's.
+    turns: Vec<flui_foundation::RenderId>,
+    spinner: flui_foundation::RenderId,
+}
+
+impl RowOfLeaders {
+    fn of(count: usize, in_boundaries: bool) -> Self {
+        use flui_objects::{RenderColoredBox, RenderRepaintBoundary, RenderTransform};
+
+        let links: Vec<LayerLink> = (0..count).map(|_| LayerLink::new()).collect();
+        let turning = |child| {
+            let turn = box_node(RenderTransform::identity()).child(child);
+            if in_boundaries {
+                box_node(Mounted::new(RenderRepaintBoundary)).child(turn)
+            } else {
+                turn
+            }
+        };
+        let square = || box_node(RenderColoredBox::red(2.0, 2.0));
+        let leader =
+            |&link| turning(box_node(Mounted::new(RenderLeaderLayer::new(link))).child(square()));
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let (root, _) = tree::mount(
+            &mut owner,
+            box_node(RenderFlex::row())
+                .children(links.iter().map(leader))
+                .child(turning(square())),
+        );
+        owner.set_root_id(Some(root));
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(200.0, 200.0))));
+        let tree = owner.render_tree();
+        let turn_in = |&at: &flui_foundation::RenderId| {
+            if in_boundaries {
+                tree.children(at)[0]
+            } else {
+                at
+            }
+        };
+        let mut turns: Vec<_> = tree.children(root).iter().map(turn_in).collect();
+        let spinner = turns.pop().expect("the spinner is the last of the row");
+        let scheduler = UpdateScheduler::new();
+        Self {
+            cell: PipelineCell::new(owner),
+            host: SceneHost::new(),
+            frame: OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame"),
+            scheduler,
+            turns,
+            spinner,
+            links,
+        }
+    }
+
+    fn turn(&self, node: flui_foundation::RenderId, x: f64) {
+        self.cell.with_mut(|owner| {
+            update_render_object::<flui_objects::RenderTransform>(owner, node, |turn| {
+                turn.set_transform(flui_foundation::geometry::Matrix4::translation(x, 0.0, 0.0))
+            });
+        });
+    }
+
+    /// Runs a frame and its post-frame lane, and answers how many leaders it read.
+    fn leaders_read(&mut self) -> u64 {
+        let read = |cell: &PipelineCell| cell.with(|owner| owner.probes().leaders_read);
+        let before = read(&self.cell);
+        self.host
+            .run_cell_frame(&self.cell)
+            .expect("the frame runs");
+        self.frame
+            .drive_frame(Instant::now(), || {}, || {})
+            .expect("live owner frame");
+        read(&self.cell) - before
+    }
+}
+
+/// A frame reads the leaders it moved, whatever the number watched: none where another
+/// boundary spins, one where one leader turns, and none again once its last watch is dropped. At
+/// another device pixel ratio and in another window it reads them all.
+#[test]
+fn a_frame_reads_the_leaders_it_moved_and_no_other() {
+    for (count, in_boundaries) in [(10_u32, true), (40, true), (40, false)] {
+        let mut row = RowOfLeaders::of(count as usize, in_boundaries);
+        let lane = row.frame.post_frame_handle();
+        let watch = |link: &LayerLink| row.cell.watch_leader(*link, lane.clone());
+        let mut watches: Vec<LeaderWatch> = row.links.iter().map(watch).collect();
+        assert_eq!(row.leaders_read(), u64::from(count), "the first frame");
+        for step in 1..5 {
+            row.turn(row.spinner, f64::from(step));
+            assert_eq!(row.leaders_read(), 0, "{count} leaders beside a spinner");
+        }
+        row.turn(row.turns[3], 5.0);
+        assert_eq!(row.leaders_read(), 1, "one of {count} leaders turned");
+        let origin = watches[3].geometry().and_then(|geometry| geometry.origin);
+        assert_eq!(origin.map(|origin| origin.x), Some(11.0));
+
+        let copy = watches[3].clone();
+        drop(watches.remove(3));
+        row.turn(row.turns[3], 6.0);
+        assert_eq!(row.leaders_read(), 1, "a clone still watches it");
+        drop(copy);
+        row.turn(row.turns[3], 7.0);
+        assert_eq!(row.leaders_read(), 0, "nobody watches it");
+
+        row.cell.with_mut(|owner| {
+            let ratio = flui_foundation::geometry::DevicePixelRatio::try_new(2.0);
+            owner.set_device_pixel_ratio(ratio.expect("a valid ratio"));
+        });
+        assert_eq!(row.leaders_read(), u64::from(count) - 1, "at another ratio");
+
+        // The leaders stand where they did; what the window shows of them does not.
+        row.cell.with_mut(|owner| {
+            let window = BoxConstraints::tight(Size::new(300.0, 200.0));
+            owner.set_root_constraints(Some(window));
+        });
+        assert_eq!(
+            row.leaders_read(),
+            u64::from(count) - 1,
+            "in another window"
+        );
+        let clip = watches[0].geometry().map(|geometry| geometry.clip.width());
+        assert_eq!(clip, Some(300.0));
+        assert!(!row.scheduler.is_frame_scheduled());
+    }
+}
+
+/// Watches of one frame are heard in the order they were made, not the order their leaders
+/// stand in the scene.
+#[test]
+fn watches_are_heard_in_the_order_they_were_made() {
+    let mut row = RowOfLeaders::of(8, true);
+    let order = [5, 0, 7, 2, 6, 1, 3, 4];
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let watches: Vec<_> = order
+        .iter()
+        .map(|&at| {
+            let lane = row.frame.post_frame_handle();
+            let watch = row.cell.watch_leader(row.links[at], lane);
+            let heard = Rc::clone(&heard);
+            let listening = watch.listen(Rc::new(move || heard.borrow_mut().push(at)));
+            (watch, listening)
+        })
+        .collect();
+    row.leaders_read();
+    assert_eq!(heard.take(), order);
+    for at in 0..8 {
+        row.turn(row.turns[at], 3.0);
+    }
+    assert_eq!(row.leaders_read(), 8);
+    assert_eq!(heard.take(), order);
+    drop(watches);
+}
+
+/// A panic while a frame's leaders are read takes no change from the watches it did not reach:
+/// here a subscriber's, told that the first watch's lane is closed. The next scene reads them.
+#[test]
+fn a_panic_while_the_leaders_are_read_loses_no_change() {
+    use crate::subscriber_panics::PanicsOnEventWith;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let mut row = RowOfLeaders::of(3, true);
+    let closed = {
+        let scheduler = UpdateScheduler::new();
+        let frame = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
+        frame.post_frame_handle()
+    };
+    let _first = row.cell.watch_leader(row.links[0], closed);
+    let heard = Rc::new(Cell::new(0));
+    let watches: Vec<_> = row.links[1..]
+        .iter()
+        .map(|&link| {
+            let watch = row.cell.watch_leader(link, row.frame.post_frame_handle());
+            let heard = Rc::clone(&heard);
+            let listening = watch.listen(Rc::new(move || heard.set(heard.get() + 1)));
+            (watch, listening)
+        })
+        .collect();
+    assert_eq!(row.leaders_read(), 3, "the first frame");
+    assert_eq!(heard.take(), 2);
+
+    for &turn in &row.turns {
+        row.turn(turn, 3.0);
+    }
+    // A second dispatcher keeps the callsites' interest from being cached against another
+    // thread's empty default.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let unwound = tracing::subscriber::with_default(PanicsOnEventWith("link"), || {
+        tracing::callsite::rebuild_interest_cache();
+        catch_unwind(AssertUnwindSafe(|| row.host.run_cell_frame(&row.cell)))
+    });
+    tracing::callsite::rebuild_interest_cache();
+    assert!(unwound.is_err(), "the subscriber's panic continues");
+
+    row.turn(row.spinner, 1.0);
+    assert_eq!(row.leaders_read(), 3, "each is read again");
+    assert_eq!(heard.take(), 2);
+    for (at, (watch, _)) in watches.iter().enumerate() {
+        let origin = watch.geometry().and_then(|geometry| geometry.origin);
+        assert_eq!(origin.map(|origin| origin.x), Some(2.0 * at as f64 + 5.0));
+    }
+    row.turn(row.spinner, 2.0);
+    assert_eq!(row.leaders_read(), 0, "and none once more");
 }

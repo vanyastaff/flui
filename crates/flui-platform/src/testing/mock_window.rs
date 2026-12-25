@@ -49,6 +49,9 @@ pub enum WindowCall<'a> {
     /// took the set (over another window, once that window did) and recorded
     /// it, never for a set refused.
     SetInputRegions(&'a [InputRegion]),
+    /// [`PlatformWindow::reveal_after_first_frame`], once the window (over
+    /// another window, that window) was revealed.
+    RevealAfterFirstFrame,
 }
 
 /// The test's code a window runs at each call it takes.
@@ -785,6 +788,7 @@ impl<B: Base> PlatformWindow for MockWindow<B> {
 
     fn reveal_after_first_frame(&self) {
         self.base.reveal_after_first_frame();
+        self.observe(WindowCall::RevealAfterFirstFrame);
     }
 
     /// A cursor the window took is told to the observer once it is taken.

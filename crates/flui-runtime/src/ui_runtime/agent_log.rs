@@ -101,6 +101,19 @@ fn entry_of(seq: u64, report: &FrameFailureReport, detail: FrameFailureDetail) -
             kept(&detail.context_text(context)).filter(|path| !path.is_empty()),
             *internal_invariant,
         ),
+        FrameFailureKind::PaintPanic {
+            site,
+            message,
+            internal_invariant,
+            context,
+            ..
+        } => (
+            LogEntryKind::PaintPanic,
+            kept(message),
+            Some(site.to_string()),
+            kept(&detail.context_text(context)).filter(|path| !path.is_empty()),
+            *internal_invariant,
+        ),
         FrameFailureKind::CallbackPanic {
             message,
             internal_invariant,
@@ -142,6 +155,13 @@ fn entry_of(seq: u64, report: &FrameFailureReport, detail: FrameFailureDetail) -
             false,
         ),
         FrameFailureKind::DeviceLost { .. } => (LogEntryKind::DeviceLost, None, None, None, false),
+        FrameFailureKind::GpuFault { fault } => (
+            LogEntryKind::GpuFault,
+            None,
+            Some(fault.name().to_owned()),
+            None,
+            false,
+        ),
     };
     let mut entry = LogEntry::new(seq, kind, frame_dropped)
         .internal_invariant(internal_invariant)
@@ -229,6 +249,7 @@ mod tests {
 
     use flui_foundation::PresentationAddress;
     use flui_foundation::testing::CountingWaker;
+    use flui_foundation::trail::Trail;
     use flui_foundation::{TreeContext, TreeError};
     use flui_protocol::events::{Event, EventFilter, EventName};
     use flui_protocol::log::{LogEntryKind, LogJournal, LogParams};
@@ -237,8 +258,8 @@ mod tests {
     use super::ENTRIES_HELD;
     use crate::frame_failure::{
         DeviceRecovery, FailureDisposition, FrameFailureDetail, FrameFailureHandler,
-        FrameFailureKind, FrameFailureReport, PanicText, SamplingFailure, SamplingFailureOrigin,
-        SamplingStage, SegmentPhase,
+        FrameFailureKind, FrameFailureReport, PaintPanicSite, PanicText, SamplingFailure,
+        SamplingFailureOrigin, SamplingStage, SegmentPhase,
     };
     use crate::ui_runtime::UiRuntime;
 
@@ -273,7 +294,7 @@ mod tests {
         let (ui_runtime, address) = runtime();
         ui_runtime.report_contained_panic(address, &"before the agent");
         let _window = ui_runtime
-            .dev_agent_window(address.presentation_id)
+            .dev_agent_window(address.presentation_id, &Trail::new())
             .expect("the window is open");
         assert_eq!(read(&ui_runtime, None, None), LogJournal::default());
 
@@ -301,7 +322,7 @@ mod tests {
         let (ui_runtime, address) = runtime();
         ui_runtime.set_frame_failure_detail(FrameFailureDetail::Redacted);
         let _window = ui_runtime
-            .dev_agent_window(address.presentation_id)
+            .dev_agent_window(address.presentation_id, &Trail::new())
             .expect("the window is open");
 
         ui_runtime.report_contained_panic(address, &"BUG: a secret invariant");
@@ -322,7 +343,7 @@ mod tests {
             panic!("the handler failed")
         })));
         let _window = ui_runtime
-            .dev_agent_window(address.presentation_id)
+            .dev_agent_window(address.presentation_id, &Trail::new())
             .expect("the window is open");
 
         #[expect(
@@ -353,7 +374,7 @@ mod tests {
     fn the_journal_holds_the_latest_entries_and_counts_the_rest() {
         let (ui_runtime, address) = runtime();
         let _window = ui_runtime
-            .dev_agent_window(address.presentation_id)
+            .dev_agent_window(address.presentation_id, &Trail::new())
             .expect("the window is open");
         let reported = ENTRIES_HELD + 2;
         for _ in 0..reported {
@@ -493,6 +514,13 @@ mod tests {
                 FrameFailureDetail::Verbatim,
                 (LogEntryKind::DeviceLost, None, None, false),
             ),
+            (
+                FrameFailureKind::GpuFault {
+                    fault: flui_foundation::GpuFault::OutOfMemory,
+                },
+                FrameFailureDetail::Verbatim,
+                (LogEntryKind::GpuFault, Some("out_of_memory"), None, false),
+            ),
         ];
         for (seq, (kind, detail, (entry_kind, site, message, invariant))) in (1_u64..).zip(cases) {
             let dropped = !matches!(
@@ -517,6 +545,70 @@ mod tests {
                     entry.path.as_deref(),
                 ),
                 (seq, entry_kind, site, message, invariant, dropped, 3, None),
+            );
+        }
+
+        // A render object's paint panic is contained in its node: the entry names its site and
+        // its path, and keeps its text only where the runtime keeps text.
+        let render_id = flui_foundation::RenderId::new(5);
+        let context = TreeContext::new(
+            [flui_foundation::PathEntry::new(
+                "RenderTrip",
+                render_id.into(),
+            )],
+            flui_foundation::CreationSite::here(),
+        );
+        let path = context.to_string();
+        let paint_panic = |site, context: &TreeContext| FrameFailureKind::PaintPanic {
+            render_object: "RenderTrip",
+            render_id,
+            site,
+            message: PanicText::Verbatim("BUG: the trip failed".into()),
+            internal_invariant: true,
+            context: context.clone(),
+            unreported: 0,
+        };
+        let paint_cases = [
+            (
+                paint_panic(PaintPanicSite::Paint, &context),
+                FrameFailureDetail::Verbatim,
+                (
+                    Some("paint"),
+                    Some("BUG: the trip failed"),
+                    Some(path.as_str()),
+                ),
+            ),
+            (
+                paint_panic(PaintPanicSite::LayerUpdate, &context),
+                FrameFailureDetail::Verbatim,
+                (
+                    Some("layer_update"),
+                    Some("BUG: the trip failed"),
+                    Some(path.as_str()),
+                ),
+            ),
+            (
+                paint_panic(PaintPanicSite::Paint, &TreeContext::default()),
+                FrameFailureDetail::Verbatim,
+                (Some("paint"), Some("BUG: the trip failed"), None),
+            ),
+        ];
+        for (seq, (kind, detail, (site, message, path))) in (1_u64..).zip(paint_cases) {
+            let entry = super::entry_of(
+                seq,
+                &report(address, kind, FailureDisposition::Contained, 0),
+                detail,
+            );
+            assert_eq!(
+                (
+                    entry.kind,
+                    entry.site.as_deref(),
+                    entry.message.as_deref(),
+                    entry.internal_invariant,
+                    entry.frame_dropped,
+                    entry.path.as_deref(),
+                ),
+                (LogEntryKind::PaintPanic, site, message, true, false, path),
             );
         }
     }
@@ -582,7 +674,7 @@ mod tests {
             seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         })));
         let _window = ui_runtime
-            .dev_agent_window(address.presentation_id)
+            .dev_agent_window(address.presentation_id, &Trail::new())
             .expect("the window is open");
         let state = ui_runtime
             .presentations
@@ -648,7 +740,7 @@ mod tests {
             let (ui_runtime, address) = runtime();
             ui_runtime.set_frame_failure_detail(detail);
             let _window = ui_runtime
-                .dev_agent_window(address.presentation_id)
+                .dev_agent_window(address.presentation_id, &Trail::new())
                 .expect("the window is open");
             let state = ui_runtime
                 .presentations

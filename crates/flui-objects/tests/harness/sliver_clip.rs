@@ -12,7 +12,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::geometry::{Axis, Matrix4, Point, RRect, Radius, Rect, Size};
+use flui_foundation::geometry::{Axis, Point, RRect, Radius, Rect, Size};
 use flui_layer::Layer;
 use flui_objects::{
     ClipOverlapBehavior, HeaderFrameRecord, RenderColoredBox, RenderConstrainedOverflowBox,
@@ -26,17 +26,18 @@ use flui_painting::styling::BorderRadius;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::{AxisDirection, SliverGeometry};
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{FrameRun, Probe, TreeNode, box_node, inspect, seam, sliver_node};
 use flui_rendering::traits::RenderSliver;
 use flui_rendering::view::ScrollPosition;
 
-use super::labelled;
 use super::sliver_testing::{
     AXES, CROSS, Degraded, EndlessSliver, FailingBox, Failure, Flip, MAIN, SERVED_AT,
     SERVED_EXTENT, UnboundedCrossAxisSliver, at, degraded_child_run, filler, fixed,
     flipped_child_runs, frame, hits, layout_line, physical, served_from_another_offset, sized,
     viewport,
 };
+use super::{annotated, labelled};
 
 /// The extent of the pinned header before the clip.
 const HEADER: f64 = 30.0;
@@ -50,10 +51,9 @@ fn header(axis: AxisDirection) -> TreeNode {
     sliver_node(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
         .label("header")
         .child(
-            box_node(RenderIgnorePointer::new(true)).child(box_node(RenderSizedBox::new(
-                Some(size.width),
-                Some(size.height),
-            ))),
+            box_node(Mounted::new(RenderIgnorePointer::new(true))).child(box_node(
+                RenderSizedBox::new(Some(size.width), Some(size.height)),
+            )),
         )
 }
 
@@ -61,11 +61,11 @@ fn header(axis: AxisDirection) -> TreeNode {
 /// long and `cross` across, labelled `content` for hits.
 fn content(axis: AxisDirection, main: f64, cross: f64) -> TreeNode {
     let size = sized(axis, main, cross);
-    box_node(
+    annotated(
         RenderSemanticsAnnotations::from_configuration(labelled("content")).with_container(true),
     )
     .child(
-        box_node(RenderInputRegion::new(EXCLUSION))
+        box_node(Mounted::new(RenderInputRegion::new(EXCLUSION)))
             .child(box_node(RenderColoredBox::red(size.width, size.height)).label("content")),
     )
 }
@@ -143,41 +143,24 @@ fn layer_clip_behaviors(run: &FrameRun) -> Vec<Clip> {
     })
 }
 
-fn map_rect(transform: &Matrix4, rect: Rect) -> Rect {
-    let (left, top) = transform.transform_point(rect.left(), rect.top());
-    let (right, bottom) = transform.transform_point(rect.right(), rect.bottom());
-    Rect::from_ltrb(
-        left.min(right),
-        top.min(bottom),
-        left.max(right),
-        top.max(bottom),
-    )
-}
-
 /// The rectangle, in the root's coordinates, of the semantics node labelled `label`, and
 /// whether it is hidden; `None` when nothing publishes it.
 fn published(run: &FrameRun, label: &str) -> Option<(Rect, bool)> {
     fn walk(
         owner: &flui_semantics::SemanticsOwner,
         id: flui_foundation::SemanticsId,
-        to_root: Matrix4,
         label: &str,
     ) -> Option<(Rect, bool)> {
         let node = owner.get(id).expect("rooted semantics node");
-        let to_root = node
-            .transform()
-            .map_or(to_root, |transform| to_root * *transform);
         if node.label() == Some(label) {
-            return Some((map_rect(&to_root, node.rect()), node.config().is_hidden()));
+            return Some((owner.tree().window_rect(id)?, node.config().is_hidden()));
         }
         node.children()
             .iter()
-            .find_map(|&child| walk(owner, child, to_root, label))
+            .find_map(|&child| walk(owner, child, label))
     }
     let owner = run.owner().semantics_owner().expect("semantics enabled");
-    owner
-        .root()
-        .and_then(|root| walk(owner, root, Matrix4::IDENTITY, label))
+    owner.root().and_then(|root| walk(owner, root, label))
 }
 
 /// The rectangles of the input regions the content reports.
@@ -502,11 +485,16 @@ pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
             );
         }
 
-        // A negative radius is a square corner: the layer is pushed with zero radii, and under
-        // `PreserveShape` the clip moves as a rectangle does.
-        let negative = corners(axis, -10.0, -10.0);
-        for (pixels, main) in [(0.0, (30.0, 90.0)), (55.0, (30.0, 35.0))] {
-            let case = format!("{axis:?} a negative radius at {pixels}");
+        // A corner without a positive radius on both axes is square, and under `PreserveShape`
+        // the clip moves as a rectangle does. A negative radius is pushed as zero.
+        let negative = (corners(axis, -10.0, -10.0), corners(axis, 0.0, 0.0));
+        let along = corners(axis, 10.0, 0.0);
+        for ((radii, pushed), pixels, main) in [
+            (negative, 0.0, (30.0, 90.0)),
+            (negative, 55.0, (30.0, 35.0)),
+            ((along, along), 55.0, (30.0, 35.0)),
+        ] {
+            let case = format!("{axis:?} {radii:?} at {pixels}");
             let run = frame(
                 axis,
                 viewport(
@@ -514,7 +502,7 @@ pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
                     pixels,
                     [
                         header(axis),
-                        rrect_clip(negative, ClipOverlapBehavior::PreserveShape)
+                        rrect_clip(radii, ClipOverlapBehavior::PreserveShape)
                             .child(adapted(axis, CONTENT)),
                         filler(axis, 300.0),
                     ],
@@ -524,7 +512,13 @@ pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
             assert_eq!(reported::<RRect>(&run), Some(bounds), "{case}: reported");
             assert_eq!(
                 layer_clip_rrects(&run),
-                vec![RRect::from_rect(bounds)],
+                vec![RRect::new(
+                    bounds,
+                    pushed.top_left,
+                    pushed.top_right,
+                    pushed.bottom_right,
+                    pushed.bottom_left,
+                )],
                 "{case}: painted with square corners"
             );
         }
@@ -900,7 +894,7 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
                     0.0,
                     [sliver_node(node).label("clip").child(
                         sliver_node(RenderSliverToBoxAdapter::new()).child(
-                            box_node(
+                            annotated(
                                 RenderSemanticsAnnotations::from_configuration(labelled("failing"))
                                     .with_container(true),
                             )

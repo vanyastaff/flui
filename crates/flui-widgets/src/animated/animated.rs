@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use flui_animation::{AnimatedValueView, Animation, AnimationVector, MotionSpec, MotionValue};
+use flui_foundation::CreationSite;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{BoxedView, IntoView, ViewExt, ViewState};
 
@@ -37,11 +38,14 @@ pub struct Animated<T: MotionValue + 'static> {
     target: T,
     motion: MotionSpec,
     builder: ValueBuilder<T>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl<T: MotionValue + 'static> Animated<T> {
     /// Animate toward `target` with the default motion, building the subtree
     /// from each value shown.
+    #[track_caller]
     pub fn new<V, F>(target: T, builder: F) -> Self
     where
         V: IntoView,
@@ -51,6 +55,7 @@ impl<T: MotionValue + 'static> Animated<T> {
             target,
             motion: MotionSpec::default(),
             builder: Rc::new(move |value| builder(value).into_view().boxed()),
+            site: CreationSite::here(),
         }
     }
 }

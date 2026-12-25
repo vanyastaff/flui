@@ -1,6 +1,8 @@
+<img src="assets/brand/flui-icon.svg" width="112" height="112" alt="FLUI icon: four stacked layers, from a dashed outline to a finished interface">
+
 # FLUI
 
-[![CI](https://github.com/vanyastaff/flui/actions/workflows/ci.yml/badge.svg)](https://github.com/vanyastaff/flui/actions/workflows/ci.yml)
+[![CI](https://github.com/vanyastaff/flui/actions/workflows/ci.yml/badge.svg?branch=main&event=schedule)](https://github.com/vanyastaff/flui/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](README.md#license)
 [![MSRV: 1.100](https://img.shields.io/badge/MSRV-1.100-orange.svg)](README.md#minimum-supported-rust-version)
 
@@ -49,7 +51,7 @@ that needs every core row implemented and run on the environment.
 | Web | wasm32 canvas | WebGPU, WebGL2 with the `webgl2` feature |
 | Headless | test double for tests and CI | |
 
-The lowest OS version of each is in the [version map](docs/version-map.md). What each environment has and how far it has been run is scored row by row in
+The lowest OS version of each is in the [version map](docs/version-map.md). What each environment has and how far it has been run is marked row by row in
 [`docs/platform-parity.md`](docs/platform-parity.md#summary); the open holes, ranked, are in
 [`docs/gaps.md`](docs/gaps.md). Windows, macOS, the iOS Simulator and an Android emulator run
 every night on hosted runners
@@ -116,7 +118,7 @@ git clone https://github.com/vanyastaff/flui
 cd flui
 cargo run --locked --example counter          # the Hello World below
 cargo run --locked -p flui-gallery            # every widget, page by page
-cargo run --locked --example notes --features material   # the tutorial's app
+cargo run --locked --example notes --features material,images   # the tutorial's app
 ```
 
 To start an application of your own, install the CLI and create a project:

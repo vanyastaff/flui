@@ -21,7 +21,6 @@ use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
 
 pub(crate) use pipeline::AdvancedBlendPipeline;
-pub(crate) use pipeline::mode_to_u32;
 
 use generated::advanced_blend;
 
@@ -62,13 +61,11 @@ pub(crate) struct AdvancedBlendOp<'a> {
     ///
     /// Pass `[1.0, 1.0]` for a full-viewport foreground (identity).
     pub(crate) src_uv_max: [f32; 2],
-    /// A hard rectangular clip, in its own local space, that the composite
-    /// leaves the destination alone outside: the bounds of a rotated or
-    /// skewed layer, whose `device_bounds` are their bounding box. Its corner
-    /// radii and its `kind` lanes are not read, so only the clip
-    /// `FramePainter::composite_clip` builds from a layer's bounds belongs
-    /// here. `None` for no clip.
-    pub(crate) clip: Option<crate::record::state_stack::ResolvedClip>,
+    /// Whether `foreground` is a coverage mask `(c, c, c, c)` (`PathShadowOp`)
+    /// rather than a layer, so destination-replacing and saturating Porter-Duff
+    /// modes feather by `c` instead of replacing transparent texels across the
+    /// tile's box.
+    pub(crate) foreground_is_coverage: bool,
 }
 
 // ── Backdrop copy ─────────────────────────────────────────────────────────────
@@ -109,7 +106,7 @@ pub(crate) fn copy_backdrop_region(
     device_rect: Rect<f64>,
     surface_format: wgpu::TextureFormat,
     resources: &mut GpuResources,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
+    encoder: &mut crate::device::encoder::FrameEncoder,
 ) -> Option<BackdropSample> {
     let surface_size = surface_texture.size();
     let surface_w = surface_size.width;
@@ -182,7 +179,7 @@ pub(crate) fn copy_backdrop_region(
 /// 2. Build the per-draw bind group (uniform + foreground + backdrop + sampler).
 /// 3. Issue one render pass over `op.device_bounds` with `LoadOp::Load` (preserving
 ///    existing surface content outside the blend region).
-/// 4. The backdrop copy goes back to the pool through `TexturePool::release`;
+/// 4. The backdrop copy goes back to the pool as it drops;
 ///    the foreground stays its caller's.
 #[expect(
     clippy::too_many_arguments,
@@ -191,13 +188,13 @@ pub(crate) fn copy_backdrop_region(
 pub(crate) fn flush_advanced_layer(
     mut op: AdvancedBlendOp<'_>,
     surface_texture: &wgpu::Texture,
-    surface_view: &wgpu::TextureView,
+    target: crate::device::RenderTarget<'_>,
     surface_format: wgpu::TextureFormat,
     viewport_size: (u32, u32),
     pipeline: &AdvancedBlendPipeline,
     resources: &mut GpuResources,
     device: &wgpu::Device,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
+    encoder: &mut crate::device::encoder::FrameEncoder,
     mask_binding: Option<&wgpu::BindGroup>,
     attachment_origin: AttachmentOrigin,
 ) {
@@ -208,12 +205,6 @@ pub(crate) fn flush_advanced_layer(
         op.device_bounds.right() - x,
         op.device_bounds.bottom() - y,
     );
-    if let Some(clip) = &mut op.clip {
-        clip.device_to_local[4] +=
-            clip.device_to_local[0] * x as f32 + clip.device_to_local[2] * y as f32;
-        clip.device_to_local[5] +=
-            clip.device_to_local[1] * x as f32 + clip.device_to_local[3] * y as f32;
-    }
     // Step 1: copy backdrop region.
     let Some(backdrop) = copy_backdrop_region(
         surface_texture,
@@ -235,17 +226,11 @@ pub(crate) fn flush_advanced_layer(
     let (copy_origin_x, copy_origin_y) = backdrop.copy_origin;
     let (copy_extent_w, copy_extent_h) = backdrop.copy_extent;
     let (vp_w, vp_h) = viewport_size;
-    // A zero-size rectangle is the shader's "no clip".
-    let (clip_rect, clip_inv, clip_origin) =
-        op.clip
-            .map_or(([0.0; 4], [1.0, 0.0, 0.0, 1.0], [0.0; 2]), |clip| {
-                let [left, top, width, height, ..] = clip.rrect;
-                let [m0, m1, m2, m3, tx, ty] = clip.device_to_local;
-                ([left, top, width, height], [m0, m1, m2, m3], [tx, ty])
-            });
 
     // The generated `BlendUniforms::new` zero-fills the WGSL alignment padding
     // (`_pad0`); fields are passed in WGSL declaration order minus the pad.
+    let encoded_mode = crate::shaders::blend_mode_number(op.mode)
+        | if op.foreground_is_coverage { 256 } else { 0 };
     let uniforms = advanced_blend::BlendUniforms::new(
         [
             (op.device_bounds.left() as f32),
@@ -258,12 +243,9 @@ pub(crate) fn flush_advanced_layer(
         [copy_extent_w as f32, copy_extent_h as f32],
         op.opacity,
         op.tint,
-        mode_to_u32(op.mode),
+        encoded_mode,
         op.src_uv_min,
         op.src_uv_max,
-        clip_rect,
-        clip_inv,
-        clip_origin,
     );
 
     let uniform_slice = resources.uniform_pool_mut().alloc(cast_slice(&[uniforms]));
@@ -273,6 +255,7 @@ pub(crate) fn flush_advanced_layer(
         wgpu::FilterMode::Linear => &pipeline.linear_sampler,
     };
 
+    encoder.count_bind_group_creations(1);
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Advanced Blend Bind Group"),
         layout: &pipeline.bind_group_layout,
@@ -299,22 +282,11 @@ pub(crate) fn flush_advanced_layer(
     // Step 3: render pass over op.device_bounds.
     // LoadOp::Load preserves surface content outside the blend region.
     {
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Advanced Blend Render Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: surface_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let mut render_pass = target.begin_single_sample_pass(
+            encoder,
+            "Advanced Blend Render Pass",
+            wgpu::LoadOp::Load,
+        );
 
         render_pass.set_pipeline(&pipeline.pipeline);
         render_pass.set_bind_group(0, &bind_group, &[]);
@@ -327,7 +299,6 @@ pub(crate) fn flush_advanced_layer(
         // 6 vertices synthesised in the VS from @builtin(vertex_index) — no vertex buffer.
         render_pass.draw(0..6, 0..1);
     }
-    resources.layer_texture_pool_mut().release(backdrop.texture);
 }
 
 // ── Synthetic-op GPU gate ─────────────────────────────────────────────────────
@@ -350,7 +321,10 @@ mod synthetic_op_tests {
     use wgpu::util::DeviceExt as _;
 
     use super::{AdvancedBlendOp, AdvancedBlendPipeline, flush_advanced_layer};
-    use crate::{resources::GpuResources, resources::texture_pool::TexturePool};
+    use crate::{
+        device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout},
+        resources::{GpuResources, texture_pool::TexturePool},
+    };
 
     // ── GPU test harness ──────────────────────────────────────────────────────
 
@@ -502,7 +476,7 @@ mod synthetic_op_tests {
         [r_pm, g_pm, b_pm, a_u8]
     }
 
-    fn clip_fixture_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    fn clip_fixture_layout(gpu: PipelineDevice<'_>) -> GroupLayout {
         let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -513,9 +487,9 @@ mod synthetic_op_tests {
                 min_binding_size: None,
             },
         };
-        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Composite clip fixture"),
-            entries: &[
+        gpu.bind_group_layout(
+            "Composite clip fixture",
+            &[
                 uniform(0, wgpu::ShaderStages::VERTEX),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
@@ -529,13 +503,13 @@ mod synthetic_op_tests {
                 },
                 uniform(2, wgpu::ShaderStages::FRAGMENT),
             ],
-        })
+        )
     }
 
     fn clip_fixture(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        layout: &wgpu::BindGroupLayout,
+        layout: &GroupLayout,
         coverage: Option<u8>,
     ) -> wgpu::BindGroup {
         let viewport = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -670,12 +644,13 @@ mod synthetic_op_tests {
             BlendMode::Modulate,
         ];
 
-        let mask_layout = clip_fixture_layout(&device);
+        let source = crate::device::pipeline_device::PipelineSource::default();
+        let mask_layout = clip_fixture_layout(source.ahead(&device));
         let disabled_mask = clip_fixture(&device, &queue, &mask_layout, None);
         let half_mask = clip_fixture(&device, &queue, &mask_layout, Some(128));
         let filter_samplers = crate::filters::pass::FilterSamplers::new(&device);
         let pipeline = AdvancedBlendPipeline::new(
-            crate::pipelines::PipelineDevice::uncached(&device),
+            source.ahead(&device),
             TEST_FORMAT,
             &mask_layout,
             &filter_samplers,
@@ -722,7 +697,7 @@ mod synthetic_op_tests {
                 // Build a fresh foreground pooled texture for each mode.
                 let fg_this_mode = pool.acquire(TARGET_W, TARGET_H, TEST_FORMAT);
                 {
-                    let mut enc = crate::frame::encoder::FrameEncoder::new(
+                    let mut enc = crate::device::encoder::FrameEncoder::new(
                         &device,
                         Some("FG Per-Mode Upload Encoder"),
                     );
@@ -763,18 +738,20 @@ mod synthetic_op_tests {
                     // Full-viewport foreground: identity UV remap.
                     src_uv_min: [0.0, 0.0],
                     src_uv_max: [1.0, 1.0],
-                    clip: None,
+                    foreground_is_coverage: false,
                 };
 
-                let mut encoder = crate::frame::encoder::FrameEncoder::new(
+                let mut encoder = crate::device::encoder::FrameEncoder::new(
                     &device,
                     Some("Advanced Blend Test Encoder"),
                 );
 
+                let surface_target =
+                    crate::device::RenderTarget::sampleable(&surface_view, &surface_texture);
                 flush_advanced_layer(
                     op,
                     &surface_texture,
-                    &surface_view,
+                    surface_target,
                     TEST_FORMAT,
                     (TARGET_W, TARGET_H),
                     &pipeline,

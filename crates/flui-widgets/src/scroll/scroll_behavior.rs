@@ -11,6 +11,7 @@
 
 use std::rc::Rc;
 
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::Axis;
 use flui_platform::TargetPlatform;
 use flui_platform::input::capabilities::PointerKindSet;
@@ -157,14 +158,17 @@ impl ScrollBehavior for DefaultScrollBehavior {}
 pub struct ScrollConfiguration {
     behavior: Rc<dyn ScrollBehavior>,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl ScrollConfiguration {
     /// `behavior` for the scroll views in `child`.
+    #[track_caller]
     pub fn new(behavior: Rc<dyn ScrollBehavior>, child: impl IntoView) -> Self {
         Self {
             behavior,
             child: BoxedView::new(child.into_view()),
+            site: CreationSite::here(),
         }
     }
 
@@ -200,4 +204,4 @@ impl InheritedView for ScrollConfiguration {
     }
 }
 
-impl_inherited_view!(ScrollConfiguration);
+impl_inherited_view!(ScrollConfiguration, site = site);

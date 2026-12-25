@@ -29,6 +29,9 @@ mod launcher;
 mod message_box;
 mod share;
 mod shortcuts;
+#[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "the menu bar's items and their delegate")]
+mod status_icons;
 mod taskbar;
 
 #[cfg(target_os = "macos")]
@@ -39,7 +42,7 @@ pub(crate) use appkit::providers;
 #[cfg(target_os = "macos")]
 #[expect(unsafe_code, reason = "a raw window handle's view")]
 mod appkit {
-    use flui_platform::capability::{ProviderContext, WindowRef};
+    use flui_platform::capability::{ProviderContext, RunAppLinks, WindowRef};
     use flui_platform::launch::Launcher;
     use flui_platform::{Unsupported, UnsupportedReason};
     use objc2::MainThreadMarker;
@@ -50,6 +53,7 @@ mod appkit {
     use crate::apple::bookmark::AppleGrants;
     use crate::apple::main_thread;
     use crate::apple::os::AppleOs;
+    use crate::apple::secrets::Keychain;
     use crate::apple::user_dirs::AppleUserDirs;
     use crate::apple::version::{OnMacOS, RunningVersion};
     use crate::autostart::Autostart;
@@ -57,9 +61,12 @@ mod appkit {
     use crate::grant::Grants;
     use crate::off_owner::OffOwner;
     use crate::os::Os;
-    use crate::providers::{Providers, Provision};
+    use crate::providers::{NO_APP_ID, Providers, Provision};
+    use crate::secrets::Secrets;
+    use crate::secrets::lane::{LaneSecrets, blocking};
     use crate::share::{Share, ShareCapability};
     use crate::shortcuts::{GlobalShortcutCapability, GlobalShortcuts};
+    use crate::status_icon::{StatusIconCapability, StatusIcons};
     use crate::taskbar::{TaskbarCapability, TaskbarEntry};
     use crate::user_dirs::UserDirs;
 
@@ -80,7 +87,7 @@ mod appkit {
     }
 
     /// The macOS providers: every service but the jump list, which is refused.
-    pub(crate) fn providers() -> Providers {
+    pub(crate) fn providers(links: &RunAppLinks) -> Providers {
         Providers {
             launcher: Provision::provided(|ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Launcher::new(
@@ -145,6 +152,27 @@ mod appkit {
             os: Provision::provided(|ctx: &ProviderContext<'_>| {
                 let version = ctx.runtime_local::<RunningVersion<OnMacOS>>().0;
                 Ok::<_, Unsupported>(Os::new(AppleOs::new("macOS", version.components()), ctx))
+            }),
+            notifications: crate::apple::notifications::provision(links),
+            status_icons: Provision::provided(|ctx: &ProviderContext<'_>| {
+                let mtm = main_thread::<StatusIconCapability>()?;
+                Ok::<_, Unsupported>(StatusIcons::new(
+                    super::status_icons::MenuBar::new(mtm),
+                    ctx,
+                ))
+            }),
+            secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
+                let app = ctx.app_id().ok_or(Unsupported::new(NO_APP_ID))?;
+                let service = app.as_str().to_owned();
+                Ok::<_, Unsupported>(Secrets::new(
+                    LaneSecrets::new(
+                        ctx,
+                        blocking(OffOwner::clone(&OffOwner::of(ctx)), move || {
+                            Keychain::new(service.as_str())
+                        }),
+                    ),
+                    ctx,
+                ))
             }),
             grants: Provision::provided(|ctx: &ProviderContext<'_>| {
                 // No Flatpak description on macOS: the App Sandbox is read from

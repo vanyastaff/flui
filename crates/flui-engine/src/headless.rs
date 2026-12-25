@@ -69,6 +69,9 @@ struct Capture {
     slot: Option<SlotId>,
     /// Attached on first `Rgba16Float` linear/HDR capture.
     hdr_slot: Option<SlotId>,
+    /// Which slot (`slot` or `hdr_slot`) ran the most recent capture.
+    #[cfg(feature = "testing")]
+    last_slot: Option<SlotId>,
     mint: SlotMint,
 }
 
@@ -104,9 +107,7 @@ impl HeadlessRenderer {
     }
 
     fn over(mut context: GpuContext) -> Self {
-        // Every capture draws in one format, so its pipelines can be built
-        // while the caller prepares the first tree.
-        context.warm_pipelines(CAPTURE_FORMAT, crate::pipelines::WarmupScope::FirstFrame);
+        context.expect_captures(CAPTURE_FORMAT);
         #[cfg(feature = "testing")]
         let adapter = context.adapter_info();
         Self {
@@ -114,6 +115,8 @@ impl HeadlessRenderer {
                 context,
                 slot: None,
                 hdr_slot: None,
+                #[cfg(feature = "testing")]
+                last_slot: None,
                 mint: SlotMint::default(),
             }),
             #[cfg(feature = "testing")]
@@ -184,6 +187,10 @@ impl HeadlessRenderer {
         if let Some(hdr) = hdr_slot.take() {
             assert!(context.detach(hdr), "the HDR slot was attached");
         }
+        #[cfg(feature = "testing")]
+        {
+            capture.last_slot = None;
+        }
     }
 
     /// The context the captures render through, outside any capture.
@@ -205,8 +212,8 @@ impl HeadlessRenderer {
     /// The surface is cleared to opaque white before the scene is drawn, so
     /// any area the scene does not paint reads as white rather than
     /// uninitialized GPU memory. A capture returns once the work it submitted
-    /// has retired, refused or not, so the next one starts with the whole
-    /// prepared budget. A capture that failed or unwound costs the
+    /// has retired, refused or not, so the next one starts with no submission
+    /// pending and nothing retiring in the memory ledger. A capture that failed or unwound costs the
     /// next one a fresh painter, not a failure.
     ///
     /// # Errors
@@ -217,7 +224,7 @@ impl HeadlessRenderer {
     /// when the readback's copy does not finish in time; otherwise [`Error`]
     /// when the render pass fails.
     pub fn render_scene(&self, scene: &flui_layer::Scene, size: (u32, u32)) -> Result<Vec<u8>> {
-        self.render_content(scene.version(), size)
+        self.render_content(scene, size)
     }
 
     /// [`render_scene`](Self::render_scene) for a tree the caller keeps, made
@@ -226,7 +233,20 @@ impl HeadlessRenderer {
     /// # Errors
     /// As [`render_scene`](Self::render_scene).
     pub fn render_layer_tree(&self, tree: &LayerTree, size: (u32, u32)) -> Result<Vec<u8>> {
-        self.render_content(&flui_layer::SceneVersion::from_tree(tree), size)
+        self.render_content(
+            &flui_layer::Scene::from_version(flui_layer::SceneVersion::from_tree(tree)),
+            size,
+        )
+    }
+
+    /// What the last SDR capture's walk and recording did: zero before the
+    /// first capture and after one that failed.
+    #[cfg(test)]
+    pub(crate) fn last_counters(&self) -> crate::frame::protocol::RasterCounters {
+        let capture = self.capture.borrow();
+        capture
+            .slot
+            .map_or_else(Default::default, |slot| capture.context.slot_counters(slot))
     }
 
     /// The adapter this renderer draws on, as wgpu reports it: its name and
@@ -238,13 +258,30 @@ impl HeadlessRenderer {
         &self.adapter
     }
 
-    /// Validate and pre-compile `program` into the renderer's AOT pipeline
-    /// library ahead of frame execution.
+    /// Registers `draws`' program with the renderer's context, which builds
+    /// its pipelines ahead of the captures that draw it and keeps them
+    /// through a memory trim and a device rebuild
+    /// ([`GpuContext::register_fragment_program`](crate::GpuContext::register_fragment_program)).
     ///
     /// # Errors
     /// [`Error::FrameAlreadyActive`] if a capture is active;
-    /// [`Error::InvalidFragmentShader`] when `naga` rejects `program`.
-    pub fn precompile_fragment_program(
+    /// [`Error::InvalidFragmentShader`] when `naga` rejects the program;
+    /// [`Error::RegisteredProgramLimit`] when the context keeps
+    /// [`crate::MAX_REGISTERED_PROGRAMS`] other programs.
+    pub fn register_fragment_program(&self, draws: crate::ProgramDraws) -> Result<()> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        capture.context.register_fragment_program(draws)
+    }
+
+    /// Lets go of `program`'s registration
+    /// ([`GpuContext::unregister_fragment_program`](crate::GpuContext::unregister_fragment_program)).
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    pub fn unregister_fragment_program(
         &self,
         program: &flui_painting::paint::FragmentProgram,
     ) -> Result<()> {
@@ -252,36 +289,103 @@ impl HeadlessRenderer {
             .capture
             .try_borrow_mut()
             .map_err(|_busy| Error::FrameAlreadyActive)?;
-        capture.context.precompile_fragment_program(program)
-    }
-
-    /// Enables or disables per-pass `RenderGraph` GPU timestamp profiling.
-    ///
-    /// Pass profiling is disabled by default so ordinary frames allocate no
-    /// timestamp query rings and schedule no `map_async` readbacks.
-    ///
-    /// # Errors
-    /// [`Error::FrameAlreadyActive`] if a capture is active.
-    pub fn set_pass_profiling(&self, enabled: bool) -> Result<()> {
-        let mut capture = self
-            .capture
-            .try_borrow_mut()
-            .map_err(|_busy| Error::FrameAlreadyActive)?;
-        capture.context.set_pass_profiling(enabled);
+        capture.context.unregister_fragment_program(program);
         Ok(())
     }
 
-    /// Drains resolved per-pass GPU [`PassTiming`](crate::device::PassTiming) records
-    /// from the most recent profiled `RenderGraph` execution.
+    /// Arms or disarms the pass scopes of the renderer's captures: the
+    /// `testing` kit's reader of pass scopes (ADR-0459 §1). A capture is
+    /// timed only while they are armed, and only on a device that writes
+    /// timestamps.
     ///
     /// # Errors
     /// [`Error::FrameAlreadyActive`] if a capture is active.
-    pub fn take_pass_timings(&self) -> Result<Vec<crate::device::PassTiming>> {
+    #[cfg(feature = "testing")]
+    pub(crate) fn arm_pass_scopes(&self, armed: bool) -> Result<()> {
         let mut capture = self
             .capture
             .try_borrow_mut()
             .map_err(|_busy| Error::FrameAlreadyActive)?;
-        Ok(capture.context.take_pass_timings())
+        capture.context.arm_pass_scopes(armed);
+        Ok(())
+    }
+
+    /// Bounds the renderer's cache and transient GPU memory at `budget`
+    /// bytes from the next capture on; `None` derives it
+    /// (ADR-0461). See [`GpuContext::set_memory_budget`].
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    pub fn set_memory_budget(&self, budget: Option<u64>) -> Result<()> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        capture.context.set_memory_budget(budget);
+        Ok(())
+    }
+
+    /// What the renderer's GPU memory holds now, by class and holder, read
+    /// from the engine's ledger: between captures it shows what a
+    /// memory-pressure release left, which the next capture's report would
+    /// not (ADR-0461).
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    pub fn memory(&self) -> Result<flui_foundation::EngineMemory> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        Ok(capture.context.memory())
+    }
+
+    /// Releases memory as the application's executor does under `level` of
+    /// memory pressure, between captures. A headless renderer has no
+    /// operating system notice of its own: its host passes one here, and
+    /// without one the ledger's budget alone bounds it.
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    pub fn reclaim(&self, level: flui_foundation::memory::MemoryPressureLevel) -> Result<()> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        crate::executor::RasterBackend::reclaim(&mut capture.context, level);
+        Ok(())
+    }
+
+    /// The pass times the last capture read back under the current arm; none
+    /// before a capture, while disarmed, or on a device without timestamps.
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    #[cfg(feature = "testing")]
+    pub(crate) fn take_pass_times(&self) -> Result<Vec<crate::device::timestamps::PassTime>> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        let Some(slot) = capture.last_slot else {
+            return Ok(Vec::new());
+        };
+        Ok(capture.context.take_pass_times(slot).1)
+    }
+
+    /// Borrows the underlying [`GpuContext`] and [`SlotMint`] for
+    /// `flui_engine::testing` harnesses.
+    #[cfg(feature = "testing")]
+    pub(crate) fn with_testing_context<R>(
+        &self,
+        run: impl FnOnce(&mut GpuContext, &mut SlotMint) -> Result<R>,
+    ) -> Result<R> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        let Capture { context, mint, .. } = &mut *capture;
+        run(context, mint)
     }
 
     /// Rasterizes `scene` into a 16-bit floating-point (`Rgba16Float`) offscreen
@@ -302,10 +406,12 @@ impl HeadlessRenderer {
         let Capture {
             context,
             hdr_slot,
+            #[cfg(feature = "testing")]
+            last_slot,
             mint,
             ..
         } = &mut *capture;
-        drain(context)?;
+        drain(context.domain())?;
         let captured: Result<Vec<[f32; 4]>> = (|| {
             let slot = if let Some(attached) = *hdr_slot {
                 context.resize_slot(attached, size)?;
@@ -315,35 +421,30 @@ impl HeadlessRenderer {
                 context.attach_offscreen(id, size, wgpu::TextureFormat::Rgba16Float)?;
                 *hdr_slot.insert(id)
             };
-            context.render_slot(
-                slot,
-                scene.version(),
-                crate::record::cache::CachePolicy::Enabled,
-                None,
-            )?;
+            #[cfg(feature = "testing")]
+            {
+                *last_slot = Some(slot);
+            }
+            context.render_slot(slot, scene)?;
             let raw = context.read_slot_bytes(slot, 8)?;
             let mut out = Vec::with_capacity(raw.len() / 8);
             for px in raw.as_chunks::<8>().0 {
                 out.push([
-                    f16_to_f32(u16::from_le_bytes([px[0], px[1]])),
-                    f16_to_f32(u16::from_le_bytes([px[2], px[3]])),
-                    f16_to_f32(u16::from_le_bytes([px[4], px[5]])),
-                    f16_to_f32(u16::from_le_bytes([px[6], px[7]])),
+                    flui_foundation::half_float::decode(u16::from_le_bytes([px[0], px[1]])),
+                    flui_foundation::half_float::decode(u16::from_le_bytes([px[2], px[3]])),
+                    flui_foundation::half_float::decode(u16::from_le_bytes([px[4], px[5]])),
+                    flui_foundation::half_float::decode(u16::from_le_bytes([px[6], px[7]])),
                 ]);
             }
             Ok(out)
         })();
-        let drained = drain(context);
+        let drained = drain(context.domain());
         let pixels = captured?;
         drained?;
         Ok(pixels)
     }
 
-    fn render_content(
-        &self,
-        content: &flui_layer::SceneVersion,
-        size: (u32, u32),
-    ) -> Result<Vec<u8>> {
+    fn render_content(&self, content: &flui_layer::Scene, size: (u32, u32)) -> Result<Vec<u8>> {
         let mut capture = self
             .capture
             .try_borrow_mut()
@@ -351,11 +452,13 @@ impl HeadlessRenderer {
         let Capture {
             context,
             slot,
+            #[cfg(feature = "testing")]
+            last_slot,
             mint,
             ..
         } = &mut *capture;
         // One that unwound partway left its work in flight too.
-        drain(context)?;
+        drain(context.domain())?;
         let captured: Result<Vec<u8>> = (|| {
             let slot = if let Some(attached) = *slot {
                 context.resize_slot(attached, size)?;
@@ -365,12 +468,11 @@ impl HeadlessRenderer {
                 context.attach_offscreen(id, size, CAPTURE_FORMAT)?;
                 *slot.insert(id)
             };
-            context.render_slot(
-                slot,
-                content,
-                crate::record::cache::CachePolicy::Enabled,
-                None,
-            )?;
+            #[cfg(feature = "testing")]
+            {
+                *last_slot = Some(slot);
+            }
+            context.render_slot(slot, content)?;
             context.read_slot(slot)
         })();
         // A capture is synchronous, so it returns once its work has retired,
@@ -381,7 +483,7 @@ impl HeadlessRenderer {
         // would find that room still held and answer `GpuBackpressure` for
         // room that is only late. The capture's own failure is the one it
         // reports.
-        let drained = drain(context);
+        let drained = drain(context.domain());
         let pixels = captured?;
         drained?;
         Ok(pixels)
@@ -403,15 +505,9 @@ impl HeadlessRenderer {
         size: (u32, u32),
         limits: crate::device::domain::PreparedIrLimits,
     ) -> Result<RetainedCapture> {
-        let domain = Arc::clone(self.context().domain());
-        self.retained_capture_in_domain(
-            size,
-            crate::device::domain::DeviceDomain::with_limits(
-                Arc::clone(domain.device()),
-                Arc::clone(domain.queue()),
-                limits,
-            ),
-        )
+        let domain =
+            crate::device::domain::DeviceDomain::sharing_errors(self.context().domain(), limits);
+        self.retained_capture_in_domain(size, domain)
     }
 
     #[cfg(test)]
@@ -428,13 +524,14 @@ impl HeadlessRenderer {
         let device = Arc::clone(domain.device());
         let surface = create_capture_texture(&device, width, height);
         let surface_view = surface.create_view(&wgpu::TextureViewDescriptor::default());
-        let timer = crate::device::timer::FrameGpuTimer::try_new(domain.device(), domain.queue());
+        let timestamps =
+            crate::device::timestamps::GpuTimestamps::try_new(domain.device(), domain.queue());
         Ok(RetainedCapture {
             domain: Arc::clone(&domain),
             queue: Arc::clone(domain.queue()),
             device,
             painter: FramePainter::with_domain(Arc::clone(&domain), CAPTURE_FORMAT, size),
-            offscreen: crate::blit::SurfaceBlitter::with_domain(domain, None),
+            offscreen: crate::blit::SurfaceBlitter::on_domain(domain),
             surface,
             surface_view,
             frame: crate::frame::protocol::FrameProtocol::new(),
@@ -443,11 +540,12 @@ impl HeadlessRenderer {
             fail_after_begin: false,
             panic_after_record: false,
             fail_after_record: false,
+            refused_call: None,
             last_plan: None,
             last_ir: None,
             keep_ir: false,
             lineage: crate::record::cache::DrawnLineages::new(),
-            timer,
+            timestamps,
             epoch: flui_foundation::FrameEpoch::ZERO,
             reports: crate::frame::painter_reports::PainterReports::default(),
             report: crate::frame::protocol::RasterCounters::default(),
@@ -512,122 +610,8 @@ fn create_capture_texture(device: &wgpu::Device, width: u32, height: u32) -> wgp
 /// `width * 4` zero) that would size the staging buffer at zero bytes and
 /// re-enter the `wgpu-core` panic, which is worth one conversion not to have
 /// to re-derive later.
-pub(crate) fn readback_rgba(
-    domain: &crate::device::domain::DeviceDomain,
-    texture: &wgpu::Texture,
-    width: u32,
-    height: u32,
-) -> Result<Vec<u8>> {
-    readback_texels(domain, texture, width, height, 4)
-}
-
-pub(crate) fn readback_texels(
-    domain: &crate::device::domain::DeviceDomain,
-    texture: &wgpu::Texture,
-    width: u32,
-    height: u32,
-    bytes_per_pixel: u64,
-) -> Result<Vec<u8>> {
-    domain.poll()?;
-    let device = domain.device();
-    let align = u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let unpadded_row_bytes = u64::from(width) * bytes_per_pixel;
-    let padded_row_bytes = unpadded_row_bytes.div_ceil(align) * align;
-
-    let staging = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("FLUI Headless Capture Readback Staging"),
-        size: padded_row_bytes * u64::from(height),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(
-        device,
-        Some("FLUI Headless Capture Readback Encoder"),
-    );
-    encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &staging,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                // `u32` because wgpu's layout field is. In range by
-                // construction: every caller bounds `width` by
-                // `max_texture_dimension_2d` before any GPU work, so
-                // `width * 4` padded to 256 is far below `u32::MAX`.
-                bytes_per_row: Some(u32::try_from(padded_row_bytes).expect(
-                    "BUG: every capture bounds width by max_texture_dimension_2d \
-                         before readback",
-                )),
-                rows_per_image: Some(height),
-            },
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
-    let copied = domain.submit(domain.prepare(encoder.finish(), Vec::new())?)?;
-
-    map_for_read(device, staging.slice(..), copied)?;
-
-    let mapped = staging.slice(..).get_mapped_range().expect(
-        "BUG: readback staging buffer must be mapped — map_for_read answered Ok for \
-             this same slice",
-    );
-    // `usize` for indexing; the `u64` row math above is already known to
-    // fit this address space or `create_buffer` would have failed first.
-    let tight_size = (unpadded_row_bytes * u64::from(height)) as usize;
-    let mut pixels = Vec::with_capacity(tight_size);
-    for row in 0..u64::from(height) {
-        let start = (row * padded_row_bytes) as usize;
-        let end = start + unpadded_row_bytes as usize;
-        pixels.extend_from_slice(&mapped[start..end]);
-    }
-    // The view holds the buffer's mapping; it ends before the de-padded copy
-    // is checked and returned.
-    drop(mapped);
-    debug_assert_eq!(
-        pixels.len(),
-        tight_size,
-        "the de-padded readback must be exactly width*height*bytes_per_pixel"
-    );
-    Ok(pixels)
-}
-
-/// Converts an IEEE-754 binary16 bit pattern (`f16`) to `f32`.
-fn f16_to_f32(bits: u16) -> f32 {
-    let sign = u32::from(bits >> 15) << 31;
-    let exp = u32::from((bits >> 10) & 0x1F);
-    let mant = u32::from(bits & 0x03FF);
-    let f32_bits = if exp == 0 {
-        if mant == 0 {
-            sign
-        } else {
-            // Subnormal f16 normalized into f32 exponent range.
-            let mut m = mant;
-            let mut e = 127u32 - 14;
-            while (m & 0x0400) == 0 {
-                m <<= 1;
-                e -= 1;
-            }
-            m &= 0x03FF;
-            sign | (e << 23) | (m << 13)
-        }
-    } else if exp == 0x1F {
-        // Infinity or NaN.
-        sign | (0xFF << 23) | (mant << 13)
-    } else {
-        sign | ((exp + 127 - 15) << 23) | (mant << 13)
-    };
-    f32::from_bits(f32_bits)
-}
+#[cfg(test)]
+use crate::device::readback::readback_rgba;
 
 /// A windowless stand-in for a window slot's frame path, for
 /// tests of partial frames: it keeps a [`FrameProtocol`] and a "surface"
@@ -670,6 +654,8 @@ pub(crate) struct RetainedCapture {
     /// When set, the next frame fails once its content is recorded, before
     /// it is submitted, and the flag clears itself.
     fail_after_record: bool,
+    /// A call wgpu refuses that the next frame's content makes, once.
+    refused_call: Option<RefusedCall>,
     last_plan: Option<crate::frame::damage::FramePlan>,
     /// The IR the last frame that recorded content recorded.
     last_ir: Option<Vec<u8>>,
@@ -678,9 +664,9 @@ pub(crate) struct RetainedCapture {
     /// The lineage of the version the capture last drew, as the context
     /// keeps each slot's.
     lineage: crate::record::cache::DrawnLineages<()>,
-    /// Times each frame on the GPU, as a window slot's timer does, where the
+    /// Times each frame on the GPU, as a window slot's ring does, where the
     /// device writes timestamps; each frame takes the next epoch.
-    timer: Option<crate::device::timer::FrameGpuTimer>,
+    timestamps: Option<Box<crate::device::timestamps::GpuTimestamps>>,
     epoch: flui_foundation::FrameEpoch,
     /// The capture's painter work and what its reports counted, as a
     /// `GpuContext` keeps them for its painter.
@@ -703,8 +689,29 @@ pub(crate) enum SecondPass {
     NotShown,
 }
 
+/// A call wgpu refuses that a capture's frame makes in its content step
+/// ([`RetainedCapture::refuse_next_frame_call`]).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusedCall {
+    /// A copy past the target's bounds, encoded on the frame's thread: the
+    /// frame's own work.
+    CopyOutOfBounds,
+    /// A texture of no size, created on another thread while the frame's
+    /// window is open: not the frame's work.
+    TextureOnAnotherThread,
+    /// [`Self::CopyOutOfBounds`] encoded and finished on another thread, as
+    /// the encode worker records, and submitted with the frame's commands.
+    CopyEncodedOnAnotherThread,
+}
+
 #[cfg(test)]
 impl RetainedCapture {
+    /// The next frame's content makes `call`, which wgpu refuses.
+    pub(crate) fn refuse_next_frame_call(&mut self, call: RefusedCall) {
+        self.refused_call = Some(call);
+    }
+
     /// The surface's pixels as tight RGBA8 rows, top row first.
     ///
     /// # Errors
@@ -775,15 +782,37 @@ impl RetainedCapture {
         self.fail_after_record = true;
     }
 
+    /// Makes the next frame's submission fail, as a submission the device
+    /// domain refuses does.
+    pub(crate) fn refuse_next_submission(&mut self) {
+        self.painter
+            .lend_submit_faults(crate::painter::SubmitFaults {
+                panics_ahead: 0,
+                fail_next: true,
+            });
+    }
+
     /// The oldest GPU frame time read back and not taken yet (ADR-0388).
     pub(crate) fn take_gpu_time(&mut self) -> Option<crate::executor::GpuFrameTime> {
-        self.timer.as_mut()?.take()
+        self.timestamps.as_mut()?.take()
     }
 
     /// Whether the capture's device writes timestamps, so its frames are
     /// timed.
     pub(crate) const fn has_frame_timer(&self) -> bool {
-        self.timer.is_some()
+        self.timestamps.is_some()
+    }
+
+    /// The capture's timestamp ring, where its device writes timestamps.
+    pub(crate) fn timestamps_mut(
+        &mut self,
+    ) -> Option<&mut crate::device::timestamps::GpuTimestamps> {
+        self.timestamps.as_deref_mut()
+    }
+
+    /// Sets the debug overlays drawn on this capture's frames (ADR-0459 §4).
+    pub(crate) fn set_debug_overlays(&mut self, overlays: flui_foundation::DebugOverlays) {
+        self.frame.set_debug_overlays(overlays);
     }
 
     /// Registers a one-texel external texture of `rgba` under `id`, or, when
@@ -905,15 +934,36 @@ impl RetainedCapture {
         self.last_plan
     }
 
+    /// Whether the retained target holds a valid committed frame.
+    #[cfg(feature = "testing")]
+    pub(crate) fn is_retained_valid(&self) -> bool {
+        self.frame.is_retained_valid()
+    }
+
+    /// Applies a late browser WebGPU error-scope fault to this capture's frame
+    /// protocol, as `WindowSlot::reset_after_late_fault` does (ADR-0460 §1, §3).
+    #[cfg(feature = "testing")]
+    pub(crate) fn reset_after_late_fault(&mut self) {
+        self.frame
+            .reset_after_late_fault(Some(self.painter.memory_mut()));
+    }
+
     /// How many recordings the painter's cache keeps, and the entries its
     /// evictions looked at since the last call.
     pub(crate) fn recording_cache_work(&mut self) -> (usize, u64) {
         self.painter.recording_cache_work()
     }
 
-    /// Holds the painter's recording cache to `budget` bytes.
-    pub(crate) fn set_recording_cache_budget(&mut self, budget: usize) {
-        self.painter.set_recording_cache_budget(budget);
+    /// Bounds the painter's cache and transient memory at `budget` bytes.
+    pub(crate) fn set_memory_budget(&mut self, budget: u64) {
+        self.painter.memory_mut().set_explicit_budget(Some(budget));
+    }
+
+    /// The capture's painter, for a test that reads or changes its caches
+    /// between frames.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn painter_mut(&mut self) -> &mut FramePainter {
+        &mut self.painter
     }
 
     /// Renders `scene` as a window slot renders a lent scene: a frame no
@@ -929,7 +979,7 @@ impl RetainedCapture {
         let result =
             self.render_with_fonts(scene, crate::frame::protocol::FontSource::Ordinary, false);
         self.frame.end_unmanaged();
-        self.report_frame(crate::frame::painter_reports::WindowFrame::Lent, &result);
+        self.report_frame(crate::frame::painter_reports::SlotFrame::Lent, &result);
         result
     }
 
@@ -947,7 +997,7 @@ impl RetainedCapture {
             reset_fonts,
         );
         self.frame.end_unmanaged();
-        self.report_frame(crate::frame::painter_reports::WindowFrame::Lent, &result);
+        self.report_frame(crate::frame::painter_reports::SlotFrame::Lent, &result);
         result
     }
 
@@ -962,10 +1012,7 @@ impl RetainedCapture {
             crate::frame::protocol::FontSource::Plugin,
             reset_fonts,
         );
-        self.report_frame(
-            crate::frame::painter_reports::WindowFrame::Managed,
-            &rendered,
-        );
+        self.report_frame(crate::frame::painter_reports::SlotFrame::Managed, &rendered);
         rendered
     }
 
@@ -978,17 +1025,22 @@ impl RetainedCapture {
         reset_fonts: bool,
     ) -> Result<crate::executor::PresentOutcome, Error> {
         self.frame.begin_frame();
+        self.frame.apply_external_texture_damage(
+            self.painter.external_texture_registry_mut(),
+            None,
+            self.size,
+        );
         self.frame
             .select_font_source(&mut self.painter, source, reset_fonts);
         self.render_frame_inner(scene)
     }
 
-    /// The report of the frame just run, decided as `GpuContext::draw_window`
-    /// decides a window frame's (`WindowReport::of`); a frame that failed, a
+    /// The report of the frame just run, decided as `GpuContext::draw_slot`
+    /// decides a slot's (`SlotReport::of`); a frame that failed, a
     /// withheld report included, shows zero.
     fn report_frame(
         &mut self,
-        drawn: crate::frame::painter_reports::WindowFrame,
+        drawn: crate::frame::painter_reports::SlotFrame,
         rendered: &Result<crate::executor::PresentOutcome, Error>,
     ) {
         let counters = self.frame.counters();
@@ -996,9 +1048,12 @@ impl RetainedCapture {
             .as_ref()
             .ok()
             .and_then(|&outcome| {
-                let decided =
-                    crate::frame::painter_reports::WindowReport::of(drawn, outcome, counters);
-                self.reports.deliver(&mut self.painter, decided)
+                let decided = crate::frame::painter_reports::SlotReport::of(
+                    drawn,
+                    outcome,
+                    counters.as_ref(),
+                );
+                self.reports.deliver(&mut self.painter, &decided)
             })
             .unwrap_or_default();
     }
@@ -1020,6 +1075,7 @@ struct CaptureFrame<'a> {
     fail: &'a mut bool,
     panic: &'a mut bool,
     fail_recorded: &'a mut bool,
+    refused_call: Option<RefusedCall>,
     /// The IR the frame recorded, read before it is replayed.
     ir: Option<&'a mut Option<Vec<u8>>>,
 }
@@ -1033,13 +1089,21 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
         _retained: bool,
         partial: Option<&flui_layer::Region>,
         reads: crate::record::cache::CachePolicy,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<crate::frame::protocol::RasterCounters> {
         if std::mem::take(self.fail) {
             return Err(Error::Timeout);
         }
-        let recorded =
-            crate::frame::protocol::record_frame_content(self.painter, self.scene, partial, reads)?;
+        // The capture's texture keeps alpha, so a transparent background
+        // reads as alpha 0 (ADR-0469 §2).
+        let clear = crate::device::clear::ClearColor::offscreen(self.scene.version().background());
+        let recorded = crate::frame::protocol::record_frame_content(
+            self.painter,
+            self.scene,
+            partial,
+            reads,
+            clear,
+        )?;
         if let Some(ir) = self.ir.as_deref_mut() {
             *ir = Some(self.painter.recorded_ir());
         }
@@ -1051,12 +1115,70 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
             return Err(Error::Timeout);
         }
         let initial_load = if partial.is_none() {
-            wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value())
+            wgpu::LoadOp::Clear(clear.wgpu())
         } else {
             wgpu::LoadOp::Load
         };
         self.painter
             .render_to_texture_with_load(texture, initial_load, encoder)?;
+        let copy_out_of_bounds = |encoder: &mut crate::device::encoder::FrameEncoder| {
+            let size = texture.size();
+            encoder.copy_texture_to_texture(
+                texture.as_image_copy(),
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d {
+                        x: size.width,
+                        y: 0,
+                        z: 0,
+                    },
+                    ..texture.as_image_copy()
+                },
+                size,
+            );
+        };
+        match self.refused_call {
+            Some(RefusedCall::CopyOutOfBounds) => copy_out_of_bounds(encoder),
+            Some(RefusedCall::CopyEncodedOnAnotherThread) => {
+                let device = self.painter.domain().device();
+                let commands = std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            let mut worker =
+                                crate::device::encoder::FrameEncoder::new(device, Some("worker"));
+                            copy_out_of_bounds(&mut worker);
+                            worker.finish()
+                        })
+                        .join()
+                        .expect("the worker encodes")
+                });
+                let at = encoder.split();
+                let _after =
+                    encoder.insert(at, commands, crate::device::encoder::GpuWork::default());
+            }
+            Some(RefusedCall::TextureOnAnotherThread) => {
+                let device = self.painter.domain().device();
+                std::thread::scope(|scope| {
+                    let _refused = scope.spawn(|| {
+                        device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some("refused on another thread"),
+                            size: wgpu::Extent3d {
+                                width: 0,
+                                height: 0,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: CAPTURE_FORMAT,
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                            texture_binding_view_dimension: None,
+                        })
+                    });
+                });
+            }
+            None => {}
+        }
         Ok(recorded)
     }
 
@@ -1065,25 +1187,32 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
         retained: &wgpu::Texture,
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        encoder: &mut crate::device::encoder::FrameEncoder,
     ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         self.offscreen.encode_presentation(
             retained,
             surface,
             view,
-            crate::surface::color::OutputEncoding::Identity,
+            (
+                crate::surface::color::OutputEncoding::Identity,
+                crate::device::clear::ClearColor::offscreen(self.scene.version().background()),
+            ),
             encoder,
         )
     }
 
     fn submit(
         &mut self,
-        encoder: crate::frame::encoder::FrameEncoder,
+        encoder: crate::device::encoder::FrameEncoder,
         permits: crate::device::domain::SubmissionPermits,
     ) -> Result<()> {
         self.painter
             .submit_frame_encoder(encoder, permits)
             .map(|_| ())
+    }
+
+    fn committed(&mut self) {
+        self.painter.commit_frame();
     }
 
     fn unwound(&mut self) {
@@ -1092,6 +1221,39 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
 
     fn finish(&mut self) {
         self.painter.finish_frame();
+    }
+
+    fn ledger(&mut self) -> &mut crate::resources::memory::MemoryLedger {
+        self.painter.memory_mut()
+    }
+
+    fn inspect_overlays(&mut self) -> Result<()> {
+        crate::frame::protocol::inspect_scene_overlay_marks(self.painter, self.scene)
+    }
+
+    fn overlay(
+        &mut self,
+        overlays: flui_foundation::DebugOverlays,
+        recorded_tint_phase: u8,
+        damage: crate::blit::overlay::OverlayDamage<'_>,
+        target: crate::frame::protocol::FrameTarget<'_>,
+        encoder: &mut crate::device::encoder::FrameEncoder,
+    ) -> crate::blit::overlay::OverlayEncoded {
+        crate::blit::overlay::encode_frame_overlays(
+            (
+                self.painter,
+                self.offscreen,
+                crate::device::color::OutputEncoding::Identity,
+            ),
+            (overlays, recorded_tint_phase),
+            damage,
+            (target.view, target.texture.format(), target.size),
+            encoder,
+        )
+    }
+
+    fn painter(&mut self) -> &mut FramePainter {
+        self.painter
     }
 }
 
@@ -1104,6 +1266,13 @@ impl RetainedCapture {
         use crate::executor::PresentOutcome;
         use crate::frame::damage::FramePlan;
 
+        // A window's swapchain bounds how many of its frames are in flight. A capture has none,
+        // and on a slow device a loop of frames would fill the submission budget, or hold every
+        // image evicted since the last wait, and be refused for room that is only late.
+        drain(&self.domain)?;
+        // The capture is driven frame by frame: each frame is a draw.
+        self.frame.settle_memory(self.painter.memory_mut());
+        self.painter.begin_draw();
         let plan = self.frame.plan_scene(
             &mut self.painter,
             &mut self.lineage,
@@ -1113,6 +1282,8 @@ impl RetainedCapture {
         );
         self.last_plan = Some(plan);
         if plan == FramePlan::Skip {
+            // A frame with no damage still ages the entries, as a window's.
+            self.painter.end_frame_memory();
             return Ok(PresentOutcome::NoDamage);
         }
         let mut steps = CaptureFrame {
@@ -1122,6 +1293,7 @@ impl RetainedCapture {
             fail: &mut self.fail_after_begin,
             panic: &mut self.panic_after_record,
             fail_recorded: &mut self.fail_after_record,
+            refused_call: self.refused_call.take(),
             ir: self.keep_ir.then_some(&mut self.last_ir),
         };
         self.epoch = self.epoch.next();
@@ -1136,13 +1308,17 @@ impl RetainedCapture {
                 format: CAPTURE_FORMAT,
             },
             &mut steps,
-            self.timer.as_mut().map(|timer| (timer, epoch)),
+            crate::frame::protocol::FrameMeasure {
+                timestamps: self.timestamps.as_deref_mut().map(|ring| (ring, epoch)),
+                error_scopes: None,
+                clock: &mut crate::device::phases::PhaseClock::default(),
+            },
         );
-        if let Some(timer) = self.timer.as_mut() {
-            timer.collect();
+        if let Some(ring) = self.timestamps.as_mut() {
+            ring.collect();
         }
-        ran?;
-        self.frame.presented();
+        let (_, owed) = ran?;
+        owed.paid();
         // As a window slot after a suboptimal present: the reconfigure owes
         // a full repaint, and the same scene is presented again as a second
         // pass of this frame, which a surface that hands out no texture ends
@@ -1171,10 +1347,7 @@ impl RetainedCapture {
     ) -> Result<crate::executor::PresentOutcome, Error> {
         let rendered =
             self.render_with_fonts(scene, crate::frame::protocol::FontSource::Ordinary, false);
-        self.report_frame(
-            crate::frame::painter_reports::WindowFrame::Managed,
-            &rendered,
-        );
+        self.report_frame(crate::frame::painter_reports::SlotFrame::Managed, &rendered);
         rendered
     }
 
@@ -1186,6 +1359,20 @@ impl RetainedCapture {
 
     pub(crate) fn mark_dirty(&mut self, rect: flui_foundation::geometry::Rect<f64>) {
         self.frame.mark_dirty(rect, self.size);
+    }
+
+    /// As [`FramePainter::edge_policy_mut`].
+    #[cfg(feature = "testing")]
+    pub(crate) fn edge_policy_mut(&mut self) -> &mut crate::replay::edge_rects::EdgePolicy {
+        self.painter.edge_policy_mut()
+    }
+
+    /// As [`FrameProtocol::pin_region_shape`](crate::frame::protocol::FrameProtocol::pin_region_shape).
+    pub(crate) fn pin_region_shape(
+        &mut self,
+        shape: Option<crate::frame::region_cost::RegionShape>,
+    ) {
+        self.frame.pin_region_shape(shape);
     }
 
     /// Owes `damage`, as a window slot applies a publication's damage:
@@ -1206,6 +1393,27 @@ impl RetainedCapture {
         self.frame.mark_full_repaint();
     }
 
+    /// The next frame's error window records `fault` as it opens, as the
+    /// device's handler records an error of the frame's work.
+    pub(crate) fn fault_next_frame(&self, fault: flui_foundation::GpuFault) {
+        self.domain.frame_errors().arm(fault);
+    }
+
+    /// The fault of a frame that unwound, as its owner takes it.
+    pub(crate) fn take_unwound_fault(&self) -> Option<flui_foundation::GpuFault> {
+        self.domain.frame_errors().take_unwound()
+    }
+
+    /// Whether the frame protocol holds a retained target.
+    pub(crate) fn holds_retained_target(&self) -> bool {
+        self.frame.retained_texture().is_some()
+    }
+
+    /// Why the next frame repaints in full, when it does.
+    pub(crate) fn owed_full(&self) -> Option<flui_layer::FullReason> {
+        self.frame.owed_full()
+    }
+
     /// The calls the capture's painter made into a lyon tessellator since it
     /// was made.
     pub(crate) const fn tessellator_calls(&self) -> u64 {
@@ -1213,25 +1421,10 @@ impl RetainedCapture {
     }
 }
 
-/// How long a capture waits for its readback before reporting the GPU stalled.
-///
-/// Generous against a software rasterizer on a loaded CI runner, and far below
-/// nextest's ten-minute kill, so a stall is a failure the caller sees, not a
-/// process that never returns.
-const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// The readback's poll: wait for `submission` (the copy the capture just
-/// submitted), or for every submission when wgpu gave no index for it (a
-/// submission that did not start), at most [`READBACK_TIMEOUT`].
-///
-/// Generic over the index (`wgpu::PollType` is this enum at
-/// `wgpu::SubmissionIndex`) so a test can inspect the wait without a device.
-const fn readback_wait<T>(submission: Option<T>) -> wgpu::wgt::PollType<T> {
-    wgpu::wgt::PollType::Wait {
-        submission_index: submission,
-        timeout: Some(READBACK_TIMEOUT),
-    }
-}
+use crate::device::{
+    domain::DeviceDomain,
+    readback::{READBACK_TIMEOUT, readback_wait_outcome},
+};
 
 /// The poll that drains a capture's device: every submission so far, at most
 /// [`READBACK_TIMEOUT`].
@@ -1242,71 +1435,11 @@ const fn drain_wait() -> wgpu::wgt::PollType<wgpu::SubmissionIndex> {
     }
 }
 
-/// Waits for every submission on `context`'s device and retires what it held.
-fn drain(context: &GpuContext) -> Result<()> {
-    readback_wait_outcome(
-        &context.domain().device().poll(drain_wait()),
-        READBACK_TIMEOUT,
-    )?;
-    context.domain().poll()?;
+/// Waits for every submission on `domain`'s device and retires what it held.
+fn drain(domain: &DeviceDomain) -> Result<()> {
+    readback_wait_outcome(&domain.device().poll(drain_wait()), READBACK_TIMEOUT)?;
+    domain.poll()?;
     Ok(())
-}
-
-/// The readback wait's outcome as the capture's result: a wait that ran out
-/// is [`Error::ReadbackTimedOut`]; a wrong submission index cannot
-/// happen, because the index is the one the copy's own submit returned.
-fn readback_wait_outcome(
-    polled: &Result<wgpu::PollStatus, wgpu::PollError>,
-    waited: std::time::Duration,
-) -> Result<()> {
-    match polled {
-        Ok(_) => Ok(()),
-        Err(wgpu::PollError::Timeout) => Err(Error::ReadbackTimedOut { waited }),
-        // A backend that cannot block (WebGPU, where the browser drives
-        // progress) answers every wait so; the readback cannot complete there.
-        Err(wgpu::PollError::CantWait) => Err(Error::GpuProgress {
-            source: wgpu::PollError::CantWait,
-        }),
-        Err(wgpu::PollError::WrongSubmissionIndex(requested, completed)) => unreachable!(
-            "BUG: the readback waits on the index its own submit returned, yet wgpu \
-             reported index {requested} (last completed {completed}) as never submitted"
-        ),
-    }
-}
-
-/// Maps `slice` of a readback staging buffer for reading once `submission`,
-/// the copy into it, has finished, waiting at most [`READBACK_TIMEOUT`].
-///
-/// Waits for that copy, not the whole queue (unless wgpu gave the copy no
-/// index, see [`readback_wait`]): the renderer is
-/// another thread's slow capture must not run this one out of time. The
-/// staging buffer is the caller's own, made `MAP_READ` for this readback and
-/// neither mapped nor destroyed before, so wgpu refuses the map only when the
-/// device is gone (lost, or destroyed): that refusal is
-/// [`Error::DeviceLost`]. A wait that runs out is
-/// [`Error::ReadbackTimedOut`].
-pub(crate) fn map_for_read(
-    device: &wgpu::Device,
-    slice: wgpu::BufferSlice<'_>,
-    submission: Option<wgpu::SubmissionIndex>,
-) -> Result<()> {
-    let (answer, answered) =
-        std::sync::mpsc::sync_channel::<std::result::Result<(), wgpu::BufferAsyncError>>(1);
-    slice.map_async(wgpu::MapMode::Read, move |outcome| {
-        // A send fails only when the wait below gave up and dropped the
-        // receiver; that readback already answered `ReadbackTimedOut`.
-        answer.send(outcome).ok();
-    });
-    readback_wait_outcome(&device.poll(readback_wait(submission)), READBACK_TIMEOUT)?;
-    match answered.try_recv() {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(wgpu::BufferAsyncError)) => Err(Error::DeviceLost),
-        Err(not_answered) => unreachable!(
-            "BUG: wgpu runs a map's callback by the time a wait for the submission \
-             that last used the buffer returns, yet the readback's map is \
-             unanswered ({not_answered})"
-        ),
-    }
 }
 
 #[cfg(test)]
@@ -1325,8 +1458,7 @@ mod target_size_tests {
     /// are reached even where `HeadlessRenderer::try_new` would fail.
     pub(super) fn zero_sized_capture_is_a_typed_error() {
         let Ok(renderer) = pollster::block_on(HeadlessRenderer::try_new()) else {
-            // No adapter on this host: the guard is still reachable through
-            // the error variant's own classification test in `error.rs`.
+            // No adapter on this host, so no renderer to ask.
             return;
         };
         let tree = LayerTree::default();
@@ -1348,44 +1480,9 @@ mod target_size_tests {
 
 /// Serialized with the other GPU readbacks: its module name matches the
 /// `gpu-readback` test group in `.config/nextest.toml`.
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
-mod warmup_readback_tests {
-    use super::HeadlessRenderer;
-    use flui_layer::LayerTree;
-
-    /// A headless renderer starts its capture format's pipelines on a worker
-    /// when it is made, and its first capture takes them (ADR-0420 §2).
-    ///
-    /// Red-check: drop the `warm_pipelines` call from `HeadlessRenderer::over`
-    /// and no warm-up is under way before the first capture.
-    #[test]
-    fn a_new_renderer_warms_its_capture_pipelines_and_the_first_capture_takes_them() {
-        let renderer = match pollster::block_on(HeadlessRenderer::try_new()) {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                crate::tests::support::resolve_unavailable_gpu(
-                    &error.to_string(),
-                    crate::tests::support::is_gpu_required(),
-                );
-                return;
-            }
-        };
-        assert!(renderer.context().is_warming_up(), "made, it is warming up");
-        renderer
-            .render_layer_tree(&LayerTree::default(), (8, 8))
-            .expect("the capture draws");
-        let context = renderer.context();
-        assert!(!context.is_warming_up(), "the capture took the warm-up");
-        assert_eq!(context.builds().pipeline_sets, 1);
-    }
-}
-
-/// Serialized with the other GPU readbacks: its module name matches the
-/// `gpu-readback` test group in `.config/nextest.toml`.
 #[cfg(all(test, feature = "testing"))]
 mod map_failure_readback_tests {
-    use super::map_for_read;
+    use crate::device::readback::map_for_read;
     use crate::error::Error;
 
     /// A readback whose device is gone answers `DeviceLost`, where it once
@@ -1437,7 +1534,8 @@ mod twin_readback_tests {
         let picture = |size: u32, invalid: bool, clipped: bool| {
             let mut canvas = Canvas::new();
             if invalid {
-                // Finite but inverted: the engine refuses it at the frame.
+                // Finite but inverted: the engine refuses it as a fault of
+                // the list.
                 canvas.clip_rect(Rect::from_xywh(1.0, 0.0, -1.0, 1.0));
             } else if clipped {
                 canvas.clip_rect(Rect::from_xywh(
@@ -1487,13 +1585,22 @@ mod twin_readback_tests {
                 );
             }
         }
-        assert!(matches!(
-            renderer.render_layer_tree(&picture(8, true, false), (8, 8)),
-            Err(super::Error::InvalidGeometry(_))
-        ));
+        // The inverted clip is a fault of its list, which is left out
+        // (ADR-0463 §1): the capture presents without it.
+        let pixels = renderer
+            .render_layer_tree(&picture(8, true, false), (8, 8))
+            .expect("a list with an inverted clip is left out of its capture");
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| *pixel == [255, 255, 255, 255]),
+            "nothing of the left-out list is drawn"
+        );
         let pixels = renderer
             .render_layer_tree(&picture(8, false, false), (8, 8))
-            .expect("failed cached capture discards its painter and recovers");
+            .expect("the capture after a left-out list draws");
         assert!(
             pixels
                 .as_chunks::<4>()
@@ -1508,47 +1615,51 @@ mod twin_readback_tests {
     /// frame that does not fit is refused for good, as when nothing came
     /// before it, not held back with `GpuBackpressure`.
     ///
-    /// A capture of a frame past the budget, then the whole budget reserved
+    /// A capture of a frame refused partway, then the whole budget reserved
     /// at once.
     ///
     /// Red-check: drop the drain after the capture in `render_content` and
     /// the reserve answers `Backpressure`.
     fn a_refused_capture_returns_with_its_work_retired() {
         use crate::error::Error;
-        use flui_foundation::geometry::{Point, Rect};
+        use flui_foundation::geometry::Rect;
         use flui_layer::{BackdropFilterLayer, Layer, PictureLayer};
-        use flui_painting::paint::{BlendMode, ImageFilter};
+        use flui_painting::paint::{BlendMode, ImageFilter, ImageSampling, ImageTransform};
 
         let Some(renderer) = crate::tests::support::renderer_or_skip() else {
             return;
         };
-        let side = 4096_u32;
-        let span = f64::from(side);
+        // On a target as wide as the device allows, a shifted backdrop's
+        // halo takes its copy past the texture limit, after the picture
+        // under it was prepared.
+        let widest = renderer.max_texture_dimension();
+        let span = f64::from(widest);
         let mut canvas = flui_painting::Canvas::new();
         canvas.draw_rect(
-            Rect::from_xywh(0.0, 0.0, span, span),
+            Rect::from_xywh(0.0, 0.0, span, 4.0),
             &flui_painting::paint::Paint::fill(flui_painting::styling::Color::WHITE),
         );
         let mut tree = LayerTree::new(Layer::from(PictureLayer::new(canvas.finish())));
-        for _ in 0..3 {
-            tree.push_child(
-                tree.root(),
-                Layer::from(BackdropFilterLayer::new(
-                    ImageFilter::try_magnify(Point::new(span / 2.0, span / 2.0), 1024.0)
-                        .expect("a valid scale"),
-                    BlendMode::Multiply,
-                    Rect::from_xywh(0.0, 0.0, span, span),
-                )),
-            );
-        }
-        // Refused partway, at the prepared budget: its encoder is discarded
-        // unsubmitted, and the frame's permits wait for the next poll.
-        let outcome = renderer.render_layer_tree(&tree, (side, side));
+        tree.push_child(
+            tree.root(),
+            Layer::from(BackdropFilterLayer::new(
+                ImageFilter::Transform {
+                    transform: ImageTransform::try_new(1.0, 0.0, 0.0, 1.0, 0.25, 0.0)
+                        .expect("a translation"),
+                    sampling: ImageSampling::Linear,
+                },
+                BlendMode::Src,
+                Rect::from_xywh(0.0, 0.0, span, 4.0),
+            )),
+        );
+        // Refused partway: its encoder is discarded unsubmitted, and the
+        // frame's permits wait for the next poll.
+        let outcome = renderer.render_layer_tree(&tree, (widest, 4));
         assert!(
             matches!(
                 outcome,
                 Err(Error::PreparedResourceLimit {
-                    resource: "GPU payload bytes",
+                    resource: "backdrop copy dimension",
                     ..
                 })
             ),
@@ -1598,8 +1709,8 @@ mod twin_readback_tests {
             "the unwound frame's painter is discarded and the next frame builds one"
         );
         assert_eq!(
-            renderer.context().builds().pipeline_sets,
-            built.pipeline_sets,
+            renderer.context().builds().pipelines,
+            built.pipelines,
             "the unwound frame's pipelines are kept for the next painter"
         );
     }

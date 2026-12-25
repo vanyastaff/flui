@@ -27,21 +27,20 @@ pub struct Spacer {
 }
 
 impl Default for Spacer {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl Spacer {
-    fn at(site: CreationSite) -> Self {
-        Self { flex: 1, site }
-    }
-
     /// A spacer with flex factor `1`.
     #[track_caller]
     pub fn new() -> Self {
-        Self::at(CreationSite::here())
+        Self {
+            flex: 1,
+            site: CreationSite::here(),
+        }
     }
 
     /// Set the flex factor — this spacer's share of the remaining main-axis

@@ -32,10 +32,6 @@ use flui_rendering::{
 /// The extent the box takes on an axis its constraints leave unbounded.
 pub const ERROR_BOX_FALLBACK_EXTENT: f64 = 48.0;
 
-/// Debug background.
-const DEBUG_BACKGROUND: Color = Color::from_argb(0xF090_0000);
-/// Release background.
-const RELEASE_BACKGROUND: Color = Color::from_argb(0xF0C0_C0C0);
 /// Debug text colour.
 const DEBUG_TEXT: Color = Color::from_argb(0xFFFF_FF66);
 const DEBUG_FONT_SIZE: f64 = 14.0;
@@ -125,6 +121,10 @@ impl RenderBox for RenderErrorBox {
     type Arity = Leaf;
     type ParentData = BoxParentData;
 
+    /// The default `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
@@ -153,9 +153,11 @@ impl RenderBox for RenderErrorBox {
                 line_height: None,
                 direction: TextDirection::Ltr,
                 max_lines: None,
-                ellipsis: None,
+                wrap: true,
+                overflow: flui_painting::typography::TextOverflow::Visible,
+                max_height: None,
             })?;
-            Some(Arc::new(paragraph.to_shaped(Some(DEBUG_TEXT))))
+            Some(Arc::new(paragraph.to_shaped()))
         } else {
             None
         };
@@ -205,11 +207,8 @@ impl RenderBox for RenderErrorBox {
     fn paint(&self, ctx: &mut flui_rendering::context::PaintContext<'_, Leaf>) {
         let size = ctx.size();
         let rect = Rect::from_origin_size(Point::ZERO, size);
-        let background = if cfg!(debug_assertions) {
-            DEBUG_BACKGROUND
-        } else {
-            RELEASE_BACKGROUND
-        };
+        // The fill a render object whose paint panicked leaves too (ADR-0478 §1).
+        let background = flui_rendering::error::error_fill();
         ctx.canvas().draw_rect(rect, &Paint::fill(background));
         if let Some(paragraph) = &self.painted {
             ctx.canvas()

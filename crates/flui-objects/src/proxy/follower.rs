@@ -1,101 +1,55 @@
-//! `RenderFollowerLayer` — positions its subtree relative to whichever
+//! [`RenderFollowerLayer`]: positions its subtree relative to whichever
 //! [`RenderLeaderLayer`](super::leader::RenderLeaderLayer) currently
 //! publishes under the same [`LayerLink`].
 //!
-//! Backs `CompositedTransformFollower`.
-//!
-//! # Scope — Tier 1 (structural) + Tier 2 (render-time position) + resolved
-//! hit-testing (flui-rendering ARCHITECTURE.md, follower hit-testing)
-//!
-//! This type makes the `LayerTree` node structurally correct and
-//! harness-verifiable — a real `Layer::Follower` with the right `link`/
-//! `show_when_unlinked`/`offset`/anchor fields — exactly like the
-//! ShaderMask/BackdropFilter precedent's own "structurally correct,
-//! visually not yet" scoping (Tier 1). **The on-screen position is now
-//! resolved at render time**: `paint` publishes this node's own laid-out
-//! size onto the pushed `Layer::Follower` (mirroring how
-//! `RenderLeaderLayer` publishes its size), and `flui-engine`'s
-//! `layer_walk` resolves the actual pixel offset against the applied
-//! scene version, which indexes its leaders — see
-//! `SceneVersion::follower_transform`, which takes the leader's full transform
+//! The object pushes a `Layer::Follower` with its link, anchors and size.
+//! Where the subtree stands is resolved against the applied scene version, by
+//! `SceneVersion::follower_transform`: it takes the leader's full transform
 //! (scale and rotation included) and, under [`LeaderClip::Hide`], hides the
 //! follower while the leader's anchor is clipped out.
 //!
-//! **Hit-testing now consults that same resolved position** (flui-rendering ARCHITECTURE.md, follower hit-testing):
-//! `PipelineOwner` retains a `RenderId`-keyed side table of
-//! composite-resolved follower transforms, refilled each time a paint is
-//! applied (`scene_applied`) by reading each paint-correlated follower off
-//! that version with the `follower_transform` the GPU path uses. The hit-test walk
-//! (`PipelineOwner::hit_test_subtree_impl`) reads that side table
-//! generically — pushing the resolved transform's inverse onto the
-//! `HitTestResult` transform stack and mapping the position handed into
-//! this node's subtree, exactly the way it already does for
-//! `hit_test_transform` results and ordinary child offsets. This node's
-//! own [`RenderBox::hit_test`] body below stays a plain structural
-//! forward — the resolved-position shift is applied by the WALK, not the
-//! object — and a hidden follower (unlinked and not shown, or its leader clipped out)
-//! has its subtree skipped entirely by that same walk, mirroring
-//! `follower_transform -> None -> don't descend` on the render path.
-//! See the follower hit-testing mapping decision in flui-rendering's ARCHITECTURE.md.
-//!
-//! # Rust-native shape
-//!
-//! Not a shared generic with [`RenderLeaderLayer`](super::leader::RenderLeaderLayer)
-//! — see that module's doc for why the two land in the "two plain structs"
-//! bucket (plan §5).
-//!
-//! # Difference from ShaderMask/BackdropFilter
-//!
-//! This object pushes the `FollowerLayer` and reports
-//! `always_needs_compositing` **unconditionally**, regardless of child
-//! presence — unlike `RenderShaderMask`/`RenderBackdropFilter`, which gate
-//! both on having a child.
+//! A hit test consults that same resolved transform, which `PipelineOwner`
+//! keeps for each follower of the applied paint: the walk maps the position
+//! into the subtree and skips the subtree of a hidden follower. The object
+//! passes the position on to its child wherever it lies, since the child is
+//! shown away from this node's box (flui-rendering ARCHITECTURE.md, follower
+//! hit-testing).
 
-use flui_foundation::Single;
 use flui_foundation::geometry::Offset;
+use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_layer::{FollowerLayer, LayerLink, LeaderClip};
 use flui_painting::Alignment;
-
-use flui_rendering::{
-    context::{BoxHitTestContext, PaintContext},
-    parent_data::BoxParentData,
-    traits::RenderBox,
-};
+use flui_rendering::context::PaintContext;
+use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
 
 /// A render object that positions its subtree relative to a
 /// [`RenderLeaderLayer`](super::leader::RenderLeaderLayer) linked via the
 /// same [`LayerLink`].
 ///
-/// Zero or one child.
-#[derive(Debug, Clone)]
+/// It pushes its layer whether or not it has a child, as the leader does, and
+/// is never hit itself.
+#[derive(Debug, RenderConfig)]
 pub struct RenderFollowerLayer {
+    #[affects(paint)]
     link: LayerLink,
-    /// Whether to remain visible when no leader currently publishes
-    /// under `link`. Default `true`.
+    #[affects(paint)]
     show_when_unlinked: bool,
-    /// Dual-purpose field: feeds BOTH the linked-anchor
-    /// gap AND the unlinked-fallback standalone position (resolved at a
-    /// later render-time pass, not by this render object — see the
-    /// module doc's Tier-2 note).
+    #[affects(paint)]
     offset: Offset,
-    /// Anchor point on the leader's rect. Default `TOP_LEFT`.
+    #[affects(paint)]
     leader_anchor: Alignment,
-    /// Anchor point on this follower's own rect. Default `TOP_LEFT`.
+    #[affects(paint)]
     follower_anchor: Alignment,
-    /// What happens while the leader's anchor is clipped out. Default
-    /// `Escape`.
+    #[affects(paint)]
     leader_clip: LeaderClip,
-    /// Whether a child is attached (tracked for hit testing / layout,
-    /// mirroring `RenderClip`'s `has_child`). Does **not** gate paint or
-    /// `always_needs_compositing` — see the module doc's divergence note.
-    has_child: bool,
 }
 
 impl RenderFollowerLayer {
     /// Creates a follower layer targeting `link`, with these defaults:
     /// `show_when_unlinked = true`, zero `offset`, `TOP_LEFT` anchors on
     /// both sides.
-    pub fn new(link: LayerLink) -> Self {
+    #[must_use]
+    pub const fn new(link: LayerLink) -> Self {
         Self {
             link,
             show_when_unlinked: true,
@@ -103,148 +57,55 @@ impl RenderFollowerLayer {
             leader_anchor: Alignment::TOP_LEFT,
             follower_anchor: Alignment::TOP_LEFT,
             leader_clip: LeaderClip::Escape,
-            has_child: false,
         }
     }
 
-    /// Builder: overrides `show_when_unlinked`.
+    /// Whether the subtree stays visible while no leader publishes under the
+    /// link. Default `true`.
     #[must_use]
-    pub fn with_show_when_unlinked(mut self, show_when_unlinked: bool) -> Self {
+    pub const fn with_show_when_unlinked(mut self, show_when_unlinked: bool) -> Self {
         self.show_when_unlinked = show_when_unlinked;
         self
     }
 
-    /// Builder: overrides `offset`.
+    /// The gap between the two anchors, and the position of the subtree while
+    /// it is shown without a leader.
     #[must_use]
-    pub fn with_offset(mut self, offset: Offset) -> Self {
+    pub const fn with_offset(mut self, offset: Offset) -> Self {
         self.offset = offset;
         self
     }
 
-    /// Builder: overrides `leader_anchor`.
+    /// The anchor point on the leader's rect. Default `TOP_LEFT`.
     #[must_use]
-    pub fn with_leader_anchor(mut self, leader_anchor: Alignment) -> Self {
+    pub const fn with_leader_anchor(mut self, leader_anchor: Alignment) -> Self {
         self.leader_anchor = leader_anchor;
         self
     }
 
-    /// Builder: overrides `follower_anchor`.
+    /// The anchor point on this follower's own rect. Default `TOP_LEFT`.
     #[must_use]
-    pub fn with_follower_anchor(mut self, follower_anchor: Alignment) -> Self {
+    pub const fn with_follower_anchor(mut self, follower_anchor: Alignment) -> Self {
         self.follower_anchor = follower_anchor;
         self
     }
 
-    /// Builder: what the follower does while its leader's anchor is
+    /// What the follower does while its leader's anchor is
     /// clipped out of a clip the follower is not under. Default
     /// [`LeaderClip::Escape`].
     #[must_use]
-    pub fn with_leader_clip(mut self, leader_clip: LeaderClip) -> Self {
+    pub const fn with_leader_clip(mut self, leader_clip: LeaderClip) -> Self {
         self.leader_clip = leader_clip;
         self
     }
-
-    /// See [`Self::with_leader_clip`].
-    #[inline]
-    pub fn leader_clip(&self) -> LeaderClip {
-        self.leader_clip
-    }
-
-    /// The current layer link.
-    #[inline]
-    pub fn link(&self) -> LayerLink {
-        self.link
-    }
-
-    /// Whether this follower remains visible when unlinked.
-    #[inline]
-    pub fn show_when_unlinked(&self) -> bool {
-        self.show_when_unlinked
-    }
-
-    /// The current pixel offset (linked-anchor gap AND unlinked fallback
-    /// position).
-    #[inline]
-    pub fn offset(&self) -> Offset {
-        self.offset
-    }
-
-    /// The current leader-side anchor.
-    #[inline]
-    pub fn leader_anchor(&self) -> Alignment {
-        self.leader_anchor
-    }
-
-    /// The current follower-side anchor.
-    #[inline]
-    pub fn follower_anchor(&self) -> Alignment {
-        self.follower_anchor
-    }
-
-    /// Replaces the layer link and returns the exact pipeline impact.
-    pub fn set_link(&mut self, link: LayerLink) -> flui_rendering::RenderUpdateImpact {
-        if self.link == link {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.link = link;
-        flui_rendering::RenderUpdateImpact::PAINT
-    }
-
-    /// Replaces `show_when_unlinked`; returns `true` if the value changed.
-    pub fn set_show_when_unlinked(
-        &mut self,
-        show_when_unlinked: bool,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.show_when_unlinked == show_when_unlinked {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.show_when_unlinked = show_when_unlinked;
-        flui_rendering::RenderUpdateImpact::PAINT
-    }
-
-    /// Replaces `offset` and returns the exact pipeline impact.
-    pub fn set_offset(&mut self, offset: Offset) -> flui_rendering::RenderUpdateImpact {
-        if self.offset == offset {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.offset = offset;
-        flui_rendering::RenderUpdateImpact::PAINT
-    }
-
-    /// Replaces `leader_anchor`; returns `true` if the value changed.
-    pub fn set_leader_anchor(
-        &mut self,
-        leader_anchor: Alignment,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.leader_anchor == leader_anchor {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.leader_anchor = leader_anchor;
-        flui_rendering::RenderUpdateImpact::PAINT
-    }
-
-    /// Replaces `follower_anchor`; returns `true` if the value changed.
-    pub fn set_follower_anchor(
-        &mut self,
-        follower_anchor: Alignment,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.follower_anchor == follower_anchor {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.follower_anchor = follower_anchor;
-        flui_rendering::RenderUpdateImpact::PAINT
-    }
 }
 
-impl flui_foundation::inspect::Inspect for RenderFollowerLayer {
+impl Inspect for RenderFollowerLayer {
     fn kind(&self) -> &'static str {
         "RenderFollowerLayer"
     }
 
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        use flui_foundation::inspect::Unit;
-        // A derived current transform matrix has no resolved value to show
-        // at this point (module doc) — omitted here rather than fabricated.
+    fn inspect(&self, out: &mut Fields<'_>) {
         out.field("link", &self.link);
         out.field("show_when_unlinked", &self.show_when_unlinked)
             .default(&true);
@@ -257,53 +118,21 @@ impl flui_foundation::inspect::Inspect for RenderFollowerLayer {
     }
 }
 
-impl RenderBox for RenderFollowerLayer {
-    type Arity = Single;
-    type ParentData = BoxParentData;
+impl Render for RenderFollowerLayer {
+    type Children = Through;
 
-    flui_rendering::forward_single_child_box_layout!();
-
-    flui_rendering::forward_single_child_box_queries!();
-
-    // UNCONDITIONAL, same as `RenderLeaderLayer`, and unlike
-    // ShaderMask/BackdropFilter's `self.has_child`-gated version.
-    fn always_needs_compositing(&self) -> bool {
-        true
-    }
-
-    fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
-        // Pushes the FollowerLayer regardless of child presence; the no-leader/hidden decision resolves at a
-        // later render-time pass (module doc), not here. `with_follower`
-        // publishes this node's own paint-time size the same way
-        // `RenderLeaderLayer` publishes its size, for the follower anchor.
-        ctx.with_follower(
-            FollowerLayer::new(self.link)
-                .with_target_offset(self.offset)
-                .with_show_when_unlinked(self.show_when_unlinked)
-                .with_leader_anchor(self.leader_anchor)
-                .with_follower_anchor(self.follower_anchor)
-                .with_leader_clip(self.leader_clip),
-            PaintContext::paint_children_in_order,
-        );
-    }
-
-    fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
-        // A follower never adds itself as a hit target, only forwards. This
-        // body stays the plain structural forward — has a child, forward the hit at its own layout-relative offset; no
-        // child, miss — because BOTH the resolved-transform shift and the
-        // unlinked-hidden skip are applied by the hit-test WALK
-        // (`PipelineOwner::hit_test_subtree_impl`), not by this object
-        // (flui-rendering ARCHITECTURE.md, follower hit-testing). A self-cached `Cell<Offset>` here would be silently
-        // wrong whenever this node's own paint ran before its leader's in
-        // the same pass; the walk instead reads a side table resolved
-        // once, post-paint, against the fully-built `LayerTree`.
-        if !self.has_child {
-            return false;
-        }
-        ctx.hit_test_child_at_offset(0, Offset::ZERO)
-    }
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .paint(|shown, ctx| {
+            let node = shown.node;
+            ctx.with_follower(
+                FollowerLayer::new(node.link)
+                    .with_target_offset(node.offset)
+                    .with_show_when_unlinked(node.show_when_unlinked)
+                    .with_leader_anchor(node.leader_anchor)
+                    .with_follower_anchor(node.follower_anchor)
+                    .with_leader_clip(node.leader_clip),
+                PaintContext::paint_children_in_order,
+            );
+        })
+        .asks_child_outside_size();
 }
-
-// =============================================================================
-// Tests
-// =============================================================================

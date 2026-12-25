@@ -5,9 +5,12 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use flui_sdk::foundation::CreationSite;
+use flui_sdk::painting::Alignment;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    IconTheme, IconThemeData, SymbolEffect, WidgetState, WidgetStateProperty, WidgetStates,
+    BoundPress, IconTheme, IconThemeData, Intent, Press, SymbolEffect, WidgetState,
+    WidgetStateProperty, WidgetStates,
 };
 use flui_sdk::{
     geometry::{EdgeInsets, Size},
@@ -16,9 +19,7 @@ use flui_sdk::{
 
 use crate::ThemeData;
 use crate::button_style::ButtonStyle;
-use crate::button_style_button::{
-    ButtonStyleButtonCore, DefaultStyle, PressCallback, resolve_property,
-};
+use crate::button_style_button::{ButtonStyleButtonCore, DefaultStyle, resolve_property};
 use crate::color_scheme::ColorScheme;
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::shape::MaterialShape;
@@ -156,18 +157,20 @@ pub(crate) const ICON_BUTTON_ICON_SIZE: f64 = 24.0;
 ///   yet, matching every other button in this crate.
 #[derive(Clone, StatelessView)]
 pub struct IconButton {
-    on_pressed: Option<PressCallback>,
+    press: Option<Press>,
     style: Option<Rc<ButtonStyle>>,
     identifier: Option<Arc<str>>,
     selected: Option<bool>,
     icon: BoxedView,
     selected_icon: Option<BoxedView>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for IconButton {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("IconButton")
-            .field("enabled", &self.on_pressed.is_some())
+            .field("press", &self.press)
             .field("selected", &self.selected)
             .field("style", &self.style)
             .finish_non_exhaustive()
@@ -178,25 +181,45 @@ impl IconButton {
     /// An `IconButton` around `icon` with no press handler (disabled) and no
     /// style override.
     #[must_use]
+    #[track_caller]
     pub fn new(icon: impl IntoView) -> Self {
         Self {
-            on_pressed: None,
+            press: None,
             style: None,
             identifier: None,
             selected: None,
             icon: BoxedView::new(icon.into_view()),
             selected_icon: None,
+            site: CreationSite::here(),
         }
     }
 
-    /// Sets the press handler. Presence of a handler is what makes this
-    /// button enabled.
+    /// Sets the press handler. A button with neither a handler nor an intent it
+    /// [`performs`](Self::performs) is disabled.
     #[must_use]
+    #[track_caller]
     pub fn on_pressed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
     ) -> Self {
-        self.on_pressed = Some(crate::event_callback::press_callback(callback));
+        self.press = Some(Press::calls(callback));
+        self
+    }
+
+    /// Performs `intent` when the button is pressed, through the action the
+    /// [`Actions`](flui_sdk::widgets::Actions) above it bind to it, in place of a handler. The button is
+    /// enabled while that action is, and an agent that presses it may set the fields the intent opens: see
+    /// [`RawButton::performs`](flui_sdk::widgets::RawButton::performs).
+    #[must_use]
+    pub fn performs<I: Intent>(mut self, intent: I) -> Self {
+        self.press = Some(Press::performs(intent));
+        self
+    }
+
+    /// Sets what the button does when it is pressed: the press of a button this one stands in for.
+    #[must_use]
+    pub(crate) fn press(mut self, press: Press) -> Self {
+        self.press = Some(press);
         self
     }
 
@@ -245,10 +268,6 @@ impl IconButton {
         self
     }
 
-    fn is_interactive(&self) -> bool {
-        self.on_pressed.is_some()
-    }
-
     fn is_selected(&self) -> bool {
         self.selected == Some(true)
     }
@@ -256,6 +275,13 @@ impl IconButton {
 
 impl StatelessView for IconButton {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        Press::host(self.press.as_ref(), self, ctx, Self::styled)
+    }
+}
+
+impl IconButton {
+    /// The button in its resolved style, enabled where it has a press to run.
+    fn styled(&self, press: Option<BoundPress>, ctx: &dyn BuildContext) -> BoxedView {
         let theme = Theme::of(ctx);
         // Middle cascade tier — see `crate::elevated_button`'s identical
         // "simplified from `ElevatedButtonTheme.of`" note.
@@ -268,7 +294,7 @@ impl StatelessView for IconButton {
         // "Icon color and size" section for why that's sufficient for
         // `foreground_color` specifically, and where it stops being exact.
         let mut states = WidgetStates::NONE;
-        if !self.is_interactive() {
+        if press.is_none() {
             states = states.with_state(WidgetState::Disabled);
         }
         if self.is_selected() {
@@ -319,10 +345,9 @@ impl StatelessView for IconButton {
         if let Some(theme_style) = theme_style {
             core = core.theme_style(Rc::new(theme_style));
         }
-        if let Some(on_pressed) = self.on_pressed.clone() {
-            core = core.on_pressed(on_pressed);
-        }
-        core.identifier(self.identifier.clone())
+        core.press(press)
+            .identifier(self.identifier.clone())
+            .boxed()
     }
 }
 
@@ -362,6 +387,7 @@ fn default_style(theme: &ThemeData) -> ButtonStyle {
         padding: Some(WidgetStateProperty::all(Some(EdgeInsets::all(8.0)))),
         minimum_size: Some(WidgetStateProperty::all(Some(Size::new(40.0, 40.0)))),
         fixed_size: None,
+        alignment: Some(Alignment::CENTER.into()),
         maximum_size: Some(WidgetStateProperty::all(Some(Size::INFINITY))),
         side: None,
         shape: Some(WidgetStateProperty::all(Some(MaterialShape::Stadium))),

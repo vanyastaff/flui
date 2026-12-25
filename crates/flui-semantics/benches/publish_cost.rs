@@ -4,26 +4,18 @@
 //! node and a tree with every node changed (and the same three for a selection area's text runs),
 //! over 16, 64, 256 and 1,024 nodes, to compare a change to the flush before and after it.
 //!
-//! Filed as the prerequisite for the pipeline's scalability work: three costs
-//! are documented as "correct but O(tree)" — full assembly per pass, a
-//! whole-tree `TreeUpdate` per change, and an idle dirty check that scans. Any
-//! optimisation of those needs a number to beat, or the improvement claim is an
-//! assertion.
-//!
-//! This benchmark covers the two costs that live in this crate. Assembly is
-//! upstream (`PipelineOwner::run_semantics`) and is not measured here.
+//! Two costs of a frame live in this crate: telling that nothing changed, and
+//! turning what did into an update. Assembly is upstream
+//! (`PipelineOwner::run_semantics`) and is measured by flui-rendering's
+//! `semantics_assembly` bench.
 //!
 //! # The three scenarios
 //!
 //! - **idle** — a clean tree, the common case while a screen reader is
-//!   attached but nothing is changing. The dirty check is counter-backed
-//!   O(1); before that counter it was an `any()` scan whose worst case was
-//!   exactly this scenario (a clean tree was scanned to the end), so idle
-//!   was the most expensive check of the three.
+//!   attached but nothing is changing: one O(1) dirty check.
 //! - **one_dirty** — a single genuinely changed node, the shape of a
 //!   checkbox toggling. The incremental flush translates the one dirty node
-//!   and publishes the one changed node; before the diff this scenario
-//!   translated and published the whole tree, tracking `all_dirty`.
+//!   and publishes it.
 //! - **all_dirty** — every node changed, the shape of a route transition,
 //!   and the full-republish path (`send_full_tree`) by construction: the
 //!   ceiling `one_dirty` must stay far below.

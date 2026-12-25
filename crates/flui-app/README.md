@@ -50,10 +50,10 @@ AppRuntime (loop-scoped composition root)
   bootstrap/shutdown (ADR-0035).
 - **Frame loop** — on-demand rendering: a frame runs only when the tree is
   dirty or the scheduler has pending work; physical pacing between frames
-  comes from the platform's pacing signal — the blocking Fifo present on
-  X11 and Win32, the compositor's frame callback on Wayland (ADR-0356), the
-  display-pass cadence on native AppKit (ADR-0353) — not
-  from the scheduler itself — `UpdateScheduler` makes no refresh-rate
+  comes from the platform's pacing signal: what the display took of the window's swap
+  chain on X11 and Win32 (ADR-0495, ADR-0514), the compositor's frame callback on Wayland (ADR-0356), the
+  display-pass cadence on native AppKit (ADR-0353), and not
+  from the scheduler itself: `UpdateScheduler` makes no refresh-rate
   assumption of its own.
 - **Platform hosts** (`app/runner/`) — the desktop (Win32, AppKit, X11 and Wayland
   through flui-native and wgpu), Android, iOS and web run loops, each handing

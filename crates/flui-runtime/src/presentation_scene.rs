@@ -239,8 +239,13 @@ impl PresentationScene {
     /// `banner` is given the bounds of the readout this frame shows, so the
     /// banner keeps clear of the readout on screen, not of the overlay's
     /// switch, which a frame that does not paint has not drawn yet.
+    ///
+    /// The patch gives the version `background` (ADR-0469 §1): a background
+    /// the version does not have yet is a patch of its own, published with
+    /// full damage on a frame the pipeline paints nothing in.
     pub(crate) fn produce<'t, E>(
         &mut self,
+        background: flui_layer::SceneBackground,
         paint: impl FnOnce(&mut SceneWriter<'_>) -> Result<bool, E>,
         banner: impl FnOnce(Option<Rect<f64>>) -> Option<OverlayFrame<'t, Banner>>,
         frame: impl FnOnce() -> Option<SceneNodeId>,
@@ -248,6 +253,8 @@ impl PresentationScene {
     ) -> Result<bool, E> {
         let mut writer = self.owner.writer();
         let painted = paint(&mut writer)?;
+        writer.set_background(background);
+        let background_changed = writer.current().background() != background;
         let lineage = writer.current().id().lineage();
         // On a frame that did not paint this pushes nothing: the version's
         // readout stays.
@@ -266,7 +273,7 @@ impl PresentationScene {
             (Some(shown), Some(wanted)) => shown.shows(wanted),
             _ => false,
         };
-        if !painted && banner_shown {
+        if !painted && banner_shown && !background_changed {
             return Ok(false);
         }
         let banner = Self::compose_node(&mut self.banner, &mut writer, banner);
@@ -586,6 +593,8 @@ impl PresentationScene {
 #[derive(Debug)]
 pub(crate) struct SceneSlot {
     scene: RefCell<Option<PresentationScene>>,
+    /// Whether the scene had applied at least one version when it was lent out.
+    lent_had_applied: Cell<bool>,
     /// A renewal asked for while the scene was lent, run when it returns.
     renew_owed: Cell<Option<ResyncReason>>,
     /// The newest version the raster side showed while the scene was lent,
@@ -600,6 +609,7 @@ impl Default for SceneSlot {
     fn default() -> Self {
         Self {
             scene: RefCell::new(Some(PresentationScene::default())),
+            lent_had_applied: Cell::new(false),
             renew_owed: Cell::new(None),
             completed_owed: Cell::new(None),
             refused_owed: Cell::new(None),
@@ -617,6 +627,7 @@ impl SceneSlot {
     /// panic or not. `Err` when a frame already holds it.
     pub(crate) fn lend(&self) -> Result<LentScene<'_>, SceneLent> {
         let scene = self.scene.borrow_mut().take().ok_or(SceneLent)?;
+        self.lent_had_applied.set(scene.target.is_some());
         Ok(LentScene {
             slot: self,
             scene: Some(scene),
@@ -709,6 +720,24 @@ impl SceneSlot {
             .is_some_and(|scene| scene.owes_texture_frame(textures, target))
     }
 
+    /// Whether the version the scene holds clears to another background than
+    /// `wanted`. `false` while a frame holds the scene: that frame sets it.
+    pub(crate) fn owes_background(&self, wanted: flui_layer::SceneBackground) -> bool {
+        self.scene
+            .borrow()
+            .as_ref()
+            .is_some_and(|scene| scene.owner.current().background() != wanted)
+    }
+
+    /// Whether at least one version has been applied to the scene, preserved
+    /// across [`Self::lend`] while a frame holds the scene.
+    pub(crate) fn has_applied(&self) -> bool {
+        self.scene.borrow().as_ref().map_or_else(
+            || self.lent_had_applied.get(),
+            |scene| scene.target.is_some(),
+        )
+    }
+
     /// The window refused `version`; see [`PresentationScene::refuse`].
     /// While a frame holds the scene the refusal waits for its return, where
     /// a version that frame applied overrides it.
@@ -793,6 +822,7 @@ impl Drop for LentScene<'_> {
             .renew_owed
             .take()
             .map(|reason| scene.renew_lineage(reason));
+        self.slot.lent_had_applied.set(false);
         *self.slot.scene.borrow_mut() = Some(scene);
         drop(acknowledged);
         drop(released);
@@ -809,6 +839,7 @@ mod tests {
     /// another owner minted.
     fn frame(scene: &mut PresentationScene, foreign: Option<SceneNodeId>) -> Produced {
         let painted = scene.produce(
+            flui_layer::SceneBackground::default(),
             |writer| {
                 let node = foreign.unwrap_or_else(|| writer.current().root());
                 writer.push(SceneOp::Publish {
@@ -860,6 +891,7 @@ mod tests {
             }
         }
         let patched = scene.produce(
+            flui_layer::SceneBackground::default(),
             |_| Ok::<_, ()>(painted),
             |_| banner.map(overlay(text)),
             || None,

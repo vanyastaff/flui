@@ -39,8 +39,8 @@ const HOVERED_ROW: Color = Color::rgb(241, 245, 249);
 /// The elements one order's row mounts, and one message's card: what a
 /// window that mounts or unmounts every row or card asks of the tree at
 /// least (`dashboard_mounted_*` and `dashboard_page_messages_*`).
-const ROW_ELEMENTS: usize = 28;
-const CARD_ELEMENTS: usize = 12;
+const ROW_ELEMENTS: usize = 23;
+const CARD_ELEMENTS: usize = 10;
 
 /// The window a resize starts from and the one it ends at, in logical pixels,
 /// and the frames it spans: one second at 60 Hz.
@@ -53,13 +53,12 @@ const MATCHES_NO_ORDER: &str = "q";
 
 /// Elements a sort of the table builds again, the same at every size: the
 /// table, its header and its card, the row that leaves the mouse and the one
-/// that comes under it, and no other row. One more row built adds 28.
-const SORT_REBUILDS: u64 = 111;
+/// that comes under it, and no other row.
+const SORT_REBUILDS: u64 = 62;
 
 /// Elements a resize builds again, the same at every size: the scaffold and
-/// what reads the window's size, and no row or card. One row built adds 28,
-/// one card 12.
-const RESIZE_REBUILDS: u64 = 628;
+/// what reads the window's size, and no row or card.
+const RESIZE_REBUILDS: u64 = 615;
 const MESSAGES_RESIZE_REBUILDS: u64 = 600;
 
 /// The settled dashboard over `rows` orders in its 1280×800 window, the mouse

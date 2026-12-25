@@ -36,23 +36,19 @@
 //! the window feature implements the dispatch of its own protocol objects on
 //! `WaylandState`.
 
-#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[cfg(wayland_host)]
 pub use event_loop::OutputName;
-#[cfg(all(
-    target_os = "linux",
-    feature = "wayland",
-    any(test, feature = "testing")
-))]
+#[cfg(all(wayland_host, any(test, feature = "testing")))]
 pub(crate) use event_loop::ShownCursor;
-#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[cfg(wayland_host)]
 pub(crate) use event_loop::{
     CursorGlobals, DragWindow, FramePointer, LastInput, LiveOutputs, LoopWaker, LoopWindow,
     MAX_OUTPUTS, PresentationTime, SUSPENSION_VERSION, SeatInput, SeatText, SeatWindow,
-    SeatWindowText, TextEvent, TextRecorder, TextWire, WaylandClipboard, WaylandDisplays,
-    WaylandDrag, WaylandHost, WaylandInput, WaylandLoop, WaylandState, WindowSeed, WindowTable,
-    bindable,
+    SeatWindowText, TextEvent, TextRecorder, TextWire, ToplevelIcons, WaylandClipboard,
+    WaylandDisplays, WaylandDrag, WaylandHost, WaylandInput, WaylandLoop, WaylandProtocol,
+    WaylandState, WindowSeed, WindowTable, bindable,
 };
-#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[cfg(wayland_host)]
 pub(crate) use outputs::{OnOutputs, OutputFacts};
 
 /// What the compositor offers a window's pointer, as the seats' input bound
@@ -72,7 +68,7 @@ pub(crate) struct PointerOffer {
 }
 
 pub(crate) mod activation;
-#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[cfg(wayland_host)]
 mod event_loop;
 pub(crate) mod outputs;
 pub(crate) mod user_input;

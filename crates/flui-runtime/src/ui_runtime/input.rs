@@ -203,6 +203,13 @@ fn is_escape_press(event: &flui_platform::input::keyboard::KeyEvent) -> bool {
         && event.key == Key::Named(NamedKey::Escape)
 }
 
+/// Whether `event` is a key going down that says something of its own: a modifier is said with the
+/// key it modifies.
+fn says_a_key(event: &flui_platform::input::keyboard::KeyEvent) -> bool {
+    matches!(event.state, KeyState::Down(_))
+        && !flui_interaction::__runtime::is_modifier(&event.key)
+}
+
 /// Whether `event` is an unmodified Back key press (`GoBack` or `BrowserBack`),
 /// which falls back to the presentation's active route stacks when keyboard
 /// focus sits above every route scope.
@@ -470,9 +477,11 @@ impl UiRuntime {
                 input_kind = input_kind(&input),
                 "dropping input addressed to a presentation this ui_runtime no longer hosts"
             );
+            self.refuse_drag(target_id, &input);
             return Applied::default();
         };
         if self.input_dropped_for(presentation, target.surface, &input) {
+            self.refuse_drag(target_id, &input);
             return Applied::default();
         }
         let pointer = matches!(
@@ -536,6 +545,14 @@ impl UiRuntime {
         }
     }
 
+    /// `input` for `presentation` goes nowhere. An OS drag that left or dropped there is still
+    /// over: the drag hears so, since the source of a drop waits to be told how it ended.
+    fn refuse_drag(&self, presentation: PresentationId, input: &PlatformInput) {
+        if let PlatformInput::DragDrop(event) = input {
+            self.drag.refuse(presentation, event);
+        }
+    }
+
     /// Whether `input` for `presentation`, reported by `surface` of its window,
     /// is dropped: the presentation is closing, the host detached, its
     /// lifecycle refuses this kind, or it is pointer input on an embedded
@@ -587,19 +604,22 @@ impl UiRuntime {
         recording: bool,
         origin: InputOrigin,
     ) -> Applied {
-        if let Some(agent) = self.agent_side.get() {
-            agent.journal_input(self, presentation, &input, origin == InputOrigin::Agent);
-        }
-        self.route_platform_input(target, presentation, input, recording)
+        let journalled_before = self.agent_side.get().map_or(0, |agent| {
+            agent.journal_input(self, presentation, &input, origin == InputOrigin::Agent)
+        });
+        self.route_platform_input(target, presentation, input, recording, journalled_before)
     }
 
     /// Route `input`, which `presentation` accepts, at `target`.
+    /// `journalled_before` is how far the presentation's input journal had
+    /// come before it.
     fn route_platform_input(
         &self,
         target: InputTarget,
         presentation: &PresentationState,
         input: PlatformInput,
         recording: bool,
+        journalled_before: u64,
     ) -> Applied {
         let surface = target.surface;
         // Telemetry: stamp this event's arrival on the RESOLVED target's own
@@ -637,7 +657,13 @@ impl UiRuntime {
                     presentation
                         .held_pointer_input()
                         .borrow_mut()
-                        .append_recorded(surface, pointer_event, has_active_contact_sequence, row);
+                        .append_recorded(
+                            surface,
+                            pointer_event,
+                            has_active_contact_sequence,
+                            row,
+                            journalled_before,
+                        );
                     return Applied {
                         held: true,
                         ..Applied::default()
@@ -670,6 +696,7 @@ impl UiRuntime {
                             presentation,
                             PlatformInput::Pointer(event),
                             recording,
+                            journalled_before,
                         );
                         applied.held |= held.held;
                         applied.handled |= held.handled;
@@ -727,6 +754,15 @@ impl UiRuntime {
                         handled = presentation.url_owner.pop_back();
                     }
                 });
+                if says_a_key(&keyboard_event) {
+                    // A handler that panicked had taken the key.
+                    let taken = handled || dispatch.is_held();
+                    // The log's subscriber hears it too, with no borrow of the owner held.
+                    let widgets = presentation.widgets();
+                    let graph =
+                        widgets.with_build_owner(flui_view::__runtime::BuildOwner::writer_source);
+                    flui_view::__runtime::trail_key(&graph, taken);
+                }
                 self.finish_addressed_input_dispatch(presentation, dispatch);
                 Applied {
                     handled,
@@ -812,7 +848,7 @@ impl UiRuntime {
         kind: flui_interaction::events::PointerKind,
         hit_panic: &mut FirstPanic,
     ) -> Option<Vec<flui_interaction::pointer::HitTestEntry>> {
-        let mut result = flui_interaction::pointer::HitTestResult::new();
+        let mut result = presentation.gestures().hit_paths().path();
         // An OS drag event names no time: the tracks are read at the tick of now.
         let query = presentation.pointer_hit_query(kind, None);
         match presentation.hit_test_surface(InputSurface::Window, &mut result, position, query) {
@@ -962,7 +998,7 @@ impl UiRuntime {
                 presentation
                     .gestures()
                     .dispatch_pointer_on(surface, pointer_event, |position| {
-                        let mut result = flui_interaction::pointer::HitTestResult::new();
+                        let mut result = presentation.gestures().hit_paths().path();
                         let offset =
                             flui_foundation::geometry::Offset::new(position.dx, position.dy);
                         // An embedded surface's positions are local to the subtree it
@@ -1204,7 +1240,7 @@ impl UiRuntime {
             None => presentation.dispatch_semantics_action(decoded),
         };
         let handled = match dispatched {
-            Ok(()) => true,
+            Ok(_) => true,
             Err(error) => {
                 tracing::trace!(
                     { flui_foundation::diagnostics::PRESENTATION_ID } = presentation_id.as_u64(),
@@ -1234,7 +1270,10 @@ impl UiRuntime {
     /// showed ([`FrameRequest::content_lost`]) has the frame draw the whole window
     /// from the held scene; the recording keeps no
     /// mark of it, since it changes where the frame draws and nothing of the
-    /// tree's state.
+    /// tree's state. The grant a request carries
+    /// ([`FrameRequest::present_grant`]) is held by the window's handle, where
+    /// the application reads it; the recording keeps none, since no swapchain
+    /// stands behind a replayed frame.
     ///
     /// The showing the report names reaches the frame clock and a running
     /// performance span first, so a `perf.stop` the inbox holds counts the frame
@@ -1244,6 +1283,7 @@ impl UiRuntime {
     /// precede the frame's row and a replay applies them before rendering it too.
     /// A drain failure is resumed after the frame's row is recorded.
     pub fn note_frame_request(&self, presentation_id: PresentationId, request: FrameRequest) {
+        self.frame_wait.start_over();
         let mut request = request;
         // A report names the frame it describes: one of another presentation (an incarnation
         // this window no longer presents) is no report of this one's frames.
@@ -1271,10 +1311,27 @@ impl UiRuntime {
         {
             agent.frame_shown(self, presentation_id, shown);
         }
-        let drained = catch(|| self.drain_commands()).err();
+        let drained = catch(|| {
+            // Frames that did not come do again. That asks for one more through the platform's
+            // hook, which may panic as a drained command does; the inbox drains all the same.
+            let mut first = FirstPanic::new();
+            first.contain(|| self.scheduler.frame_given());
+            first.contain(|| self.drain_commands());
+            first.resume();
+        })
+        .err();
         let recording = self.begin_recorded_input();
         if let Some(presentation) = self.presentations.get(presentation_id) {
             presentation.frame_request.set(Some(request));
+            Self::note_frame_interval(presentation, &request);
+            // What the window's last presented frame was presented with reaches the application
+            // through its window's handle (ADR-0462 §3); a request with none keeps the last.
+            if let Some(grant) = request.present_grant {
+                let window = presentation.window_control.borrow().clone();
+                if let Some(window) = window {
+                    window.note_present_grant(grant);
+                }
+            }
             // A frame of a covered window's own window, its owed instant come, serves the frame
             // it owes (ADR-0389): the window asked for it through its timed request.
             presentation.note_owed_frame_served();
@@ -1288,6 +1345,7 @@ impl UiRuntime {
                 crate::HostInput::Frame {
                     vsync: request.vsync,
                     target_present: request.target_present,
+                    interval: request.interval,
                     presented: request.presented.map(crate::ShownFrame::from),
                 },
                 crate::owner::InputOutcome::Handled,

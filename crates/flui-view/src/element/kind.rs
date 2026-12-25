@@ -72,10 +72,10 @@ pub trait ProxyElementBase: ElementBase {}
 
 /// `ElementBase`-equivalent surface tagging an inherited element.
 ///
-/// Companion to [`ElementKind::Inherited`]. The dependent-set protocol
-/// already exists on [`ElementBase::as_inherited`] / `as_inherited_mut`
-/// — this trait is just the discriminator that lets the reconciler
-/// route an inherited element through its sub-trait reference.
+/// Companion to [`ElementKind::Inherited`]. What the element publishes is read
+/// through [`ElementBase::as_inherited`]; this trait is just the discriminator
+/// that lets the reconciler route an inherited element through its sub-trait
+/// reference.
 pub trait InheritedElementBase: ElementBase {}
 
 /// `ElementBase`-equivalent surface tagging a render element.
@@ -451,6 +451,18 @@ impl ElementBase for ElementKind {
         self.element().debug_kind()
     }
 
+    fn creation_site(&self) -> flui_foundation::CreationSite {
+        self.element().creation_site()
+    }
+
+    fn declared_at(&self) -> flui_foundation::CreationSite {
+        self.element().declared_at()
+    }
+
+    fn uncompared(&self) -> Option<&'static str> {
+        self.element().uncompared()
+    }
+
     fn inspect_view(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         self.element().inspect_view(out);
     }
@@ -512,6 +524,10 @@ impl ElementBase for ElementKind {
         self.element().is_dirty()
     }
 
+    fn awaits_first_build(&self) -> bool {
+        self.element().awaits_first_build()
+    }
+
     fn build_into_views(&mut self, owner: &mut crate::ElementOwner<'_>) -> crate::view::ChildViews {
         self.element_mut().build_into_views(owner)
     }
@@ -540,22 +556,6 @@ impl ElementBase for ElementKind {
         self.element().pipeline_owner()
     }
 
-    fn child_render_id(&self) -> Option<flui_foundation::RenderId> {
-        self.element().child_render_id()
-    }
-
-    fn set_parent_render_id(&mut self, parent_id: Option<flui_foundation::RenderId>) {
-        self.element_mut().set_parent_render_id(parent_id);
-    }
-    fn child_sliver_slot(&self, slot: usize) -> Option<SliverSlot> {
-        self.element().child_sliver_slot(slot)
-    }
-    fn set_sliver_slot(&mut self, slot: Option<SliverSlot>) {
-        self.element_mut().set_sliver_slot(slot);
-    }
-    fn sliver_slot(&self) -> Option<SliverSlot> {
-        self.element().sliver_slot()
-    }
     fn sliver_slot_for_child(&self, logical: usize) -> SliverSlot {
         self.element().sliver_slot_for_child(logical)
     }
@@ -565,10 +565,6 @@ impl ElementBase for ElementKind {
 
     fn as_inherited(&self) -> Option<&dyn crate::element::InheritedElementAccess> {
         self.element().as_inherited()
-    }
-
-    fn as_inherited_mut(&mut self) -> Option<&mut dyn crate::element::InheritedElementAccess> {
-        self.element_mut().as_inherited_mut()
     }
 
     fn take_provided_scope_stale(&mut self) -> bool {

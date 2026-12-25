@@ -771,9 +771,9 @@ fn run_fill_table(table: &str, groups: &[FillGroup], fill: impl Fn() -> TreeNode
 /// intrinsic extent is 10 px or 120 px.
 ///
 /// Its extent is `max(100 - preceding, child)`, which it also scrolls; it
-/// paints `calcPaint(0, extent)`, caches `calcCache(0, extent)` and its max
-/// paint extent is what it paints. The child fills the extent, at the
-/// sliver's layout offset less its scroll offset.
+/// paints `calcPaint(0, extent)` and caches `calcCache(0, extent)`. Its max paint extent is its
+/// extent, which a clip and a decoration around it cover once it is scrolled. The child fills the
+/// extent, at the sliver's layout offset less its scroll offset.
 pub(super) fn harness_sliver_fill_remaining_geometry_by_scroll_offset() {
     const SHORT_CHILD_AFTER_30: &[Case] = &[
         // extent = max(100 - 30, 10) = 70; remaining 70, scroll 0: paint =
@@ -791,7 +791,7 @@ pub(super) fn harness_sliver_fill_remaining_geometry_by_scroll_offset() {
         Case {
             name: "tall child at the start",
             scroll: 0.0,
-            sliver: extents(120.0, 70.0, 70.0, 70.0, 120.0),
+            sliver: extents(120.0, 70.0, 70.0, 120.0, 120.0),
             children: &[full("c0", 30.0, 120.0)],
         },
         // s = 30: the adapter is gone, scroll 0, remaining 100: paint =
@@ -799,7 +799,7 @@ pub(super) fn harness_sliver_fill_remaining_geometry_by_scroll_offset() {
         Case {
             name: "tall child at the top",
             scroll: 30.0,
-            sliver: extents(120.0, 100.0, 100.0, 100.0, 120.0),
+            sliver: extents(120.0, 100.0, 100.0, 120.0, 120.0),
             children: &[full("c0", 0.0, 120.0)],
         },
         // s = 50: scroll 20: paint = min(120, 120) - 20 = 100; cache = min(120,
@@ -807,7 +807,7 @@ pub(super) fn harness_sliver_fill_remaining_geometry_by_scroll_offset() {
         Case {
             name: "tall child scrolled 20",
             scroll: 50.0,
-            sliver: extents(120.0, 100.0, 100.0, 100.0, 120.0),
+            sliver: extents(120.0, 100.0, 100.0, 120.0, 120.0),
             children: &[full("c0", -20.0, 120.0)],
         },
     ];
@@ -818,7 +818,7 @@ pub(super) fn harness_sliver_fill_remaining_geometry_by_scroll_offset() {
         Case {
             name: "short child after a full viewport",
             scroll: 0.0,
-            sliver: extents(10.0, 0.0, 0.0, 0.0, 10.0),
+            sliver: extents(10.0, 0.0, 0.0, 10.0, 10.0),
             children: &[full("c0", 180.0, 10.0)],
         },
         // s = 90: the adapter lays out 90, remaining 10: paint = min(10, 10) =

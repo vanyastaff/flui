@@ -4,7 +4,7 @@
 //! for controlling how shapes and paths are rendered.
 
 use crate::{
-    paint::{BlendMode, Shader, StrokeCap, StrokeJoin},
+    paint::{BlendMode, FilterQuality, Shader, StrokeCap, StrokeJoin},
     styling::Color,
 };
 
@@ -55,16 +55,89 @@ impl DashPattern {
         Self { intervals, phase }
     }
 
-    /// Returns the total length of one cycle of the dash pattern.
+    /// Returns the total length of one cycle of the dash pattern: the sum of
+    /// [`Self::intervals`], doubled when the interval count is odd.
     #[must_use]
     pub fn cycle_length(&self) -> f64 {
-        self.intervals.iter().sum()
+        let sum: f64 = self.intervals.iter().sum();
+        if self.intervals.len().is_multiple_of(2) {
+            sum
+        } else {
+            sum + sum
+        }
     }
 
-    /// Returns true if the pattern has valid intervals (non-empty, all positive).
+    /// Whether the intervals dash a stroke: at least one, each finite and not
+    /// negative, and a positive finite cycle length, as SVG's
+    /// `stroke-dasharray` and Skia's dash effect require. A zero-length dash
+    /// draws a dot under a round or square cap and nothing under a butt one. A
+    /// canvas refuses a draw holding a non-finite pattern at record
+    /// (`RefusedOps::geometry`); a stroke reaching the engine with an invalid
+    /// pattern draws solid and is counted.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        !self.intervals.is_empty() && self.intervals.iter().all(|&v| v > 0.0)
+        let cycle = self.cycle_length();
+        !self.intervals.is_empty()
+            && self.intervals.iter().all(|&v| v.is_finite() && v >= 0.0)
+            && cycle.is_finite()
+            && cycle > 0.0
+    }
+}
+
+/// How a [`MaskFilter`] combines a shape's blurred alpha mask with its crisp
+/// silhouette (ADR-0455 §1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the four Gaussian mask blur composition modes"
+)]
+pub enum BlurStyle {
+    /// Fuzzy inside and outside.
+    #[default]
+    Normal,
+    /// Solid inside, fuzzy outside.
+    Solid,
+    /// Nothing inside, fuzzy outside.
+    Outer,
+    /// Fuzzy inside, nothing outside.
+    Inner,
+}
+
+/// Gaussian blur applied to a draw's alpha mask before shading (ADR-0455 §1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MaskFilter {
+    style: BlurStyle,
+    sigma: f64,
+}
+
+impl MaskFilter {
+    /// Creates a Gaussian mask blur with `style` and standard deviation `sigma`
+    /// in logical pixels. Returns `None` when `sigma` is not finite or not
+    /// strictly positive (ADR-0447, ADR-0455 §1).
+    #[must_use]
+    #[inline]
+    pub const fn blur(style: BlurStyle, sigma: f64) -> Option<Self> {
+        if sigma.is_finite() && sigma > 0.0 {
+            Some(Self { style, sigma })
+        } else {
+            None
+        }
+    }
+
+    /// Returns the blur composition style.
+    #[must_use]
+    #[inline]
+    pub const fn style(self) -> BlurStyle {
+        self.style
+    }
+
+    /// Returns the Gaussian standard deviation in logical pixels.
+    #[must_use]
+    #[inline]
+    pub const fn sigma(self) -> f64 {
+        self.sigma
     }
 }
 
@@ -78,7 +151,10 @@ pub struct Paint {
     /// Paint style (fill or stroke).
     pub style: PaintStyle,
 
-    /// Color (RGBA).
+    /// Color (RGBA). Under a [`shader`](Self::shader) only its alpha is
+    /// read: it scales a gradient's, an image's and a fragment program's
+    /// colours alike, as Flutter's `Paint.color` opacity does. A solid shader
+    /// supplies its whole colour and reads none of this one.
     pub color: Color,
 
     /// Stroke width (only used for stroke style).
@@ -90,14 +166,48 @@ pub struct Paint {
     /// Stroke join style.
     pub stroke_join: StrokeJoin,
 
+    /// The longest a miter join may be, from its inner corner to its outer
+    /// tip, as a multiple of the stroke width, before it is bevelled (default
+    /// `4.0`, SVG's `stroke-miterlimit`, ADR-0455 §3): a right angle keeps its
+    /// miter from √2, and a limit of 1 or less bevels every join.
+    pub stroke_miter_limit: f64,
+
     /// Blend mode.
     pub blend_mode: BlendMode,
 
     /// Anti-aliasing enabled.
     pub anti_alias: bool,
 
+    /// Draws a filled path so that fills that share an edge leave no seam
+    /// (default `false`).
+    ///
+    /// The edge of a fill is smoothed by the exact share of each pixel the
+    /// fill covers. Two fills that share an edge, drawn one after the other,
+    /// then let a hairline of what lies under them through, since each
+    /// blends its own share of a pixel. With this set the edge is smoothed by
+    /// four samples a pixel, in five steps, and the two fills cover the
+    /// pixels of their edge between them: the slices of a chart, the regions
+    /// of a map. Each of the fills that meet sets it. It is read for an
+    /// anti-aliased fill of a path, and for nothing else: an aliased fill
+    /// has no part pixel, and a rectangle or a circle drawn as itself keeps
+    /// its own edge. On a device or a target format without four samples
+    /// the fill is drawn with an aliased edge.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub shares_edges: bool,
+
+    /// How an image this paint draws is sampled: [`FilterQuality::None`]
+    /// reads the nearest texel, [`FilterQuality::Low`] filters bilinearly,
+    /// and [`FilterQuality::Medium`] and [`FilterQuality::High`] read a mip
+    /// chain the engine builds once per image, so an image drawn smaller than
+    /// its pixels does not alias. An image shader samples by its own
+    /// [`ImageShader::filter_quality`](crate::paint::ImageShader::filter_quality).
+    pub filter_quality: FilterQuality,
+
     /// Optional shader (gradient, image pattern, etc.).
     pub shader: Option<Shader>,
+
+    /// Optional mask blur filter applied to the draw's alpha mask (ADR-0455 §1).
+    pub mask_filter: Option<MaskFilter>,
 
     /// Optional dash pattern for stroked paths.
     ///
@@ -117,9 +227,13 @@ impl Paint {
             stroke_width: 0.0,
             stroke_cap: StrokeCap::Butt,
             stroke_join: StrokeJoin::Miter,
+            stroke_miter_limit: 4.0,
             blend_mode: BlendMode::SrcOver,
             anti_alias: true,
+            shares_edges: false,
+            filter_quality: FilterQuality::Low,
             shader: None,
+            mask_filter: None,
             dash_pattern: None,
         }
     }
@@ -138,11 +252,31 @@ impl Paint {
             stroke_width: width,
             stroke_cap: StrokeCap::Butt,
             stroke_join: StrokeJoin::Miter,
+            stroke_miter_limit: 4.0,
             blend_mode: BlendMode::SrcOver,
             anti_alias: true,
+            shares_edges: false,
+            filter_quality: FilterQuality::Low,
             shader: None,
+            mask_filter: None,
             dash_pattern: None,
         }
+    }
+
+    /// Sets the stroke miter limit (default `4.0`, ADR-0455 §3).
+    #[must_use]
+    #[inline]
+    pub const fn with_stroke_miter_limit(mut self, limit: f64) -> Self {
+        self.stroke_miter_limit = limit;
+        self
+    }
+
+    /// Sets an optional mask blur filter (ADR-0455 §1).
+    #[must_use]
+    #[inline]
+    pub const fn with_mask_filter(mut self, filter: MaskFilter) -> Self {
+        self.mask_filter = Some(filter);
+        self
     }
 
     /// Creates a paint builder for fluent construction.
@@ -209,6 +343,23 @@ impl Paint {
     #[inline]
     pub const fn with_anti_alias(mut self, aa: bool) -> Self {
         self.anti_alias = aa;
+        self
+    }
+
+    /// Sets whether a filled path is drawn so that fills sharing an edge
+    /// leave no seam ([`Self::shares_edges`]).
+    #[must_use]
+    #[inline]
+    pub const fn with_shared_edges(mut self, shares_edges: bool) -> Self {
+        self.shares_edges = shares_edges;
+        self
+    }
+
+    /// Sets how an image this paint draws is sampled.
+    #[must_use]
+    #[inline]
+    pub const fn with_filter_quality(mut self, quality: FilterQuality) -> Self {
+        self.filter_quality = quality;
         self
     }
 
@@ -375,6 +526,22 @@ impl PaintBuilder {
         self
     }
 
+    /// Sets the stroke miter limit.
+    #[must_use]
+    #[inline]
+    pub const fn stroke_miter_limit(mut self, limit: f64) -> Self {
+        self.paint.stroke_miter_limit = limit;
+        self
+    }
+
+    /// Sets the mask filter.
+    #[must_use]
+    #[inline]
+    pub const fn mask_filter(mut self, filter: MaskFilter) -> Self {
+        self.paint.mask_filter = Some(filter);
+        self
+    }
+
     /// Sets the blend mode.
     #[must_use]
     #[inline]
@@ -388,6 +555,15 @@ impl PaintBuilder {
     #[inline]
     pub const fn anti_alias(mut self, aa: bool) -> Self {
         self.paint.anti_alias = aa;
+        self
+    }
+
+    /// Sets whether a filled path is drawn so that fills sharing an edge
+    /// leave no seam ([`Paint::shares_edges`]).
+    #[must_use]
+    #[inline]
+    pub const fn shares_edges(mut self, shares_edges: bool) -> Self {
+        self.paint.shares_edges = shares_edges;
         self
     }
 

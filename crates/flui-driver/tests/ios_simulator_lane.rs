@@ -9,6 +9,7 @@ use std::time::Duration;
 use flui_driver::Error;
 use flui_driver::coordinates::{self, DevicePoint};
 use flui_driver::lane::ios_simulator::device::{self, DeviceState, Simulator, Udid};
+use flui_driver::lane::ios_simulator::display;
 use flui_driver::lane::ios_simulator::screenshot;
 use flui_driver::lane::ios_simulator::xcode::{self, HID_CAPABILITY};
 use flui_driver::lane::ios_simulator::xcrun::{XcrunCommand, XcrunReply};
@@ -17,7 +18,7 @@ use flui_driver::lane::{self, Lane as _, PositionFidelity};
 use flui_driver::protocol::geometry::{LogicalPoint, LogicalSize};
 use flui_driver::protocol::input::{PointerButton, PointerDevice};
 use flui_driver::protocol::session::{Isolation, Placement};
-use flui_driver::protocol::tree::{Tree, WindowId};
+use flui_driver::protocol::tree::{Preorder, Tree, WindowId};
 use flui_driver::steps::OsEvent;
 use flui_driver::testing::ScriptedXcrun;
 use flui_driver::testing::simulator_lock_in;
@@ -111,11 +112,13 @@ fn tap() -> Vec<OsEvent> {
             pointer: pointer(),
             device: PointerDevice::Touch,
             button: PointerButton::Primary,
+            at: DevicePoint::new(600, 1200),
         },
         OsEvent::PointerUp {
             pointer: pointer(),
             device: PointerDevice::Touch,
             button: PointerButton::Primary,
+            at: DevicePoint::new(600, 1200),
         },
     ]
 }
@@ -487,7 +490,7 @@ fn the_lane_is_the_simulator_and_has_no_guard() {
         Some("Xcode 27.1 (27A9269)")
     );
     let error = lane
-        .read_tree(&placement(), &Tree::new(Vec::new(), false))
+        .read_tree(&placement(), &Tree::new(Preorder::new(), false))
         .expect_err("no OS tree");
     assert_eq!(
         error.missing_capability().as_deref(),
@@ -1015,4 +1018,110 @@ mod start {
             Err(flui_driver::Error::InvalidArgument { .. })
         ));
     }
+}
+
+/// A folded iPhone shows the app on its outer display while `simctl` captures the inner one: the
+/// lane names the display the window fills, upright or turned, and lists the displays once.
+#[test]
+fn a_capture_is_of_the_display_the_window_is_on() {
+    let entry = |id: u32, kind: &str, (width, height): (u32, u32)| {
+        format!(
+            "    ({id}) Screen:\n        Screen ID: {id}\n        Screen Type: {kind}\n        \
+             Pixel Size: {{{width}, {height}}}\n"
+        )
+    };
+    let outer = entry(1, "Integrated", (1179, 2556));
+    let inner = entry(3, "Integrated", (2007, 2853));
+    let twin = entry(4, "Integrated", (2556, 1179));
+    let attached = entry(2, "TVOut", (1179, 2556));
+    let rows: [(&str, String, Option<u32>); 6] = [
+        (
+            "the outer display",
+            format!("{outer}{attached}{inner}"),
+            Some(1),
+        ),
+        ("a turned display", format!("{twin}{inner}"), Some(4)),
+        ("one display of its own", format!("{outer}{attached}"), None),
+        ("two of the window's size", format!("{outer}{twin}"), None),
+        ("none of the window's size", format!("{inner}{inner}"), None),
+        ("nothing the lane can read", "no screens".to_owned(), None),
+    ];
+    let png = png_of(1179, 2556, &vec![7; 1179 * 2556 * 4]);
+    for (row, listed, display) in rows {
+        let xcrun = scripted()
+            .reply(
+                format!("simctl io {UDID} enumerate"),
+                XcrunReply::new(0, listed),
+            )
+            .screenshot(png.clone());
+        let (_dir, mut lane) = connect(&xcrun);
+        for _ in 0..2 {
+            lane.capture_window(&placement()).expect(row);
+        }
+        let log = xcrun.log();
+        let listings = log.iter().filter(|line| line.ends_with("enumerate"));
+        assert_eq!(listings.count(), 1, "{row}: {log:?}");
+        let option = display.map(|id| format!("--display={id}"));
+        let captures: Vec<_> = log
+            .iter()
+            .filter(|line| line.contains("screenshot"))
+            .collect();
+        assert_eq!(captures.len(), 2, "{row}: {log:?}");
+        for capture in captures {
+            let named = capture
+                .split(' ')
+                .find(|word| word.starts_with("--display="));
+            assert_eq!(named, option.as_deref(), "{row}: {capture}");
+        }
+    }
+}
+
+/// Two of the entries `simctl io enumerate` printed for an iPhone Duo (iOS 27.1, Xcode 27.1), and
+/// the port of the second.
+const DUO_DISPLAYS: &str = "\
+Port:
+    UUID: B001FA3B-F19A-411E-B52A-E5A0818FAED8
+    Class: Display
+    Port Identifier: com.apple.framebuffer.display
+    Power state: On
+    Display class: 0
+    Default width: 2007
+    Default height: 2853
+    Default pixel format: 'BGRA'
+Connected Screens:
+    (1) LCD:
+        Screen ID: 1
+        Name: LCD
+        Unique ID: D0CCCE4A-D3C3-4B7F-ADDB-A0F45B97BB3B
+        Device Name: primary
+        Seed: 23
+        Screen Type: Integrated
+        Pixel Size: {1398, 2034}
+        Dot Pitch: 460
+        Preferred UI Scale: 3
+        Pixel Format: 'BGRA'
+        Colorspace: DCI-P3
+        UI Orientation: Portrait
+    (3) LCD-1:
+        Screen ID: 3
+        Name: LCD-1
+        Unique ID: 354DC7E1-274F-4438-AD5B-ECD52272154E
+        Device Name: primary-1
+        Seed: 24
+        Screen Type: Integrated
+        Pixel Size: {2007, 2853}
+        Dot Pitch: 460
+        Preferred UI Scale: 3
+        Pixel Format: 'BGRA'
+        Colorspace: sRGB
+        UI Orientation: Portrait
+";
+
+#[test]
+fn a_foldable_iphones_displays_are_read_from_what_simctl_prints() {
+    let displays: Vec<_> = display::parse_displays(DUO_DISPLAYS)
+        .iter()
+        .map(|display| (display.id, display.pixels))
+        .collect();
+    assert_eq!(displays, [(1, (1398, 2034)), (3, (2007, 2853))]);
 }

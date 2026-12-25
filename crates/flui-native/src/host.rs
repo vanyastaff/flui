@@ -35,63 +35,38 @@
 
 mod clipboard;
 mod drag;
-mod provider;
+#[cfg(any(windows, target_os = "android", linux_host, test))]
+mod transfer_bounds;
 
-#[cfg(any(
-    wayland_host,
-    x11_host,
-    windows,
-    target_os = "macos",
-    target_os = "ios",
-    test
-))]
+#[cfg(any(linux_host, windows, apple_host, test))]
 pub(crate) use clipboard::MAX_TEXT;
 pub(crate) use clipboard::SyncClipboard;
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    target_os = "ios",
-    target_arch = "wasm32",
-    wayland_host,
-    test
-))]
+#[cfg(any(windows, apple_host, target_arch = "wasm32", wayland_host, test))]
 pub(crate) use clipboard::admit_payload_bytes;
-#[cfg(any(target_arch = "wasm32", wayland_host, x11_host, test))]
+#[cfg(any(target_arch = "wasm32", linux_host, test))]
 pub(crate) use clipboard::owned_text;
-#[cfg(windows)]
-pub(crate) use clipboard::text_fits;
-#[cfg(any(windows, target_os = "android", target_os = "macos", target_os = "ios"))]
+#[cfg(x11_host)]
+pub(crate) use clipboard::text_read_as_payload;
+#[cfg(any(windows, target_os = "android", apple_host))]
 pub(crate) use clipboard::{ClearDecision, ExpiringRecord};
 pub use clipboard::{
     ExpiredClear, ExpiredEntry, MemoryClipboard, NativeClipboard, NativePrimarySelection,
 };
-#[cfg(any(
-    windows,
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    target_arch = "wasm32",
-    wayland_host,
-    x11_host,
-))]
+#[cfg(native_loop)]
 pub(crate) use clipboard::{admit_text, host_text};
-#[cfg(any(
-    windows,
-    target_os = "android",
-    target_arch = "wasm32",
-    x11_host,
-    wayland_host,
-    test
-))]
+#[cfg(any(named_types, test))]
 pub(crate) use drag::{MAX_OFFERED_TYPES, MAX_TYPE_LEN};
-#[cfg(any(target_os = "android", test))]
-pub(crate) use provider::MAX_PROVIDER_READS;
+#[cfg(x11_host)]
+pub(crate) use transfer_bounds::MAX_CHUNK;
+#[cfg(any(windows, target_os = "android", linux_host, test))]
+pub(crate) use transfer_bounds::{MAX_TRANSFERS, MAX_WAITING_TRANSFERS, TRANSFER_TIMEOUT};
 
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Bounds, Size};
+use flui_platform::capability::WayBack;
 use flui_platform::haptics::{HapticCapabilities, HapticOutcome, HapticPattern, HapticRequest};
 use flui_platform::transfer::data::{DragTransport, NullDragTransport};
 use flui_platform::{
@@ -197,6 +172,15 @@ pub trait Launch {
 
     /// [`Platform::page_origin`]: `None` but on the web.
     fn page_origin(&self) -> Option<String>;
+
+    /// [`OwnerPlatform::answers_the_desktop`](crate::OwnerPlatform::answers_the_desktop):
+    /// `true` but on Linux, where a process does while it is its application's
+    /// one instance.
+    fn answers_the_desktop(&self) -> bool;
+
+    /// [`OwnerPlatform::keep_way_back`](crate::OwnerPlatform::keep_way_back): nothing
+    /// but on Linux, where a window comes to the front with what the desktop gave.
+    fn keep_way_back(&self, _way_back: WayBack) {}
 }
 
 /// The window position: opening windows, and what is known of them before
@@ -274,20 +258,19 @@ pub trait Accessibility<W: ?Sized> {
 /// hands out, and what it lets go of before the window is destroyed.
 pub trait WindowAccessibility: PlatformAccessibility {
     /// The window is about to be destroyed, on its owner thread: undo what
-    /// the bridge put on it (a subclass of its view or its procedure) while
-    /// the window still exists. A later call is a no-op.
+    /// the bridge put on it (a subclass of its view) while the window still
+    /// exists. A later call is a no-op.
     fn detach(&self);
 
     /// The window became the key window or stopped being it, on its owner
-    /// thread. A bridge whose adapter follows focus itself (through the
-    /// window procedure it subclasses) has nothing to do.
+    /// thread. A bridge that follows focus itself (through its hook on the
+    /// window class) has nothing to do.
     fn focus_changed(&self, focused: bool);
 
-    /// System accessibility settings may have changed on the owner thread
-    /// (for example `WM_SETTINGCHANGE` on Windows): a bridge whose host
-    /// reports assistive-technology departure through system settings checks
-    /// whether anybody is still listening and deactivates if not.
-    fn setting_changed(&self) {}
+    /// The window's title is `title`, on its owner thread: as it opens and at
+    /// each change. A bridge whose platform names the window from the window
+    /// itself has nothing to do.
+    fn title_changed(&self, _title: &str) {}
 
     /// The window's rectangles on the screen changed, on its owner thread:
     /// an assistive technology places the window's nodes from them. A bridge
@@ -666,9 +649,7 @@ impl<O> Input<O> for Absent<position::Input> {
 }
 
 impl PlatformAccessibility for Absent<position::Accessibility> {
-    fn publish(&self, update: accesskit::TreeUpdate) {
-        drop(update);
-    }
+    fn publish(&self, _: &accesskit::TreeUpdate) {}
 
     fn is_active(&self) -> bool {
         false

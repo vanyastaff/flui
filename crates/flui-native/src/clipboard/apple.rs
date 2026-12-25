@@ -1,14 +1,14 @@
 //! The Apple clipboards: AppKit's `NSPasteboard` and UIKit's `UIPasteboard`,
-//! each driven on the process's one background pasteboard lane so lazy pasteboard
-//! providers (`NSPasteboardItemDataProvider`, `NSItemProvider`, Universal
-//! Clipboard) never block the owner thread.
+//! each driven on one thread of the process ([`lane`]), so a lazy pasteboard
+//! provider (`NSPasteboardItemDataProvider`, `NSItemProvider`, Universal
+//! Clipboard) never blocks the owner thread.
 
 #[cfg(target_os = "ios")]
 mod ios;
+mod lane;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(target_os = "macos", target_os = "ios", test))]
-pub(crate) mod worker;
+mod uti;
 
 #[cfg(target_os = "ios")]
 pub(crate) use ios::IOSClipboard;

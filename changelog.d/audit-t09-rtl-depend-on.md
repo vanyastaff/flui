@@ -1,9 +1,8 @@
 ### Added
 
 - **`flui-view`**: `RenderObjectContext::depend_on::<I>()` reads the nearest `InheritedView` from
-  `RenderView::update_render_object` and records a dependency, so the render object is
-  reconfigured when that provider changes. It returns `None` in `create_render_object`; the
-  element's first build pushes the resolved configuration before the first layout.
+  `RenderView::create_render_object` and `update_render_object` and records a dependency, so the
+  render object is reconfigured when that provider changes.
 - **`flui-widgets`**: `Align::new`, `Stack::alignment` and `IndexedStack::alignment` accept an
   `AlignmentDirectional` (via `impl Into<AlignmentGeometry>`), resolved against the ambient
   `Directionality` inside the render object — so an RTL flip re-lays them out. `From<Alignment>`
@@ -21,7 +20,7 @@
 ### Changed
 
 - **`flui-view`**: `RenderView::update_render_object` runs from the render element's build, once
-  per rebuild (after a view swap, a dependency change, and on the first build), not from the view
+  per rebuild after the first (after a view swap or a dependency change), not from the view
   swap itself. A panic in it now replaces the element with the error view through the same
   containment as `build`, recorded once with `LifecycleHook::Update`.
 - **`flui-rendering`**: `StackParentData`'s `left` and `right` fields are replaced by

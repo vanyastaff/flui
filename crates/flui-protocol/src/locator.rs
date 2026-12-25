@@ -5,22 +5,29 @@
 //! A locator is re-resolved at every use, in the app, over the published semantics tree. It
 //! never caches a node, so it cannot act on one that has since been replaced.
 
+use std::borrow::Cow;
+
 use crate::geometry::LogicalPoint;
 use crate::tree::{ElementRef, Node, TreeRevision, WindowId};
 use crate::wire::{Checked, Role};
 
 /// How a locator's text criterion compares with a node's text.
 ///
-/// `{"match": "exact", "text": "Save"}`; `ignore_case` folds both sides by Unicode case
+/// `"Save"`, or in full `{"match": "exact", "text": "Save"}`: a bare string is the whole text,
+/// case-sensitive, and reads the same. `ignore_case` folds both sides by Unicode case
 /// first. There is no regular expression, so no regex engine enters a debug app (ADR-0238,
 /// "Alternatives").
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
-    serde(tag = "match", rename_all = "snake_case")
+    serde(tag = "match", rename_all = "snake_case", remote = "Self")
 )]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(
+    feature = "schemars",
+    derive(schemars::JsonSchema),
+    schemars(transform = or_the_whole_text)
+)]
 #[non_exhaustive]
 pub enum TextMatch {
     /// The whole text.
@@ -56,6 +63,62 @@ pub enum TextMatch {
         )]
         ignore_case: bool,
     },
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for TextMatch {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, s)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for TextMatch {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Whole;
+
+        impl<'de> serde::de::Visitor<'de> for Whole {
+            type Value = TextMatch;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(
+                    "the text, or {\"match\": \"exact\" | \"contains\" | \"prefix\", \"text\": …}",
+                )
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<TextMatch, E> {
+                Ok(TextMatch::exact(text))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, text: String) -> Result<TextMatch, E> {
+                Ok(TextMatch::exact(text))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<TextMatch, A::Error> {
+                TextMatch::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+
+        d.deserialize_any(Whole)
+    }
+}
+
+/// The schema of a [`TextMatch`] with the bare string it also reads: one more of the forms it is one of, so
+/// that what an older schema said of the others still stands.
+#[cfg(feature = "schemars")]
+fn or_the_whole_text(schema: &mut schemars::Schema) {
+    let text = schemars::json_schema!({
+        "type": "string",
+        "description": "The whole text, case-sensitive.",
+    });
+    schema
+        .get_mut("oneOf")
+        .and_then(|forms| forms.as_array_mut())
+        .expect("BUG: a tagged enum is one of its variants")
+        .push(text.into());
 }
 
 impl TextMatch {
@@ -287,6 +350,80 @@ pub struct Locator {
     pub pick: Pick,
 }
 
+/// What a [`Locator`] asks of one element. The tree an app holds and the [`Node`] it sends both answer it, so an
+/// element is matched by one rule wherever it is read.
+pub trait Described {
+    /// Its role.
+    fn role(&self) -> Role;
+    /// Its accessible name.
+    fn name(&self) -> Option<Cow<'_, str>>;
+    /// Its current value.
+    fn value(&self) -> Option<Cow<'_, str>>;
+    /// Its description.
+    fn description(&self) -> Option<Cow<'_, str>>;
+    /// The identifier its author gave it.
+    fn identifier(&self) -> Option<&str>;
+    /// Its checked state, where it has one.
+    fn checked(&self) -> Option<Checked>;
+    /// Whether it is disabled, itself or through an ancestor its reader knows of.
+    fn disabled(&self) -> bool;
+    /// Whether it holds the keyboard focus.
+    fn focused(&self) -> bool;
+    /// Whether it is expanded, where it can be.
+    fn expanded(&self) -> Option<bool>;
+    /// Whether it is selected, where it can be.
+    fn selected(&self) -> Option<bool>;
+}
+
+/// A node says of itself what the app wrote of it. It names no ancestor, so one that is disabled through an
+/// ancestor alone does not say so.
+impl Described for Node {
+    fn role(&self) -> Role {
+        self.role
+    }
+
+    fn name(&self) -> Option<Cow<'_, str>> {
+        self.name.as_deref().map(Cow::Borrowed)
+    }
+
+    fn value(&self) -> Option<Cow<'_, str>> {
+        self.value.as_deref().map(Cow::Borrowed)
+    }
+
+    fn description(&self) -> Option<Cow<'_, str>> {
+        self.description.as_deref().map(Cow::Borrowed)
+    }
+
+    fn identifier(&self) -> Option<&str> {
+        self.identifier.as_deref()
+    }
+
+    fn checked(&self) -> Option<Checked> {
+        self.checked
+    }
+
+    fn disabled(&self) -> bool {
+        self.disabled
+    }
+
+    fn focused(&self) -> bool {
+        self.focused
+    }
+
+    fn expanded(&self) -> Option<bool> {
+        self.expanded
+    }
+
+    fn selected(&self) -> Option<bool> {
+        self.selected
+    }
+}
+
+/// Whether `text` is there and what `criterion` asks for, when it asks for any.
+fn reads<'t>(criterion: Option<&TextMatch>, text: impl FnOnce() -> Option<Cow<'t, str>>) -> bool {
+    criterion.is_none_or(|criterion| text().is_some_and(|text| criterion.matches(&text)))
+}
+
 impl Locator {
     /// The root element of each window, or of the window [`Self::in_window`] names.
     #[must_use]
@@ -382,6 +519,44 @@ impl Locator {
     pub fn pick(mut self, pick: Pick) -> Self {
         self.pick = pick;
         self
+    }
+
+    /// Whether `element` meets each criterion that is told by the element alone: every one but
+    /// `window`, `root`, `within`, `has` and the `pick`, which [`Self::asks_of_one_element`] says there are none
+    /// of. Those that read a word come before those that read text.
+    #[must_use]
+    pub fn describes(&self, element: &impl Described) -> bool {
+        let StateFilter {
+            checked,
+            disabled,
+            focused,
+            expanded,
+            selected,
+        } = self.state;
+        self.role.is_none_or(|role| role == element.role())
+            && self
+                .identifier
+                .as_deref()
+                .is_none_or(|identifier| element.identifier() == Some(identifier))
+            && disabled.is_none_or(|disabled| disabled == element.disabled())
+            && focused.is_none_or(|focused| focused == element.focused())
+            && (checked.is_none() || checked == element.checked())
+            && (expanded.is_none() || expanded == element.expanded())
+            && (selected.is_none() || selected == element.selected())
+            && reads(self.name.as_ref(), || element.name())
+            && reads(self.value.as_ref(), || element.value())
+            && reads(self.description.as_ref(), || element.description())
+    }
+
+    /// Whether nothing is asked of where the element stands among others, so [`Self::describes`] says all there is
+    /// to say.
+    #[must_use]
+    pub fn asks_of_one_element(&self) -> bool {
+        self.window.is_none()
+            && !self.root
+            && self.within.is_none()
+            && self.has.is_none()
+            && self.pick == Pick::Strict
     }
 }
 
@@ -507,6 +682,49 @@ impl Matches {
     }
 }
 
+/// `element.locator`: the element to find a locator for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct LocatorParams {
+    /// The element.
+    pub element: ElementRef,
+}
+
+impl LocatorParams {
+    /// A locator for `element`.
+    #[must_use]
+    pub const fn new(element: ElementRef) -> Self {
+        Self { element }
+    }
+}
+
+/// What `element.locator` answers: a locator that resolves to the element asked about and to no
+/// other, so what was done by a handle can be written down for another run to do.
+///
+/// It names no window and reads no state and no value, which a run changes. Its `pick` is strict
+/// unless nothing the tree says tells the element from another like it: then it is the element's
+/// place among them (`nth`), which one more of them before it moves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct DerivedLocator {
+    /// The locator.
+    pub locator: Locator,
+    /// The revision of the window's tree it was derived on.
+    pub revision: TreeRevision,
+}
+
+impl DerivedLocator {
+    /// `locator`, derived on the tree at `revision`.
+    #[must_use]
+    pub const fn new(locator: Locator, revision: TreeRevision) -> Self {
+        Self { locator, revision }
+    }
+}
+
 /// How many candidates a strict locator that matches several elements names (ADR-0238 §3), and so
 /// the most matches a resolver needs reported ([`LocateParams::max_matches`]) to tell one match
 /// from several and name them: [`resolve_strict`] counts the rest from
@@ -520,7 +738,7 @@ pub struct Ambiguity {
     /// How many elements it matched, those not reported included.
     pub matched: usize,
     /// The outline line of each of the first [`STRICT_CANDIDATES`] matches
-    /// ([`outline`](crate::tree::outline)), to tell them apart.
+    /// ([`element_line`](fn@crate::tree::element_line)), a long text cut, to tell them apart.
     pub candidates: Vec<String>,
 }
 
@@ -548,11 +766,8 @@ pub fn resolve_strict<'m>(
     let candidates = reported
         .take(shown)
         .map(|found| {
-            crate::tree::outline(std::slice::from_ref(&found.node))
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_owned()
+            let line = crate::tree::element_line(&found.node, None, crate::tree::TextLimit::LEAST);
+            line.trim_end().to_owned()
         })
         .collect::<Vec<String>>();
     Err(Ambiguity {

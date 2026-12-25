@@ -546,7 +546,7 @@ impl BuildOwner {
     /// sliver requested or evicted a child, then delegates to
     /// [`PipelineOwner::run_frame`](flui_rendering::pipeline::PipelineOwner::run_frame)
     /// for the full
-    /// layout → compositing → paint → semantics sequence. `run_frame`'s own
+    /// layout → paint → semantics sequence. `run_frame`'s own
     /// `run_layout` is a no-op on the settled tree (it early-exits when the
     /// scheduler has no layout work), so the frame orchestrator is not
     /// duplicated here.
@@ -584,7 +584,7 @@ impl BuildOwner {
     /// The build-during-layout fixpoint of
     /// [`Self::run_frame_with_layout_builders`] alone: lay out and service
     /// layout builders and lazy slivers until the tree settles, without
-    /// compositing, painting or assembling semantics.
+    /// painting or assembling semantics.
     ///
     /// A frame that must act on the settled tree before paint — move focus off
     /// a node the build removed — runs this, does its work, and then

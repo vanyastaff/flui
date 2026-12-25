@@ -1,7 +1,7 @@
 //! The X11 text input against a stand-in IBus on a private bus.
 //!
 //! The test starts a `dbus-daemon` of its own (skipped when none is
-//! installed), where a stand-in owns `org.freedesktop.IBus` and serves its
+//! installed), where a stand-in owns IBus's portal and serves its
 //! input contexts. A window of the text input is focused by a synthetic
 //! `FocusIn`, its field is an in-memory store, and keys are handed to it as
 //! the input hands them: what the stand-in takes, commits and composes
@@ -15,10 +15,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use flui_foundation::sync::CrossThreadMutex;
@@ -32,31 +33,80 @@ use x11rb::protocol::xproto::{self, FocusInEvent, NotifyDetail, NotifyMode};
 use zbus::object_server::SignalEmitter;
 use zbus::{ObjectServer, OwnedObjectPath, Variant, interface};
 
-use super::bus::{Bus, CREATE_TIMEOUT, DBusDict, MAX_HEARD, MAX_WAITING, Reach};
+use super::bus::{Bus, CREATE_TIMEOUT, ContextId, DBusDict, MAX_HEARD, MAX_WAITING, Reach};
 use super::{WindowText, X11Ime};
 use crate::owner::linux::x11::{ForwardedKey, KeyTypist, LoopText, WindowRef, WindowScale, X11Key};
 use crate::text::TextInput;
-use crate::text::linux::input_context::{ANSWER_TIMEOUT, Daemon, MAX_HELD_KEYS};
+use crate::text::linux::input_context::{Daemon, Endpoint, MAX_HELD_KEYS};
+
+/// IBus's portal, as the session bus names it.
+const PORTAL: &str = "org.freedesktop.portal.IBus";
+
+/// Wait until `done`, failing after five seconds.
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn services() -> tempfile::TempDir {
+    tempfile::tempdir().expect("a directory for the services of a bus")
+}
 
 /// A private session bus, stopped when dropped.
 struct PrivateBus {
     daemon: Child,
     address: String,
+    /// Where it looks first for the services it starts.
+    _services: tempfile::TempDir,
 }
 
 impl PrivateBus {
     fn start() -> Option<Self> {
-        let mut daemon = Command::new("dbus-daemon")
+        Self::with_services(services())
+    }
+
+    /// A bus that knows IBus's portal as a service it starts. Started, the
+    /// service writes the file returned, and the bus waits for the portal's
+    /// name to be owned.
+    fn with_the_portal_installed() -> Option<(Self, PathBuf)> {
+        let services = services();
+        let started = services.path().join("started");
+        let directory = services.path().join("dbus-1/services");
+        std::fs::create_dir_all(&directory).expect("the services' directory");
+        std::fs::write(
+            directory.join(format!("{PORTAL}.service")),
+            format!(
+                "[D-BUS Service]\nName={PORTAL}\nExec=/bin/sh -c 'touch {}'\n",
+                started.display()
+            ),
+        )
+        .expect("the portal's service file");
+        Some((Self::with_services(services)?, started))
+    }
+
+    fn with_services(services: tempfile::TempDir) -> Option<Self> {
+        let daemon = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address"])
+            .env("XDG_DATA_HOME", services.path())
             .stdout(Stdio::piped())
-            .spawn()
-            .ok()?;
+            .spawn();
+        let Ok(mut daemon) = daemon else {
+            eprintln!("skipped: no dbus-daemon to host a stand-in for IBus");
+            return None;
+        };
         let mut address = String::new();
         BufReader::new(daemon.stdout.take()?)
             .read_line(&mut address)
             .ok()?;
         let address = address.trim().to_owned();
-        (!address.is_empty()).then_some(Self { daemon, address })
+        (!address.is_empty()).then_some(Self {
+            daemon,
+            address,
+            _services: services,
+        })
     }
 
     fn stop(&mut self) {
@@ -74,7 +124,7 @@ impl Drop for PrivateBus {
 /// What the stand-in heard, in order.
 type Heard = Arc<CrossThreadMutex<Vec<String>>>;
 
-/// The stand-in's `org.freedesktop.IBus`: it hands out input contexts.
+/// The stand-in's `org.freedesktop.IBus.Portal`: it hands out input contexts.
 struct StandInBus {
     heard: Heard,
     made: AtomicU32,
@@ -84,7 +134,7 @@ struct StandInBus {
     focus_delay: Arc<AtomicU64>,
 }
 
-#[interface(name = "org.freedesktop.IBus")]
+#[interface(name = "org.freedesktop.IBus.Portal")]
 impl StandInBus {
     async fn create_input_context(
         &self,
@@ -156,16 +206,25 @@ const ASKS: u32 = 'r' as u32;
 const FLOODS: u32 = 'm' as u32;
 const COMPOSES: u32 = 'p' as u32;
 const LATE: u32 = 'l' as u32;
+const COLD: u32 = 'k' as u32;
 const FORWARDS: u32 = 'f' as u32;
 const FORWARDS_LATE: u32 = 'g' as u32;
+
+/// How long a key waits for its answer here: less than an application's, as
+/// several cases wait it out.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long the stand-in takes to answer `c`: past what the bus task awaits.
+const SLOW_ANSWER: Duration = ANSWER_TIMEOUT.saturating_mul(3);
 
 /// What the stand-in's engine forwards for `f`: a shifted `F` on the
 /// kernel's key code of F (33).
 const FORWARDED: (u32, u32, u32) = ('F' as u32, 33, 1);
 
 /// One input context of the stand-in: an engine that commits "あ" for `a`,
-/// lets `b` through, answers `c` after a second, composes "にほ" for `p`,
-/// commits "遅" for `l` after 400 ms, deletes three characters before the
+/// lets `b` through, answers `c` after [`SLOW_ANSWER`], composes "にほ" for `p`,
+/// commits "寒" for `k` after half of [`ANSWER_TIMEOUT`] and "遅" for `l` after
+/// twice of it, deletes three characters before the
 /// cursor and one after for `x`, asks for the field for `r`, forwards a
 /// shifted `F` for `f` at once and a shifted `G` for `g` after 150 ms, and for `m`
 /// commits "x" more times than the owner queues before it answers.
@@ -204,11 +263,18 @@ impl StandInContext {
             }
             SLOW => {
                 // Handlers run on zbus's own executor.
-                async_io::Timer::after(Duration::from_secs(1)).await;
+                async_io::Timer::after(SLOW_ANSWER).await;
+                true
+            }
+            COLD if !release => {
+                async_io::Timer::after(ANSWER_TIMEOUT / 2).await;
+                Self::commit_text(&emitter, ibus_text("寒"))
+                    .await
+                    .expect("the stand-in commits");
                 true
             }
             LATE if !release => {
-                async_io::Timer::after(Duration::from_millis(400)).await;
+                async_io::Timer::after(ANSWER_TIMEOUT * 2).await;
                 Self::commit_text(&emitter, ibus_text("遅"))
                     .await
                     .expect("the stand-in commits late");
@@ -253,7 +319,7 @@ impl StandInContext {
                     .expect("the stand-in forwards a key");
                 true
             }
-            COMMITS | COMPOSES | DELETES | ASKS | FLOODS | FORWARDS | FORWARDS_LATE => true,
+            COMMITS | COMPOSES | COLD | DELETES | ASKS | FLOODS | FORWARDS | FORWARDS_LATE => true,
             _ => false,
         }
     }
@@ -355,6 +421,31 @@ impl KeyTypist for ForwardedKeys {
     }
 }
 
+/// Where IBus's portal is as the text input starts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Portal {
+    /// On the bus.
+    Runs,
+    /// A service the bus starts, in a session that names IBus.
+    Installed,
+}
+
+/// Where the bus task wakes the owner: it stops there while a test holds `shut`.
+struct WakeGate {
+    shut: CrossThreadMutex<()>,
+    /// The task came while it was shut.
+    stopped: AtomicBool,
+}
+
+impl WakeGate {
+    fn pass(&self) {
+        if self.shut.try_lock().is_none() {
+            self.stopped.store(true, Ordering::SeqCst);
+            drop(self.shut.lock());
+        }
+    }
+}
+
 /// The text input with one window, its field `store`, served by a stand-in
 /// IBus on a private bus.
 struct Rig {
@@ -373,14 +464,22 @@ struct Rig {
     create_delay: Arc<AtomicU64>,
     /// How long the stand-in takes to answer a focus, in milliseconds.
     focus_delay: Arc<AtomicU64>,
+    gate: Arc<WakeGate>,
 }
 
 impl Rig {
     fn start() -> Option<Self> {
-        let bus = PrivateBus::start().or_else(|| {
-            eprintln!("skipped: no dbus-daemon to host a stand-in for IBus");
-            None
-        })?;
+        Self::start_where(Portal::Runs)
+    }
+
+    fn start_where(portal: Portal) -> Option<Self> {
+        let (bus, started) = match portal {
+            Portal::Runs => (PrivateBus::start()?, None),
+            Portal::Installed => {
+                let (bus, started) = PrivateBus::with_the_portal_installed()?;
+                (bus, Some(started))
+            }
+        };
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -392,7 +491,6 @@ impl Rig {
         let server = runtime
             .block_on(
                 zbus::connection::Builder::address(bus.address.as_str())
-                    .name("org.freedesktop.IBus")
                     .serve_at(
                         "/org/freedesktop/IBus",
                         StandInBus {
@@ -404,12 +502,42 @@ impl Rig {
                     )
                     .build(),
             )
-            .expect("the stand-in owns IBus's name");
+            .expect("the stand-in serves on the bus");
+        let own_name = || {
+            runtime
+                .block_on(server.request_name(PORTAL))
+                .expect("the stand-in owns the portal's name");
+        };
+        if portal == Portal::Runs {
+            own_name();
+        }
         let reach = Reach::Address {
-            daemon: Daemon::IBus,
+            endpoint: Endpoint {
+                daemon: Daemon::IBus,
+                named: portal == Portal::Installed,
+            },
             address: bus.address.clone(),
         };
-        let ime = X11Ime::with_bus(None, Bus::start(runtime.handle(), reach, Box::new(|| {})));
+        let gate = Arc::new(WakeGate {
+            shut: CrossThreadMutex::new(()),
+            stopped: AtomicBool::new(false),
+        });
+        let ime = X11Ime::with_bus(
+            None,
+            Bus::start(
+                runtime.handle(),
+                reach,
+                ANSWER_TIMEOUT,
+                Box::new({
+                    let gate = Arc::clone(&gate);
+                    move || gate.pass()
+                }),
+            ),
+        );
+        if let Some(started) = started {
+            wait_for("the bus starts the portal", || started.exists());
+            own_name();
+        }
         let window = WindowRef {
             xid: 7,
             id: WindowId::try_from_raw(1).expect("a nonzero window id"),
@@ -444,6 +572,7 @@ impl Rig {
             typist,
             create_delay,
             focus_delay,
+            gate,
         };
         rig.ime.event(&focus(FocusInEvent {
             response_type: xproto::FOCUS_IN_EVENT,
@@ -469,6 +598,14 @@ impl Rig {
             assert!(Instant::now() < deadline, "timed out: {what}");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Leaves the owner's requests no room until what it answers drops.
+    fn falls_behind(&self) -> impl Sized + '_ {
+        self.settle("the task takes what it was sent", || {
+            self.ime.bus.all_room().is_some()
+        });
+        (self.ime.bus.all_room()).expect("nobody else asks for room")
     }
 
     /// How many things the stand-in heard start with `prefix`.
@@ -609,7 +746,7 @@ fn a_key_unanswered_in_time_goes_as_typed_and_keeps_its_place() {
     );
     rig.settle("the overdue key", || rig.delivered().len() == 2);
     assert!(
-        pressed.elapsed() < Duration::from_secs(1),
+        pressed.elapsed() < SLOW_ANSWER,
         "delivered at the deadline, not at the late answer"
     );
     assert!(pressed.elapsed() >= ANSWER_TIMEOUT);
@@ -618,7 +755,7 @@ fn a_key_unanswered_in_time_goes_as_typed_and_keeps_its_place() {
         [('c', String::new()), ('b', String::new())]
     );
     // The late answer that `c` was taken finds no key waiting.
-    std::thread::sleep(Duration::from_millis(1100));
+    std::thread::sleep(SLOW_ANSWER);
     rig.ime.deliver(Instant::now());
     rig.press('b');
     rig.settle("the next key", || rig.delivered().len() == 3);
@@ -695,6 +832,94 @@ fn a_panic_delivering_a_key_leaves_the_next_delivered() {
     );
     rig.press('b');
     rig.settle("the next key", || rig.delivered().len() == 4);
+}
+
+/// An engine that takes its time at the first key, loading its dictionary,
+/// still has the key: what it makes of it reaches the field, and the key is
+/// not typed.
+#[test]
+fn a_key_an_engine_answers_slowly_is_the_engines() {
+    let Some(rig) = Rig::start() else {
+        return;
+    };
+    rig.press('k');
+    rig.press('b');
+    rig.settle("the key behind it", || !rig.delivered().is_empty());
+    assert_eq!(rig.delivered(), [('b', "寒".to_owned())]);
+}
+
+/// A context is asked one thing at a time: the stand-in, as IBus, handles
+/// calls made at once in any order, and a key it takes its time over would
+/// come after the ones typed behind it.
+#[test]
+fn keys_typed_fast_reach_the_engine_in_their_order() {
+    let Some(rig) = Rig::start() else {
+        return;
+    };
+    rig.press('k');
+    rig.press('a');
+    rig.press('b');
+    rig.settle("the last key", || !rig.delivered().is_empty());
+    assert_eq!(rig.delivered(), [('b', "寒あ".to_owned())]);
+}
+
+/// What a field states keeps its place behind a key that waits: the engine
+/// decides on the key by the text it was typed into, not by the text after.
+#[test]
+fn a_change_of_the_field_after_a_key_is_told_after_it() {
+    let Some(rig) = Rig::start() else {
+        return;
+    };
+    rig.settle("the field told", || rig.heard_any("cursor"));
+    rig.press('k');
+    rig.settle("the first key asked", || rig.heard_any("key 107"));
+    let insert = |text| {
+        rig.store
+            .app_replace(Utf16Range::collapsed(Utf16Offset::new(0)), text);
+        rig.ime.deliver(Instant::now());
+    };
+    insert("one ");
+    rig.press('b');
+    insert("two ");
+    rig.settle("the field told after the key", || {
+        rig.heard_any("surrounding \"two ")
+    });
+    let heard = rig.heard.lock();
+    let at = |what: &str| heard.iter().position(|heard| heard.starts_with(what));
+    let turns = [
+        at("surrounding \"one "),
+        at("key 98"),
+        at("surrounding \"two "),
+    ];
+    assert!(
+        turns.iter().all(Option::is_some) && turns.is_sorted(),
+        "{heard:?}"
+    );
+}
+
+/// A field that changes while the input method still has a call to answer is
+/// told as it stands after it, not each change in turn.
+#[test]
+fn a_field_that_changes_meanwhile_is_told_as_it_stands() {
+    let Some(rig) = Rig::start() else {
+        return;
+    };
+    rig.settle("the field told", || rig.heard_any("cursor"));
+    rig.press('k');
+    rig.settle("the key asked", || rig.heard_any("key 107"));
+    for text in ["one ", "two ", "three "] {
+        rig.store
+            .app_replace(Utf16Range::collapsed(Utf16Offset::new(0)), text);
+        rig.ime.deliver(Instant::now());
+    }
+    rig.settle("the field told as it stands", || {
+        rig.heard_any("surrounding \"three two one \"")
+    });
+    assert!(
+        !rig.heard_any("surrounding \"one \"") && !rig.heard_any("surrounding \"two one \""),
+        "{:?}",
+        rig.heard.lock()
+    );
 }
 
 #[test]
@@ -800,11 +1025,11 @@ fn a_call_unanswered_in_time_is_given_up_on() {
     for _ in 0..3 {
         rig.press('c');
     }
-    rig.settle("the calls are sent", || awaited() == 3);
+    rig.settle("the first call is sent", || awaited() == 1);
     rig.settle("the calls are given up on", || awaited() == 0);
     assert!(
-        pressed.elapsed() < Duration::from_millis(900),
-        "given up on before the input method answers, a second after: {:?}",
+        pressed.elapsed() < SLOW_ANSWER,
+        "given up on before the input method answers: {:?}",
         pressed.elapsed()
     );
 }
@@ -817,20 +1042,31 @@ fn a_window_closed_while_the_bus_is_behind_still_destroys_its_context() {
     let Some(rig) = Rig::start() else {
         return;
     };
-    let context = rig
-        .ime
-        .ime(|ime| ime.by_id(rig.window.id).map(|held| held.wire.context.get()))
-        .expect("the window's context");
-    let mut full = false;
-    for _ in 0..1_000_000 {
-        if !rig.ime.bus.send(context, super::bus::Request::FocusOut) {
-            full = true;
-            break;
-        }
-    }
-    assert!(full, "the bus task fell behind");
+    let _room = rig.falls_behind();
     rig.ime.window_closed(rig.window);
     rig.settle("the context is destroyed", || rig.heard_any("destroy"));
+}
+
+/// What a field states while the bus task is behind is told once that has room for it, as
+/// the field stands.
+/// Red-check: drop what has no room, and the input method goes on by the text of before.
+#[test]
+fn a_field_that_changes_while_the_bus_is_behind_is_told_of_later() {
+    let Some(rig) = Rig::start() else {
+        return;
+    };
+    rig.settle("the field told", || rig.heard_any("cursor"));
+    let wire = rig
+        .ime
+        .ime(|ime| ime.by_id(rig.window.id).map(|held| Rc::clone(&held.wire)))
+        .expect("the window's wire");
+    let room = rig.falls_behind();
+    rig.store
+        .app_replace(Utf16Range::collapsed(Utf16Offset::new(0)), "a");
+    assert!(wire.owes(), "a state with no room for it");
+    drop(room);
+    let told = format!("surrounding \"{}\"", rig.store.text());
+    rig.settle("the field told as it stands", || rig.heard_any(&told));
 }
 
 /// The input method going mid-composition ends the composition in the
@@ -929,7 +1165,7 @@ fn a_composition_ends_as_the_input_method_leaves_a_running_bus() {
     rig.press('p');
     rig.settle("the preedit", || rig.store.composition().is_some());
     rig.runtime
-        .block_on(rig.server.release_name("org.freedesktop.IBus"))
+        .block_on(rig.server.release_name("org.freedesktop.portal.IBus"))
         .expect("the stand-in lets its name go");
     rig.settle("the composition ends", || rig.store.composition().is_none());
     let pressed = Instant::now();
@@ -971,6 +1207,51 @@ fn a_context_made_after_it_was_given_up_on_is_destroyed() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+    let before = rig.delivered().len();
+    rig.press('b');
+    assert_eq!(
+        rig.delivered().len(),
+        before + 1,
+        "no key waits on a context given up on"
+    );
+}
+
+/// A session that names IBus may have it running with its portal not started
+/// yet: the bus is asked to start the portal, and the field composes.
+#[test]
+fn the_portal_of_an_input_method_the_session_names_is_started() {
+    let Some(rig) = Rig::start_where(Portal::Installed) else {
+        return;
+    };
+    rig.press('a');
+    rig.settle("the commit", || rig.store.text() == "あ");
+}
+
+/// A session that names no input method starts none: IBus's portal is only
+/// one it could have.
+#[test]
+fn an_input_method_the_session_does_not_name_is_not_started() {
+    let Some((bus, started)) = PrivateBus::with_the_portal_installed() else {
+        return;
+    };
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let reach = Reach::Address {
+        endpoint: Endpoint {
+            daemon: Daemon::IBus,
+            named: false,
+        },
+        address: bus.address.clone(),
+    };
+    let text = Bus::start(runtime.handle(), reach, ANSWER_TIMEOUT, Box::new(|| {}));
+    let context = ContextId::default();
+    text.open(context, 7);
+    let mut heard = None;
+    wait_for("the context refused", || {
+        heard = text.inbox().take();
+        heard.is_some()
+    });
+    assert_eq!(heard, Some(super::bus::Heard::Lost(context)));
+    assert!(!started.exists(), "the bus started the portal");
 }
 
 /// A deletion the input method counts over a selection takes the selected
@@ -1097,7 +1378,10 @@ fn a_composition_left_for_another_field_resets_the_engine() {
 }
 
 /// A focus the bus could not take leaves the earlier field's edits fenced
-/// off until the focus, sent again once the bus takes it, is answered.
+/// off until the focus, sent again once the bus takes it, is answered. All that
+/// states the field waits and goes with it, in order: that it holds a password too.
+/// Red-check: drop what the bus has no room for, and the input method serves the
+/// password as the text before.
 #[test]
 fn an_edit_for_the_field_before_an_unsent_focus_reaches_no_field() {
     let Some(rig) = Rig::start() else {
@@ -1113,20 +1397,10 @@ fn an_edit_for_the_field_before_an_unsent_focus_reaches_no_field() {
         std::thread::sleep(Duration::from_millis(5));
     }
     std::thread::sleep(Duration::from_millis(100));
-    let context = rig
-        .ime
-        .ime(|ime| ime.by_id(rig.window.id).map(|held| held.wire.context.get()))
-        .expect("the window's context");
-    let mut full = false;
-    for _ in 0..1_000_000 {
-        if !rig.ime.bus.send(context, super::bus::Request::FocusOut) {
-            full = true;
-            break;
-        }
-    }
-    assert!(full, "the bus task fell behind");
+    let room = rig.falls_behind();
     let resets = rig.heard_count("reset");
     let next = InMemoryTextStore::new("");
+    next.set_protected(true);
     rig.text
         .client()
         .expect("the window's client")
@@ -1138,12 +1412,21 @@ fn an_edit_for_the_field_before_an_unsent_focus_reaches_no_field() {
         "",
         "the earlier field's commit reaches no field"
     );
+    drop(room);
     rig.settle("the next field's focus sent again", || {
         rig.heard_count("focus in") == 2
     });
     assert!(
         rig.heard_count("reset") > resets,
         "the engine is reset with the focus sent again"
+    );
+    rig.settle("the next field's purpose", || rig.heard_any("content 8 "));
+    let heard = rig.heard.lock().clone();
+    let last = |prefix| heard.iter().rposition(|heard| heard.starts_with(prefix));
+    assert!(
+        last("reset") < last("focus in") && last("focus in") < last("content 8 "),
+        "in order: {:?}",
+        &heard[heard.len().saturating_sub(6)..]
     );
 }
 
@@ -1216,40 +1499,38 @@ fn a_key_the_bus_refuses_mid_composition_reaches_a_field_no_longer_composing() {
         .ime
         .ime(|ime| ime.by_id(rig.window.id).map(|held| held.wire.context.get()))
         .expect("the window's context");
-    // The bus task may take a command between the queue filling and the
-    // key: the key is tried until the bus refuses it, which delivers it at
-    // once.
-    for _ in 0..20 {
-        let mut full = false;
-        for _ in 0..1_000_000 {
-            if !rig.ime.bus.send(context, super::bus::Request::FocusOut) {
-                full = true;
-                break;
-            }
-        }
-        assert!(full, "the bus task fell behind");
-        let composing = Rc::new(Cell::new(None));
-        let (seen, store) = (Rc::clone(&composing), Rc::clone(&rig.store));
-        rig.ime.key(X11Key {
-            window: rig.window,
-            keysym: u32::from('b'),
-            keycode: 38,
-            state: 0,
-            release: false,
-            time: 0,
-            deliver: Box::new(move || seen.set(Some(store.composition().is_some()))),
-        });
-        if let Some(composing) = composing.get() {
-            assert!(!composing, "the composition ends before the key goes");
-            return;
-        }
-        rig.settle("the key the bus took", || composing.get().is_some());
-        assert!(
-            rig.store.composition().is_some(),
-            "the composition stays for the next try"
-        );
-    }
-    panic!("the bus never refused the key");
+    // The task stops as it wakes the owner, for a context no window has, and
+    // takes nothing more: its queue, once full, is full for the key.
+    let shut = rig.gate.shut.lock();
+    let nobodys = (0..9).fold(context, |id, _| id.next());
+    rig.ime.bus.open(nobodys, rig.window.xid);
+    wait_for("the bus task stops", || {
+        rig.gate.stopped.load(Ordering::SeqCst)
+    });
+    let moved = super::bus::Request::Cursor {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    };
+    while rig.ime.bus.send(context, moved.clone()) {}
+    let composing = Rc::new(Cell::new(None));
+    let (seen, store) = (Rc::clone(&composing), Rc::clone(&rig.store));
+    rig.ime.key(X11Key {
+        window: rig.window,
+        keysym: u32::from('b'),
+        keycode: 38,
+        state: 0,
+        release: false,
+        time: 0,
+        deliver: Box::new(move || seen.set(Some(store.composition().is_some()))),
+    });
+    assert_eq!(
+        composing.get(),
+        Some(false),
+        "the key goes at once, and the composition ends before it"
+    );
+    drop(shut);
 }
 
 /// A focus the input method leaves unanswered retires its context: what it
@@ -1259,7 +1540,8 @@ fn a_focus_unanswered_in_time_retires_its_context() {
     let Some(rig) = Rig::start() else {
         return;
     };
-    rig.focus_delay.store(1_000, Ordering::SeqCst);
+    let unanswered = u64::try_from(SLOW_ANSWER.as_millis()).expect("a short delay");
+    rig.focus_delay.store(unanswered, Ordering::SeqCst);
     let next = InMemoryTextStore::new("");
     rig.text
         .client()

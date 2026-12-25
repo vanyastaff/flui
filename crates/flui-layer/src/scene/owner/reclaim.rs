@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use flui_foundation::panic::FirstPanic;
 use smallvec::SmallVec;
 
 use super::super::content::{BoundaryContent, Chunk};
@@ -17,12 +18,12 @@ pub(super) const RETIRING: usize = 2;
 /// The most emptied contents an owner keeps for the next repaint's boundaries
 /// and composited-layer updates: a repaint of a few hundred boundaries writes
 /// into none it allocates. Each holds at most `KEPT_STREAM_ROOM` stream and
-/// `KEPT_LAYER_ROOM` layer elements of room (`content.rs`), so the pool's
-/// room is bounded by this times their sum.
+/// `KEPT_LAYER_ROOM` layer elements and `KEPT_BLOCK_ROOM` blocks of room
+/// (`content.rs`), so the pool's room is bounded by this times their sum.
 pub(super) const SPARE_CONTENTS: usize = 512;
 
 /// How many of the newest spare contents that kept only layer room a
-/// composited-layer update reads for one with room for its layers: the cost of
+/// composited-layer update reads for the tightest that fits: the cost of
 /// finding one stays flat however many the owner holds.
 pub(super) const LAYER_SPARES_READ: usize = 16;
 
@@ -80,24 +81,31 @@ impl ReleasedContents {
             contents: spares,
             ..Reclaimed::default()
         };
+        // A content's destructors are a caller's, and one that panics keeps no other
+        // content from being let go: the first failure goes on once all are.
+        let mut failed = FirstPanic::default();
         // Versions first: a content a released version still names is held
         // alone only once that version is taken apart.
         for version in versions {
-            version.harvest(&mut reclaimed.versions);
+            version.harvest(&mut reclaimed.versions, &mut failed);
         }
         for mut content in contents {
-            let (Some(empty), Some(held)) = (empty.as_deref(), Arc::get_mut(&mut content)) else {
-                continue;
-            };
-            held.harvest_chunks(&mut reclaimed.chunks, SPARE_CHUNKS, KEPT_CHUNK_ROOM);
-            held.scrub(empty);
-            // One that kept no room saves a builder or a composited-layer
-            // update nothing but its `Arc`, and would hold a slot a roomier one
-            // needs.
-            if held.holds_room() && reclaimed.contents.len() < SPARE_CONTENTS {
-                reclaimed.contents.push(content);
-            }
+            failed.contain(|| {
+                let (Some(empty), Some(held)) = (empty.as_deref(), Arc::get_mut(&mut content))
+                else {
+                    return;
+                };
+                held.harvest_chunks(&mut reclaimed.chunks, SPARE_CHUNKS, KEPT_CHUNK_ROOM);
+                held.scrub(empty);
+                // One that kept no room saves a builder or a composited-layer
+                // update nothing but its `Arc`, and would hold a slot a roomier one
+                // needs.
+                if held.holds_room() && reclaimed.contents.len() < SPARE_CONTENTS {
+                    reclaimed.contents.push(content);
+                }
+            });
         }
+        failed.resume();
         reclaimed
     }
 }

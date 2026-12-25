@@ -3,6 +3,7 @@
 use std::ops::Deref;
 
 use flui_foundation::PresentationId;
+use flui_foundation::trail::Trail;
 use flui_protocol::session::ClientRole;
 use flui_protocol::tree::WindowId;
 use flui_view::dev_agent::{AgentWindow, WindowLease};
@@ -54,7 +55,7 @@ impl UiRuntime {
         presentation: PresentationId,
         role: ClientRole,
     ) -> Option<LeasedWindow> {
-        let window = self.dev_agent_window(presentation)?;
+        let window = self.dev_agent_window(presentation, &Trail::new())?;
         let mut asked = window.lease(role).ok()?;
         let _report = self.drain_commands();
         let lease = asked.try_take()?.ok()?;

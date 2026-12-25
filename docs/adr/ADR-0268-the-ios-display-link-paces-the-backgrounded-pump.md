@@ -1,6 +1,6 @@
 # ADR-0268: On iOS the display link paces the backgrounded pump, and the runner never sleeps on the main thread
 
-- **Status:** Accepted (2026-10-30)
+- **Status:** Superseded (2026-12-23)
 - **Date:** 2026-10-30
 - **Supersedes:** [ADR-0249](ADR-0249-the-android-loop-blocks-until-woken.md), its clause "iOS keeps
   its sleep", which kept the iOS half of [ADR-0058](ADR-0058-the-platform-paces-production-not-a-sleep.md)
@@ -8,7 +8,9 @@
 - **Related:** [ADR-0058](ADR-0058-the-platform-paces-production-not-a-sleep.md) (the platform paces
   production, not a sleep), [ADR-0249](ADR-0249-the-android-loop-blocks-until-woken.md) §4 (Android's
   `BackgroundPace` deadline)
-- **Superseded-by:** [ADR-0426](ADR-0426-a-frame-an-input-asks-for-while-the-vsync-source-is-idle-runs-at-once.md)
+- **Superseded-by:** [ADR-0507](ADR-0507-a-runtime-without-frames-is-served-by-the-owners-turn.md) whole: the owner's turn serves a runtime
+  without frames on every host, at one pace.
+  [ADR-0426](ADR-0426-a-frame-an-input-asks-for-while-the-vsync-source-is-idle-runs-at-once.md)
   for when the link pauses: on the first tick that finds no frame owed.
 
 ## Context and problem statement

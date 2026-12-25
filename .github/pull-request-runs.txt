@@ -1,0 +1,13 @@
+android-dex.yml on pull_request (paths: **/*.java **/*.dex **/*.dex.toml .github/workflows/android-dex.yml)
+android-dex.yml dex: 6
+ci.yml on pull_request
+ci.yml checks: 24
+ci.yml plan: 2
+ci.yml clippy: 3
+ci.yml test: 20, matrix: part: [workspace-1, workspace-2, native]
+ci.yml doc: 3
+ci.yml deps: 6
+ci.yml ci: 1
+docs.yml on pull_request (paths: book/** src/book.rs .github/workflows/docs.yml)
+docs.yml build: 4
+docs.yml samples: 4

@@ -191,8 +191,8 @@ own and name no upstream type (ADR-0089 §2). `Transform3d` and `Scene3dView` ar
 - Bad, because under a camera the GPU engine draws the card's subtree into an offscreen each frame
   and composites it through a per-fragment projective resample (ADR-0437), so text on a card
   magnified past twice its size softens; a turn about X or Y without a camera flattens onto the
-  plane and draws through the 2D pipelines. `docs/gaps.md` ("A canvas transform with a perspective
-  row draws nothing") states what is left.
+  plane and draws through the 2D pipelines. `docs/gaps.md` ("Nested 3D transforms flatten, and a
+  projected layer is read through one tap") states what is left.
 - Bad, because `Scene3dView` clones its scene into the tap callback on each layout; a `Scene3d`
   shares its meshes, so the copy is the instance list.
 - Neutral, because `CardScene3d` stays a canvas value with no widget: live content tilts through

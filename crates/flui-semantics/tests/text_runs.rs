@@ -5,11 +5,12 @@ use std::rc::Rc;
 
 use accesskit::{Action, ActionData, ActionRequest, NodeId, TextPosition, TextSelection, TreeId};
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::Rect;
+use flui_foundation::geometry::{Offset, Rect};
 use flui_semantics::{
     ActionCall, ActionDecodeError, MAX_RUN_CHARACTERS, SemanticsDiagnostic,
-    SemanticsIdentitySource, SemanticsRegionId, SemanticsRole, TextContent, TextRun, TextRunError,
-    TextRunParts, TextRunPosition, TextRunSelection, TreeUpdate,
+    SemanticsIdentitySource, SemanticsNode, SemanticsRegionId, SemanticsRole, SemanticsTree,
+    TextContent, TextRun, TextRunError, TextRunParts, TextRunPosition, TextRunSelection,
+    TreeUpdate, tree_to_update,
 };
 use std::cell::RefCell;
 
@@ -151,6 +152,46 @@ fn a_field_reads_by_character_word_and_line() {
     );
 }
 
+/// A field put into a space of its own keeps the place of its rect, of the
+/// rect a reveal scrolls to and of its runs in the window.
+#[test]
+fn a_field_in_a_space_of_its_own_lies_where_it_lay() {
+    let [in_the_window, in_its_own] = [Offset::ZERO, Offset::new(30.0, -400.0)].map(|space| {
+        let mut source = SemanticsIdentitySource::default();
+        let runs = vec![run("Hello", 0, 0, TextDirection::Ltr)];
+        let (text, _) = content(&mut source, runs, None);
+        let mut field = SemanticsNode::new().with_source_render_id(render_id(2, 5));
+        field.set_rect(Rect::from_ltwh(10.0, 10.0, 300.0, 40.0));
+        field.set_reveal_rect(Rect::from_ltwh(10.0, -90.0, 300.0, 140.0));
+        field.config_mut().set_role(SemanticsRole::TextInput);
+        field.config_mut().set_value("Hello");
+        field.config_mut().set_text_content(text);
+        field.enter_space(space);
+        field.set_origin(space);
+
+        let mut tree = SemanticsTree::new();
+        let field = tree.insert(field);
+        let window = SemanticsNode::new().with_source_render_id(render_id(1, 5));
+        let window = tree.insert_over(window, &[field]);
+        tree.set_root(Some(window));
+        let update = tree_to_update(&tree, None).expect("the tree has a root");
+        let consumer = accesskit_consumer::Tree::new(update, true);
+        let boxes = consumer
+            .state()
+            .node_by_tree_local_id(field_id(2), TreeId::ROOT)
+            .expect("the field is published")
+            .document_range()
+            .bounding_boxes();
+        (
+            tree.window_rect(field),
+            tree.window_reveal_rect(field),
+            boxes,
+        )
+    });
+    assert_eq!(in_the_window.2.len(), 1, "one run is one box");
+    assert_eq!(in_the_window, in_its_own);
+}
+
 /// Runs of one line link to each other, so a change of direction inside a
 /// line is not read as a line break.
 #[test]
@@ -228,7 +269,7 @@ fn a_selection_is_read_only_from_the_fields_own_runs() {
             c.set_text_content(first);
             c.add_action(
                 flui_semantics::SemanticsAction::SetTextSelection,
-                std::rc::Rc::new(|_| {}),
+                flui_semantics::SemanticsActionHandler::new(|_| {}),
             );
         },
         |c| {

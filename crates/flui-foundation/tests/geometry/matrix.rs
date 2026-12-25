@@ -105,6 +105,110 @@ fn checked_projection_preserves_the_local_plane_and_finite_extremes() {
         );
     }
 }
+/// A perspective row is read exactly from a finite matrix's `w` row
+/// (ADR-0465 §1): its x or y entry not zero, or its constant not positive.
+#[test]
+fn has_perspective_row_reads_the_w_row_of_a_finite_matrix() {
+    let with = |index: usize, value: f64| {
+        let mut matrix = Matrix4::identity();
+        matrix.m[index] = value;
+        matrix
+    };
+    let mut camera = Matrix4::identity();
+    camera.m[11] = -1.0 / 800.0;
+    let turned = camera * Matrix4::rotation_y(55.0_f64.to_radians());
+    let mut residue = Matrix4::identity();
+    residue.m[3] = 1e-17;
+    for (name, matrix, perspective) in [
+        ("identity", Matrix4::identity(), false),
+        ("w constant 2", with(15, 2.0), false),
+        ("w constant 0", with(15, 0.0), true),
+        ("w constant -1", with(15, -1.0), true),
+        ("w row reads x by 1e-17", residue, true),
+        ("w row reads y", with(7, 0.001), true),
+        ("camera over an unturned plane (m[11])", camera, false),
+        (
+            "turn about Y without a camera",
+            Matrix4::rotation_y(1.0),
+            false,
+        ),
+        ("camera over a turn about Y", turned, true),
+        ("NaN in the w row", with(3, f64::NAN), false),
+        ("infinite translation", with(12, f64::INFINITY), false),
+    ] {
+        assert_eq!(matrix.has_perspective_row(), perspective, "{name}");
+    }
+}
+
+/// A flattened matrix maps the plane as the matrix does and holds no depth, so
+/// a chain of them is the chain of layers the renderer draws (ADR-0437); one
+/// with a value that is not finite is answered as it is.
+#[test]
+fn flattened_maps_the_plane_as_the_matrix_does_and_drops_its_depth() {
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let mut doubled = Matrix4::translation(3.0, 4.0, 5.0) * Matrix4::rotation_z(0.3);
+    for entry in &mut doubled.m {
+        *entry *= 2.0;
+    }
+    let mut camera = Matrix4::identity();
+    camera.m[11] = -1.0 / 800.0;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    for (name, matrix) in [
+        ("identity", Matrix4::identity()),
+        (
+            "translation with a depth",
+            Matrix4::translation(3.0, 4.0, 5.0),
+        ),
+        ("turn about Y", Matrix4::rotation_y(quarter)),
+        ("turn about X", Matrix4::rotation_x(quarter)),
+        ("common scale of 2", doubled),
+        ("camera over a turn", camera * Matrix4::rotation_y(quarter)),
+    ] {
+        let flat = matrix.flattened();
+        for (x, y) in [(0.0, 0.0), (10.0, 0.0), (-7.0, 25.0)] {
+            let before = matrix.project_plane_point(x, y).expect("before the eye");
+            let after = flat.project_plane_point(x, y).expect("before the eye");
+            assert!(
+                near(before.0, after.0) && near(before.1, after.1),
+                "{name}: ({x}, {y}) lands at {before:?}, flattened at {after:?}"
+            );
+        }
+        let m = flat.m;
+        assert_eq!(
+            [m[2], m[6], m[8], m[9], m[10], m[11], m[14]],
+            [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            "{name}"
+        );
+        assert_eq!(flat.flattened(), flat, "{name}: flattened again");
+    }
+
+    assert_eq!(
+        doubled.flattened().m[15],
+        1.0,
+        "a common scale is divided out"
+    );
+    assert_eq!(
+        Matrix4::translation(3.0, 4.0, 5.0)
+            .flattened()
+            .as_translation(),
+        Some((3.0, 4.0))
+    );
+    let turn = Matrix4::rotation_y(quarter).flattened();
+    let (x, _) = (turn * turn).transform_point(100.0, 0.0);
+    assert!(near(x, 50.0), "two turns of 45° halve a width: {x}");
+
+    let infinite = Matrix4::translation(f64::INFINITY, 0.0, 5.0);
+    assert_eq!(infinite.flattened(), infinite);
+
+    let mut far = Matrix4::translation(20.0, 0.0, 0.0);
+    far.m[15] = 1e-307;
+    assert_eq!(
+        far.flattened(),
+        far,
+        "a constant whose quotient has no finite value stays beside what it divides"
+    );
+}
+
 #[test]
 fn matrix_tolerance_requires_finite_values() {
     crate::run_table(&[
@@ -230,4 +334,93 @@ fn matrix_inverse_requires_a_finite_computed_result() {
             underflowing_computed_determinant_refuses_inversion,
         ),
     ]);
+}
+
+/// The points of the plane one device pixel shows lie as far apart as
+/// `pixel_reach` answers and no farther: the corners of the pixel, taken back
+/// through the inverse, reach that far. Where nothing bounds them, or the plane
+/// has no area left, there is no answer.
+#[test]
+fn a_pixel_reaches_as_far_as_its_corners_do_through_the_inverse() {
+    let turn = Matrix4::rotation_z(std::f64::consts::FRAC_PI_4);
+    for (name, matrix) in [
+        ("identity", Matrix4::identity()),
+        ("a move", Matrix4::translation(30.0, -4.0, 5.0)),
+        ("a scale", Matrix4::scaling(0.5, -4.0, 1.0)),
+        ("a turn", turn),
+        (
+            "a turn of a stretch",
+            turn * Matrix4::scaling(10.0, 0.3, 1.0),
+        ),
+        (
+            "a stretch of a turn",
+            Matrix4::scaling(10.0, 0.3, 1.0) * turn,
+        ),
+        ("a shear", Matrix4::skew_2d(0.6, 0.0)),
+        (
+            "a turn out of the plane",
+            Matrix4::rotation_y(1.0).flattened(),
+        ),
+    ] {
+        let inverse = matrix.try_inverse().expect("a map of full rank");
+        let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+            .map(|(x, y)| inverse.transform_point(x, y));
+        let across = |of: fn(&(f64, f64)) -> f64| {
+            let (least, most) = corners
+                .iter()
+                .map(of)
+                .fold((f64::MAX, f64::MIN), |(least, most), at| {
+                    (least.min(at), most.max(at))
+                });
+            most - least
+        };
+        let (x, y) = matrix.pixel_reach().expect("a map of full rank");
+        assert!(
+            (x - across(|at| at.0)).abs() < 1e-9 && (y - across(|at| at.1)).abs() < 1e-9,
+            "{name}: ({x}, {y}), and the corners lie {corners:?}"
+        );
+    }
+
+    let mut doubled = Matrix4::scaling(2.0, 2.0, 2.0);
+    doubled.m[15] = 2.0;
+    assert_eq!(
+        doubled.pixel_reach(),
+        None,
+        "a common scale is not divided out"
+    );
+    assert_eq!(doubled.flattened().pixel_reach(), Some((1.0, 1.0)));
+    let mut perspective = Matrix4::identity();
+    perspective.m[3] = 0.001;
+    for (name, matrix) in [
+        ("a perspective", perspective),
+        ("a plane seen edge-on", Matrix4::scaling(0.0, 1.0, 1.0)),
+        (
+            "a scale past the largest `f64`",
+            Matrix4::scaling(1e200, 1e200, 1.0),
+        ),
+        ("not a number", Matrix4::scaling(f64::NAN, 1.0, 1.0)),
+    ] {
+        assert_eq!(matrix.pixel_reach(), None, "{name}");
+    }
+}
+
+/// A quarter turn is exact: a reader asking `m00 == 0.0` for a turned grid finds it, and it turns
+/// the way `rotation_z` does.
+#[test]
+fn a_quarter_turn_has_only_zeros_and_ones() {
+    for turns in -5..=8 {
+        let exact = Matrix4::quarter_turns(turns);
+        let near = Matrix4::rotation_z(std::f64::consts::FRAC_PI_2 * f64::from(turns));
+        for (exact, near) in exact
+            .to_col_major_array()
+            .iter()
+            .zip(near.to_col_major_array())
+        {
+            assert!([-1.0, 0.0, 1.0].contains(exact), "{turns} turns: {exact}");
+            assert!(
+                (exact - near).abs() < 1e-12,
+                "{turns} turns: {exact} for {near}"
+            );
+        }
+    }
 }

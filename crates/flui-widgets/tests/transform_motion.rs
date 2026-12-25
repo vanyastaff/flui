@@ -36,7 +36,11 @@ const PAGE: f64 = 300.0;
 /// transform painted as an offset states none.
 pub(crate) fn stated_motions(t: &mut Tester) -> Vec<Motion> {
     fn motion_of(effects: &flui_rendering::traits::PaintEffects) -> Option<Motion> {
-        effects.transform.map(|transform| transform.motion())
+        // A stated track moves until the raster side reports it settled.
+        match &effects.track {
+            Some(_) => Some(Motion::Moving),
+            None => effects.transform.map(|transform| transform.motion()),
+        }
     }
     let mut frame = t.frame();
     let mut motions: Vec<Motion> = frame

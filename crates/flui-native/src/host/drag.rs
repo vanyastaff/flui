@@ -10,14 +10,7 @@
 /// list (`XdndTypeList`, a format enumerator, `ClipDescription`,
 /// `DataTransfer.types`) or one event at a time (`wl_data_offer.offer`, where
 /// a repeated name counts too). Far more than any toolkit offers.
-#[cfg(any(
-    windows,
-    target_os = "android",
-    target_arch = "wasm32",
-    x11_host,
-    wayland_host,
-    test
-))]
+#[cfg(any(named_types, test))]
 pub(crate) const MAX_OFFERED_TYPES: usize = 100;
 
 /// The longest type name read, in bytes. A media type's type and subtype are
@@ -25,12 +18,5 @@ pub(crate) const MAX_OFFERED_TYPES: usize = 100;
 /// clipboard format's name at most 255, so a longer name names nothing a host
 /// offers: among the first [`MAX_OFFERED_TYPES`], it is left out before it is
 /// copied, and it counts toward them.
-#[cfg(any(
-    windows,
-    target_os = "android",
-    target_arch = "wasm32",
-    x11_host,
-    wayland_host,
-    test
-))]
+#[cfg(any(named_types, test))]
 pub(crate) const MAX_TYPE_LEN: usize = 255;

@@ -1,7 +1,10 @@
 # ADR-0406: A failure names its layer: every seam of a frame has a record, and a retained result is held to its recomputation
 
 - **Status:** Accepted (2026-11-30)
+- **Superseded-by:** [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
+  for §4 only where it names `check_predictions`
 - **Date:** 2026-11-30
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Related:** [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
   (the tester and `Frame` this record adds reads and one verb to, and the renderer seam of its §6,
   to which §5 adds; its `Settled`, its end checks
@@ -22,7 +25,8 @@
 - **Revised:** 2026-12-01 — the `Semantics` record is the semantics tree the pipeline assembled
   (`flui_rendering::testing::seam::semantics`), held while the window's semantics are on, not the
   agent's outline, which prints ids the process mints and no geometry; `FrameCapture::write`
-  replaces the capture a directory holds and refuses a directory that holds anything else
+  replaces the capture a directory holds and refuses a directory that holds anything else.
+  2026-12-23: the lane that runs the readbacks on GL (§5) is the full lane, not every run of main
 - **Sources:** `flutter/flutter@3.50.1` (commit `ae9b586f`) `packages/flutter`,
   `packages/flutter_test`; cited inline
 
@@ -281,7 +285,7 @@ pub struct Recomputation {
 
 The recomputation is the reassemble a hot reload runs, through the command a reload sends
 (`UiCommandSender::request_reassemble`): it renews the scene so that the next frame paints from
-the root, rebuilds every element with its state kept, and marks layout, compositing bits, paint
+the root, rebuilds every element with its state kept, and marks layout, paint
 and semantics on every render object. It is one existing path, so no layer gains a second way to
 discard what it kept.
 
@@ -305,7 +309,7 @@ frame's. Where one does not, §2's rule names the layer:
 | `Build` | a `build` that is not a function of its inputs |
 | `Configuration` | an element that did not rebuild when what it reads changed, or did not hand its render object the new value |
 | `Layout` | a layout mark not made, or a layout cache that outlived its input |
-| `Paint` | a paint or compositing-bits mark not made |
+| `Paint` | a paint mark not made |
 | `Semantics` | a semantics mark not made |
 | `Scene` | a scene node the patch left stale |
 | `Pixels` | what the engine kept (§5): a recording replayed after its content changed, or a partial frame whose damage left a changed pixel as it was |
@@ -425,7 +429,7 @@ frame's. The engine's part of a failure is then one of four rows:
 | A frame's raster counts (`FrameReport::raster`) moved and its other counts did not | the engine's work for a frame: what it entered, culled, recorded and replayed, and the context's pipelines built and recordings evicted since the previous report |
 
 The third row's adapter question is asked of a second backend. The pull-request lane runs the
-engine's readbacks on Vulkan, and the main lane runs them on GL as well
+engine's readbacks on Vulkan, and the full lane runs them on GL as well
 (`.github/workflows/ci.yml`, "GPU readbacks on GL"; `gh workflow run CI --ref <branch>` for a
 branch, `WGPU_BACKEND=gl` on a desk). Both are Mesa's software rasterizers: a frame both get wrong
 in the same pixels rules out one backend's translation of a shader, not a fault the two share,
@@ -490,7 +494,7 @@ the record of the seams the layer reads, taken from the capture of the failure. 
 behaviour an application saw was pinned by no test, a scenario of the widget is added as well, not
 instead.
 
-[`AGENTS.md`](../../AGENTS.md), "Definition of Done", states the rule, and the readers of "Before a
+[The rules for tests](../agents/tests.md#rules-a-reader-holds) state it, and the readers of "Before a
 merge" hold it (ADR-0371): the mutation run over the change's own lines shows that some test fails
 without the fix, and a reader checks that the test is the fixed crate's own.
 

@@ -571,13 +571,13 @@ fn the_system_plugin_provides_the_shell_on_windows_the_portal_on_linux_and_refus
     type Expected = Result<(), UnsupportedReason>;
     let not_yet = Err(UnsupportedReason::NotYetOnThisHost);
     let for_good = Err(UnsupportedReason::NotOnThisPlatform);
-    // The headless host names no application, and the Linux launcher entry
-    // is named by the application's id.
+    // The headless host names no application, and the Linux launcher entry and
+    // the desktops' secrets are named by the application's id.
     let unnamed = Err(UnsupportedReason::NotDeclared {
         what: "the application id ([app] id in flui.toml)",
     });
     // Each service: how Windows, Linux and any other host answer.
-    let cases: [(&str, Expected, [Expected; 3]); 10] = [
+    let cases: [(&str, Expected, [Expected; 3]); 11] = [
         (
             "launcher",
             provided::<LauncherCapability>(),
@@ -626,7 +626,12 @@ fn the_system_plugin_provides_the_shell_on_windows_the_portal_on_linux_and_refus
         (
             "system information",
             provided::<flui_system::os::OsCapability>(),
-            [Ok(()), not_yet, not_yet],
+            [Ok(()), Ok(()), not_yet],
+        ),
+        (
+            "secrets",
+            provided::<flui_system::secrets::SecretCapability>(),
+            [unnamed, unnamed, not_yet],
         ),
     ];
     for (service, answered, [on_windows, on_linux, elsewhere]) in cases {

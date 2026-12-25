@@ -1,6 +1,6 @@
 //! The static iOS-style navigation bar.
 
-use flui_sdk::foundation::TextDirection;
+use flui_sdk::foundation::{CreationSite, TextDirection};
 use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::Alignment;
 use flui_sdk::painting::styling::{Border, BorderSide, BorderStyle, Color};
@@ -83,12 +83,15 @@ pub struct CupertinoNavigationBar {
     trailing: Option<BoxedView>,
     background_color: Option<CupertinoColor>,
     border: BarBorder,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl CupertinoNavigationBar {
     /// A bar with no leading/middle/trailing, the theme's
     /// `bar_background_color`, and the default hairline bottom border.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             leading: None,
@@ -96,6 +99,7 @@ impl CupertinoNavigationBar {
             trailing: None,
             background_color: None,
             border: BarBorder::Hairline,
+            site: CreationSite::here(),
         }
     }
 
@@ -147,6 +151,7 @@ impl CupertinoNavigationBar {
 }
 
 impl Default for CupertinoNavigationBar {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }

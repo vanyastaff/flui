@@ -529,6 +529,10 @@ impl TextStore for DropHook {
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
     }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
+    }
     fn set_commit_gate(&self, gate: CommitGate) {
         self.inner.set_commit_gate(gate);
     }
@@ -1427,6 +1431,30 @@ fn editable_blur_during_preedit_pull() {
     );
 }
 
+/// A press places the caret and then raises the failure its change caused,
+/// and the next press is followed as usual.
+fn editable_press_raises_its_listeners_failure() {
+    use flui_foundation::Listenable;
+
+    let controller = TextEditingController::with_text("ab");
+    let harness = mount_with_ime(EditableText::new(
+        controller.clone(),
+        FocusNode::with_debug_label("pressed"),
+    ));
+    let listener = controller.listen(Rc::new(|| panic!("listener failure")));
+    assert_eq!(
+        raised(|| harness.dispatch_pointer_down(1.0, 5.0)).as_deref(),
+        Some("listener failure")
+    );
+    assert_eq!(controller.caret_byte_offset(), 0, "the caret is placed");
+    listener.detach();
+    harness.dispatch_pointer_up(1.0, 5.0);
+
+    controller.set_caret_byte_offset(2);
+    harness.dispatch_pointer_down(1.0, 5.0);
+    assert_eq!(controller.caret_byte_offset(), 0, "the next press");
+}
+
 fn editable_blur_during_preedit_push() {
     editable_blur_during_preedit(
         mount_with_push_ime,
@@ -1766,6 +1794,10 @@ const ROWS: &[(&str, fn())] = &[
     (
         "editable: a blur during preedit whose commit's on_changed panics (push)",
         editable_blur_during_preedit_push,
+    ),
+    (
+        "editable: a press whose caret change makes a listener panic",
+        editable_press_raises_its_listeners_failure,
     ),
 ];
 
@@ -2262,6 +2294,10 @@ impl TextStore for RefusesGate {
     fn run_deferred_grants(&self) -> usize {
         self.0.run_deferred_grants()
     }
+
+    fn pending_grants(&self) -> usize {
+        self.0.pending_grants()
+    }
     fn set_commit_gate(&self, _: CommitGate) {
         panic!("store failure installing the gate");
     }
@@ -2316,6 +2352,10 @@ impl TextStore for ParksTakingTheGate {
     }
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
+    }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
     }
     fn set_commit_gate(&self, gate: CommitGate) {
         park_through(&self.other, "parked while taking the gate");
@@ -2399,6 +2439,10 @@ impl TextStore for ParksWhileUnwinding {
     }
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
+    }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
     }
     fn set_commit_gate(&self, _: CommitGate) {
         let _cleanup = ParksWhenDropped(Rc::clone(&self.other));
@@ -2512,6 +2556,10 @@ impl TextStore for Refuses {
         Err(TextStoreError::Detached)
     }
     fn run_deferred_grants(&self) -> usize {
+        0
+    }
+
+    fn pending_grants(&self) -> usize {
         0
     }
     fn set_commit_gate(&self, _: CommitGate) {}

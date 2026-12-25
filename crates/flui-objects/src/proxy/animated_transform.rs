@@ -49,13 +49,13 @@
 //!
 //! # A track
 //!
-//! A translation can be stated as a whole motion with
-//! [`RenderAnimatedTransform::set_track`] (ADR-0439 §2). The node keeps the track in the
-//! units of its value and draws it in logical pixels at the size and pixel ratio of its
-//! last layout: the layer carries the drawn track over the cached sample, the raster side
-//! samples it at each of its ticks with no frame from this tree, and the hit test reads it
-//! at the time it asks about. When the raster side reports the track settled
-//! ([`RenderBox::track_settled`]) the node drops the drawn copy and paints the sample alone.
+//! The motion of the value can be stated whole with [`RenderAnimatedTransform::set_track`]
+//! (ADR-0439 §2). The node keeps the track in the units of its value and draws it as a matrix
+//! at the size and pixel ratio of its last layout: the layer carries the drawn track in place
+//! of the cached sample, the raster side samples it at each of its ticks with no frame from
+//! this tree, and the hit test reads it at the time it asks about. When the raster side reports
+//! the track settled ([`RenderBox::track_settled`]) the node drops the drawn copy and paints
+//! the sample, which the animation holds at the track's rest.
 //!
 //! # Ownership
 //!
@@ -72,9 +72,9 @@ use std::sync::Arc;
 
 use flui_animation::{Animation, ProxyAnimation};
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Matrix4, Offset, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Size};
 use flui_foundation::{Single, panic::FirstPanic};
-use flui_layer::{TrackTime, TransformTrack};
+use flui_layer::{MotionTrack, TrackTime, TransformTrack};
 use flui_rendering::{
     RenderUpdateImpact,
     context::{BoxHitTestContext, BoxLayoutContext, PaintContext},
@@ -122,6 +122,30 @@ pub enum TransformMotion {
         /// The offset, in logical pixels.
         offset: ProxyAnimation<Offset<f64>>,
     },
+}
+
+/// The whole motion of an animated value in that value's units: of what a [`TransformMotion`]
+/// follows, or of an alpha.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "an animated value is one number or two"
+)]
+pub enum ValueTrack {
+    /// Of a scale factor, a count of turns or an alpha.
+    Scalar(MotionTrack),
+    /// Of an offset, across and down.
+    Pair(MotionTrack, MotionTrack),
+}
+
+impl ValueTrack {
+    /// The value it comes to rest at, the second of a scalar zero.
+    fn rest(&self) -> (f64, f64) {
+        match self {
+            Self::Scalar(track) => (track.rest(), 0.0),
+            Self::Pair(first, second) => (first.rest(), second.rest()),
+        }
+    }
 }
 
 /// The motion's kind without its animation: what the matrix computation
@@ -283,12 +307,6 @@ fn classify_matrix(m: &Matrix4) -> Class {
     }
 }
 
-/// The translation `track` adds at `at`.
-fn tracked_at(track: &TransformTrack, at: TrackTime) -> Matrix4 {
-    let offset = track.offset_at(at);
-    Matrix4::translation(offset.dx, offset.dy, 0.0)
-}
-
 fn finite(sample: (f64, f64)) -> Option<(f64, f64)> {
     (sample.0.is_finite() && sample.1.is_finite()).then_some(sample)
 }
@@ -425,7 +443,7 @@ fn commit(
         flui_rendering::RenderUpdateImpact::NONE
     };
     let impact = if in_flight || value_changed {
-        layer_impact | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+        layer_impact | flui_rendering::RenderUpdateImpact::SEMANTICS
     } else {
         layer_impact
     };
@@ -473,11 +491,11 @@ pub struct RenderAnimatedTransform {
     transform_hit_tests: bool,
     has_child: bool,
     listener_id: Option<RenderSubscription>,
-    /// The track the translation follows over the animation's value, in that value's units
-    /// (ADR-0439 §2), as [`set_track`](Self::set_track) stated it; kept after it settles, so
-    /// the same track stated again changes nothing.
-    track: Option<TransformTrack>,
-    /// `track` in logical pixels at the size and pixel ratio of the last layout: what the
+    /// The track the value follows to the one the animation holds (ADR-0439 §2), as
+    /// [`set_track`](Self::set_track) stated it; kept after it settles, so the same track
+    /// stated again changes nothing.
+    track: Option<ValueTrack>,
+    /// `track` as a matrix at the size and pixel ratio of the last layout: what the
     /// node's layer carries and its hit test reads. `None` without a track, and once the
     /// raster side reported it settled ([`RenderBox::track_settled`]).
     drawn: Option<Arc<TransformTrack>>,
@@ -534,62 +552,95 @@ impl RenderAnimatedTransform {
     }
 
     /// Sets the reading direction a [`TransformMotion::Slide`] mirrors `dx`
-    /// against. A change repaints and re-places the subtree's semantics; other motions
+    /// against. A change repaints and moves the subtree's semantics; other motions
     /// ignore it and report no impact.
     pub fn set_text_direction(&mut self, direction: TextDirection) -> RenderUpdateImpact {
         match self.kind {
             Kind::Slide(current) if current != direction => {
                 self.kind = Kind::Slide(direction);
-                RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS_GEOMETRY
+                if self.drawn.is_some() {
+                    self.drawn = self.track_over(self.cell.size());
+                }
+                RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
             }
             _ => RenderUpdateImpact::NONE,
         }
     }
 
-    /// States the whole motion of a translation over the animation's value, or takes it back
-    /// with `None` (ADR-0439 §2): the node's layer carries it, the raster side samples it at
-    /// each of its ticks with no frame from this tree, and the hit test reads it at the time it
-    /// asks about. The track is in the units of the motion's value: fractions of the node's
-    /// size for a [`TransformMotion::Slide`] (its `dx` mirrored under
-    /// [`TextDirection::Rtl`]), logical pixels for a [`TransformMotion::Translate`]. A scale
-    /// or a rotation has no translation to follow and takes no track.
+    /// States the whole motion of the value, or takes it back with `None` (ADR-0439 §2): the
+    /// node's layer carries it, the raster side samples it at each of its ticks with no frame
+    /// from this tree, and the hit test reads it at the time it asks about. The track is in
+    /// the units of the motion's value: fractions of the node's size for a
+    /// [`TransformMotion::Slide`] (its `dx` mirrored under [`TextDirection::Rtl`]), logical
+    /// pixels for a [`TransformMotion::Translate`], a factor or turns for the other two.
     ///
-    /// The value the animation holds is where the track comes to rest relative to: a widget
-    /// that lowers a run to a track holds its animation at the run's target and states the
-    /// track from the shown value to it. The same track stated again changes nothing, also
-    /// after it settled.
-    pub fn set_track(&mut self, track: Option<TransformTrack>) -> RenderUpdateImpact {
-        if matches!(self.kind, Kind::Scale | Kind::Rotation) || self.track == track {
+    /// The track takes the place of the animation's value until it settles: a widget that
+    /// lowers a run to a track holds its animation at the run's target and states the track
+    /// from the shown value to it. The same track stated again changes nothing, also after it
+    /// settled. A track of another shape than the value (a [`ValueTrack::Pair`] for a scale)
+    /// is refused with a warning, and the animation draws.
+    pub fn set_track(&mut self, track: Option<ValueTrack>) -> RenderUpdateImpact {
+        if self.track == track {
             return RenderUpdateImpact::NONE;
         }
         let before = self.owns_layer();
         self.track = track;
-        self.drawn = self.track_in_pixels(self.cell.size());
+        self.drawn = self.track_over(self.cell.size());
         if before && self.owns_layer() {
-            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS_GEOMETRY
+            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS
         } else {
-            RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS_GEOMETRY
+            RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
         }
     }
 
-    /// The track the node's layer carries, in logical pixels: `None` without a track, and
+    /// The track the node's layer carries, in its own space: `None` without a track, and
     /// once the raster side drew it settled.
     #[must_use]
     pub fn drawn_track(&self) -> Option<&TransformTrack> {
         self.drawn.as_deref()
     }
 
-    /// The stated track in logical pixels at `size`, at rest within half a device pixel. A
-    /// track that cannot be scaled (a size or a value that is not finite) draws nothing.
-    fn track_in_pixels(&self, size: Size) -> Option<Arc<TransformTrack>> {
-        let track = self.track.as_ref()?;
-        let (sx, sy) = match self.kind {
-            Kind::Slide(TextDirection::Rtl) => (-size.width, size.height),
-            Kind::Slide(TextDirection::Ltr) => (size.width, size.height),
-            Kind::Translate | Kind::Scale | Kind::Rotation => (1.0, 1.0),
+    /// The stated track over `size`, at rest once no corner of the node is half a device
+    /// pixel from where it stops. A track that cannot be drawn (a size or a value that is not
+    /// finite, a shape that is not the value's) leaves the animation to draw.
+    fn track_over(&self, size: Size) -> Option<Arc<TransformTrack>> {
+        let near = 0.5 / self.ratio;
+        let translation = |x: MotionTrack, y: MotionTrack, (sx, sy): (f64, f64)| {
+            let (x, y) = (x.try_scaled(sx, near)?, y.try_scaled(sy, near)?);
+            Ok(TransformTrack::translation(x, y))
         };
-        match track.try_scaled(sx, sy, 0.5 / self.ratio) {
-            Ok(pixels) => Some(Arc::new(pixels)),
+        let centre = Point::new(size.width / 2.0, size.height / 2.0);
+        // The corner is the farthest point of the node. What a child draws outside a small one
+        // is taken to reach `OUTSIDE`: told by its own size, a spring over a node of a pixel
+        // would be at rest half-way.
+        const OUTSIDE: f64 = 50.0;
+        let corner = centre.x.hypot(centre.y).max(OUTSIDE);
+        let drawn = match (self.kind, *self.track.as_ref()?) {
+            (Kind::Slide(direction), ValueTrack::Pair(x, y)) => {
+                let across = match direction {
+                    TextDirection::Rtl => -size.width,
+                    TextDirection::Ltr => size.width,
+                };
+                translation(x, y, (across, size.height))
+            }
+            (Kind::Translate, ValueTrack::Pair(x, y)) => translation(x, y, (1.0, 1.0)),
+            (Kind::Scale, ValueTrack::Scalar(factor)) => factor
+                .try_scaled(1.0, near / corner)
+                .map(|factor| TransformTrack::scale(factor, centre)),
+            (Kind::Rotation, ValueTrack::Scalar(turns)) => turns
+                .try_scaled(1.0, near / (TAU * corner))
+                .map(|turns| TransformTrack::rotation(turns, centre)),
+            (kind, track) => {
+                tracing::warn!(
+                    ?kind,
+                    ?track,
+                    "RenderAnimatedTransform: a track of another shape"
+                );
+                return None;
+            }
+        };
+        match drawn {
+            Ok(drawn) => Some(Arc::new(drawn)),
             Err(error) => {
                 tracing::warn!(%error, "RenderAnimatedTransform: a track it cannot draw");
                 None
@@ -654,8 +705,7 @@ impl flui_foundation::inspect::Inspect for RenderAnimatedTransform {
             out.field("second", &second);
         }
         if let Some(drawn) = &self.drawn {
-            out.field("track_rest", &drawn.rest())
-                .unit(flui_foundation::inspect::Unit::LogicalPx);
+            out.field("track_rest", &drawn.matrix_at(TrackTime::REST));
         }
         out.field("transform_hit_tests", &self.transform_hit_tests)
             .default(&true);
@@ -683,7 +733,7 @@ impl RenderBox for RenderAnimatedTransform {
         // reported settled stays off the layer.
         self.ratio = ctx.device_pixel_ratio().get();
         if self.drawn.is_some() {
-            self.drawn = self.track_in_pixels(size);
+            self.drawn = self.track_over(size);
         }
         Ok(size)
     }
@@ -705,7 +755,8 @@ impl RenderBox for RenderAnimatedTransform {
     }
 
     fn skip_paint(&self) -> bool {
-        self.current(self.cell.size()).0 == Class::Degenerate
+        // A drawn track that rests at nothing still shows the child on its way there.
+        self.drawn.is_none() && self.current(self.cell.size()).0 == Class::Degenerate
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
@@ -720,25 +771,22 @@ impl RenderBox for RenderAnimatedTransform {
         if !self.has_child {
             return PaintEffects::NONE;
         }
+        if let Some(drawn) = &self.drawn {
+            // The layer carries the track whatever the sample, one that rests at the identity
+            // or at nothing included: its place changes with time alone, which no repaint of
+            // this tree states.
+            let mut effects = PaintEffects::NONE;
+            effects.track = Some(Arc::clone(drawn));
+            return effects;
+        }
         // One read of the cached pair: the matrix and the motion it states
         // come from the same sample.
         let reading = self.cell.reading();
-        match (
-            Self::class_and_matrix(self.kind, reading.value, size),
-            &self.drawn,
-        ) {
-            ((Class::Layered | Class::Identity, matrix), Some(drawn)) => {
-                // The layer carries the track whatever the sample, the identity included: its
-                // place changes with time alone, which no repaint of this tree states.
-                let mut effects =
-                    PaintEffects::NONE.with_transform(paint_transform(matrix, Motion::Moving));
-                effects.track = Some(Arc::clone(drawn));
-                effects
-            }
-            ((Class::Layered, matrix), None) => {
+        match Self::class_and_matrix(self.kind, reading.value, size) {
+            (Class::Layered, matrix) => {
                 PaintEffects::NONE.with_transform(paint_transform(matrix, reading.motion))
             }
-            ((Class::Degenerate, _), _) | ((Class::Identity, _), None) => PaintEffects::NONE,
+            (Class::Degenerate | Class::Identity, _) => PaintEffects::NONE,
         }
     }
 
@@ -749,14 +797,17 @@ impl RenderBox for RenderAnimatedTransform {
         size: Size,
         transform: &mut Matrix4,
     ) {
-        // A coordinate query names no time: a drawn track is read at rest.
-        if let Some(drawn) = &self.drawn {
-            *transform *= tracked_at(drawn, TrackTime::REST);
-        }
         // A singular matrix composes (the child maps to a point); an
         // overflowed one is left out, so coordinate conversion falls back to
         // the untransformed position instead of publishing NaN or infinity.
-        let (class, matrix) = self.current(size);
+        // A coordinate query names no time: a drawn track is read at rest.
+        let (class, matrix) = match &self.drawn {
+            Some(drawn) => {
+                let matrix = drawn.matrix_at(TrackTime::REST);
+                (classify_matrix(&matrix), matrix)
+            }
+            None => self.current(size),
+        };
         if class != Class::Identity && is_finite(&matrix) {
             *transform *= matrix;
         }
@@ -773,27 +824,28 @@ impl RenderBox for RenderAnimatedTransform {
         if !self.transform_hit_tests {
             return None;
         }
-        match (self.current(size), &self.drawn) {
+        if let Some(drawn) = &self.drawn {
             // The track is read at the time the hit test asks about: where the raster side
             // draws the child at that tick (ADR-0439 §4).
-            ((Class::Layered | Class::Identity, matrix), Some(drawn)) => {
-                Some(tracked_at(drawn, at) * matrix)
-            }
-            ((Class::Degenerate, matrix), _) | ((Class::Layered, matrix), None) => Some(matrix),
-            ((Class::Identity, _), None) => None,
+            return Some(drawn.matrix_at(at));
+        }
+        match self.current(size) {
+            (Class::Degenerate | Class::Layered, matrix) => Some(matrix),
+            (Class::Identity, _) => None,
         }
     }
 
     fn track_settled(&mut self, at: TrackTime) -> RenderUpdateImpact {
-        // The raster side drew the track at rest: the layer goes back to the sample alone,
-        // which the animation holds at the track's rest. A track that rests away from the
+        // The raster side drew the track at rest: the layer goes back to the sample, which the
+        // animation holds at the track's rest. A track that rests away from the
         // sample stays drawn, or dropping it would move the child. The stated track stays, so
         // the widget restating it changes nothing.
-        if !self
+        let settled = self
             .drawn
             .as_deref()
-            .is_some_and(|drawn| drawn.is_settled(at) && drawn.rest() == Offset::ZERO)
-        {
+            .is_some_and(|drawn| drawn.is_settled(at));
+        let rest = self.track.as_ref().map(ValueTrack::rest);
+        if !settled || rest != Some(self.cell.sample()) {
             return RenderUpdateImpact::NONE;
         }
         let before = self.owns_layer();

@@ -425,7 +425,7 @@ text-input paths its platform requires.
     | Why a checked-in dex, not `build.rs` | As in ADR-0247: no JDK or build-tools version in a user's build. The cost, one binary under review, is already accepted |
     | Android build, SDK-tools path | `aapt2 link` the generated manifest, add the native libraries and `classes.dex` from the resolved crate directory, `zipalign`, `apksigner`. No `javac` or `d8` |
     | Android build, Gradle path | The CLI writes the host sources into a generated, git-ignored source directory with a generated-file header on every build, or points a `sourceSets` entry at the crate; R8 keep rules for `dev.flui.**`, whose classes only native code names |
-    | Play distribution | Requires an AAB, which only the Gradle path produces. Bundletool route not examined |
+    | Play distribution | Requires an AAB. `flui build android --aab` writes it on both paths: the SDK-tools path itself, with no `bundletool` (`crates/flui-cli/ARCHITECTURE.md`), and the Gradle path with its bundle task |
     | Manifest | Generated from a FLUI-owned base plus capability blocks between markers the CLI owns (decision 6) |
     | iOS | Nothing in the framework. A capability crate may ship a Swift package under `ios/`, built only for an app that depends on it (decision 15) |
     | Web | Nothing beyond Rust; the generated page is the only non-Rust file |
@@ -497,8 +497,8 @@ are open, with the run that settles each:
 | iOS Safari zooms on the textarea today; the 16 px floor stops it | iPhone Safari |
 | The ARIA DOM, the lazy placeholder, the single-entry history and the textarea's `enterkeyhint` and autofill behaviour | Chrome, Firefox and Safari, desktop and mobile, with a screen reader |
 
-Not examined: signing, entitlements (Associated Domains for universal links), asset catalogs and
-IPA export for an iOS app staged without Xcode; an AAB without Gradle (bundletool); platform views
+Not examined: signing and entitlements (Associated Domains for universal links)
+for an iOS app staged without Xcode; platform views
 under a View-hosted surface, which waits for the requirement of decision 9.
 
 Linux CI runs the parts that need no device: the generated manifest carries the declared
@@ -653,5 +653,5 @@ and `android_lifecycle_mapping_delivers_every_memory_call` (`flui-native`).
   own glue when it is.
 - **Open questions with their runs.** `windowSoftInputMode`, a full `UITextInput` conformance
   through `define_class!`, the `accesskit_ios` objc2 skew and the Web behaviours are listed with
-  the run that settles each under Confirmation; signing, entitlements, asset catalogs, IPA export
-  and an AAB without Gradle are not examined.
+  the run that settles each under Confirmation; signing and entitlements
+  are not examined.

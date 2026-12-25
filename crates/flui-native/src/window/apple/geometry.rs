@@ -143,32 +143,6 @@ pub(crate) mod frame {
         Point::new(top_left.x, primary_height - top_left.y)
     }
 
-    /// The frame `setFrame:display:` takes to give a window the outer rectangle
-    /// that starts at `top_left` and measures `size`.
-    pub(crate) fn cocoa_frame(
-        top_left: Point<f64>,
-        size: Size<f64>,
-        primary_height: f64,
-    ) -> Bounds<f64> {
-        Bounds {
-            origin: Point::new(top_left.x, primary_height - top_left.y - size.height),
-            size,
-        }
-    }
-
-    /// The frame that gives a window the outer size `size` while its top edge stays
-    /// where it is: AppKit keeps a frame's bottom-left corner, so a taller or
-    /// shorter window has to move to keep its top.
-    pub(crate) fn cocoa_frame_keeping_top(current: Bounds<f64>, size: Size<f64>) -> Bounds<f64> {
-        Bounds {
-            origin: Point::new(
-                current.origin.x,
-                current.origin.y + current.size.height - size.height,
-            ),
-            size,
-        }
-    }
-
     /// Position `at`, whose display is `display`, as a point of AppKit's
     /// flipped desktop: the screen's corner plus `at`. `None` for a point past
     /// the finite numbers.
@@ -313,36 +287,15 @@ pub(crate) mod frame {
         }
 
         #[test]
-        fn a_top_left_and_a_cocoa_frame_are_each_others_inverse() {
-            let size = Size::new(800.0, 500.0);
+        fn a_window_placed_at_a_published_top_left_publishes_it_again() {
             for (x, y) in [(0.0, 0.0), (100.0, 100.0), (-1920.0, 200.0), (50.0, -600.0)] {
                 let top_left = Point::new(x, y);
-                let frame = cocoa_frame(top_left, size, PRIMARY);
-                assert_eq!(frame.size, size);
+                // The corner `setFrameTopLeftPoint:` moves the frame to.
+                let corner = cocoa_top_left_point(top_left, PRIMARY);
                 assert_eq!(
-                    top_left_of_frame(frame, PRIMARY),
+                    top_left_of_frame(frame(corner.x, corner.y - 500.0, 800.0, 500.0), PRIMARY),
                     Some(top_left),
                     "({x}, {y})"
-                );
-                // `setFrameTopLeftPoint:` names the corner of that same frame.
-                let point = cocoa_top_left_point(top_left, PRIMARY);
-                assert_eq!(point.x, frame.origin.x);
-                assert_eq!(point.y, frame.origin.y + frame.size.height);
-            }
-        }
-
-        #[test]
-        fn a_resized_frame_keeps_its_top_edge() {
-            let current = frame(100.0, 300.0, 800.0, 500.0);
-            // (new height, expected bottom-left y)
-            let rows = [(300.0, 500.0), (500.0, 300.0), (700.0, 100.0)];
-            for (height, y) in rows {
-                let resized = cocoa_frame_keeping_top(current, Size::new(640.0, height));
-                assert_eq!(resized.origin, Point::new(100.0, y), "height {height}");
-                assert_eq!(
-                    resized.origin.y + resized.size.height,
-                    800.0,
-                    "the top edge"
                 );
             }
         }

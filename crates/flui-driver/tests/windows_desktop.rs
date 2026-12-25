@@ -6,8 +6,8 @@
 //! desktop"): windows, UI Automation, hooks and the compositor work there, and no injected input
 //! does, since only the desktop that takes the user's input takes it. The lane reads that and
 //! sends nothing there: a run through it is `cannot_verify`. Run by hand on the input desktop
-//! (`FLUI_TEST_VISIBLE_DESKTOP=1`) the same tests send real input and must pass; no automated run
-//! does that yet, and those runs are owed (`crates/flui-native/platform-parity.toml`).
+//! (`FLUI_TEST_VISIBLE_DESKTOP=1`) the same tests send real input and must pass, as the nightly
+//! `nvda` job runs them on a machine without a user (`.github/workflows/nightly-platforms.yml`).
 //! `FLUI_REQUIRE_INPUT_DESKTOP=1` makes a run off the input desktop fail instead of reporting
 //! `CANNOT_VERIFY`.
 //!
@@ -21,6 +21,7 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use flui_driver::coordinates::DevicePoint;
 use flui_driver::lane::windows::job::KillOnCloseJob;
 use flui_driver::lane::windows::{
     STOPPED_WATCHING, WindowsGuard, WindowsLane, desktop_takes_input,
@@ -32,12 +33,17 @@ use flui_driver::protocol::report::Report;
 use flui_driver::protocol::verdict::Verdict;
 use flui_driver::protocol::wire::Role;
 use flui_driver::steps::OsEvent;
-use flui_driver::{
-    Driver, Error, InputPath, InputPolicy, Launch, Locator, Scenario, WindowSpec, expect,
+use flui_driver::{Driver, Error, InputPath, InputPolicy, Launch, Locator};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetForegroundWindow, IsWindowVisible, SetForegroundWindow,
 };
 
 use crate::private_desktop::{self, LiveDesktop};
-use crate::scenarios;
+use crate::scenarios::{self, certify};
+use crate::trees::find;
+use crate::waits::{shows, started};
+use flui_testing::scenario::matcher::name;
 
 /// The scenario app `app`, built from this crate's example in its debug profile, which carries
 /// the agent. A build queued behind the other tests' cargo locks fails the test as a timeout
@@ -50,21 +56,14 @@ fn scenario_app(app: &str) -> Launch {
         .connect_wait(Duration::from_secs(60))
 }
 
-/// How long a launched app may take to put up its window with content.
-const WINDOW_WITHIN: Duration = Duration::from_secs(60);
-
 /// A session of the scenario app `app` with the Windows lane attached, its OS-input lock in
 /// `dir`, once the app shows its window.
-fn session(_live: &LiveDesktop, app: &str, dir: &tempfile::TempDir) -> Driver {
+pub fn session(_live: &LiveDesktop, app: &str, dir: &tempfile::TempDir) -> Driver {
     let mut driver = Driver::launch(scenario_app(app)).expect("the scenario app starts");
-    let deadline = Instant::now() + WINDOW_WITHIN;
-    while driver.windows().expect("the app answers").is_empty() {
-        assert!(
-            Instant::now() < deadline,
-            "the app showed no window with content within {WINDOW_WITHIN:?}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    // The first frame shows the window: 2.5 s on a runner, whose processor compiles its shaders.
+    driver.set_timeout(Duration::from_secs(15));
+    driver.main_window().expect("the app shows its window");
+    in_the_corner(the_scenario_window());
     let pid = driver.app_pid().expect("a launched app has a process");
     driver
         .with_os_input_lock(dir.path().join("os-input.lock"))
@@ -75,6 +74,27 @@ fn session(_live: &LiveDesktop, app: &str, dir: &tempfile::TempDir) -> Driver {
         .expect("the lane starts")
 }
 
+/// Puts `window` in the corner of the desktop. Windows gives each new window a place further down, where
+/// the taskbar of a small screen covers what these tests press.
+fn in_the_corner(window: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    };
+    let moved = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER;
+    #[expect(unsafe_code, reason = "moves the app's window")]
+    // SAFETY: the app's window, which lives while its driver does.
+    unsafe { SetWindowPos(window, None, 0, 0, 0, 0, moved) }.expect("the window moves");
+}
+
+/// A control the scenario app `app` shows as soon as it is up.
+fn first_control(app: &str) -> &'static str {
+    match app {
+        "notes" => "note",
+        "keys" => "before",
+        _ => "like",
+    }
+}
+
 /// A guard, on a desktop these tests may use: its hooks and raw-input window go on the calling
 /// thread's desktop.
 fn live_guard(_live: &LiveDesktop) -> WindowsGuard {
@@ -82,22 +102,134 @@ fn live_guard(_live: &LiveDesktop) -> WindowsGuard {
 }
 
 /// A kill-on-close job, on a desktop these tests may use: what runs in it may show a window.
-fn live_job(_live: &LiveDesktop) -> KillOnCloseJob {
+pub fn live_job(_live: &LiveDesktop) -> KillOnCloseJob {
     KillOnCloseJob::try_new().expect("a job")
 }
 
-/// Waits for the app's window to show its controls.
-fn shown(driver: &mut Driver) {
-    let mut window = driver.main_window().expect("the app shows a window");
-    expect(window.locate(Locator::identifier("like")))
-        .timeout(Duration::from_secs(30))
-        .to_have_count(1)
-        .expect("the gallery shows its like button");
+/// Gives the app's window the keyboard once it shows the control `identifier`, as a person does
+/// who finds another window in front: with a press on its title.
+///
+/// Windows lets a program take the front for itself only until something is typed, and then for
+/// minutes to none but the one that had the input. A run that types leaves the next one so.
+pub fn give_keyboard(live: &LiveDesktop, driver: &mut Driver, identifier: &str) {
+    started(driver, Locator::identifier(identifier));
+    let window = the_scenario_window();
+    #[expect(unsafe_code, reason = "asks for the window's turn")]
+    // SAFETY: the handle of a window, or of one that is gone, which the call refuses.
+    let _ = unsafe { SetForegroundWindow(window) };
+    if comes_to_the_front(window, Duration::from_millis(500)).is_ok() {
+        return;
+    }
+    press_title(live, window);
+    if let Err(front) = comes_to_the_front(window, Duration::from_secs(5)) {
+        panic!("Windows leaves another window in front: {front:?}");
+    }
+}
+
+/// The scenario app's window, once it is on the screen: its first frame shows it, and Windows
+/// gives the front to a hidden window too.
+fn the_scenario_window() -> HWND {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        #[expect(
+            unsafe_code,
+            reason = "finds the app's window and reads whether it is shown"
+        )]
+        // SAFETY: a title that names a literal, and then the handle found.
+        let (window, shown) = unsafe {
+            let window = FindWindowW(None, windows::core::w!("flui-driver scenario"))
+                .expect("the scenario app's window");
+            (window, IsWindowVisible(window).as_bool())
+        };
+        if shown {
+            return window;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the scenario app shows no window"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Waits for `window` to be in front, or gives the title of the one that is once `within` passed.
+fn comes_to_the_front(window: HWND, within: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + within;
+    loop {
+        #[expect(unsafe_code, reason = "reads which window is in front")]
+        // SAFETY: no arguments.
+        let front = unsafe { GetForegroundWindow() };
+        if front == window {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(title(front));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// One press on the title of `window`, raised above the others for it. A second one close behind
+/// would be a double press, which fills the screen with the window.
+fn press_title(_live: &LiveDesktop, window: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        MOUSEINPUT, SendInput,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GetAncestor, GetSystemMetrics, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST,
+        SM_CXPADDEDBORDER, SM_CYCAPTION, SM_CYSIZEFRAME, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SetCursorPos, SetWindowPos, WindowFromPoint,
+    };
+    let button = |flags: MOUSE_EVENT_FLAGS| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let press = [button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)];
+    let in_place = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    #[expect(unsafe_code, reason = "raises the app's window and presses its title")]
+    // SAFETY: the app's window, which lives while its driver does, a rect that outlives the call
+    // that fills it, and fully initialized inputs with the size of one.
+    unsafe {
+        let mut rect = RECT::default();
+        GetWindowRect(window, &raw mut rect).expect("the window's rect");
+        let border = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+        let point = POINT {
+            x: rect.left + (rect.right - rect.left) / 2,
+            y: rect.top + border + GetSystemMetrics(SM_CYCAPTION) / 2,
+        };
+        SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, in_place).expect("it is raised");
+        assert_eq!(
+            GetAncestor(WindowFromPoint(point), GA_ROOT),
+            window,
+            "the press would land in another window"
+        );
+        SetCursorPos(point.x, point.y).expect("the pointer moves to the title");
+        let sent = SendInput(&press, i32::try_from(size_of::<INPUT>()).expect("small"));
+        assert_eq!(sent, 2, "the press went out");
+        SetWindowPos(window, Some(HWND_NOTOPMOST), 0, 0, 0, 0, in_place)
+            .expect("it is a window among others again");
+    }
+}
+
+/// The title of `window`, for a person to know it by.
+fn title(window: HWND) -> String {
+    let mut text = [0_u16; 256];
+    #[expect(unsafe_code, reason = "reads a window's title")]
+    // SAFETY: a window handle, which may be stale, and a buffer that outlives the call.
+    let length =
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(window, &mut text) };
+    String::from_utf16_lossy(&text[..usize::try_from(length).unwrap_or(0)])
 }
 
 /// Whether this test runs where injected input goes; off it, the run reports `CANNOT_VERIFY`, or
 /// fails under `FLUI_REQUIRE_INPUT_DESKTOP=1`.
-fn input_desktop_for(what: &str) -> bool {
+pub fn input_desktop_for(what: &str) -> bool {
     if desktop_takes_input() {
         return true;
     }
@@ -114,10 +246,10 @@ fn ui_automation_reads_and_invokes_the_app_as_a_screen_reader_does() {
     let live = private_desktop::require();
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session(&live, "controls", &dir);
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     let tree = window.os_tree().expect("UI Automation reads the window");
-    let like = scenarios_find(&tree.roots, "like").expect("UI Automation shows like");
+    let like = find(&tree, "like").expect("UI Automation shows like");
     assert_eq!(like.role, Role::Button, "{like:?}");
     assert_eq!(like.name.as_deref(), Some("Like"));
     assert_eq!(
@@ -137,26 +269,14 @@ fn ui_automation_reads_and_invokes_the_app_as_a_screen_reader_does() {
     window
         .os_invoke("like")
         .expect("UI Automation invokes like");
-    expect(window.locate(Locator::identifier("likes")))
-        .to_have_name("Likes: 1")
-        .expect("the invoke reached the app");
+    shows(&mut driver, Locator::identifier("likes"), name("Likes: 1"));
     assert!(matches!(
-        window.os_invoke("nothing-here"),
+        driver
+            .main_window()
+            .expect("a window")
+            .os_invoke("nothing-here"),
         Err(Error::NotFound { .. })
     ));
-}
-
-fn scenarios_find<'a>(
-    nodes: &'a [flui_driver::protocol::tree::Node],
-    automation_id: &str,
-) -> Option<&'a flui_driver::protocol::tree::Node> {
-    nodes.iter().find_map(|node| {
-        if node.automation_id.as_deref() == Some(automation_id) {
-            Some(node)
-        } else {
-            scenarios_find(&node.children, automation_id)
-        }
-    })
 }
 
 #[test]
@@ -164,11 +284,7 @@ fn every_role_reads_back_as_its_control_type_through_ui_automation() {
     let live = private_desktop::require();
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session(&live, "roles", &dir);
-    let mut window = driver.main_window().expect("a window");
-    expect(window.locate(Locator::named("button fixture")))
-        .timeout(Duration::from_secs(30))
-        .to_have_count(1)
-        .expect("the roles page shows");
+    started(&mut driver, Locator::named("button fixture"));
     let mut report = Report::new();
     driver.run_scenario(&mut report, "roles", scenarios::roles);
     assert_eq!(
@@ -188,7 +304,7 @@ fn the_compositor_captures_the_apps_window_alone() {
     let live = private_desktop::require();
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session(&live, "controls", &dir);
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
     let mut window = driver.main_window().expect("a window");
     let placement = window.placement().expect("a placement");
     let captured = window
@@ -264,6 +380,7 @@ fn the_lanes_check_allows_chords_whose_release_is_masked() {
     let mut lane = WindowsLane::for_process(std::process::id());
     let click = || {
         let button = |pressed: bool| {
+            let at = DevicePoint::new(10, 10);
             let (pointer, device, button) = (
                 "mouse".to_owned(),
                 PointerDevice::Mouse,
@@ -274,12 +391,14 @@ fn the_lanes_check_allows_chords_whose_release_is_masked() {
                     pointer,
                     device,
                     button,
+                    at,
                 }
             } else {
                 OsEvent::PointerUp {
                     pointer,
                     device,
                     button,
+                    at,
                 }
             }
         };
@@ -436,32 +555,18 @@ fn a_launched_app_ends_with_its_session() {
 
 /// The conformance scenario, which the headless target runs in CI
 /// (`scenarios::the_conformance_scenario_passes_on_the_headless_target`), here through the OS
-/// lane, as its certification run. The run on the desktop that takes the user's input is owed
-/// by a quality row of `crates/flui-native/platform-parity.toml`.
+/// lane, as its certification run.
 #[test]
 fn the_conformance_scenario_runs_through_the_os_lane() {
     let live = private_desktop::require();
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver = session(&live, "controls", &dir);
-    shown(&mut driver);
-    let scale = driver
-        .main_window()
-        .and_then(|mut window| window.placement())
-        .expect("a placement")
-        .scale;
-    driver
-        .declare(
-            Scenario::new("conformance")
-                .window(WindowSpec::new(
-                    f64::from(scenarios::WINDOW.0),
-                    f64::from(scenarios::WINDOW.1),
-                    scale,
-                ))
-                .takes([OsDevice::Mouse], Duration::from_secs(5))
-                .certification(),
-        )
-        .expect("the window is the scenario's");
-    assert_eq!(driver.input_policy(), InputPolicy::require(InputPath::Os));
+    started(&mut driver, Locator::identifier("like"));
+    let on_input_desktop = input_desktop_for("the_conformance_scenario_runs_through_the_os_lane");
+    if on_input_desktop {
+        give_keyboard(&live, &mut driver, first_control("controls"));
+    }
+    certify(&mut driver, "conformance", &[OsDevice::Mouse]);
     let mut report = Report::new();
     driver.run_scenario(&mut report, "conformance", scenarios::conformance);
     assert_eq!(report.lane(), Some("windows"));
@@ -469,7 +574,7 @@ fn the_conformance_scenario_runs_through_the_os_lane() {
         !report.announcements().is_empty(),
         "an OS run is announced before its first event"
     );
-    if !input_desktop_for("the_conformance_scenario_runs_through_the_os_lane") {
+    if !on_input_desktop {
         assert_eq!(report.verdict(), Verdict::CannotVerify, "{report:#?}");
         assert!(
             report.cannot_verify().contains(&"windows_lane".to_owned()),
@@ -491,7 +596,7 @@ fn the_device_check_scenarios_run_through_the_os_lane() {
     // A row: the scenario, its app, what it takes, and whether it sends OS input at all (the
     // accessibility scenario acts through UI Automation and the agent alone, so it passes off the
     // input desktop too).
-    let rows: [(&str, &str, ScenarioFn, &[OsDevice], bool); 4] = [
+    let rows: [(&str, &str, ScenarioFn, &[OsDevice], bool); 5] = [
         (
             "windows-gallery",
             "controls",
@@ -525,6 +630,13 @@ fn the_device_check_scenarios_run_through_the_os_lane() {
             &[OsDevice::Keyboard, OsDevice::Mouse],
             true,
         ),
+        (
+            "windows-keyboard",
+            "keys",
+            scenarios::keyboard,
+            &[OsDevice::Keyboard],
+            true,
+        ),
     ];
     let on_input_desktop = input_desktop_for("the_device_check_scenarios_run_through_the_os_lane");
     for (name, app, scenario, devices, sends_input) in rows {
@@ -538,23 +650,10 @@ fn the_device_check_scenarios_run_through_the_os_lane() {
         }
         let dir = tempfile::tempdir().expect("a temporary directory");
         let mut driver = session(&live, app, &dir);
-        let scale = driver
-            .main_window()
-            .and_then(|mut window| window.placement())
-            .expect("a placement")
-            .scale;
-        driver
-            .declare(
-                Scenario::new(name)
-                    .window(WindowSpec::new(
-                        f64::from(scenarios::WINDOW.0),
-                        f64::from(scenarios::WINDOW.1),
-                        scale,
-                    ))
-                    .takes(devices.iter().copied(), Duration::from_secs(20))
-                    .certification(),
-            )
-            .expect("the window is the scenario's");
+        if on_input_desktop && sends_input {
+            give_keyboard(&live, &mut driver, first_control(app));
+        }
+        certify(&mut driver, name, devices);
         let mut report = Report::new();
         driver.run_scenario(&mut report, name, scenario);
         assert_eq!(report.verdict(), Verdict::Pass, "{name}: {report:#?}");
@@ -573,9 +672,10 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let mut driver =
         session(&live, "controls", &dir).with_input_policy(InputPolicy::require(InputPath::Os));
-    shown(&mut driver);
+    started(&mut driver, Locator::identifier("like"));
+    give_keyboard(&live, &mut driver, first_control("controls"));
     let intruder = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_secs(1));
         foreign_mouse_move(&live);
     });
     let mut window = driver.main_window().expect("a window");
@@ -584,7 +684,7 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
         .long_press(Some(Duration::from_secs(2)));
     intruder.join().expect("the intruder moved the mouse");
     assert!(
-        matches!(&held, Err(Error::PartlySent { first, .. }) if matches!(**first, Error::InterruptedByUser { .. })),
+        matches!(&held, Err(Error::PartlySent { first, .. }) if matches!(&**first, Error::InterruptedByUser { event, .. } if event == "a mouse move")),
         "the run ended on the foreign move: {held:?}"
     );
     // The contact the lane put down was lifted: the app's journal ends it.

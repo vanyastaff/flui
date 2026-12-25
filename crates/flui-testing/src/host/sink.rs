@@ -50,6 +50,9 @@ pub struct HeadlessSink {
     cadence: Option<flui_layer::TrackCadence>,
     /// The version whose tracks the sink last reported settled, so each is reported once.
     settled: Option<flui_layer::SceneVersionId>,
+    /// The fault of the frame submitted last, until the UI runtime takes it
+    /// ([`FrameSink::take_gpu_fault`]).
+    gpu_fault: Option<flui_foundation::GpuFault>,
 }
 
 /// Why a [`HeadlessSink`] leaves a frame unshown, as a real surface does:
@@ -81,17 +84,36 @@ pub enum UnshownFrame {
     /// ([`SubmitVerdict::Refused`]): nothing is retried until its next
     /// change asks for a frame.
     Refused,
+    /// The GPU refused the frame's work with this fault, the first frame of
+    /// a run a raster backend retries at once ([`SubmitVerdict::Retry`],
+    /// with [`FrameSink::take_gpu_fault`] answering the fault, ADR-0460 §2).
+    /// The UI runtime reports it as a dropped
+    /// [`FrameFailureKind::GpuFault`](flui_runtime::frame_failure::FrameFailureKind::GpuFault),
+    /// which [`HeadlessHost::pump`](super::HeadlessHost::pump) raises.
+    GpuFault(flui_foundation::GpuFault),
 }
 
 impl UnshownFrame {
     const fn verdict(self) -> SubmitVerdict {
         match self {
-            Self::NotReady => SubmitVerdict::Retry,
+            Self::NotReady | Self::GpuFault(_) => SubmitVerdict::Retry,
             Self::Withdrawn => SubmitVerdict::NotShown,
             Self::SurfaceLost => SubmitVerdict::SurfaceStale,
             Self::DeviceLost => SubmitVerdict::DeviceLost,
             Self::Failed => SubmitVerdict::Failed,
             Self::Refused => SubmitVerdict::Refused,
+        }
+    }
+
+    const fn fault(self) -> Option<flui_foundation::GpuFault> {
+        match self {
+            Self::GpuFault(fault) => Some(fault),
+            Self::NotReady
+            | Self::Withdrawn
+            | Self::SurfaceLost
+            | Self::DeviceLost
+            | Self::Failed
+            | Self::Refused => None,
         }
     }
 }
@@ -118,6 +140,7 @@ impl HeadlessSink {
             reported_raster: None,
             cadence: None,
             settled: None,
+            gpu_fault: None,
         }
     }
 
@@ -199,7 +222,7 @@ impl HeadlessSink {
 
     /// The tick at which the frame presented last shows every track settled, the first time
     /// the clock reading `now` reaches it, as a raster executor reports a scene come to rest
-    /// once (ADR-0439 §6): the tick of the frame's cadence at or before `now`, once that tick
+    /// once (ADR-0439 §6): the tick of the frame's cadence drawn at `now`, once that tick
     /// is at or past the time the version's last track settles. `None` for a version with no
     /// track or no cadence, one still moving at `now`, and one already reported.
     pub(super) fn take_tracks_settled(
@@ -208,7 +231,7 @@ impl HeadlessSink {
     ) -> Option<flui_layer::TrackTime> {
         let (version, _) = self.last.as_ref()?;
         let settles = version.tracks_settle_at()?;
-        let tick = self.cadence?.tick_at_or_before(now);
+        let tick = self.cadence?.tick_drawn_at(now);
         if tick < settles || self.settled == Some(version.id()) {
             return None;
         }
@@ -235,8 +258,10 @@ impl FrameSink for HeadlessSink {
         epoch: flui_foundation::FrameEpoch,
         publication: ScenePublication,
     ) -> SubmitVerdict {
+        self.gpu_fault = None;
         if let Some((frames, how)) = self.unshown {
             self.unshown = NonZeroU32::new(frames.get() - 1).map(|left| (left, how));
+            self.gpu_fault = how.fault();
             return how.verdict();
         }
         // Taken with the frame it rides, from the registry of the
@@ -265,5 +290,9 @@ impl FrameSink for HeadlessSink {
 
     fn take_raster_counters(&mut self) -> Option<flui_foundation::RasterCounters> {
         self.reported_raster.take()
+    }
+
+    fn take_gpu_fault(&mut self) -> Option<flui_foundation::GpuFault> {
+        self.gpu_fault.take()
     }
 }

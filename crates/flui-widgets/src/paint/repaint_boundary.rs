@@ -3,13 +3,13 @@
 use flui_foundation::{CreationSite, SaltedKey};
 use flui_objects::RenderRepaintBoundary;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, View};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, View};
 
 /// Isolates its child into a separate compositing layer so repaints of the
 /// child (or its siblings) don't force each other to re-paint.
 ///
 /// Layout is a pass-through (the child's size); the
-/// boundary only affects paint/compositing.
+/// boundary only affects paint.
 #[derive(Clone, Debug)]
 pub struct RepaintBoundary {
     child: Child,
@@ -33,26 +33,22 @@ pub struct RepaintBoundary {
 }
 
 impl Default for RepaintBoundary {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl RepaintBoundary {
-    fn at(site: CreationSite) -> Self {
+    /// Create a repaint boundary with no child yet.
+    #[track_caller]
+    pub fn new() -> Self {
         Self {
             child: Child::empty(),
             salted_child_key: None,
             salts_child_key: false,
-            site,
+            site: CreationSite::here(),
         }
-    }
-
-    /// Create a repaint boundary with no child yet.
-    #[track_caller]
-    pub fn new() -> Self {
-        Self::at(CreationSite::here())
     }
 
     /// Set the isolated child.
@@ -75,24 +71,16 @@ impl RepaintBoundary {
     }
 }
 
-impl RenderView for RepaintBoundary {
+impl ConfiguredView for RepaintBoundary {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderRepaintBoundary;
+    type Render = RenderRepaintBoundary;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        RenderRepaintBoundary::new()
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        _render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        // A repaint boundary carries no configuration — nothing to update.
-        flui_rendering::RenderUpdateImpact::NONE
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderRepaintBoundary>,
+    ) -> RenderRepaintBoundary {
+        RenderRepaintBoundary
     }
 
     flui_view::single_child_view_children!();

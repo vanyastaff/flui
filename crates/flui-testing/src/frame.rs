@@ -40,8 +40,9 @@ use std::panic::Location;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Matrix4;
 use flui_layer::TrackTime;
+use flui_painting::paint::ImageFilter;
 use flui_protocol::locator::Match;
-use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
+use flui_rendering::pipeline::{PipelineCell, PipelineOwner, SemanticsAssembly};
 use flui_rendering::testing::frame as reads;
 pub(crate) use flui_rendering::testing::frame::scene_commands;
 pub use flui_rendering::testing::frame::{DrawList, RenderGeometry};
@@ -63,7 +64,8 @@ pub use crate::seam::{Divergence, Divergences, Seam};
 /// [`shown_at`](Self::shown_at),
 /// [`draw_list`](Self::draw_list),
 /// [`report`](Self::report), [`capture`](Self::capture), [`element_count`](Self::element_count),
-/// [`render_object_count`](Self::render_object_count))
+/// [`render_object_count`](Self::render_object_count),
+/// [`semantics_assembly`](Self::semantics_assembly))
 /// exist on both depths; the reads at an element a [`Find`] names ([`geometry`](Self::geometry),
 /// [`read`](Self::read), [`draw_commands`](Self::draw_commands)) need the window's agent to
 /// resolve the find, and so exist on [`Observed`] alone.
@@ -183,15 +185,52 @@ where
             })
     }
 
+    /// The alpha of every opacity layer of the scene the window presented last, depth first, as
+    /// the raster side draws it at [`shown_at`](Self::shown_at): a tracked fade is read where its
+    /// track stands (ADR-0439 §2). Empty when no scene was presented.
+    #[must_use]
+    pub fn opacities(&self) -> Vec<f64> {
+        let at = self.shown_at().unwrap_or(TrackTime::REST);
+        self.tester
+            .connection()
+            .host()
+            .and_then(|host| host.sink().layer_tree())
+            .map_or_default(|tree| flui_rendering::testing::inspect::opacity_alphas_at(tree, at))
+    }
+
+    /// The filter of every image filter layer of the scene the window presented last, depth first,
+    /// as the raster side draws it at [`shown_at`](Self::shown_at): a tracked blur is read where
+    /// its track stands (ADR-0439 §2). Empty when no scene was presented.
+    #[must_use]
+    pub fn image_filters(&self) -> Vec<ImageFilter> {
+        let at = self.shown_at().unwrap_or(TrackTime::REST);
+        self.tester
+            .connection()
+            .host()
+            .and_then(|host| host.sink().layer_tree())
+            .map_or_default(|tree| flui_rendering::testing::inspect::image_filters_at(tree, at))
+    }
+
+    /// The filter of every backdrop filter layer of the scene the window presented last, depth first,
+    /// as the raster side draws it at [`shown_at`](Self::shown_at): a tracked blur is read where
+    /// its track stands (ADR-0439 §2). Empty when no scene was presented.
+    #[must_use]
+    pub fn backdrop_filters(&self) -> Vec<ImageFilter> {
+        let at = self.shown_at().unwrap_or(TrackTime::REST);
+        self.tester
+            .connection()
+            .host()
+            .and_then(|host| host.sink().layer_tree())
+            .map_or_default(|tree| flui_rendering::testing::inspect::backdrop_filters_at(tree, at))
+    }
+
     /// The time the raster side samples the scene presented last at the clock's reading now: the
-    /// tick of the cadence the window stated with that scene at or before it (ADR-0439 §4), the
+    /// tick of the cadence the window stated with that scene that is drawn then (ADR-0439 §4), the
     /// time a pointer event dispatched now hits the scene's tracks at. `None` before a scene
     /// stated a cadence, when every track is drawn at rest.
     #[must_use]
     pub fn shown_at(&self) -> Option<TrackTime> {
-        let host = self.tester.connection().host()?;
-        let now = TrackTime::from_nanos(host.event_now().as_nanos());
-        Some(host.sink().cadence()?.tick_at_or_before(now))
+        self.tester.connection().host()?.shown_at()
     }
 
     /// Every draw command of the scene the window presented last, in paint order, each placed in
@@ -244,6 +283,14 @@ where
     #[must_use]
     pub fn render_object_count(&self) -> usize {
         self.with_pipeline(|owner| owner.render_tree().len())
+    }
+
+    /// What the last semantics pass of the window did: how many render nodes it described and how
+    /// much of the last tree it kept (ADR-0483 §2). `None` when it had nothing to assemble, and once
+    /// the test has ended.
+    #[must_use]
+    pub fn semantics_assembly(&self) -> Option<SemanticsAssembly> {
+        self.with_pipeline(PipelineOwner::last_semantics_assembly)
     }
 
     /// `read` over the window's pipeline; nothing when the test has ended.
@@ -357,7 +404,7 @@ impl Frame<'_, Observed> {
     ) -> Result<RenderId, TestError> {
         // A render-formed node's id is its render object's packed id; an authored region's
         // carries a domain bit no render id has.
-        let render = RenderId::from_u64(found.element.element.get()).filter(|render| {
+        let render = RenderId::from_u64(found.element.element.as_u64()).filter(|render| {
             self.with_pipeline(|owner| owner.render_tree().get(*render).is_some())
         });
         render.ok_or_else(|| TestError::NoRenderObject {

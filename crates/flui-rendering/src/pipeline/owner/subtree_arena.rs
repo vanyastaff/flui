@@ -24,7 +24,7 @@ use crate::storage::{EnterRefusal, EnteredNode, TreeLease};
 use std::marker::PhantomData;
 
 use flui_foundation::RenderId;
-use flui_foundation::panic::payload_text;
+
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
@@ -32,10 +32,7 @@ use std::cell::{Cell, RefCell};
 use crate::{
     constraints::{BoxConstraints, SliverConstraints, SliverGeometry},
     parent_data::ParentData,
-    protocol::{
-        ActualBaselineChildCallback, BoxChildLayoutCallback, BoxProtocol, ErasedBoxLayoutContext,
-        ErasedSliverLayoutContext, Protocol, SliverChildLayoutCallback, SliverProtocol,
-    },
+    protocol::{BoxProtocol, DegradationProbe, Protocol, ProvisionalProbe, SliverProtocol},
     storage::{ErasedConstraints, RenderNode, RenderTree},
 };
 
@@ -61,6 +58,29 @@ impl LayoutBuffers {
     pub(super) fn keep_laid_out(&self, mut laid_out: Vec<RenderId>) {
         laid_out.clear();
         *self.laid_out.borrow_mut() = laid_out;
+    }
+
+    /// Ends a layout pass for every pool ([`BufferPool::end_pass`]).
+    pub(super) fn end_pass(&self) {
+        self.child_ids.end_pass();
+        self.box_children.end_pass();
+        self.sliver_children.end_pass();
+    }
+
+    /// Frees every idle list.
+    pub(super) fn release_room(&self) {
+        self.child_ids.release_room();
+        self.box_children.release_room();
+        self.sliver_children.release_room();
+        *self.laid_out.borrow_mut() = Vec::new();
+    }
+
+    /// The bytes the idle child lists hold.
+    #[cfg(test)]
+    pub(super) fn room_bytes(&self) -> usize {
+        self.child_ids.room_bytes()
+            + self.box_children.room_bytes()
+            + self.sliver_children.room_bytes()
     }
 
     /// Where the kept laid-out list lives, its capacity and its length.
@@ -124,10 +144,11 @@ impl WalkedChild for crate::protocol::ErasedSliverChildState {
 /// children.
 ///
 /// [`Self::seed`] moves a child's parent data out of its node into the child's state, so the
-/// parent reads and writes it there without a copy; dropping this value moves it back, on every
-/// exit of the frame: success, an error and an unwind. What the parent wrote during its layout
-/// (a sliver's `layout_offset`, a default it created on first access) is what the child keeps,
-/// which is the parent data's contract: the parent owns it.
+/// parent reads and writes it there without a copy. It goes back on every exit of the frame:
+/// [`Self::commit_placement`] returns it after a success, and dropping this value after an error or
+/// an unwind. What the parent wrote during its layout (a sliver's `layout_offset`, a default it
+/// created on first access) is what the child keeps, which is the parent data's contract: the
+/// parent owns it.
 ///
 /// Only the child's own parent borrows it: a torn list that names a child another node owns gets
 /// a copy of what the node holds (none while the owner's frame, above it, has it lent), which
@@ -157,15 +178,15 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
 
     /// Fills each child's state from its node before the parent lays it out: `read` copies what
     /// the protocol carries over from the last pass (a parent that does not position a child
-    /// again keeps its prior offset), then the child's parent data is lent.
+    /// again keeps the offset it gave it before, and a child another parent placed starts at
+    /// the origin), then the child's parent data is lent.
     fn seed(&mut self, mut read: impl FnMut(&mut T, &RenderNode)) {
         for state in self.states.iter_mut() {
-            let child = state.child();
-            let Ok(mut entered) = self.arena.lease.enter(child) else {
+            let Ok(mut entered) = self.arena.lease.enter(state.child()) else {
                 continue;
             };
             read(state, entered.node());
-            *state.parent_data_slot() = if lends_to(self.arena, self.parent, child) {
+            *state.parent_data_slot() = if entered.parent() == Some(self.parent) {
                 entered.node_mut().take_parent_data()
             } else {
                 entered.node().parent_data().map(CloneParentData::clone_box)
@@ -185,12 +206,14 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
     ///
     /// The same loop records whether every child was laid out and is hit only inside its own
     /// size (`RenderFlags::CHILDREN_STAY_IN_SIZE`), so the hit-test walk lends the parent its
-    /// children's rects without reading each child at hit time (ADR-0440).
-    fn commit_placement(&self, frame: &LayoutFrame<'_, '_>) {
+    /// children's rects without reading each child at hit time (ADR-0440). It also gives each
+    /// child its parent data back while the node is entered, so a layout that succeeds visits
+    /// the children once at its end, not twice.
+    fn commit_placement(&mut self, frame: &LayoutFrame<'_, '_>) {
         let generation = frame.node().advance_layout_generation();
         let mut children_stay_in_size = true;
-        for state in self.states.iter() {
-            let Ok(entered) = self.arena.lease.enter(state.child()) else {
+        for state in self.states.iter_mut() {
+            let Ok(mut entered) = self.arena.lease.enter(state.child()) else {
                 children_stay_in_size = false;
                 continue;
             };
@@ -202,6 +225,7 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
             } else {
                 children_stay_in_size = false;
             }
+            return_parent_data(state, &mut entered, self.parent);
         }
         frame
             .node()
@@ -209,10 +233,23 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
     }
 }
 
-/// Whether `child` lends its parent data to `parent`'s layout frame: it names `parent` as its
-/// parent. The caller has entered `child`, so it is not in flight up the stack.
-fn lends_to(arena: &SubtreeArena<'_>, parent: RenderId, child: RenderId) -> bool {
-    arena.lease.is_child_of(child, parent)
+/// Moves the parent data `parent` borrowed for its layout frame back into the entered child.
+///
+/// A child another node owns holds a copy or the parent's own default, which stays in the state
+/// and dies with it. So does what the second state of a child listed twice holds: the child was
+/// lent once, so that state never held the original and must not replace what the first one
+/// returned.
+fn return_parent_data(
+    state: &mut impl WalkedChild,
+    entered: &mut EnteredNode<'_, '_>,
+    parent: RenderId,
+) {
+    if entered.parent() == Some(parent)
+        && entered.node().parent_data().is_none()
+        && let Some(data) = state.parent_data_slot().take()
+    {
+        entered.node_mut().set_parent_data(data);
+    }
 }
 
 impl<T: WalkedChild> std::ops::Deref for LentChildren<'_, '_, T> {
@@ -232,23 +269,13 @@ impl<T: WalkedChild> std::ops::DerefMut for LentChildren<'_, '_, T> {
 impl<T: WalkedChild> Drop for LentChildren<'_, '_, T> {
     fn drop(&mut self) {
         for state in self.states.iter_mut() {
-            let child = state.child();
-            // A child entered up the stack or owned by another node holds a copy or the
-            // parent's own default, which dies with the state.
-            let Ok(mut entered) = self.arena.lease.enter(child) else {
-                continue;
-            };
-            if !lends_to(self.arena, self.parent, child) {
+            // Nothing is left of a child [`LentChildren::commit_placement`] served.
+            if state.parent_data_slot().is_none() {
                 continue;
             }
-            let Some(data) = state.parent_data_slot().take() else {
-                continue;
-            };
-            let node = entered.node_mut();
-            // A child listed twice was lent once; its second state never holds the original,
-            // so it must not replace what the first one returned.
-            if node.parent_data().is_none() {
-                node.set_parent_data(data);
+            // A child entered up the stack was never lent.
+            if let Ok(mut entered) = self.arena.lease.enter(state.child()) {
+                return_parent_data(state, &mut entered, self.parent);
             }
         }
     }
@@ -389,7 +416,7 @@ pub(super) struct SubtreeArena<'tree> {
     degradation_events: Cell<u64>,
     /// Provisional layout events recorded during this walk (for example, a
     /// layout builder whose child build is still pending in this frame's
-    /// fixpoint), observed by enclosing viewports via [`ProvisionalProbe`](crate::protocol::ProvisionalProbe).
+    /// fixpoint), observed by enclosing viewports via [`ProvisionalProbe`].
     provisional_events: Cell<u64>,
     /// Nodes whose `perform_layout` called `invalidate_dry_cache`, so the
     /// owner drops cached dry queries on their ancestors once the walk ends.
@@ -657,7 +684,7 @@ impl<'arena, 'tree> LayoutFrame<'arena, 'tree> {
         };
         let parent = arena.current.get();
         if let Some(parent) = parent
-            && !arena.lease.is_child_of(id, parent)
+            && entry.parent() != Some(parent)
         {
             return Err(crate::error::RenderError::NodeNotFound(id));
         }
@@ -855,8 +882,9 @@ fn build_intrinsic_child_parent_data(
 #[derive(Clone, Copy)]
 struct ChildOutcomes<'a, 'tree> {
     arena: &'a SubtreeArena<'tree>,
-    /// The node whose `perform_layout` invoked the callback.
+    /// The node whose `perform_layout` invoked the callback, and its kind.
     parent: RenderId,
+    parent_kind: &'static str,
     /// Set on any descendant failure this frame contained.
     descendant_failed: &'a Cell<bool>,
 }
@@ -893,28 +921,29 @@ impl ChildOutcomes<'_, '_> {
             }
         }
     }
-}
 
-/// Logs a panic `perform_layout` raised and turns it into [`crate::error::RenderError::Poisoned`]
-/// for the node. The report runs tracing subscribers, so it is contained too.
-fn poisoned_by_panic(
-    kind: &'static str,
-    payload: Box<dyn std::any::Any + Send>,
-    report: &'static str,
-) -> crate::error::RenderError {
-    let msg = payload_text(&*payload).unwrap_or("(non-string panic payload)");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a panic report runs tracing subscribers, contained"
-    )]
-    if let Err(reporting_payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        tracing::error!(render_object = kind, panic_msg = msg, "{report}");
-    })) {
-        // Reporting is secondary; do not retire its opaque failure or report it again.
-        flui_foundation::panic::discard_payload(reporting_payload);
+    /// Lays `child` out under `constraints`, refused as the parent's defect when they are
+    /// unordered, negative or NaN: the child would answer a size that cannot satisfy them, or
+    /// panic in the clamp to them, and the failure would name the child. A refusal on record is
+    /// not made again: the walk serves the child's stand-in, as for any other failure.
+    fn lay_out_box(
+        &self,
+        child: RenderId,
+        constraints: BoxConstraints,
+    ) -> crate::error::RenderResult<flui_foundation::geometry::Size> {
+        if !<BoxProtocol as Protocol>::validate_constraints(&constraints)
+            && !self
+                .arena
+                .layout_poison
+                .serves_stand_in(child, constraints.into())
+        {
+            return Err(crate::error::RenderError::contract_violation(
+                self.parent_kind,
+                "gave a child box constraints that are unordered, negative or NaN",
+            ));
+        }
+        layout_subtree_borrowed(self.arena, child, constraints)
     }
-    flui_foundation::panic::discard_payload(payload);
-    crate::error::RenderError::poisoned(kind, crate::error::PoisonPhase::Layout)
 }
 
 // ============================================================================
@@ -924,7 +953,7 @@ fn poisoned_by_panic(
 /// Recursive helper for `PipelineOwner::layout_dirty_root`.
 ///
 /// Enters `id` as a [`LayoutFrame`], drives `perform_layout_raw` against a typed
-/// `RawBoxLayoutContext`, and recurses through callbacks that capture `&SubtreeArena`. The
+/// `BoxLayoutContext`, and recurses through callbacks that capture `&SubtreeArena`. The
 /// callbacks run to completion on this thread, synchronously, inside this frame.
 fn layout_subtree_borrowed(
     arena: &SubtreeArena<'_>,
@@ -1019,7 +1048,7 @@ fn layout_subtree_borrowed_impl(
     }
 
     let (
-        needs_layout_flag,
+        owes_layout,
         cached_geometry,
         constraints_match,
         has_cached_constraints,
@@ -1035,7 +1064,8 @@ fn layout_subtree_borrowed_impl(
                 constraints_protocol: "Box",
             });
         };
-        let needs_layout_flag = entry.needs_layout();
+        // Neither a marked node nor one whose last layout did not commit may serve what it holds.
+        let owes_layout = entry.needs_layout() || entry.state().layout_uncommitted();
         // Snapshot the cached geometry for the short-circuit check below;
         // no allocation — `Size` is `Copy`.
         // Split deliberately, not folded into one `Option`: a clean node
@@ -1057,7 +1087,7 @@ fn layout_subtree_borrowed_impl(
             };
         let has_cached_constraints = entry.state().constraints().is_some();
         let cached_geometry: Option<flui_foundation::geometry::Size> =
-            if needs_layout_flag || !constraints_match {
+            if owes_layout || !constraints_match {
                 None
             } else {
                 entry.state().geometry()
@@ -1068,12 +1098,13 @@ fn layout_subtree_borrowed_impl(
         // is not clean (ADR-0304 §2).
         if cached_geometry.is_none() {
             entry.state().flags().mark_laid_out_since_paint();
+            entry.state().flags().mark_layout_started();
         }
         // Read here, beside the other reads, so the record below costs a
         // branch rather than another node read.
         let is_repaint_boundary = entry.state().is_repaint_boundary();
         (
-            needs_layout_flag,
+            owes_layout,
             cached_geometry,
             constraints_match,
             has_cached_constraints,
@@ -1082,10 +1113,10 @@ fn layout_subtree_borrowed_impl(
             is_repaint_boundary,
         )
     };
-    // Short-circuit clean children: if NEEDS_LAYOUT is not set AND
+    // Short-circuit clean children: if no layout is owed AND
     // constraints match the cached value, skip layout entirely (early
     // return before recursing).
-    if !needs_layout_flag {
+    if !owes_layout {
         if let Some(geometry) = cached_geometry {
             // Serving a cache built by a degraded pass is itself a
             // degradation: the broken descendant is never walked on a cache
@@ -1129,44 +1160,27 @@ fn layout_subtree_borrowed_impl(
         arena.laid_out.borrow_mut().push(id);
     }
 
-    // Copied only now, past the short-circuit: a cache hit lays no child out,
-    // and copying a wide node's list for it cost the node's child count on
-    // every relayout that passed through its parent.
-    let child_ids = {
-        let node = frame.node();
-        let children = node
+    // Built only now, past the short-circuit: a cache hit lays no child out, and a state for each
+    // child of a wide node cost its child count on every relayout that passed through its parent.
+    // Each state starts from what the child's node persists, whichever protocol it speaks.
+    let mut child_states = {
+        let children = frame
+            .node()
             .as_box()
             .expect("BUG: the node's protocol was read as Box above")
             .links()
             .children();
-        let mut child_ids = arena.buffers.child_ids.checkout(children.len());
-        child_ids.extend_from_slice(children);
-        child_ids
+        let mut states = arena.buffers.box_children.checkout(children.len());
+        states.extend(
+            children
+                .iter()
+                .copied()
+                .map(crate::protocol::ErasedChildState::new),
+        );
+        LentChildren::new(arena, id, states)
     };
-    let is_leaf = child_ids.is_empty();
-
-    // Seeded before `perform_layout` runs: each child state starts from the child's persisted
-    // state. Box parents can host both Box and Sliver children, so the reads go through
-    // `RenderNode`'s protocol-generic accessors.
-    let mut child_states = LentChildren::new(
-        arena,
-        id,
-        arena.buffers.box_children.checkout(child_ids.len()),
-    );
-    child_states.extend(
-        child_ids
-            .iter()
-            .map(|&cid| crate::protocol::ErasedChildState::new(cid)),
-    );
-    child_states.seed(|cs, child| {
-        cs.offset = child.offset();
-        cs.needs_layout = child.needs_layout();
-        cs.geometry_degraded = child.geometry_degraded();
-        if let Some(sliver_entry) = child.as_sliver() {
-            cs.sliver_constraints = sliver_entry.state().constraints().copied();
-            cs.sliver_geometry = sliver_entry.state().geometry();
-        }
-    });
+    child_states.seed(|cs, child| cs.offset = child.offset_placed_by(id));
+    let is_leaf = child_states.is_empty();
 
     let geometry = {
         let Some(entry) = frame.node_mut().as_box_mut() else {
@@ -1198,20 +1212,22 @@ fn layout_subtree_borrowed_impl(
         // Set by the callbacks on any descendant failure; the commit below then leaves
         // NEEDS_LAYOUT set so the parent retries next frame.
         let descendant_error_flag = Cell::new(false);
+        let kind = entry.render_object().kind();
         let outcomes = ChildOutcomes {
             arena,
             parent: id,
+            parent_kind: kind,
             descendant_failed: &descendant_error_flag,
         };
 
-        let cb_owned =
+        let lay_out_box =
             move |child_id: RenderId,
                   child_constraints: BoxConstraints|
                   -> crate::error::RenderResult<flui_foundation::geometry::Size> {
                 outcomes.settle(
                     child_id,
                     Some(child_constraints.into()),
-                    layout_subtree_borrowed(arena, child_id, child_constraints),
+                    outcomes.lay_out_box(child_id, child_constraints),
                     flui_foundation::geometry::Size::ZERO,
                     "layout_dirty_root: descendant layout failed; \
                  returning Size::ZERO to caller's perform_layout. \
@@ -1219,9 +1235,8 @@ fn layout_subtree_borrowed_impl(
                  budget (layout poison).",
                 )
             };
-        let cb_ref: BoxChildLayoutCallback<'_> = &cb_owned;
 
-        let baseline_cb_owned = move |child_id: RenderId, baseline: crate::traits::TextBaseline| {
+        let read_baseline = move |child_id: RenderId, baseline: crate::traits::TextBaseline| {
             let read = distance_to_actual_baseline(&arena.lease, child_id, baseline);
             if read.crosses_boundary {
                 arena
@@ -1234,11 +1249,10 @@ fn layout_subtree_borrowed_impl(
             }
             read.line
         };
-        let baseline_cb_ref: ActualBaselineChildCallback<'_> = &baseline_cb_owned;
 
         // Invoked when the Box parent calls `ctx.layout_sliver_child(index, constraints)`.
-        let sliver_cb_owned = move |child_id: RenderId,
-                                    sliver_constraints: SliverConstraints|
+        let lay_out_sliver = move |child_id: RenderId,
+                                   sliver_constraints: SliverConstraints|
               -> crate::error::RenderResult<SliverGeometry> {
             outcomes.settle(
                 child_id,
@@ -1251,14 +1265,30 @@ fn layout_subtree_borrowed_impl(
                  budget (layout poison).",
             )
         };
-        let sliver_cb_ref: SliverChildLayoutCallback<'_> = &sliver_cb_owned;
+
+        // Invoked when the Box parent calls `ctx.settled_sliver_child(index)`.
+        let settled_sliver = move |child_id: RenderId| {
+            let entered = arena.lease.enter(child_id).ok()?;
+            let sliver = entered.node().as_sliver()?;
+            if sliver.needs_layout()
+                || sliver.state().geometry_degraded()
+                || sliver.state().layout_uncommitted()
+            {
+                return None;
+            }
+            sliver
+                .state()
+                .constraints()
+                .copied()
+                .zip(sliver.state().geometry())
+        };
 
         // Invoked when the Box parent calls `ctx.child_intrinsic(index, dimension, extent)` from
         // within `perform_layout` (e.g. `RenderIntrinsicWidth` / `RenderIntrinsicHeight`); the
         // twin of the sliver walk's box-intrinsic callback.
-        let box_intrinsic_cb_owned = move |child_id: RenderId,
-                                           dimension: crate::storage::IntrinsicDimension,
-                                           extent: f64|
+        let box_intrinsic = move |child_id: RenderId,
+                                  dimension: crate::storage::IntrinsicDimension,
+                                  extent: f64|
               -> crate::error::RenderResult<f64> {
             outcomes.settle(
                 child_id,
@@ -1271,37 +1301,24 @@ fn layout_subtree_borrowed_impl(
                  budget (layout poison).",
             )
         };
-        let box_intrinsic_cb_ref: crate::protocol::BoxChildIntrinsicCallback<'_> =
-            &box_intrinsic_cb_owned;
 
-        // Construct the driver-side PARENT-DATA-ERASED context.  The walk
-        // cannot name the parent's ParentData type (it holds dyn nodes);
-        // the typed blanket bridge reconstructs RawBoxLayoutContext<T::Arity,
-        // T::ParentData> per node and lazily creates each child's
-        // parent-data slot with T::ParentData::default(), so Flex/Stack and
-        // every other non-BoxParentData parent lay out in production.
-        let mut ctx = crate::protocol::DriverBoxLayoutContext::new(
+        let mut ctx = crate::protocol::DriverBoxLayoutContext {
             constraints,
-            &mut child_states,
-            &child_ids,
-            cb_ref,
-            baseline_cb_ref,
-            Some(sliver_cb_ref),
-            Some(box_intrinsic_cb_ref),
-            Some(crate::protocol::DegradationProbe::new(
-                &arena.degradation_events,
-            )),
-            arena.text.source(id),
-        )
-        .with_provisional(crate::protocol::ProvisionalProbe::new(
-            &arena.provisional_events,
-        ));
-        let erased: &mut dyn ErasedBoxLayoutContext = &mut ctx;
+            children: &mut child_states,
+            degradation: DegradationProbe::new(&arena.degradation_events),
+            provisional: ProvisionalProbe::new(&arena.provisional_events),
+            layout_child: &lay_out_box,
+            actual_baseline: &read_baseline,
+            layout_sliver_child: &lay_out_sliver,
+            settled_sliver: &settled_sliver,
+            child_intrinsic: &box_intrinsic,
+            text: arena.text.source(id),
+            dry_cache_invalidated: false,
+        };
 
         // `perform_layout_raw` runs inside `catch_unwind` (symmetric with the leaf path's
         // `layout_leaf_only`), so a third-party panic surfaces as `RenderError::Poisoned` instead
         // of unwinding out of `layout_dirty_root`.
-        let kind = entry.render_object().kind();
         // Every degradation counted from here to the end of this node's own
         // `perform_layout` happened inside this node's subtree (the walk is
         // depth-first and synchronous), which is what the flag below records.
@@ -1312,21 +1329,17 @@ fn layout_subtree_borrowed_impl(
             reason = "ADR-0287: perform_layout runs contained; a panic poisons the node"
         )]
         let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            render_object.perform_layout_raw(erased)
+            render_object.perform_layout_raw(&mut ctx)
         }));
-        if ctx.dry_cache_invalidated() {
+        if ctx.dry_cache_invalidated {
             entry.state_mut().clear_dry_layout_cache();
             arena.record_dry_cache_invalidation(id);
         }
         let geometry = match unwind_result {
             Ok(inner) => inner?,
             Err(payload) => {
-                return Err(poisoned_by_panic(
-                    kind,
-                    payload,
-                    "perform_layout panicked in non-leaf path — surfacing as \
-                     RenderError::Poisoned (symmetric with leaf-path \
-                     layout_leaf_only catch_unwind discipline)",
+                return Err(crate::error::RenderError::poisoned_by_layout_panic(
+                    kind, payload,
                 ));
             }
         };
@@ -1345,18 +1358,13 @@ fn layout_subtree_borrowed_impl(
         // it for healthy.
         entry
             .state()
-            .set_geometry_degraded(arena.degradation_count() > events_before);
+            .record_committed_layout(arena.degradation_count() > events_before);
         entry.state_mut().set_geometry(geometry);
         entry.state_mut().set_constraints(constraints);
 
         // Bootstrap the relayout boundary now that constraints are populated.
         let has_parent = arena.lease.parent(id).is_some();
-        let sized_by_parent = entry.render_object().sized_by_parent();
-        <BoxProtocol as Protocol>::bootstrap_relayout_boundary(
-            entry.state(),
-            sized_by_parent,
-            has_parent,
-        );
+        BoxProtocol::bootstrap_relayout_boundary(entry.state(), has_parent);
 
         // Only clear NEEDS_LAYOUT if the recursive callback observed no
         // descendant failure.  Preserves retry-next-frame semantics.
@@ -1562,7 +1570,7 @@ fn layout_sliver_subtree_borrowed_impl(
         arena.poison_retries.borrow_mut().insert(id);
     }
 
-    let (child_ids, node_protocol, is_repaint_boundary) = {
+    let (child_states, node_protocol, is_repaint_boundary) = {
         let node = frame.node();
         let node_protocol = node.protocol_name();
         let Some(entry) = node.as_sliver() else {
@@ -1572,13 +1580,19 @@ fn layout_sliver_subtree_borrowed_impl(
             });
         };
         let children = entry.links().children();
-        let mut child_ids = arena.buffers.child_ids.checkout(children.len());
-        child_ids.extend_from_slice(children);
+        let mut child_states = arena.buffers.sliver_children.checkout(children.len());
+        child_states.extend(
+            children
+                .iter()
+                .copied()
+                .map(crate::protocol::ErasedSliverChildState::new),
+        );
         let is_repaint_boundary = entry.state().is_repaint_boundary();
         // A sliver reached here lays out (see below), which the paint that
         // follows reads: its paint is not clean (ADR-0304 §2).
         entry.state().flags().mark_laid_out_since_paint();
-        (child_ids, node_protocol, is_repaint_boundary)
+        entry.state().flags().mark_layout_started();
+        (child_states, node_protocol, is_repaint_boundary)
     };
 
     // A sliver reached here is being laid out: this walk has no short-circuit
@@ -1608,22 +1622,8 @@ fn layout_sliver_subtree_borrowed_impl(
     // sliver consumers (e.g. `RenderSliverList`) read the logical index the element tree stamped
     // on insertion (`stamp_sliver_logical_index` in
     // `flui-view/src/element/behavior_commons.rs`) on a previous frame.
-    let mut child_states = LentChildren::new(
-        arena,
-        id,
-        arena.buffers.sliver_children.checkout(child_ids.len()),
-    );
-    child_states.extend(
-        child_ids
-            .iter()
-            .map(|&cid| crate::protocol::ErasedSliverChildState::new(cid)),
-    );
-    child_states.seed(|cs, child| {
-        cs.offset = child.offset();
-        cs.last_constraints = child
-            .as_sliver()
-            .and_then(|sliver_entry| sliver_entry.state().constraints().copied());
-    });
+    let mut child_states = LentChildren::new(arena, id, child_states);
+    child_states.seed(|cs, child| cs.offset = child.offset_placed_by(id));
 
     let geometry = {
         let Some(entry) = frame.node_mut().as_sliver_mut() else {
@@ -1634,25 +1634,35 @@ fn layout_sliver_subtree_borrowed_impl(
         };
 
         let descendant_error_flag = Cell::new(false);
+        let kind = entry.render_object().kind();
         let outcomes = ChildOutcomes {
             arena,
             parent: id,
+            parent_kind: kind,
             descendant_failed: &descendant_error_flag,
         };
 
-        let cb_owned = move |child_id: RenderId,
-                             child_constraints: SliverConstraints|
-              -> crate::error::RenderResult<(SliverGeometry, bool)> {
+        let lay_out_sliver = move |child_id: RenderId,
+                                   child_constraints: SliverConstraints|
+              -> crate::error::RenderResult<(
+            SliverGeometry,
+            Option<SliverConstraints>,
+        )> {
             let served = arena
                 .layout_poison
                 .serves_stand_in(child_id, child_constraints.into());
             match layout_sliver_subtree_borrowed(arena, child_id, child_constraints) {
-                Ok(geometry) if served => Ok((geometry, true)),
+                Ok(geometry) if served => {
+                    let committed = arena.lease.enter(child_id).ok().and_then(|entered| {
+                        entered.node().as_sliver()?.state().constraints().copied()
+                    });
+                    Ok((geometry, committed))
+                }
                 outcome => outcomes.settle(
                     child_id,
                     Some(child_constraints.into()),
-                    outcome.map(|geometry| (geometry, false)),
-                    (SliverGeometry::ZERO, false),
+                    outcome.map(|geometry| (geometry, None)),
+                    (SliverGeometry::ZERO, None),
                     "layout_dirty_root: sliver descendant layout failed; \
                      returning SliverGeometry::ZERO to caller's perform_layout. \
                      The failure is recorded against the child's retry \
@@ -1660,9 +1670,8 @@ fn layout_sliver_subtree_borrowed_impl(
                 ),
             }
         };
-        let cb_ref: crate::protocol::DriverSliverChildLayoutCallback<'_> = &cb_owned;
 
-        let box_cb_owned =
+        let measure_box =
             move |child_id: RenderId,
                   child_constraints: BoxConstraints|
                   -> crate::error::RenderResult<crate::protocol::BoxChildSize> {
@@ -1674,7 +1683,7 @@ fn layout_sliver_subtree_borrowed_impl(
                 let substituted = arena
                     .layout_poison
                     .serves_stand_in(child_id, child_constraints.into());
-                match layout_subtree_borrowed(arena, child_id, child_constraints) {
+                match outcomes.lay_out_box(child_id, child_constraints) {
                     Ok(size) if substituted => Ok(crate::protocol::BoxChildSize::StandIn(size)),
                     outcome => outcomes.settle(
                         child_id,
@@ -1690,11 +1699,10 @@ fn layout_sliver_subtree_borrowed_impl(
                     ),
                 }
             };
-        let box_cb_ref: crate::protocol::ErasedBoxChildLayoutCallback<'_> = &box_cb_owned;
 
-        let box_intrinsic_cb_owned = move |child_id: RenderId,
-                                           dimension: crate::storage::IntrinsicDimension,
-                                           extent: f64|
+        let box_intrinsic = move |child_id: RenderId,
+                                  dimension: crate::storage::IntrinsicDimension,
+                                  extent: f64|
               -> crate::error::RenderResult<f64> {
             outcomes.settle(
                 child_id,
@@ -1707,29 +1715,20 @@ fn layout_sliver_subtree_borrowed_impl(
                  budget (layout poison).",
             )
         };
-        let box_intrinsic_cb_ref: crate::protocol::BoxChildIntrinsicCallback<'_> =
-            &box_intrinsic_cb_owned;
 
-        let mut ctx = crate::protocol::DriverSliverLayoutContext::new(
+        let mut ctx = crate::protocol::DriverSliverLayoutContext {
             constraints,
-            &mut child_states,
-            &child_ids,
-            cb_ref,
-            box_cb_ref,
-            box_intrinsic_cb_ref,
-            id,
-            &arena.pending_child_requests,
-            &arena.pending_retain_bands,
-            Some(crate::protocol::DegradationProbe::new(
-                &arena.degradation_events,
-            )),
-        )
-        .with_provisional(crate::protocol::ProvisionalProbe::new(
-            &arena.provisional_events,
-        ));
-        let erased: &mut dyn ErasedSliverLayoutContext = &mut ctx;
+            children: &mut child_states,
+            degradation: DegradationProbe::new(&arena.degradation_events),
+            provisional: ProvisionalProbe::new(&arena.provisional_events),
+            layout_child: &lay_out_sliver,
+            layout_box_child: &measure_box,
+            box_child_intrinsic: &box_intrinsic,
+            node_id: id,
+            pending_child_requests: &arena.pending_child_requests,
+            pending_retain_bands: &arena.pending_retain_bands,
+        };
 
-        let kind = entry.render_object().kind();
         // See the box twin: the delta over this call is this subtree's.
         let events_before = arena.degradation_count();
         let render_object = entry.render_object_mut();
@@ -1738,16 +1737,13 @@ fn layout_sliver_subtree_borrowed_impl(
             reason = "ADR-0287: a sliver's perform_layout runs contained; a panic poisons the node"
         )]
         let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            render_object.perform_layout_raw(erased)
+            render_object.perform_layout_raw(&mut ctx)
         }));
         let geometry = match unwind_result {
             Ok(inner) => inner?,
             Err(payload) => {
-                return Err(poisoned_by_panic(
-                    kind,
-                    payload,
-                    "perform_layout panicked in non-leaf sliver path — surfacing as \
-                     RenderError::Poisoned",
+                return Err(crate::error::RenderError::poisoned_by_layout_panic(
+                    kind, payload,
                 ));
             }
         };
@@ -1758,17 +1754,12 @@ fn layout_sliver_subtree_borrowed_impl(
         // See the box twin.
         entry
             .state()
-            .set_geometry_degraded(arena.degradation_count() > events_before);
+            .record_committed_layout(arena.degradation_count() > events_before);
         entry.state_mut().set_geometry(geometry);
         entry.state_mut().set_constraints(constraints);
 
         let has_parent = arena.lease.parent(id).is_some();
-        let sized_by_parent = entry.render_object().sized_by_parent();
-        <SliverProtocol as Protocol>::bootstrap_relayout_boundary(
-            entry.state(),
-            sized_by_parent,
-            has_parent,
-        );
+        SliverProtocol::bootstrap_relayout_boundary(entry.state(), has_parent);
 
         if descendant_error_flag.get() {
             entry.state().mark_layout_unsettled();
@@ -1857,10 +1848,9 @@ mod tests {
     }
 
     // The arena never leaves the thread that took the lease: `Scope::spawn` requires a `Send`
-    // closure, so moving one is a compile error. Both types are private to this crate, so the
-    // externally observable half of the same fact is the trybuild case
-    // `tests/compile_fail/box_child_layout_callback_stays_on_its_thread.rs` (the nearest public type
-    // with the same never-`Send` shape); the entry's own pin is in `storage/node_slab.rs`.
+    // closure, so moving one is a compile error. The callback that borrows it is the public half of
+    // the same fact; the entry's own pin is in `storage/node_slab.rs`.
     static_assertions::assert_not_impl_any!(SubtreeArena<'_>: Send, Sync);
     static_assertions::assert_not_impl_any!(LayoutFrame<'_, '_>: Send, Sync);
+    static_assertions::assert_not_impl_any!(crate::protocol::BoxChildLayoutCallback<'_>: Send, Sync);
 }

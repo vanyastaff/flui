@@ -17,6 +17,12 @@
 - **Superseded-by:** [ADR-0356](ADR-0356-a-surface-its-compositor-paces-presents-without-waiting-on-the-compositor.md)
   decision 0 only, its first sentence: a surface its compositor paces (Wayland) presents in
   `Mailbox`, else `Immediate`; the rest of the decision stands.
+- **Superseded-by:** [ADR-0495](ADR-0495-a-desktop-host-starts-a-windows-frame-once-its-swap-chain-has-room.md)
+  for the X11 and Windows row of "Per-backend facts" only: the host starts a frame once the
+  window's swap chain has room, and nothing in the frame waits for the display.
+- **Superseded-by:** [ADR-0507](ADR-0507-a-runtime-without-frames-is-served-by-the-owners-turn.md) for
+  decision 5's Android and iOS sentences only: on every host the owner's turn serves a runtime
+  without frames, at one pace.
 - **Related:** [ADR-0044](ADR-0044-driver-loop-hybrid.md) §7 (the wake-deadline hook), [ADR-0045](ADR-0045-raster-lane.md)
   decision 3 (what paces production once the produce loop does not block),
   [ADR-0254](ADR-0254-window-contract.md) §5 (`SurfaceTarget`),
@@ -51,9 +57,8 @@ window. What paces a frame that follows one that showed nothing, and what may st
 
 - The frame path is synchronous and the event-loop thread never sleeps: input dispatches while a
   frame waits.
-- A frame's pacer is the platform's (the blocking `Fifo` acquire, a compositor frame callback,
-  AppKit's display pass, a display link); the framework's deadline is only the floor under the
-  frames those do not pace.
+- A frame's pacer is the platform's (room in the swap chain, a compositor frame callback, a
+  display link); the framework's deadline is only the floor under the frames those do not pace.
 - A deadline source must be in the dirty predicate and self-clearing, or its wake is skipped.
 - Pacing is wrong in both directions: a spin at CPU speed wastes the machine, a missed wake freezes
   the window.
@@ -74,8 +79,11 @@ Chosen option: 2, because the cause is not the executor but a frame that showed 
 such sink (a dead executor, an occluded window, a hidden Wayland surface) is the same condition at
 the runner. Option 1 spins; option 3 fixes one sink and leaves the occluded window spinning.
 
-**0. `Fifo` is the default present mode, and the event loop waits.** `select_present_mode` picks
-`Fifo`; `Mailbox` is not reachable from `flui-app`. Every native owner loop blocks until it is
+**0. `Fifo` is the default present mode, and the event loop waits.** A window's slot configures
+`Fifo` unless the application asks for another swap mode (`AppConfig::swap_mode`, ADR-0462), which
+the slot resolves against the surface (`SwapChoice::resolve`); a present that then does not wait
+for the refresh paces the next frame the window still wants by the fallback deadline below
+(ADR-0462 §2). Every native owner loop blocks until it is
 woken or its wake deadline falls due (ADR-0044 §7), so no loop polls.
 `AppConfig::target_fps` is advisory; nothing paces from it. The
 swapchain's `desired_maximum_frame_latency` is the typed `FrameLatency` setting, `Balanced` (2,
@@ -170,10 +178,12 @@ are disabled.
 - **Wayland / Vulkan:** compositor-paced once decision 1 arms frame callbacks; a hidden surface
   gets no callbacks, so its tickers freeze (battery-correct).
 - **X11 / Windows:** redraws still arrive while occluded; decision 2's deadline bounds them. The
-  `Fifo` acquire does the pacing (measured acquire p90 just under the panel period).
-- **macOS (AppKit / Metal):** `queue.present()` does not block; the period comes from AppKit's
-  vsync-aligned display pass. The acquire blocks only when a frame arrives with no drawable free,
-  which the frame-latency setting of decision 0 addresses.
+  host's wait for room in the window's swap chain does the pacing, before the frame (ADR-0495).
+- **macOS (AppKit / Metal):** `queue.present()` does not block, and a frame starts once the
+  window's layer has a drawable for it, as late before its refresh as it may
+  ([ADR-0514](ADR-0514-a-windows-frame-starts-as-late-before-its-refresh-as-its-frames-allow.md) §12). The
+  acquire blocks for a frame AppKit wants for itself while no drawable is free, and once for one
+  started as the window is covered.
 - **Unmeasured:** Windows' native backend; a window moving between monitors with different refresh
   rates. VRR panels report their ceiling; the deadline is a floor on produce rate, so a narrower
   range costs at most one deferred wake per frame.
@@ -218,8 +228,7 @@ frozen. That belongs to a wall-clock timer service, not to pacing.
 
 ## Confirmation
 
-Tests in `crates/flui-app/src/app/runner/frame_pacing.rs`, rows of `desktop_pacing_matrix` and
-`background_pace_tests`:
+Tests in `crates/flui-app/src/app/runner/frame_pacing.rs`, rows of `desktop_pacing_matrix`:
 
 - `leftover_work_after_a_frame_that_presented_nothing_waits_for_the_fallback` (decision 4: the arm
   records the tree work its frame left; the echo and that tree work wait, a held press waits even
@@ -239,7 +248,6 @@ Tests in `crates/flui-app/src/app/runner/frame_pacing.rs`, rows of `desktop_paci
 - `an_unanswered_deadline_is_abandoned_by_the_period_in_force_when_asked`,
   `a_deadline_first_read_late_is_still_reported_due` (decision 3).
 - `a_held_frame_arms_no_fallback` (decision 2).
-- `a_background_pump_defers_the_next_by_one_pace` (decision 5, Android).
 - `a_windows_colour_and_latency_reach_the_backend_once_a_turn` (`flui-engine`,
   decision 0).
 

@@ -30,10 +30,10 @@ pub struct SceneLayer {
 
 /// A typed reference to a node of one of the trees.
 ///
-/// Its text form is the tree's prefix and the id's slot: `v3` (element), `r12` (render), `l4`
+/// Its text form is the tree's prefix and the id's slot: `v3` (element), `r12` (render), `l7:4`
 /// (layer), `s7` (semantics). A generational id whose generation is past the first adds it
-/// (`r12.2`), so a reused slot never reads as the node it replaced. A layer adds its entry after a
-/// colon and its scene after an at sign: `l4.2:3@7` is entry 3 of node `l4.2@7`.
+/// (`r12.2`), so a reused slot never reads as the node it replaced. A layer stands behind its scene,
+/// with its entry last: `l7:4.2:3` is entry 3 of node `l7:4.2`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Link {
@@ -68,15 +68,19 @@ impl fmt::Display for Link {
             Self::Layer(layer) => (u64::from(layer.slot), u64::from(layer.generation.as_u32())),
             Self::Semantics(id) => (id.get() as u64, 1),
         };
-        write!(f, "{}{slot}", self.prefix())?;
+        write!(f, "{}", self.prefix())?;
+        if let Self::Layer(layer) = self {
+            write!(f, "{}:", layer.scene)?;
+        }
+        write!(f, "{slot}")?;
         if generation > 1 {
             write!(f, ".{generation}")?;
         }
-        if let Self::Layer(layer) = self {
-            if let Some(entry) = layer.entry {
-                write!(f, ":{entry}")?;
-            }
-            write!(f, "@{}", layer.scene)?;
+        if let Self::Layer(SceneLayer {
+            entry: Some(entry), ..
+        }) = self
+        {
+            write!(f, ":{entry}")?;
         }
         Ok(())
     }

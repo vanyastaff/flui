@@ -2,9 +2,10 @@
 //! thread.
 //!
 //! The contents replace the chosen file whole or not at all: they go into a
-//! new file beside it, synced, which then takes its name, so a write that
-//! fails leaves the chosen file as it was and no reader sees it half
-//! written. What the user chose decides what is replaced:
+//! new file beside it, synced, which then takes its name, and the folder is
+//! synced after it (Unix). So a write that fails leaves the chosen file as it
+//! was, and no reader sees it half written. What the user chose decides what
+//! is replaced:
 //!
 //! - **A link is written through.** A save to a symbolic link replaces the
 //!   file the link leads to and leaves the link a link: the new file is made
@@ -37,6 +38,7 @@ use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use flui_foundation::durable::{sync_file, sync_folder};
 use flui_platform::SystemFailure;
 use flui_platform::capability::{CompletionSource, Resolver};
 
@@ -197,7 +199,8 @@ enum NotReplaced {
 }
 
 /// Write `contents` into a new file beside `target`, made with the mode of
-/// the file it `replaces` and synced, then rename it over `target`.
+/// the file it `replaces` and synced, then rename it over `target` and sync
+/// the folder.
 fn write_beside(
     target: &Path,
     contents: &[u8],
@@ -222,12 +225,14 @@ fn write_beside(
                 _ => return Err(NotReplaced::Failed(error)),
             },
         };
-        let synced = file.write_all(contents).and_then(|()| file.sync_all());
+        let synced = file.write_all(contents).and_then(|()| sync_file(&file));
         drop(file);
         let replaced = synced
             .map_err(NotReplaced::Failed)
             .and_then(|()| std::fs::rename(&temporary, target).map_err(not_renamed));
-        if replaced.is_err() {
+        if replaced.is_ok() {
+            sync_folder(folder);
+        } else {
             // The write's failure is the answer; the clean-up's is not.
             let _ = std::fs::remove_file(&temporary);
         }
@@ -304,8 +309,9 @@ fn not_renamed(error: io::Error) -> NotReplaced {
     }
 }
 
-/// Write `contents` into `target` itself, emptied first, and sync it when
-/// it is a regular file (a device or a pipe has nothing to sync).
+/// Write `contents` into `target` itself, emptied first or made where nothing
+/// stood, and sync it and its name when it is a regular file (a device or a
+/// pipe has nothing to sync).
 fn write_into(target: &Path, contents: &[u8]) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -322,7 +328,10 @@ fn write_into(target: &Path, contents: &[u8]) -> io::Result<()> {
     let mut file = options.open(target)?;
     file.write_all(contents)?;
     if file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-        file.sync_all()?;
+        sync_file(&file)?;
+        if let Some(folder) = target.parent() {
+            sync_folder(folder);
+        }
     }
     Ok(())
 }

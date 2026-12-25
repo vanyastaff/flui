@@ -7,7 +7,7 @@ use flui_platform::input::pointer::{
 use flui_protocol::native_recording as wire;
 
 use super::{DtoError, DtoResult, modifiers_from_wire, modifiers_to_wire, nanos, unread};
-use crate::input::assembly::{ContactScroll, NativeContact, NativeDevice, NativeSurface};
+use crate::input::assembly::{ContactScroll, NativeContact, NativeDevice, NativeSurface, RawPoint};
 
 pub(super) fn scroll_to_wire(reading: &ContactScroll) -> DtoResult<wire::Scroll> {
     let phase = reading
@@ -35,6 +35,7 @@ pub(super) fn scroll_to_wire(reading: &ContactScroll) -> DtoResult<wire::Scroll>
         surface: reading.surface.0,
         device: reading.device.map(|device| device.0),
         contact: reading.contact.0,
+        position: reading.position.map(|at| [at.x, at.y]),
         phase,
         unit: match reading.delta.unit() {
             ScrollUnit::Lines => wire::ScrollUnit::Lines,
@@ -84,6 +85,7 @@ pub(super) fn scroll_from_wire(scroll: wire::Scroll) -> DtoResult<ContactScroll>
         surface: NativeSurface(scroll.surface),
         device: scroll.device.map(NativeDevice),
         contact: NativeContact(scroll.contact),
+        position: scroll.position.map(|[x, y]| RawPoint { x, y }),
         phase,
         delta: ScrollDelta::try_new(unit, scroll.delta[0], scroll.delta[1])
             .map_err(|error| DtoError::Invalid(format!("scroll delta: {error}")))?,

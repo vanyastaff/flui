@@ -1,0 +1,5 @@
+error: field `strength` names a `Cell`: what is written through it changes the configuration with nothing marked; hold the value itself, which an update of the view replaces
+  --> tests/compile_fail/a_configuration_holds_no_cell.rs:10:18
+   |
+10 |     strength: Rc<Cell<f64>>,
+   |                  ^^^^

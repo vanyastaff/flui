@@ -26,6 +26,8 @@ use std::{cell::Cell, ffi::c_void, fmt, num::NonZeroU64, ptr::NonNull, rc::Rc};
 
 use flui_foundation::{IdExhausted, IdMint};
 
+use crate::UnsupportedReason;
+
 use super::{Completion, CompletionSource, MainThreadRefused, PostedWork, Resolver};
 
 /// The identity of one request an [`Activity`] took, minted by the host per
@@ -74,6 +76,28 @@ impl Default for ResultTokenMint {
         Self::new()
     }
 }
+
+/// The action of an `Intent` that asks the user for permissions in place of
+/// starting an activity: a provider that sets it on the [`IntentFrame`] it is
+/// lent, with the permissions' names under [`REQUEST_PERMISSIONS_EXTRA`], is
+/// answered [`ResultCode::Ok`] when each is granted, and
+/// [`ResultCode::Canceled`] when one is not, or
+/// [`REQUEST_PERMISSIONS_NOT_ASKED`]. Android asks for no permission the
+/// application's manifest does not name.
+pub const REQUEST_PERMISSIONS_ACTION: &str = "dev.flui.action.REQUEST_PERMISSIONS";
+
+/// The `String[]` of the permissions [`REQUEST_PERMISSIONS_ACTION`] asks for.
+pub const REQUEST_PERMISSIONS_EXTRA: &str = "dev.flui.extra.PERMISSIONS";
+
+/// The answer to [`REQUEST_PERMISSIONS_ACTION`] where Android dropped the
+/// question and nobody was asked, as while another one of the Activity's is
+/// open: `RESULT_FIRST_USER`.
+pub const REQUEST_PERMISSIONS_NOT_ASKED: ResultCode = ResultCode::Other(1);
+
+/// The tag of a notification, shown under the number 0, whose press sends the
+/// `Intent` that carries it: the host takes it down as the `Intent` opens the
+/// application, which Android does not do for a button.
+pub const NOTIFICATION_EXTRA: &str = "dev.flui.extra.NOTIFICATION";
 
 /// The most bytes a [`ResultKey`] holds.
 pub const MAX_RESULT_KEY_LEN: usize = 64;
@@ -896,8 +920,8 @@ impl fmt::Debug for Activity {
 }
 
 /// What the host hands a UI runtime's providers beyond the window: the
-/// running Activity's bridge, while one runs (ADR-0154 §9), and the
-/// application's id, when it has one (ADR-0351).
+/// running Activity's bridge, while one runs (ADR-0154 §9), the application's
+/// id, when it has one (ADR-0351), and the way its own links open in it.
 ///
 /// Owner-local and shared: the composition root installs what each run's
 /// host offers, and a provider's context reads it at acquisition, scoped by
@@ -906,6 +930,9 @@ impl fmt::Debug for Activity {
 pub struct HostBridge {
     activity: Rc<std::cell::RefCell<Option<Rc<dyn ActivityBridge>>>>,
     app_id: Rc<std::cell::RefCell<Option<flui_foundation::AppId>>>,
+    app_name: Rc<std::cell::RefCell<Option<String>>>,
+    app_links: super::RunAppLinks,
+    way_back: super::WayBack,
 }
 
 impl HostBridge {
@@ -925,6 +952,42 @@ impl HostBridge {
     /// The application's id, as the composition root named it.
     pub(crate) fn app_id(&self) -> Option<flui_foundation::AppId> {
         self.app_id.borrow().clone()
+    }
+
+    /// Show the application to its user as `name` from now on, where a system
+    /// has no name of it: an unpackaged Windows application's notifications.
+    pub fn title_application(&self, name: impl Into<String>) {
+        drop(self.app_name.replace(Some(name.into())));
+    }
+
+    /// The application's name, as the composition root gave it.
+    pub(crate) fn app_name(&self) -> Option<String> {
+        self.app_name.borrow().clone()
+    }
+
+    /// Open the application's own links through `links` from now on, or say
+    /// why none reaches it. Until then a bridge answers that the application
+    /// declares none.
+    pub fn route_app_links(&self, links: Result<super::AppLinks, UnsupportedReason>) {
+        self.app_links.route(links);
+    }
+
+    /// How the application's own links open, as the composition root said.
+    pub(crate) fn app_links(&self) -> Result<super::AppLinks, UnsupportedReason> {
+        self.app_links.get()
+    }
+
+    /// The same for a plugin, which registers before the root says.
+    #[must_use]
+    pub(crate) fn run_app_links(&self) -> super::RunAppLinks {
+        self.app_links.clone()
+    }
+
+    /// The ways back to the application, which its services open and the
+    /// composition root watches.
+    #[must_use]
+    pub fn way_back(&self) -> super::WayBack {
+        self.way_back.clone()
     }
 
     /// Offer the Activity `activity` bridges from now on, `None` for none;
@@ -960,6 +1023,8 @@ impl fmt::Debug for HostBridge {
         f.debug_struct("HostBridge")
             .field("activity", &self.activity.borrow().is_some())
             .field("app_id", &*self.app_id.borrow())
-            .finish()
+            .field("app_name", &*self.app_name.borrow())
+            .field("app_links", &self.app_links().is_ok())
+            .finish_non_exhaustive()
     }
 }

@@ -65,8 +65,8 @@ impl FrameOutcome {
     }
 
     /// Whether the frame reached `present()`. The host's no-present fallback
-    /// pacing keys off this: a presented frame was paced by the present
-    /// itself, one that did not carries no pacing signal.
+    /// pacing keys off this: the display paces a presented frame, and one that
+    /// was not presented carries no pacing signal.
     #[must_use]
     pub const fn presented(self) -> bool {
         self.presented

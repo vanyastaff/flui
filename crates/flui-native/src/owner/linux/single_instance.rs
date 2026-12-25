@@ -156,14 +156,14 @@ pub(crate) fn platform_data(token: Option<&str>) -> Vec<(&'static str, String)> 
     }
 }
 
-#[cfg(all(any(x11_host, wayland_host), feature = "single-instance"))]
+#[cfg(all(linux_host, feature = "single-instance"))]
 pub(crate) use bus::{Claim, FirstInstance, claim};
-#[cfg(all(any(x11_host, wayland_host), not(feature = "single-instance")))]
+#[cfg(all(linux_host, not(feature = "single-instance")))]
 pub(crate) use off::FirstInstance;
 
 /// A build without the `single-instance` feature claims no name on the bus:
 /// the first instance the hosts name has no value, and they deliver nothing.
-#[cfg(all(any(x11_host, wayland_host), not(feature = "single-instance")))]
+#[cfg(all(linux_host, not(feature = "single-instance")))]
 mod off {
     use std::sync::Arc;
 
@@ -193,7 +193,7 @@ mod off {
     }
 }
 
-#[cfg(all(any(x11_host, wayland_host), feature = "single-instance"))]
+#[cfg(all(linux_host, feature = "single-instance"))]
 mod bus {
     use std::sync::{Arc, Weak};
     use std::time::{Duration, Instant};
@@ -271,6 +271,8 @@ mod bus {
         First(FirstInstance),
         /// Another process owns it and took this launch.
         Forwarded,
+        /// Another process owns it, and was told nothing.
+        Held,
     }
 
     /// What a call to the first instance asks of it.
@@ -386,14 +388,19 @@ mod bus {
                     token: token(&platform_data),
                 }
             }
-            // An action of the application's: FLUI declares none, so the
-            // call only brings its window forward.
+            // A pressed notification opens the link it names; any other
+            // action only brings the application forward.
             "ActivateAction" => {
-                let (_action, _parameter, platform_data) = body
+                let (action, parameter, platform_data) = body
                     .deserialize::<(String, Vec<OwnedValue>, DBusDict<String, OwnedValue>)>()
                     .map_err(invalid)?;
+                let link = parameter
+                    .first()
+                    .filter(|_| action == flui_platform::OPEN_LINK_ACTION)
+                    .and_then(|link| <&str>::try_from(link).ok())
+                    .filter(|link| link.len() <= Forwarded::MAX_URI_LEN);
                 Forwarded {
-                    uris: Vec::new(),
+                    uris: link.map(str::to_owned).into_iter().collect(),
                     token: token(&platform_data),
                 }
             }
@@ -580,7 +587,8 @@ mod bus {
     }
 
     /// Claim `bus_name` on the session bus (`address`, else the session's
-    /// own) for this process, or hand the instance that owns it `launch`.
+    /// own) for this process. The instance that owns it already is handed
+    /// `launch`, and is left alone ([`Claim::Held`]) where there is none.
     ///
     /// # Errors
     ///
@@ -591,7 +599,7 @@ mod bus {
         executor: &NativeExecutor,
         address: Option<&str>,
         bus_name: &str,
-        launch: Forwarded,
+        launch: Option<Forwarded>,
     ) -> zbus::Result<Claim> {
         claim_holding(executor, address, bus_name, launch, HOLD)
     }
@@ -601,7 +609,7 @@ mod bus {
         executor: &NativeExecutor,
         address: Option<&str>,
         bus_name: &str,
-        launch: Forwarded,
+        launch: Option<Forwarded>,
         hold: Duration,
     ) -> zbus::Result<Claim> {
         let host = executor.handle();
@@ -644,7 +652,7 @@ mod bus {
         executor: &NativeExecutor,
         address: Option<&str>,
         bus_name: &str,
-        launch: Forwarded,
+        launch: Option<Forwarded>,
         hold: Duration,
     ) -> zbus::Result<Claim> {
         let path = object_path(bus_name);
@@ -686,6 +694,9 @@ mod bus {
             Ok(RequestNameReply::Exists | RequestNameReply::InQueue)
             | Err(zbus::Error::NameTaken) => {
                 drop(calls);
+                let Some(launch) = launch else {
+                    return Ok(Claim::Held);
+                };
                 tokio::time::timeout(
                     FORWARD_TIMEOUT,
                     forward(&connection, bus_name, &path, launch),
@@ -885,7 +896,7 @@ mod tests {
 
 /// The claim against a `dbus-daemon` of the test's own (skipped when none is
 /// installed): two launches of one application, as two processes make them.
-#[cfg(all(test, any(x11_host, wayland_host)))]
+#[cfg(all(test, linux_host))]
 mod bus_tests {
     use std::io::{BufRead as _, BufReader};
     use std::process::{Child, Command, Stdio};
@@ -893,7 +904,7 @@ mod bus_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use super::{Claim, FirstInstance, Forwarded, claim};
+    use super::{Claim, FirstInstance, Forwarded};
     use crate::executor::NativeExecutor;
     use crate::owner::signal::OwnerSignal;
 
@@ -927,6 +938,16 @@ mod bus_tests {
     }
 
     const NAME: &str = "dev.flui.SingleInstanceTest";
+
+    /// The claim of a launch that hands itself on.
+    fn claim(
+        executor: &NativeExecutor,
+        address: Option<&str>,
+        name: &str,
+        launch: Forwarded,
+    ) -> zbus::Result<Claim> {
+        super::bus::claim(executor, address, name, Some(launch))
+    }
 
     fn launch(uris: &[&str], token: Option<&str>) -> Forwarded {
         Forwarded {
@@ -1040,12 +1061,34 @@ mod bus_tests {
             match claim(&executor, Some(address), NAME, launch(&[], None)) {
                 Ok(Claim::First(_)) => break,
                 // Still owned, or owned by a connection that is closing.
-                Ok(Claim::Forwarded) | Err(_) => {
+                Ok(Claim::Forwarded | Claim::Held) | Err(_) => {
                     assert!(Instant::now() < deadline, "the name stays owned");
                     std::thread::sleep(Duration::from_millis(10));
                 }
             }
         }
+    }
+
+    /// A launch that hands nothing on is told that the name is held, and the first instance hears nothing of
+    /// it. Where the name is free it takes it, as any launch does.
+    #[test]
+    fn a_launch_that_hands_nothing_on_leaves_the_first_alone() {
+        let Some(bus) = PrivateBus::start() else {
+            eprintln!("skipped: no dbus-daemon");
+            return;
+        };
+        let executor = NativeExecutor::own();
+        let silent = || super::bus::claim(&executor, Some(&bus.address), NAME, None);
+        let Ok(Claim::First(first)) = silent() else {
+            panic!("the name is free");
+        };
+        assert!(matches!(silent(), Ok(Claim::Held)));
+        assert_eq!(first.waiting(), 0, "it hears nothing");
+        let person = launch(&["notes:///note/3"], None);
+        let (claimed, taken) =
+            forward_while_taking(&executor, &bus.address, &first, person.clone());
+        assert!(matches!(claimed, Ok(Claim::Forwarded)));
+        assert_eq!(taken, [person], "the next launch still reaches it");
     }
 
     /// The first instance answers every call D-Bus can send it: a peer's
@@ -1106,6 +1149,76 @@ mod bus_tests {
         );
     }
 
+    /// A pressed notification asks for the action that opens a link, with the
+    /// link and the desktop's activation token; another action, or a link past
+    /// the bound, only brings the application forward.
+    #[test]
+    fn a_pressed_notification_opens_its_link() {
+        let Some(bus) = PrivateBus::start() else {
+            eprintln!("skipped: no dbus-daemon");
+            return;
+        };
+        let executor = NativeExecutor::own();
+        let address = bus.address.as_str();
+        let Claim::First(first) =
+            claim(&executor, Some(address), NAME, launch(&[], None)).expect("the bus answers")
+        else {
+            panic!("the first launch owns the name");
+        };
+        let path = super::object_path(NAME);
+        let long = format!("notes:///{}", "a".repeat(super::Forwarded::MAX_URI_LEN));
+        let presses = [
+            (
+                flui_platform::OPEN_LINK_ACTION,
+                vec!["notes:///7"],
+                &["notes:///7"][..],
+            ),
+            (flui_platform::OPEN_LINK_ACTION, vec![], &[]),
+            (flui_platform::OPEN_LINK_ACTION, vec![long.as_str()], &[]),
+            ("other", vec!["notes:///7"], &[]),
+        ];
+        let press = || {
+            executor.handle().block_on(async {
+                let desktop = zbus::connection::Builder::address(address)
+                    .build()
+                    .await
+                    .expect("a caller connects");
+                for (action, targets, _) in &presses {
+                    let targets: Vec<_> = targets
+                        .iter()
+                        .map(|link| zbus::Variant::from(*link))
+                        .collect();
+                    let token = [("activation-token", zbus::Variant::from("wl-7"))];
+                    let platform_data: std::collections::BTreeMap<_, _> =
+                        token.into_iter().collect();
+                    desktop
+                        .call_method(
+                            Some(NAME),
+                            path.as_str(),
+                            Some("org.freedesktop.Application"),
+                            "ActivateAction",
+                            &(*action, targets, platform_data),
+                        )
+                        .await
+                        .expect("answered");
+                }
+            });
+        };
+        let taken = std::thread::scope(|scope| {
+            let pressing = scope.spawn(press);
+            let mut taken = Vec::new();
+            while !pressing.is_finished() {
+                taken.extend(delivered(&first));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            pressing.join().expect("every press is answered");
+            taken.extend(delivered(&first));
+            taken
+        });
+        let expected = presses.map(|(_, _, opened)| launch(opened, Some("wl-7")));
+        assert_eq!(taken, expected);
+    }
+
     /// An application whose entry runs inside the runtime it lends the host
     /// (`#[tokio::main]`) claims its name from that runtime's asynchronous
     /// context, where `Handle::block_on` panics: the claim waits on a thread
@@ -1147,7 +1260,7 @@ mod bus_tests {
             &executor,
             Some(address),
             NAME,
-            launch(&[], None),
+            Some(launch(&[], None)),
             Duration::from_millis(50),
         )
         .expect("the bus answers") else {
@@ -1225,7 +1338,9 @@ mod bus_tests {
         });
         match answered {
             Ok(Claim::Forwarded) => {}
-            Ok(Claim::First(_)) => panic!("the name was owned while the launch waited"),
+            Ok(Claim::First(_) | Claim::Held) => {
+                panic!("the name was owned while the launch waited")
+            }
             Err(error) => panic!("a launch the owner took is answered as taken: {error}"),
         }
     }

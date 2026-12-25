@@ -7,7 +7,7 @@
 //! given the box's tight constraints, so the text's node has the slot's rectangle.
 
 use flui_material::{AppBar, Card, ListTile, MaterialApp, Scaffold, Theme, ThemeData};
-use flui_objects::{RenderCustomMultiChildLayoutBox, RenderPhysicalShape};
+use flui_objects::{RenderCustomMultiChildLayoutBox, RenderPhysicalModel};
 use flui_painting::DrawOp;
 use flui_painting::glyphs::FontRegistry;
 use flui_protocol::geometry::LogicalRect;
@@ -43,7 +43,7 @@ pub fn body_is_positioned_below_the_app_bar_with_no_padding() {
     // The scaffold's own surface fills the window; the app bar's is the other `Material`.
     let surfaces: Vec<Option<Size>> = t
         .frame()
-        .render_all::<RenderPhysicalShape>()
+        .render_all::<RenderPhysicalModel>()
         .iter()
         .map(|surface| surface.size)
         .collect();
@@ -110,7 +110,7 @@ fn painted_text_style(painted: &DrawList, text: &str) -> (Color, f32) {
     let mut registry = FontRegistry::new();
     for command in painted {
         let DrawOp::Paragraph {
-            paragraph, color, ..
+            paragraph, fill, ..
         } = &command.op
         else {
             continue;
@@ -124,7 +124,9 @@ fn painted_text_style(painted: &DrawList, text: &str) -> (Color, f32) {
             .placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0)
             .next()
             .expect("painted glyph");
-        return (glyph.color.unwrap_or(*color), glyph.key.size());
+        let fill = run.fill().unwrap_or(fill);
+        let color = fill.color().expect("one colour");
+        return (color, glyph.key.size());
     }
     panic!("`{text}` was never painted");
 }

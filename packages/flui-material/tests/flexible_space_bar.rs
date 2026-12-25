@@ -9,6 +9,7 @@
 
 use flui_material::{FlexibleSpaceBar, SliverAppBar, Theme, ThemeData};
 use flui_objects::RenderOpacity;
+use flui_rendering::layout::Mounted;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::view::{BoxedView, IntoView, ViewExt};
 use flui_sdk::widgets::{
@@ -47,7 +48,7 @@ pub fn collapsed_background_fades_out_and_parallaxes_up() {
 
     let faded = t
         .frame()
-        .read_all::<RenderOpacity, f64>(RenderOpacity::opacity);
+        .read_all::<Mounted<RenderOpacity>, f64>(|node| node.configuration().opacity());
     let [(fade, opacity)] = faded.as_slice() else {
         panic!("one fade wrapper in the tree, found {}", faded.len());
     };

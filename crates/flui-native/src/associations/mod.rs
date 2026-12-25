@@ -610,7 +610,9 @@ fn remove_undeclared(classes: &mut impl Classes, app_id: &str, declared: &[Strin
 }
 
 /// Delete every key of the user's classes marked with `app_id` and the
-/// `OpenWithProgids` values of its ProgIDs, and say how many keys.
+/// `OpenWithProgids` values of its ProgIDs, and say how many keys; delete too
+/// the name `flui-system` gave the application in its notifications
+/// (`AppUserModelId`), which is no association and is not counted.
 ///
 /// # Errors
 ///
@@ -628,6 +630,10 @@ pub(crate) fn unregister_in(classes: &mut impl Classes, app_id: &str) -> std::io
     }
     if removed.withdrawn > 0 {
         classes.announce();
+    }
+    if let Err(error) = classes.delete(&format!("AppUserModelId\\{app_id}")) {
+        tracing::warn!(%error, "the application's name in its notifications cannot be deleted");
+        first.get_or_insert(error);
     }
     first.map_or(Ok(removed.keys), Err)
 }
@@ -1147,13 +1153,19 @@ mod tests {
             "foreign".to_owned(),
             vec![entry("shell\\open\\command", "", "x")],
         );
+        for app in ["notes", "other"] {
+            classes.user.insert(
+                format!("AppUserModelId\\com.example.{app}"),
+                vec![entry("", "DisplayName", app)],
+            );
+        }
         assert_eq!(
             unregister_in(&mut classes, "com.example.notes").ok(),
             Some(2)
         );
         assert_eq!(
             classes.user.keys().collect::<Vec<_>>(),
-            ["foreign", "other"],
+            ["AppUserModelId\\com.example.other", "foreign", "other"],
             "the other keys stay"
         );
         assert_eq!(

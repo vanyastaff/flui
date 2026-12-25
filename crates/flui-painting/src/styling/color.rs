@@ -9,13 +9,24 @@ use std::hash::{Hash, Hasher};
 /// Larger weights use scaled arithmetic, rather than truncating extrapolation.
 const MAX_DIRECT_LERP_WEIGHT: f64 = 1e6;
 
-/// A finite, normalized sRGB color with straight (unmultiplied) alpha.
+/// The largest magnitude a colour channel keeps: the largest finite value of the
+/// `Rgba16Float` working target a wide window paints into (ADR-0256 §3). Bounded so the
+/// product of two channels stays finite.
+const MAX_EXTENDED_CHANNEL: f32 = 65_504.0;
+
+/// A finite sRGB-encoded color with straight (unmultiplied) alpha (ADR-0470 §1).
 ///
-/// Channels are in sRGB gamma space. The
-/// renderer premultiplies when it converts a color for the GPU. Components retain
-/// floating-point precision through interpolation and paint; explicit byte exports
-/// round to RGBA8. Private storage excludes NaN, infinity and negative zero, making
-/// exact equality and hashing lawful. Transparent colors retain authored hidden RGB.
+/// Channels are in sRGB gamma space and hold extended range: a colour wider than sRGB,
+/// such as [`Color::display_p3`] builds, keeps channels below `0.0` or above `1.0`
+/// ([`Color::is_extended`]), each within `±65504`. The constructors from bytes, hex,
+/// HSL, HSV and normalized `f32` arrays build colours in `0.0..=1.0`. Alpha is always in
+/// `0.0..=1.0`. A narrow target clips each channel when the colour is written (ADR-0470
+/// §2), and a reader defined only in range ([`Color::to_rgba8`], HSL, HSV, the contrast
+/// queries) clips each channel first. The renderer premultiplies when it converts a
+/// color for the GPU. Components retain floating-point precision through interpolation
+/// and paint; explicit byte exports round to RGBA8. Private storage excludes NaN,
+/// infinity and negative zero, making exact equality and hashing lawful. Transparent
+/// colors retain authored hidden RGB.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Color {
     r: f32,
@@ -26,7 +37,8 @@ pub struct Color {
 
 impl Eq for Color {}
 
-/// Explicit normalized wire units; deserialization cannot bypass admission.
+/// Explicit sRGB-encoded wire units, extended range included; deserialization cannot
+/// bypass admission.
 #[cfg(feature = "serde")]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,22 +62,21 @@ impl serde::Serialize for Color {
 impl<'de> serde::Deserialize<'de> for Color {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = ColorWire::deserialize(deserializer)?;
-        let [r, g, b] = wire.srgb;
-        let rgba = [r, g, b, wire.alpha];
-        if rgba
-            .iter()
-            .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+        let bound = f64::from(MAX_EXTENDED_CHANNEL);
+        if wire.srgb.iter().any(|v| !(-bound..=bound).contains(v))
+            || !(0.0..=1.0).contains(&wire.alpha)
         {
             return Err(serde::de::Error::custom(
-                "Color requires finite normalized sRGB and alpha",
+                "Color requires sRGB channels within ±65504 and alpha in 0..=1",
             ));
         }
+        let [r, g, b] = wire.srgb;
         #[expect(
             clippy::cast_possible_truncation,
             reason = "wire range validated before narrowing to Color precision"
         )]
-        let rgba = rgba.map(|v| v as f32);
-        Ok(Self::from_rgba_f32_array(rgba))
+        let rgba = [r, g, b, wire.alpha].map(|v| v as f32);
+        Ok(Self::from_extended_rgba(rgba))
     }
 }
 
@@ -85,15 +96,88 @@ fn normalized(channel: f32) -> f32 {
     }
 }
 
-/// Round a private finite f32 channel in 0..=1 at the explicit byte boundary.
-/// Widening first preserves the side of each half-byte rounding threshold.
+/// Admit an extended-range colour channel: NaN becomes zero, negative zero positive
+/// zero, and a magnitude past [`MAX_EXTENDED_CHANNEL`] (an infinity included) the bound
+/// of its sign.
+#[inline]
+const fn extended(channel: f32) -> f32 {
+    if channel.is_nan() {
+        0.0
+    } else {
+        // Adding positive zero turns a negative zero positive and leaves every other
+        // value as it is.
+        channel.clamp(-MAX_EXTENDED_CHANNEL, MAX_EXTENDED_CHANNEL) + 0.0
+    }
+}
+
+/// Clip a private finite extended channel to 0..=1 and round it at the explicit
+/// byte boundary. Widening first preserves the side of each half-byte rounding
+/// threshold.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "private normalized channels round into 0..=255"
+    reason = "channels clipped to 0..=1 round into 0..=255"
 )]
 const fn byte_channel(channel: f32) -> u8 {
-    (channel as f64 * 255.0 + 0.5) as u8
+    (channel.clamp(0.0, 1.0) as f64 * 255.0 + 0.5) as u8
+}
+
+/// Linear Display P3 to linear sRGB, both D65, in `f64` so that each row sums to one
+/// and white stays white once narrowed to `f32` (CSS Color 4, "Predefined color spaces").
+const DISPLAY_P3_TO_SRGB: [[f64; 3]; 3] = [
+    [1.224_940_176_280_559_8, -0.224_940_176_280_559_96, 0.0],
+    [-0.042_056_954_709_688_16, 1.042_056_954_709_688, 0.0],
+    [
+        -0.019_637_554_590_334_432,
+        -0.078_636_045_550_631_88,
+        1.098_273_600_140_966_3,
+    ],
+];
+
+/// Linear sRGB to linear Display P3, the inverse of [`DISPLAY_P3_TO_SRGB`].
+const SRGB_TO_DISPLAY_P3: [[f64; 3]; 3] = [
+    [0.822_461_968_714_362_3, 0.177_538_031_285_637_75, 0.0],
+    [0.033_194_198_850_967, 0.966_805_801_149_033, 0.0],
+    [
+        0.017_082_630_303_135,
+        0.072_397_440_599_544,
+        0.910_519_929_097_321,
+    ],
+];
+
+/// The sRGB transfer, extended to every real by mirroring it through zero (CSS Color 4):
+/// an encoded channel to linear light.
+fn decode_srgb_extended(encoded: f64) -> f64 {
+    let magnitude = encoded.abs();
+    let linear = if magnitude <= 0.040_45 {
+        magnitude / 12.92
+    } else {
+        ((magnitude + 0.055) / 1.055).powf(2.4)
+    };
+    linear.copysign(encoded)
+}
+
+/// The inverse of [`decode_srgb_extended`]: linear light to an encoded channel.
+fn encode_srgb_extended(linear: f64) -> f64 {
+    let magnitude = linear.abs();
+    let encoded = if magnitude <= 0.003_130_8 {
+        magnitude * 12.92
+    } else {
+        1.055 * magnitude.powf(1.0 / 2.4) - 0.055
+    };
+    encoded.copysign(linear)
+}
+
+/// Convert sRGB-transfer channels from one set of D65 primaries to another through
+/// `matrix`, sign kept through both transfers.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the converted channels narrow to the f32 a Color stores"
+)]
+fn convert_primaries(rgb: [f32; 3], matrix: &[[f64; 3]; 3]) -> [f32; 3] {
+    let linear = rgb.map(|channel| decode_srgb_extended(f64::from(channel)));
+    matrix
+        .map(|[r, g, b]| encode_srgb_extended(r * linear[0] + g * linear[1] + b * linear[2]) as f32)
 }
 
 /// A color in the Oklab perceptually uniform color space.
@@ -251,6 +335,62 @@ impl Color {
         }
     }
 
+    /// A Display P3 colour (sRGB transfer, D65 white), kept outside sRGB as extended-range
+    /// channels (ADR-0470 §1).
+    ///
+    /// A colour inside sRGB converts to channels in `0.0..=1.0`; one outside it keeps a
+    /// channel below `0.0` or above `1.0`, which a wide target shows and a narrow target
+    /// clips. A channel outside `0.0..=1.0` is taken as extended P3 the same way; NaN reads
+    /// as zero. Alpha saturates to `0.0..=1.0`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use flui_painting::styling::Color;
+    ///
+    /// assert_eq!(Color::display_p3(1.0, 1.0, 1.0, 1.0), Color::WHITE);
+    /// let red = Color::display_p3(1.0, 0.0, 0.0, 1.0);
+    /// assert!(red.is_extended());
+    /// assert!(red.red_f32() > 1.0 && red.green_f32() < 0.0);
+    /// assert_eq!(red.to_rgba8(), [255, 0, 0, 255]);
+    /// ```
+    #[must_use]
+    pub fn display_p3(r: f32, g: f32, b: f32, a: f32) -> Self {
+        let [r, g, b] = convert_primaries([r, g, b].map(extended), &DISPLAY_P3_TO_SRGB);
+        Self::from_extended_rgba([r, g, b, a])
+    }
+
+    /// Whether any colour channel lies outside `0.0..=1.0`: a colour wider than sRGB.
+    #[inline]
+    #[must_use]
+    pub fn is_extended(&self) -> bool {
+        [self.r, self.g, self.b]
+            .iter()
+            .any(|channel| !(0.0..=1.0).contains(channel))
+    }
+
+    /// Admit extended-range colour channels and a normalized alpha.
+    pub(super) fn from_extended_rgba(rgba: [f32; 4]) -> Self {
+        let [r, g, b, a] = rgba;
+        Self {
+            r: extended(r),
+            g: extended(g),
+            b: extended(b),
+            a: normalized(a),
+        }
+    }
+
+    /// The colour channels clipped to `0.0..=1.0`, alpha as it is: what a reader defined
+    /// only in range reads.
+    pub(crate) fn clipped_rgba(&self) -> [f32; 4] {
+        [
+            self.r.clamp(0.0, 1.0),
+            self.g.clamp(0.0, 1.0),
+            self.b.clamp(0.0, 1.0),
+            self.a,
+        ]
+    }
+
     // ===== Component accessors =====
 
     /// Returns the alpha channel as an opacity value in `0.0..=1.0`.
@@ -363,7 +503,9 @@ impl Color {
     /// to white is `rgb(99, 99, 99)` half way, where a gamma-sRGB mix gives 128), and
     /// premultiplying keeps a fade to transparent on the opaque end's hue instead of
     /// darkening toward the transparent end's black. Where the mixed alpha is zero the
-    /// colour components mix straight. Out-of-gamut channels clamp.
+    /// colour components mix straight. Each channel clips to the range `0.0..=1.0` and
+    /// the two endpoints span together: a mix of colours inside sRGB stays inside it, and
+    /// a mix of extended colours keeps their range.
     ///
     /// `t <= 0` returns `a` and `t >= 1` returns `b` exactly; a NaN `t` returns `a`. The
     /// [`Lerp`](flui_foundation::geometry::Lerp) impl is the same interpolation without the
@@ -389,7 +531,9 @@ impl Color {
     }
 
     /// [`Self::lerp`] without the clamp: `t` outside `[0, 1]` extrapolates and the result
-    /// saturates. `t == 0` and `t == 1` return the endpoints exactly; a NaN `t` returns `a`.
+    /// saturates to the range [`Self::lerp`] clips to, and past a weight of `1e6` to
+    /// `0.0..=1.0`. `t == 0` and `t == 1` return the endpoints exactly; a NaN `t` returns
+    /// `a`.
     pub(crate) fn lerp_unclamped(a: Color, b: Color, t: f64) -> Color {
         if t == 0.0 || t.is_nan() || a == b {
             return a;
@@ -415,7 +559,7 @@ impl Color {
                 a: mix(la.a, lb.a),
                 b: mix(la.b, lb.b),
             };
-            return Color::from_oklab_normalized(straight, a.a);
+            return Color::from_oklab_between(straight, a.a, a, b);
         }
         // Mixed in `f64`: toward a transparent end the weights cancel (`a * (1 - t)` with
         // `1 - t` near the `f32` epsilon), and the numerator and the alpha it is divided
@@ -441,7 +585,7 @@ impl Color {
                 a: component(la.a, lb.a),
                 b: component(la.b, lb.b),
             };
-            return Color::from_oklab_normalized(lab, alpha32);
+            return Color::from_oklab_between(lab, alpha32, a, b);
         }
         // No alpha to weight by at this `t`: mix the colour straight, fully transparent.
         let straight = Oklab {
@@ -449,7 +593,7 @@ impl Color {
             a: mix(la.a, lb.a),
             b: mix(la.b, lb.b),
         };
-        Color::from_oklab_normalized(straight, 0.0)
+        Color::from_oklab_between(straight, 0.0, a, b)
     }
 
     /// Evaluate an affine mix divided by |t|, so even infinite directional
@@ -527,7 +671,7 @@ impl Color {
 
     /// Converts to a 32-bit ARGB value in `0xAARRGGBB` format.
     ///
-    /// Rounds normalized channels to bytes. Byte-authored colors round-trip
+    /// Clips each channel to `0.0..=1.0` and rounds it to a byte. Byte-authored colors round-trip
     /// through [`Color::from_argb`]; fractional channels lose precision here.
     #[inline]
     #[must_use]
@@ -536,8 +680,8 @@ impl Color {
         u32::from_be_bytes([a, r, g, b])
     }
 
-    /// Exports gamma-encoded RGBA8, rounding each normalized channel to nearest.
-    /// Fractional colors deliberately lose precision at this byte boundary.
+    /// Exports gamma-encoded RGBA8, clipping each channel to `0.0..=1.0` and rounding it to nearest.
+    /// Fractional colors deliberately lose precision, and extended ones their range, at this byte boundary.
     #[must_use]
     pub const fn to_rgba8(&self) -> [u8; 4] {
         [
@@ -580,8 +724,9 @@ impl Color {
         }
     }
 
-    /// Returns the RGBA channels as an `[r, g, b, a]` array of `f32` values
-    /// in `0.0..=1.0`.
+    /// Returns the RGBA channels as an `[r, g, b, a]` array of `f32` values: the colour
+    /// channels sRGB-encoded, outside `0.0..=1.0` for an extended colour, and alpha in
+    /// `0.0..=1.0`.
     #[inline]
     #[must_use]
     pub const fn to_rgba_f32_array(&self) -> [f32; 4] {
@@ -601,21 +746,21 @@ impl Color {
         Self { r, g, b, a }
     }
 
-    /// Returns the red channel as an `f32` in `0.0..=1.0`.
+    /// Returns the red channel as an sRGB-encoded `f32`, outside `0.0..=1.0` for an extended colour.
     #[inline]
     #[must_use]
     pub const fn red_f32(&self) -> f32 {
         self.r
     }
 
-    /// Returns the green channel as an `f32` in `0.0..=1.0`.
+    /// Returns the green channel as an sRGB-encoded `f32`, outside `0.0..=1.0` for an extended colour.
     #[inline]
     #[must_use]
     pub const fn green_f32(&self) -> f32 {
         self.g
     }
 
-    /// Returns the blue channel as an `f32` in `0.0..=1.0`.
+    /// Returns the blue channel as an sRGB-encoded `f32`, outside `0.0..=1.0` for an extended colour.
     #[inline]
     #[must_use]
     pub const fn blue_f32(&self) -> f32 {
@@ -637,8 +782,8 @@ impl Color {
     /// Uses a float formulation: the background keeps
     /// `back = a_bg · (1 − a_fg)` of its alpha, the result's alpha is
     /// `a_fg + back` (exactly 1 over an opaque background), each channel is
-    /// `(fg · a_fg + bg · back) / alpha`. Channels retain normalized float
-    /// precision. An opaque source or transparent backdrop returns `self`;
+    /// `(fg · a_fg + bg · back) / alpha`. Channels retain float precision, extended
+    /// range included. An opaque source or transparent backdrop returns `self`;
     /// a transparent source returns `background`.
     #[must_use]
     #[inline]
@@ -677,7 +822,7 @@ impl Color {
             return Color::TRANSPARENT;
         };
         let channel = |fg: f32, bg: f32| (fg * alpha + bg * back) / out;
-        Color::from_rgba_f32_array([
+        Color::from_extended_rgba([
             channel(self.r, background.r),
             channel(self.g, background.g),
             channel(self.b, background.b),
@@ -689,11 +834,12 @@ impl Color {
     #[inline]
     #[must_use]
     pub const fn multiply(&self, other: Color) -> Color {
-        // Products of canonical finite normalized channels remain canonical.
+        // Products of channels within ±65504 stay finite; `extended` bounds them again
+        // and turns a negative zero positive.
         Color {
-            r: self.r * other.r,
-            g: self.g * other.g,
-            b: self.b * other.b,
+            r: extended(self.r * other.r),
+            g: extended(self.g * other.g),
+            b: extended(self.b * other.b),
             a: self.a * other.a,
         }
     }
@@ -707,7 +853,7 @@ impl Color {
     #[must_use]
     pub fn darken(&self, factor: f32) -> Color {
         let factor = factor.clamp(0.0, 1.0);
-        Color::from_rgba_f32_array([self.r * factor, self.g * factor, self.b * factor, self.a])
+        Color::from_extended_rgba([self.r * factor, self.g * factor, self.b * factor, self.a])
     }
 
     /// Lightens the color by moving the RGB channels toward white by
@@ -719,7 +865,7 @@ impl Color {
     #[must_use]
     pub fn lighten(&self, factor: f32) -> Color {
         let factor = factor.clamp(0.0, 1.0);
-        Color::from_rgba_f32_array([
+        Color::from_extended_rgba([
             self.r + (1.0 - self.r) * factor,
             self.g + (1.0 - self.g) * factor,
             self.b + (1.0 - self.b) * factor,
@@ -727,16 +873,16 @@ impl Color {
         ])
     }
 
-    /// Returns relative luminance in `0.0..=1.0`, using linear sRGB channels.
+    /// Returns relative luminance in `0.0..=1.0`, using linear sRGB channels, each
+    /// clipped to `0.0..=1.0` first.
     ///
     /// Alpha is excluded. For a translucent painted surface, first composite
     /// over its actual opaque backdrop with [`Self::blend_over`].
     #[inline]
     #[must_use]
     pub fn luminance(&self) -> f32 {
-        0.2126 * srgb_to_linear(self.r)
-            + 0.7152 * srgb_to_linear(self.g)
-            + 0.0722 * srgb_to_linear(self.b)
+        let [r, g, b, _] = self.clipped_rgba();
+        0.2126 * srgb_to_linear(r) + 0.7152 * srgb_to_linear(g) + 0.0722 * srgb_to_linear(b)
     }
 
     /// Returns `true` when white contrasts more strongly with this RGB than black.
@@ -775,8 +921,8 @@ impl Color {
 
     /// Convert to Oklab (perceptually uniform, Björn Ottosson 2020).
     ///
-    /// Uses the `color` crate's sRGB-to-Oklab conversion. See the
-    /// [Oklab definition](https://bottosson.github.io/posts/oklab/).
+    /// Uses the `color` crate's sRGB-to-Oklab conversion, which takes an extended colour
+    /// as it is. See the [Oklab definition](https://bottosson.github.io/posts/oklab/).
     /// Alpha is not part of Oklab and is carried separately by the caller.
     #[must_use]
     pub fn to_oklab(self) -> Oklab {
@@ -802,6 +948,48 @@ impl Color {
         Self::from_rgba_f32_array(converted.components)
     }
 
+    /// Converted from Oklab with the extended range kept: a channel within half a code
+    /// step (`1/510`) of `0.0..=1.0` is conversion round-off and lands in the range, as a
+    /// converted image's does (ADR-0470 §3); one further out is a wide colour.
+    fn from_oklab_extended(lab: Oklab, alpha: f32) -> Self {
+        const ROUND_OFF: f32 = 1.0 / 510.0;
+        let converted = color::AlphaColor::<color::Oklab>::new([lab.l, lab.a, lab.b, alpha])
+            .convert::<color::Srgb>();
+        let [r, g, b, alpha] = converted.components;
+        let snapped = |channel: f32| {
+            if (-ROUND_OFF..=1.0 + ROUND_OFF).contains(&channel) {
+                channel.clamp(0.0, 1.0)
+            } else {
+                channel
+            }
+        };
+        Self::from_extended_rgba([snapped(r), snapped(g), snapped(b), alpha])
+    }
+
+    /// A mix of `from` and `to` converted from Oklab and [clipped between](Self::clipped_between)
+    /// them.
+    pub(super) fn from_oklab_between(lab: Oklab, alpha: f32, from: Color, to: Color) -> Self {
+        let converted = color::AlphaColor::<color::Oklab>::new([lab.l, lab.a, lab.b, alpha])
+            .convert::<color::Srgb>();
+        Self::clipped_between(converted.components, from, to)
+    }
+
+    /// The mix `[r, g, b, alpha]` of `from` and `to`, each colour channel clipped to the range
+    /// `0.0..=1.0` and the two colours span together (ADR-0470 §1).
+    pub(super) fn clipped_between([r, g, b, alpha]: [f32; 4], from: Color, to: Color) -> Self {
+        let between = |channel: f32, low: f32, high: f32| {
+            // NaN reads as zero, as everywhere a colour is admitted.
+            let channel = if channel.is_nan() { 0.0 } else { channel };
+            channel.clamp(low.min(high).min(0.0), low.max(high).max(1.0))
+        };
+        Self::from_extended_rgba([
+            between(r, from.r, to.r),
+            between(g, from.g, to.g),
+            between(b, from.b, to.b),
+            alpha,
+        ])
+    }
+
     /// Converts to Oklab with alpha in `[0, 1]`, the colour components multiplied by it —
     /// the space [`Color::lerp`] mixes in. Any linear combination of these vectors is a
     /// premultiplied mix; [`Color::from_premultiplied_oklab`] converts back.
@@ -820,7 +1008,9 @@ impl Color {
     }
 
     /// Converts a premultiplied Oklab vector back to a colour: the components are divided
-    /// by `alpha`, which saturates into `[0, 1]`, and out-of-gamut channels clamp.
+    /// by `alpha`, which saturates into `[0, 1]`. A channel outside `0.0..=1.0` keeps its
+    /// extended value (ADR-0470 §1), so a spring over a wide colour stays wide; one within
+    /// half a code step (`1/510`) of the range is round-off and lands in it.
     ///
     /// A vector with no positive alpha (zero, negative or NaN) carries no colour and
     /// returns [`Color::TRANSPARENT`]. Inverts [`Color::to_premultiplied_oklab`] up to
@@ -847,50 +1037,7 @@ impl Color {
             b: premultiplied.b / alpha,
         };
         // Direct division above avoids overflowing 1/alpha for subnormal alpha.
-        Color::from_oklab_normalized(lab, alpha)
-    }
-
-    /// Samples a multi-stop color ramp at position `t` (clamped to
-    /// `0.0..=1.0`), like evaluating a gradient.
-    ///
-    /// `stops` are `(color, position)` pairs sorted by ascending position.
-    /// Returns `Color::TRANSPARENT` for an empty slice, and the nearest
-    /// endpoint color when `t` falls outside the stop range.
-    #[must_use]
-    #[inline]
-    pub fn lerp_multi_stop(stops: &[(Color, f32)], t: f32) -> Color {
-        if stops.is_empty() {
-            return Color::TRANSPARENT;
-        }
-
-        if stops.len() == 1 {
-            return stops[0].0;
-        }
-
-        let t = t.clamp(0.0, 1.0);
-
-        // Binary search for the interval containing t — O(log n) vs O(n) linear scan.
-        // partition_point returns the first index where stop > t,
-        // so the bracket is [idx-1, idx].
-        let idx = stops.partition_point(|&(_, stop)| stop <= t);
-
-        if idx == 0 {
-            return stops[0].0;
-        }
-        if idx >= stops.len() {
-            return stops[stops.len() - 1].0;
-        }
-
-        let (color1, stop1) = stops[idx - 1];
-        let (color2, stop2) = stops[idx];
-
-        let range = stop2 - stop1;
-        if range.abs() < f32::EPSILON {
-            return color1;
-        }
-
-        let local_t = (t - stop1) / range;
-        Color::lerp(color1, color2, f64::from(local_t))
+        Color::from_oklab_extended(lab, alpha)
     }
 
     /// Composites `self` (the **source**) over `dst` (the **destination**)
@@ -905,15 +1052,17 @@ impl Color {
     /// Channels are treated as straight (un-premultiplied), sRGB-*encoded*
     /// values normalized to `[0, 1]` — the same non-color-managed space
     /// [`Color::blend_over`] and the GPU blend pipeline use, so the Porter-Duff
-    /// results agree with hardware blending.
+    /// results agree with hardware blending on an 8-bit target. `Src`, `Dst`,
+    /// `SrcOver` and `DstOver` keep an extended colour's range; every other mode,
+    /// whose formula is defined in `[0, 1]`, clips both colours' channels first.
     ///
     /// [`SrcOver`]: crate::paint::BlendMode::SrcOver
     #[must_use]
     pub fn blend(&self, dst: Color, mode: crate::paint::BlendMode) -> Color {
         use crate::paint::BlendMode;
 
-        let [src_r, src_g, src_b, src_a] = self.to_rgba_f32_array();
-        let [dst_r, dst_g, dst_b, dst_a] = dst.to_rgba_f32_array();
+        let [src_r, src_g, src_b, src_a] = self.clipped_rgba();
+        let [dst_r, dst_g, dst_b, dst_a] = dst.clipped_rgba();
         let source = [src_r, src_g, src_b];
         let backdrop = [dst_r, dst_g, dst_b];
 
@@ -1055,8 +1204,9 @@ impl Color {
 
 /// sRGB electro-optical transfer function: gamma-encoded → linear light.
 ///
-/// Applies the IEC 61966-2-1 piecewise formula to a single channel `c` in
-/// `[0, 1]` (straight sRGB). Returns the linearized value in `[0, 1]`.
+/// Applies the IEC 61966-2-1 piecewise formula to a single channel `c`
+/// (straight sRGB), mirrored through zero for an extended channel below `0.0`
+/// (CSS Color 4), so `[0, 1]` maps onto `[0, 1]` and the sign is kept.
 ///
 /// Used by [`Color::luminance`] and the GPU gamma `ColorFilter`'s CPU oracle.
 ///
@@ -1069,18 +1219,21 @@ impl Color {
 #[inline]
 #[must_use]
 pub fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.04045 {
-        c / 12.92
+    let magnitude = c.abs();
+    let linear = if magnitude <= 0.040_45 {
+        magnitude / 12.92
     } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
+        ((magnitude + 0.055) / 1.055).powf(2.4)
+    };
+    linear.copysign(c)
 }
 
 /// Linear-light → sRGB opto-electronic transfer function (inverse of
 /// [`srgb_to_linear`]).
 ///
 /// Applies the IEC 61966-2-1 piecewise formula to a single linearized channel
-/// `c` in `[0, 1]`. Returns the gamma-encoded sRGB value in `[0, 1]`.
+/// `c`, mirrored through zero below `0.0` as [`srgb_to_linear`] is, so `[0, 1]`
+/// maps onto `[0, 1]` and the sign is kept.
 ///
 /// Also available to CPU oracles for the GPU gamma `ColorFilter`.
 ///
@@ -1089,15 +1242,18 @@ pub fn srgb_to_linear(c: f32) -> f32 {
 /// use flui_painting::styling::linear_to_srgb;
 /// assert!((linear_to_srgb(0.0) - 0.0).abs() < 1e-6);
 /// assert!((linear_to_srgb(1.0) - 1.0).abs() < 1e-6);
+/// assert!((linear_to_srgb(-1.0) + 1.0).abs() < 1e-6);
 /// ```
 #[inline]
 #[must_use]
 pub fn linear_to_srgb(c: f32) -> f32 {
-    if c <= 0.003_130_8 {
-        12.92 * c
+    let magnitude = c.abs();
+    let encoded = if magnitude <= 0.003_130_8 {
+        12.92 * magnitude
     } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    }
+        1.055 * magnitude.powf(1.0 / 2.4) - 0.055
+    };
+    encoded.copysign(c)
 }
 
 // ===== Blend-mode evaluation helpers (used by `Color::blend`) =====
@@ -1381,21 +1537,17 @@ impl LinearRgba {
     /// out-of-sRGB-gamut negative/super-unity linear sRGB primaries intact for
     /// `Rgba16Float` wide-gamut / HDR surfaces.
     #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the converted channels narrow to the f32 a LinearRgba stores"
+    )]
     pub fn from_display_p3(r: f32, g: f32, b: f32, a: f32) -> Self {
-        let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
-        let decode_signed = |v: f32| srgb_to_linear(v.abs()).copysign(v);
-        let lp = [
-            decode_signed(clean(r)),
-            decode_signed(clean(g)),
-            decode_signed(clean(b)),
-        ];
-        // Linear Display P3 (D65) -> Linear sRGB (D65).
-        let lsrgb = [
-            1.224_940_2 * lp[0] - 0.224_940_2 * lp[1],
-            -0.042_056_9 * lp[0] + 1.042_057 * lp[1],
-            -0.019_637_6 * lp[0] - 0.078_636_1 * lp[1] + 1.098_273_6 * lp[2],
-        ];
-        Self::from_linear_rgba(lsrgb[0], lsrgb[1], lsrgb[2], a)
+        let clean = |v: f32| if v.is_finite() { f64::from(v) } else { 0.0 };
+        let linear_p3 = [r, g, b].map(|channel| decode_srgb_extended(clean(channel)));
+        let [lr, lg, lb] = DISPLAY_P3_TO_SRGB.map(|[from_r, from_g, from_b]| {
+            (from_r * linear_p3[0] + from_g * linear_p3[1] + from_b * linear_p3[2]) as f32
+        });
+        Self::from_linear_rgba(lr, lg, lb, a)
     }
 
     /// Straight-alpha linear-light sRGB components `[r, g, b, a]`.
@@ -1409,11 +1561,10 @@ impl LinearRgba {
     /// `Rgba16Float` working target before `present_transform` tone/gamut mapping.
     #[must_use]
     pub fn to_extended_srgb_rgba(self) -> [f32; 4] {
-        let encode_signed = |v: f32| linear_to_srgb(v.abs()).copysign(v);
         [
-            encode_signed(self.r),
-            encode_signed(self.g),
-            encode_signed(self.b),
+            linear_to_srgb(self.r),
+            linear_to_srgb(self.g),
+            linear_to_srgb(self.b),
             self.a,
         ]
     }
@@ -1448,41 +1599,13 @@ impl LinearRgba {
 }
 
 impl Color {
-    /// Converts a `Display P3` (sRGB transfer, D65 white) color into normalized
-    /// sRGB [`Color`], clamping out-of-gamut channels to `0.0..=1.0`.
-    /// For lossless wide-gamut / HDR preservation use [`LinearRgba::from_display_p3`].
-    #[must_use]
-    pub fn from_display_p3(r: f32, g: f32, b: f32, a: f32) -> Self {
-        let hdr = LinearRgba::from_display_p3(r, g, b, a);
-        let [lr, lg, lb, alpha] = hdr.to_linear_rgba();
-        Self::from_rgba_f32_array([
-            normalized(linear_to_srgb(lr.max(0.0))),
-            normalized(linear_to_srgb(lg.max(0.0))),
-            normalized(linear_to_srgb(lb.max(0.0))),
-            alpha,
-        ])
-    }
-
-    /// Converts this sRGB color into `Display P3` (sRGB transfer, D65 white) `[r, g, b, a]`.
+    /// Converts this colour into Display P3 (sRGB transfer, D65 white) `[r, g, b, a]`,
+    /// the inverse of [`Color::display_p3`]: a colour inside sRGB lands inside
+    /// `0.0..=1.0`, and an extended one keeps its sign outside it.
     #[must_use]
     pub fn to_display_p3(self) -> [f32; 4] {
-        let ls = [
-            srgb_to_linear(self.r),
-            srgb_to_linear(self.g),
-            srgb_to_linear(self.b),
-        ];
-        // Linear sRGB (D65) -> Linear Display P3 (D65).
-        let lp = [
-            0.822_462_1 * ls[0] + 0.177_538 * ls[1],
-            0.033_194_1 * ls[0] + 0.966_805_8 * ls[1],
-            0.017_082_7 * ls[0] + 0.072_397_4 * ls[1] + 0.910_519_9 * ls[2],
-        ];
-        [
-            normalized(linear_to_srgb(lp[0].max(0.0))),
-            normalized(linear_to_srgb(lp[1].max(0.0))),
-            normalized(linear_to_srgb(lp[2].max(0.0))),
-            self.a,
-        ]
+        let [r, g, b] = convert_primaries([self.r, self.g, self.b], &SRGB_TO_DISPLAY_P3);
+        [r, g, b, self.a]
     }
 }
 

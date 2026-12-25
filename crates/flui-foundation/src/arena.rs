@@ -37,6 +37,10 @@ use allocator::Chunk;
 /// A `Vec` whose memory comes from a [`FrameArena`] and lives until the arena's next reset.
 pub type FrameVec<'f, T> = Vec<T, &'f FrameArena>;
 
+/// A `Box` whose memory comes from a [`FrameArena`]: a list of them moves pointers, however large
+/// the value is.
+pub type FrameBox<'f, T> = Box<T, &'f FrameArena>;
+
 /// How many resets the arena remembers when it decides what to keep: a chunk more than
 /// [`RELEASE_FACTOR`] times larger than any of these resets needed is released.
 const RECENT_RESETS: usize = 120;
@@ -108,21 +112,19 @@ fn class_size(class: u8) -> usize {
 /// startup or navigation spike from forcing the very next light frame to
 /// allocate a multi-megabyte chunk, while two consecutive heavy frames still
 /// converge to one steady chunk.
+///
+/// Every frame that used the arena ends here, so the window is read by two plain
+/// maxima, which compile to vector instructions: the second is the largest once one
+/// occurrence of the first is taken out.
 fn sustained_chunk_size(recent: &[u8; RECENT_RESETS]) -> usize {
-    let mut largest = 0_u8;
-    let mut second = 0_u8;
-    for &class in recent {
-        if class >= largest {
-            second = largest;
-            largest = class;
-        } else if class > second {
-            second = class;
-        }
+    let largest = recent.iter().copied().max().unwrap_or(0);
+    let mut others = *recent;
+    if let Some(peak) = others.iter_mut().find(|class| **class == largest) {
+        *peak = 0;
     }
-    if second == 0 {
-        MIN_CHUNK
-    } else {
-        class_size(second)
+    match others.iter().copied().max() {
+        None | Some(0) => MIN_CHUNK,
+        Some(sustained) => class_size(sustained),
     }
 }
 
@@ -424,6 +426,26 @@ mod tests {
             arena.capacity.get() >= peak,
             "and the next allocation opens it"
         );
+    }
+
+    /// The next chunk is sized for the second-largest recent peak, and a peak reached
+    /// twice is both.
+    #[test]
+    fn the_next_chunk_follows_the_second_largest_recent_peak() {
+        let whole_window = [14; RECENT_RESETS];
+        let cases: [(&[u8], usize); 6] = [
+            (&[], MIN_CHUNK),
+            (&[20], MIN_CHUNK),
+            (&[20, 20], class_size(20)),
+            (&[13, 20, 14, 13], class_size(14)),
+            (&[20, 14, 13, 20], class_size(20)),
+            (&whole_window, class_size(14)),
+        ];
+        for (classes, expected) in cases {
+            let mut recent = [0; RECENT_RESETS];
+            recent[..classes.len()].copy_from_slice(classes);
+            assert_eq!(sustained_chunk_size(&recent), expected, "{classes:?}");
+        }
     }
 
     /// A one-off startup spike whose newest chunk could not hold the whole frame

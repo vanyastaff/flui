@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use flui_animation::__runtime::{Turn, Underway, take_turn, underway};
 use flui_animation::Curve;
 use flui_animation::{
     Animatable, AnimatedValue, AnimatedValueView, MotionSpec, MotionValue, SpringDescription, Tween,
@@ -176,9 +177,30 @@ impl<T: MotionValue + 'static> ImplicitMotion<T> {
         self.owner.value()
     }
 
-    /// The displayed value's component velocities per second, zero at rest.
-    pub(crate) fn velocity(&self) -> T::Vector {
-        self.owner.velocity()
+    /// The run as published last, for the one that takes its place.
+    pub(crate) fn underway(&self) -> Underway<'_, T::Vector> {
+        underway(&self.owner)
+    }
+
+    /// Move to `target` from `turn`, where a run the raster side drew leaves off; returns
+    /// whether the motion admitted it.
+    pub(crate) fn take_turn(
+        &mut self,
+        turn: Turn<T::Vector>,
+        target: T,
+        motion: &MotionSpec,
+    ) -> bool {
+        match take_turn(&mut self.owner, turn, target, motion.clone()) {
+            Ok(_run) => true,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    label = self.label,
+                    "implicit motion refused; retaining the published run"
+                );
+                false
+            }
+        }
     }
 
     /// Hold `value` at once, ending the run: for a widget whose motion the raster side

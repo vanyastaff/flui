@@ -10,7 +10,7 @@
 //! counted ([`Diagnostics`]). The library units are read so that `flui run` can compare the units
 //! of the development dylib with those of the application's build (ADR-0096 §4).
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 use cargo_metadata::diagnostic::DiagnosticLevel;
@@ -57,56 +57,91 @@ pub(crate) struct BuiltLibrary {
     pub(crate) filenames: Vec<PathBuf>,
 }
 
-/// Reads cargo's messages from `messages` to their end, writing each compiler message's rendered
-/// text, and each line that is not a message, to `terminal`, and answers what they reported.
-///
-/// # Errors
-///
-/// Reading `messages` or writing `terminal` failed.
-pub(crate) fn read(messages: impl BufRead, terminal: &mut impl Write) -> io::Result<BuildMessages> {
-    let mut read = BuildMessages::default();
-    for message in Message::parse_stream(messages) {
-        match message? {
-            Message::CompilerMessage(message) => {
-                let diagnostic = message.message;
-                if let Some(rendered) = &diagnostic.rendered {
-                    terminal.write_all(rendered.as_bytes())?;
-                }
-                if let Some(error) = compile_error(&diagnostic) {
-                    read.errors.push(error);
-                }
-            }
-            Message::CompilerArtifact(artifact) => {
-                if is_library(&artifact) {
-                    read.libraries.push(BuiltLibrary {
-                        package_id: artifact.package_id.clone(),
-                        name: artifact.target.name.clone(),
-                        features: artifact.features.clone(),
-                        filenames: artifact
-                            .filenames
-                            .iter()
-                            .map(|path| path.clone().into_std_path_buf())
-                            .collect(),
-                    });
-                }
-                if let Some(path) = artifact.executable {
-                    read.executables.push(BuiltBinary {
-                        name: artifact.target.name,
-                        path: path.into_std_path_buf(),
-                    });
-                }
-            }
-            Message::BuildScriptExecuted(script) => read.linked_paths.extend(
-                script
-                    .linked_paths
-                    .into_iter()
-                    .map(cargo_metadata::camino::Utf8PathBuf::into_std_path_buf),
-            ),
-            Message::TextLine(line) => writeln!(terminal, "{line}")?,
-            _ => {}
+/// Reads what cargo writes to its stdout as it comes, each compiler message's rendered text and each line
+/// that is not a message going on to a terminal.
+#[derive(Debug, Default)]
+pub(crate) struct Reading {
+    read: BuildMessages,
+    /// The start of the line under way. A message is one line however long, so it is never cut.
+    pending: Vec<u8>,
+}
+
+impl Reading {
+    /// Takes `bytes`, the next cargo wrote.
+    ///
+    /// # Errors
+    ///
+    /// Writing `terminal` failed; the messages of `bytes` are not all read.
+    pub(crate) fn push(&mut self, bytes: &[u8], terminal: &mut impl Write) -> io::Result<()> {
+        let mut rest = bytes;
+        while let Some(at) = rest.iter().position(|&byte| byte == b'\n') {
+            self.pending.extend_from_slice(&rest[..=at]);
+            rest = &rest[at + 1..];
+            let line = std::mem::take(&mut self.pending);
+            self.read.take(&line, terminal)?;
         }
+        self.pending.extend_from_slice(rest);
+        Ok(())
     }
-    Ok(read)
+
+    /// What the build reported, its last line taken though no line ending closed it.
+    ///
+    /// # Errors
+    ///
+    /// As [`push`](Self::push).
+    pub(crate) fn finish(mut self, terminal: &mut impl Write) -> io::Result<BuildMessages> {
+        let line = std::mem::take(&mut self.pending);
+        self.read.take(&line, terminal)?;
+        Ok(self.read)
+    }
+}
+
+impl BuildMessages {
+    /// Takes what whole `lines` report.
+    fn take(&mut self, lines: &[u8], terminal: &mut impl Write) -> io::Result<()> {
+        for message in Message::parse_stream(lines) {
+            match message? {
+                Message::CompilerMessage(message) => {
+                    let diagnostic = message.message;
+                    if let Some(rendered) = &diagnostic.rendered {
+                        terminal.write_all(rendered.as_bytes())?;
+                    }
+                    if let Some(error) = compile_error(&diagnostic) {
+                        self.errors.push(error);
+                    }
+                }
+                Message::CompilerArtifact(artifact) => {
+                    if is_library(&artifact) {
+                        self.libraries.push(BuiltLibrary {
+                            package_id: artifact.package_id.clone(),
+                            name: artifact.target.name.clone(),
+                            features: artifact.features.clone(),
+                            filenames: artifact
+                                .filenames
+                                .iter()
+                                .map(|path| path.clone().into_std_path_buf())
+                                .collect(),
+                        });
+                    }
+                    if let Some(path) = artifact.executable {
+                        self.executables.push(BuiltBinary {
+                            name: artifact.target.name,
+                            path: path.into_std_path_buf(),
+                        });
+                    }
+                }
+                Message::BuildScriptExecuted(script) => self.linked_paths.extend(
+                    script
+                        .linked_paths
+                        .into_iter()
+                        .map(cargo_metadata::camino::Utf8PathBuf::into_std_path_buf),
+                ),
+                Message::TextLine(line) => writeln!(terminal, "{line}")?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Whether `artifact` is a library unit ([`BuiltLibrary`]): one another crate links, or a `cdylib`
@@ -161,6 +196,15 @@ mod tests {
     use flui_protocol::overlay::MAX_DIAGNOSTICS;
 
     use super::*;
+
+    /// What `bytes` report, handed on in pieces that end anywhere, as reads of a pipe do.
+    fn read(bytes: &[u8], terminal: &mut Vec<u8>) -> io::Result<BuildMessages> {
+        let mut reading = Reading::default();
+        for piece in bytes.chunks(7) {
+            reading.push(piece, terminal)?;
+        }
+        reading.finish(terminal)
+    }
 
     /// A compiler message line as cargo writes it with `--message-format=json`.
     fn message(level: &str, text: &str, span: Option<(&str, u32, u32)>) -> String {

@@ -28,14 +28,14 @@ pub(super) fn package_root(
 /// elsewhere.
 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 pub(super) fn package_resources() -> Option<PathBuf> {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(apple_host)]
     {
         use objc2_foundation::NSBundle;
         NSBundle::mainBundle()
             .resourcePath()
             .map(|path| PathBuf::from(path.to_string()))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(not(apple_host))]
     {
         std::env::current_exe()
             .ok()

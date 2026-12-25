@@ -6,7 +6,12 @@ use std::sync::Arc;
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{FrameEpoch, FrameStamp, PresentationAddress, SurfaceGeneration};
+#[cfg(any(lead_host, test))]
+use flui_platform::RefreshPeriod;
 use flui_platform::{EventTime, FramePresented, FrameRequest};
+
+#[cfg(any(lead_host, test))]
+use super::{frame_hold::Begun, frame_lead::Start};
 
 /// A frame request for a backend whose platform reports no frame timestamp: the vsync is this
 /// reading of the event clock, and the target present time is unknown (ADR-0347).
@@ -34,6 +39,39 @@ pub fn frame_request_timed(
     frame_request_at(EventTime::now().as_nanos(), age, until_present)
 }
 
+/// The request of a frame that starts now as `begun` says, or `otherwise` where that knows no
+/// refresh; with the interval of the window's frames where each is shown for several refreshes,
+/// or of its motion tracks alone where this one keeps to none.
+#[cfg(any(lead_host, test))]
+pub(crate) fn frame_request_of(
+    begun: Begun,
+    otherwise: impl FnOnce() -> FrameRequest,
+) -> FrameRequest {
+    let request = begun
+        .start
+        .and_then(frame_request_for)
+        .unwrap_or_else(otherwise);
+    let several = (begun.pace).filter(|pace| pace.shown_for().get() > 1);
+    match several.and_then(|pace| RefreshPeriod::try_from(pace.interval()).ok()) {
+        Some(interval) if begun.paced => request.interval(interval),
+        Some(interval) => request.track_interval(interval),
+        None => request,
+    }
+}
+
+/// The request of a frame that starts now as `start` says: at the refresh its animations
+/// follow, to be shown at the one it is for. `None` where neither is known, or that is past.
+#[cfg(any(lead_host, test))]
+fn frame_request_for(start: Start) -> Option<FrameRequest> {
+    let (follows, due) = (start.follows?, start.due?);
+    let now = web_time::Instant::now();
+    let until = due.checked_duration_since(now)?;
+    Some(frame_request_timed(
+        now.saturating_duration_since(follows),
+        Some(until),
+    ))
+}
+
 fn frame_request_at(
     now_nanos: u64,
     age: std::time::Duration,
@@ -55,19 +93,23 @@ fn frame_request_at(
 /// of that clock taken now (`platform_now`): the stamp lies as far before or after this reading of
 /// the event clock as it lies from `platform_now`, so no epoch has to be aligned. A stamp further
 /// back than the timeline's start is its start.
-#[cfg(any(windows, wayland_host, target_os = "android"))]
+#[cfg(any(windows, linux_host, target_os = "android"))]
 #[must_use]
 pub(crate) fn rebased(platform_now: std::time::Duration, stamp: std::time::Duration) -> EventTime {
     rebased_at(EventTime::now().as_nanos(), platform_now, stamp)
 }
 
-#[cfg(any(
-    windows,
-    wayland_host,
-    target_os = "macos",
-    target_os = "android",
-    test
-))]
+/// The instant of a stamp as [`rebased`] places it, and now for one still to come;
+/// `None` for one an instant does not reach.
+#[cfg(any(windows, linux_host))]
+pub(crate) fn instant_of(
+    platform_now: std::time::Duration,
+    stamp: std::time::Duration,
+) -> Option<web_time::Instant> {
+    web_time::Instant::now().checked_sub(platform_now.saturating_sub(stamp))
+}
+
+#[cfg(any(windows, linux_host, target_os = "macos", target_os = "android", test))]
 pub(crate) fn rebased_at(
     event_now: u64,
     platform_now: std::time::Duration,
@@ -223,6 +265,7 @@ impl PresentationReports {
 #[cfg(test)]
 mod tests {
 
+    use super::super::frame_pace::FramePace;
     use super::*;
 
     /// A platform stamp lands as far from the event reading as it lies from the platform's own
@@ -241,6 +284,70 @@ mod tests {
             "past the timeline's end"
         );
     }
+
+    /// A frame that knows its refresh is asked for with the one it follows and the one it is
+    /// for, and one that does not, or started past it, with what the host reads.
+    #[test]
+    fn a_frame_is_asked_for_with_the_refreshes_it_lies_between() {
+        let ms = std::time::Duration::from_millis;
+        let now = web_time::Instant::now();
+        let start = Start {
+            ticket: crate::owner::frame_lead::Ticket {
+                number: 1,
+                after_rest: false,
+            },
+            due: Some(now + ms(9_000)),
+            planned: Some(now),
+            follows: Some(now),
+        };
+        let request = frame_request_for(start).expect("its refresh is known");
+        let shown = request.target_present.expect("a refresh it is for");
+        let between = shown.saturating_duration_since(request.vsync);
+        assert!(between.abs_diff(ms(9_000)) < ms(1), "{between:?}");
+        assert!(EventTime::now().saturating_duration_since(request.vsync) < ms(9_000));
+
+        let passed = Start {
+            due: now.checked_sub(ms(1)),
+            ..start
+        };
+        let unknown = Start {
+            follows: None,
+            ..start
+        };
+        for start in [passed, unknown] {
+            assert_eq!(frame_request_for(start), None);
+        }
+    }
+
+    /// A window whose frames are shown for several refreshes each says when the next one
+    /// follows; one with a frame a refresh leaves that to its display. A frame that keeps to no
+    /// refresh says how often the window's tracks are drawn, and nothing of the next one.
+    ///
+    /// Red-check: say nothing with such a frame, and it reads as the end of the saving; say it
+    /// of the frames, and the next one is awaited too late.
+    #[test]
+    fn a_frame_shown_for_several_refreshes_says_when_the_next_one_follows() {
+        let refresh = std::time::Duration::from_nanos(6_944_444);
+        let requested = |pace: Option<FramePace>, paced| {
+            let begun = Begun {
+                overrun: false,
+                start: None,
+                pace,
+                paced,
+            };
+            let told = frame_request_of(begun, frame_request_now);
+            [told.interval, told.track_interval].map(|told| told.map(RefreshPeriod::get))
+        };
+        let saving = FramePace::of(refresh, true);
+        assert_eq!(requested(Some(saving), true), [Some(refresh * 2), None]);
+        assert_eq!(requested(Some(saving), false), [None, Some(refresh * 2)]);
+        for paced in [true, false] {
+            let each_refresh = Some(FramePace::of(refresh, false));
+            assert_eq!(requested(each_refresh, paced), [None; 2]);
+            assert_eq!(requested(None, paced), [None; 2]);
+        }
+    }
+
     /// Frame `epoch` of presentation `presentation`.
     fn frame(presentation: usize, epoch: u64) -> FrameStamp {
         FrameStamp::new(

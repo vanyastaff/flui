@@ -10,52 +10,7 @@
 use web_time::{Duration, Instant};
 
 use super::DeviceRequestId;
-
-/// Where the context's device stands, as the owner reads it in
-/// [`RasterSender::device`](super::RasterSender::device).
-///
-/// While the device is lost every frame settles
-/// [`FrameStatus::DeviceLost`](super::FrameStatus::DeviceLost).
-///
-/// # Examples
-///
-/// ```
-/// use flui_engine::device::DeviceHealth;
-///
-/// assert!(!DeviceHealth::Healthy.is_lost());
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub enum DeviceHealth {
-    /// The device renders.
-    #[default]
-    Healthy,
-    /// The device was lost and the executor rebuilds it on a backoff:
-    /// `attempts` rebuilds failed in a row so far, none when the loss was
-    /// just seen.
-    Rebuilding {
-        /// Consecutive failed rebuilds.
-        attempts: u32,
-    },
-    /// The rebuild was given up after `attempts` consecutive failures. The
-    /// device stays lost until the owner probes again and sends the device
-    /// in a [`RasterCommand::RetryDevice`](super::RasterCommand::RetryDevice).
-    GivenUp {
-        /// Consecutive failed rebuilds when the rebuild was given up.
-        attempts: u32,
-    },
-}
-
-impl DeviceHealth {
-    /// Whether the device is lost: rebuilding or given up.
-    #[must_use]
-    pub const fn is_lost(self) -> bool {
-        match self {
-            Self::Healthy => false,
-            Self::Rebuilding { .. } | Self::GivenUp { .. } => true,
-        }
-    }
-}
+pub use crate::device::request::DeviceHealth;
 
 /// The first wait after a failed rebuild: about one frame at 60 Hz.
 pub(crate) const REBUILD_BASE: Duration = Duration::from_millis(16);

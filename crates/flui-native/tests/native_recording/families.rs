@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 #[cfg(all(debug_assertions, feature = "native-capture"))]
+use flui_foundation::geometry::Size;
 use flui_foundation::panic::catch;
 use flui_native::OwnerPlatform;
 use flui_native::journal::codec::{
@@ -34,7 +35,7 @@ use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 /// The checked-in recordings of the streams beside a registry's.
-pub(super) const FAMILY_RECORDINGS: [(&str, &str); 7] = [
+pub(super) const FAMILY_RECORDINGS: [(&str, &str); 9] = [
     (
         "headless_window_store_and_close",
         include_str!("headless_window_store_and_close.jsonl"),
@@ -60,6 +61,8 @@ pub(super) const FAMILY_RECORDINGS: [(&str, &str); 7] = [
         "wayland_scripted_keys",
         include_str!("wayland_scripted_keys.jsonl"),
     ),
+    ("x11_ibus_pinyin", include_str!("x11_ibus_pinyin.jsonl")),
+    ("x11_fcitx5_pinyin", include_str!("x11_fcitx5_pinyin.jsonl")),
 ];
 
 /// Asserts a replay reproduced every row: a cut recording is not a match.
@@ -155,7 +158,7 @@ impl ReplayTarget for WindowTarget {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Read {
     /// A read of the system preferences.
-    Preferences(Result<SystemPreferences, ReadFailure>),
+    Preferences(Result<Box<SystemPreferences>, ReadFailure>),
     /// A read of the displays.
     Displays(Result<Vec<(u64, DisplayParts)>, ReadFailure>),
 }
@@ -234,7 +237,7 @@ impl<'a> PlatformTarget<'a> {
 impl ReplayTarget for PlatformTarget<'_> {
     fn preferences(&mut self, read: &PreferenceRead) -> Result<(), Unsupported> {
         match read {
-            PreferenceRead::Observed(values) => self.sources.preferences.set(values.clone()),
+            PreferenceRead::Observed(values) => self.sources.preferences.set((**values).clone()),
             PreferenceRead::Failed(ReadFailure {
                 kind: FailureKind::Preferences,
                 message,
@@ -324,8 +327,11 @@ impl ReplayTarget for WindowStateTarget<'_> {
 }
 
 /// What the application reads of the system preferences through `owner`.
-pub(crate) fn read_preferences(owner: &OwnerPlatform) -> Result<SystemPreferences, ReadFailure> {
-    owner.preferences().map_err(|error| ReadFailure::of(&error))
+pub(crate) fn read_preferences(
+    owner: &OwnerPlatform,
+) -> Result<Box<SystemPreferences>, ReadFailure> {
+    let read = owner.preferences();
+    read.map(Box::new).map_err(|error| ReadFailure::of(&error))
 }
 
 /// What the application reads of the displays through `owner`, each display
@@ -531,6 +537,34 @@ fn key_recordings_replay_on_the_headless_host() {
                 .expect("a window stream replays on a headless window"),
         );
         assert_eq!(window_inputs(&handler), recorded, "{name}");
+    }
+}
+
+/// What the real IBus and Fcitx5 did as "nihao" was typed into two fields of an
+/// application on X11 replays on a headless window: each lock of each store
+/// answers as it did there, and the fields hold what the person saw. What was
+/// composed as the first field was left stays in it, once.
+fn input_method_recordings_replay_on_the_headless_host() {
+    for (name, message) in [
+        ("x11_ibus_pinyin", "你好\nn你好你i"),
+        ("x11_fcitx5_pinyin", "你好\nn你好nii"),
+    ] {
+        let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
+        let (window, _) = headless_window(&owner);
+        let mut target = WindowTarget::new(window);
+        whole(
+            family(name)
+                .replay_into(&mut target)
+                .unwrap_or_else(|error| panic!("{name}: {error}")),
+        );
+        let mut fields: Vec<_> = target.stores.iter().collect();
+        fields.sort_by_key(|(store, _)| store.get());
+        let written: Vec<String> = fields
+            .into_iter()
+            .map(|(_, store)| store.text())
+            .filter(|text| !text.is_empty())
+            .collect();
+        assert_eq!(written, [message, "你好"], "{name}");
     }
 }
 
@@ -1161,6 +1195,41 @@ fn a_display_colour_that_contradicts_itself_is_refused() {
     );
 }
 
+/// A window away from normal mode returns to a content size of its own, inside
+/// the frame of the rectangle. A recording that names none, from before the
+/// field, is read as all content; a content size with no rectangle around it
+/// describes no window.
+fn a_recorded_window_returns_to_the_content_size_its_recording_names() {
+    let (_, text) = FAMILY_RECORDINGS
+        .iter()
+        .find(|(name, _)| *name == "headless_window_state")
+        .expect("a checked-in family recording");
+    let rectangle =
+        r#""normal_geometry":{"position":{"display":7,"at":[10.0,20.0]},"size":[1040.0,807.0]},"#;
+    let content = r#""normal_content_size":[1024.0,768.0],"#;
+    assert!(text.contains(&format!("{rectangle}{content}")));
+    let returns_to = |text: &str| {
+        let recording = NativeRecording::read(text.as_bytes()).expect("the recording reads");
+        let labels = Labels::default();
+        recorded_states(&recording, |label| Some(labels.id(label)))
+            .into_iter()
+            .find_map(|(_, parts)| parts.normal_geometry)
+            .expect("a snapshot away from normal mode")
+    };
+    let named = returns_to(text);
+    assert_eq!(named.outer().size(), Size::new(1040.0, 807.0));
+    assert_eq!(named.content_size().get(), Size::new(1024.0, 768.0));
+
+    let unnamed = returns_to(&text.replace(content, ""));
+    assert_eq!(unnamed.outer().size(), Size::new(1040.0, 807.0));
+    assert_eq!(unnamed.content_size().get(), Size::new(1040.0, 807.0));
+
+    assert!(matches!(
+        NativeRecording::read(text.replace(rectangle, "").as_bytes()),
+        Err(CodecError::Invalid { line: 6, .. })
+    ));
+}
+
 /// A window state stream replays on a headless window: each snapshot is
 /// published as recorded, every fact the schema carries included, a display
 /// label is issued one id of the replay's own, and each change is heard by the
@@ -1190,7 +1259,7 @@ fn window_state_recordings_replay_on_the_headless_host() {
     assert_eq!(last.title, None);
     assert_eq!(
         last.normal_geometry
-            .and_then(flui_platform::WindowGeometry::position)
+            .and_then(flui_platform::NormalGeometry::position)
             .map(flui_platform::WindowPosition::at),
         Some(flui_foundation::geometry::Point::new(10.0, 20.0))
     );
@@ -1296,6 +1365,66 @@ fn app_title_bar_snapshots_keep_their_wire_values_and_replay() {
             Err(CodecError::Invalid { line: 4, .. })
         ));
     }
+}
+
+/// A snapshot's backdrop, whether the window system draws one behind the
+/// window, is written as it was, left out when there is none, and replays: a
+/// window that turns its material on publishes `true` after `false`.
+///
+/// Red-check: write `backdrop: false` in `window_state_to_wire`, or read it
+/// so in `window_state_from_wire`, and the second row reads or replays
+/// `false`.
+fn backdrop_snapshots_keep_their_wire_values_and_replay() {
+    use flui_native::journal::codec::{Backend, Header, Stream};
+    use flui_platform::{PlatformWindow as _, WindowCommand, WindowMaterial};
+    use flui_testing::window_commands::AdmitAndApply as _;
+
+    let recorded = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
+    let (window, _) = headless_window(&recorded);
+    let mut recording = NativeRecording {
+        header: Header::for_stream(Backend::Headless, Stream::WindowState),
+        rows: Vec::new(),
+    };
+    for material in [WindowMaterial::Opaque, WindowMaterial::System] {
+        window
+            .admit_and_apply(WindowCommand::SetMaterial(material))
+            .expect("the headless host draws a material");
+        recording.rows.push(Row::State {
+            state: RecordedWindowState::of(window.state()),
+            redacted: false,
+        });
+    }
+    let mut written = Vec::new();
+    recording.write(&mut written).expect("snapshots write");
+    let written = String::from_utf8(written).expect("JSON Lines are UTF-8");
+    let backdrops = written
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let row: serde_json::Value = serde_json::from_str(line).expect("a JSON row");
+            row["state"]["backdrop"].clone()
+        })
+        .collect::<Vec<serde_json::Value>>();
+    // A window with no backdrop leaves the field out.
+    assert_eq!(
+        backdrops,
+        [serde_json::Value::Null, serde_json::json!(true)]
+    );
+
+    let decoded = NativeRecording::read(written.as_bytes()).expect("snapshots read");
+    let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
+    let (replay_window, _) = headless_window(&owner);
+    let labels = Labels::default();
+    let mut target = WindowStateTarget::new(replay_window, &labels);
+    whole(decoded.replay_into(&mut target).expect("snapshots replay"));
+    assert_eq!(
+        target
+            .published
+            .iter()
+            .map(|state| state.backdrop)
+            .collect::<Vec<bool>>(),
+        [false, true]
+    );
 }
 
 /// A snapshot's keyboard is written with the inset a docked one covers or the
@@ -1612,7 +1741,7 @@ fn a_store_focus_keeps_every_field_of_its_status() {
 }
 
 /// The cases of the streams beside a registry's.
-pub(super) const CASES: [(&str, fn()); 18] = [
+pub(super) const CASES: [(&str, fn()); 21] = [
     (
         "a_key_row_with_a_spelling_this_build_lacks_is_refused",
         a_key_row_with_a_spelling_this_build_lacks_is_refused,
@@ -1654,6 +1783,10 @@ pub(super) const CASES: [(&str, fn()); 18] = [
         keyboard_placements_keep_their_wire_values_and_replay,
     ),
     (
+        "backdrop_snapshots_keep_their_wire_values_and_replay",
+        backdrop_snapshots_keep_their_wire_values_and_replay,
+    ),
+    (
         "app_recordings_replay_on_the_headless_host",
         app_recordings_replay_on_the_headless_host,
     ),
@@ -1666,12 +1799,20 @@ pub(super) const CASES: [(&str, fn()); 18] = [
         key_recordings_replay_on_the_headless_host,
     ),
     (
+        "input_method_recordings_replay_on_the_headless_host",
+        input_method_recordings_replay_on_the_headless_host,
+    ),
+    (
         "platform_recordings_replay_on_the_headless_host",
         platform_recordings_replay_on_the_headless_host,
     ),
     (
         "window_state_recordings_replay_on_the_headless_host",
         window_state_recordings_replay_on_the_headless_host,
+    ),
+    (
+        "a_recorded_window_returns_to_the_content_size_its_recording_names",
+        a_recorded_window_returns_to_the_content_size_its_recording_names,
     ),
     (
         "a_display_colour_that_contradicts_itself_is_refused",
@@ -1754,6 +1895,7 @@ fn captured_session(privacy: flui_native::journal::recorder::Privacy) -> Capture
     sources.preferences.set(
         SystemPreferences::default()
             .with_high_contrast(true)
+            .with_energy_saver(Some(true))
             .with_text_scale(2.0)
             .expect("in range")
             .with_accent_color(Some(flui_platform::SrgbColor::from_rgba8(255, 45, 85, 255)))
@@ -1976,7 +2118,7 @@ fn captured_streams_replay_to_what_the_session_delivered() {
                 .chain(
                     state
                         .normal_geometry
-                        .and_then(flui_platform::WindowGeometry::position)
+                        .and_then(flui_platform::NormalGeometry::position)
                         .map(flui_platform::WindowPosition::display),
                 )
         })
@@ -3025,6 +3167,10 @@ impl TextStore for CountedReads {
 
     fn run_deferred_grants(&self) -> usize {
         self.inner.run_deferred_grants()
+    }
+
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
     }
 
     fn set_commit_gate(&self, gate: flui_platform::text::store::CommitGate) {

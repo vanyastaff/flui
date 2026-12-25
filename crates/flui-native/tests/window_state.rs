@@ -21,8 +21,9 @@ use flui_native::testing::{
 };
 use flui_native::{HostWindow, Platform as _};
 use flui_platform::{
-    AdmissionError, ApplyError, DisplayId, InvalidGeometry, WindowCapabilities, WindowCommand,
-    WindowExtent, WindowMode, WindowOptions, WindowPosition, WindowState,
+    AdmissionError, ApplyError, Attention, DisplayId, InvalidGeometry, NormalGeometry,
+    WindowCapabilities, WindowCommand, WindowExtent, WindowMode, WindowOptions, WindowPosition,
+    WindowState,
 };
 
 /// What a window answers for a command its capabilities leave out.
@@ -191,7 +192,7 @@ fn restoring_returns_to_the_rectangle_before() {
     );
     assert_eq!(
         maximized.normal_geometry,
-        Some(opened.outer),
+        Some(NormalGeometry::new(opened.outer, opened.content_size)),
         "the way back is the rectangle before"
     );
 
@@ -241,7 +242,10 @@ fn leaving_fullscreen_returns_to_the_state_it_left_in_one_step() {
     assert_eq!(back.revision.get(), before.revision.get() + 1);
     assert_eq!(back.mode, WindowMode::Maximized);
     assert_eq!(back.outer, maximized.outer);
-    assert_eq!(back.normal_geometry, Some(opened.outer));
+    assert_eq!(
+        back.normal_geometry,
+        Some(NormalGeometry::new(opened.outer, opened.content_size))
+    );
     assert_eq!(back.interaction, flui_platform::WindowInteraction::None);
 
     applied(&window, WindowCommand::SetMode(WindowMode::Fullscreen));
@@ -359,6 +363,53 @@ fn a_refused_maximize_is_accepted_and_changes_nothing() {
     assert_eq!(after.mode, WindowMode::Normal);
     assert_eq!(before, after);
     assert_eq!(changes.load(Ordering::SeqCst), 0);
+}
+
+/// `backdrop` follows every path that puts a material behind the window
+/// (ADR-0469 §1): it turns true at an applied `SetMaterial(System)` and is
+/// published, false again at `Opaque`; a refused `SetMaterial` leaves it
+/// false; and a window the host opens on a material reports it from its first
+/// snapshot. Fails if a host fills the fact from the commands it saw rather
+/// than the material it draws.
+fn the_backdrop_follows_every_material_the_host_draws() {
+    use flui_platform::WindowMaterial;
+
+    let platform = HeadlessPlatform::new();
+    let window = open(&platform);
+    assert!(!window.state().backdrop, "a window opens with none");
+    let changes = count_changes(&window);
+    let (_, after) = applied(&window, WindowCommand::SetMaterial(WindowMaterial::System));
+    assert!(after.backdrop, "an applied material is a backdrop");
+    assert_eq!(changes.load(Ordering::SeqCst), 1, "and is published");
+    let (_, after) = applied(&window, WindowCommand::SetMaterial(WindowMaterial::Opaque));
+    assert!(!after.backdrop, "opaque takes it away");
+
+    let mut no_material = WindowCapabilities::ALL.into_parts();
+    no_material.material = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let platform =
+        HeadlessPlatform::new().with_window_capabilities(no_material.into_capabilities());
+    let window = open(&platform);
+    assert!(
+        window
+            .admit_and_apply(WindowCommand::SetMaterial(WindowMaterial::System))
+            .is_err(),
+        "a window with no material refuses one"
+    );
+    assert!(!window.state().backdrop, "a refused material draws none");
+
+    let platform = HeadlessPlatform::new().with_window_policy(
+        HeadlessWindowPolicy::default().opening_material(WindowMaterial::System),
+    );
+    let window = open(&platform);
+    assert!(window.state().backdrop, "the material it opens on");
+    assert_eq!(
+        mock(&window).window_system().material,
+        WindowMaterial::System
+    );
+    assert!(
+        mock(&window).materials().is_empty(),
+        "no command applied it"
+    );
 }
 
 fn a_false_capability_is_unsupported_and_changes_nothing() {
@@ -790,11 +841,12 @@ fn opening_options_are_reflected_in_the_first_snapshot() {
         .primary()
         .expect("the headless platform has a primary display")
         .id;
-    let normal = geometry(Some(position(primary, 50.0, 60.0)), Size::new(700.0, 500.0));
+    let at = position(primary, 50.0, 60.0);
+    let size = WindowExtent::try_new(Size::new(700.0, 500.0)).expect("an extent");
     let options = WindowOptions::default()
-        .position(Some(position(primary, 50.0, 60.0)))
-        .mode(WindowMode::Maximized)
-        .normal_geometry(Some(normal));
+        .size(size)
+        .position(Some(at))
+        .mode(WindowMode::Maximized);
     let window: Rc<dyn HostWindow> = platform
         .open_window(
             options,
@@ -804,7 +856,166 @@ fn opening_options_are_reflected_in_the_first_snapshot() {
     let state = window.state();
     assert_eq!(state.mode, WindowMode::Maximized);
     assert_eq!(state.revision.get(), 0, "the first snapshot is revision 0");
-    assert_eq!(state.normal_geometry, Some(normal));
+    assert_eq!(
+        state.normal_geometry,
+        Some(NormalGeometry::new(geometry(Some(at), size.get()), size)),
+        "it returns to the size and place it was asked to open at"
+    );
+}
+
+/// A window shows the icon it opened with, another one it is given and none,
+/// and an icon is no fact of the snapshot: the revision stays. On a platform
+/// without window icons the option is left out and the command refused.
+fn a_window_shows_the_icon_it_was_last_given() {
+    let icon = |pixel: u8| {
+        flui_platform::WindowIcon::from(
+            flui_platform::IconImage::try_new(1, vec![pixel; 4]).expect("one pixel"),
+        )
+    };
+    let opened = |platform: &HeadlessPlatform| {
+        Opened::on(platform, WindowOptions::default().icon(Some(icon(1))))
+            .expect("a headless window opens")
+    };
+    let window = opened(&HeadlessPlatform::new());
+    assert_eq!(mock(&window).icon(), Some(icon(1)));
+    for given in [Some(icon(2)), None] {
+        let (before, after) = applied(&window, WindowCommand::SetIcon(given.clone()));
+        assert_eq!(before.revision, after.revision);
+        assert_eq!(mock(&window).icon(), given);
+    }
+
+    let mut without = WindowCapabilities::ALL.into_parts();
+    without.sets_icon = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let window =
+        opened(&HeadlessPlatform::new().with_window_capabilities(without.into_capabilities()));
+    assert_eq!(mock(&window).icon(), None);
+    assert_eq!(
+        window.admit_and_apply(WindowCommand::SetIcon(Some(icon(1)))),
+        Err(CommandRefusal::Admission(AdmissionError::Unsupported(
+            NOT_HERE
+        )))
+    );
+}
+
+/// A window behind asks for its user until it has the focus or takes the
+/// request back; one with the focus asks for nothing, and the request is no
+/// fact of the snapshot. Where the system points no user at a window, there is
+/// no request to take back, and asking for none is not refused.
+///
+/// Red-check: keep the request of a focused window, past the focus, or past a
+/// `Hide`; take a hidden window that had the focus for one the user is in; ask
+/// the capability of a request for none.
+fn a_window_asks_for_attention_until_it_has_the_focus() {
+    let platform = HeadlessPlatform::new();
+    let window = Opened::on(&platform, WindowOptions::default()).expect("a headless window opens");
+    let asked = || mock(&window).window_system().attention;
+    let once = WindowCommand::RequestAttention(Some(Attention::Once));
+    let until_seen = WindowCommand::RequestAttention(Some(Attention::UntilSeen));
+
+    applied(&window, until_seen.clone());
+    assert_eq!(asked(), None, "the user is in it");
+    applied(&window, WindowCommand::Hide);
+    applied(&window, until_seen.clone());
+    assert_eq!(asked(), Some(Attention::UntilSeen), "nobody is in it");
+    applied(&window, WindowCommand::Show);
+    assert_eq!(asked(), None, "the user is back in it");
+    mock(&window).simulate_focus(false);
+    let (before, after) = applied(&window, once);
+    assert_eq!(before.revision, after.revision);
+    assert_eq!(asked(), Some(Attention::Once));
+    applied(&window, until_seen.clone());
+    assert_eq!(asked(), Some(Attention::UntilSeen));
+    applied(&window, WindowCommand::RequestAttention(None));
+    assert_eq!(asked(), None);
+    applied(&window, until_seen.clone());
+    applied(&window, WindowCommand::Hide);
+    applied(&window, WindowCommand::Show);
+    assert_eq!(asked(), None, "it was hidden meanwhile");
+    applied(&window, until_seen.clone());
+    mock(&window).simulate_focus(true);
+    assert_eq!(asked(), None, "seen");
+
+    let mut without = WindowCapabilities::ALL.into_parts();
+    without.requests_attention = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let platform = HeadlessPlatform::new().with_window_capabilities(without.into_capabilities());
+    let window = Opened::on(&platform, WindowOptions::default()).expect("a headless window opens");
+    assert_eq!(
+        window.admit_and_apply(until_seen),
+        Err(CommandRefusal::Admission(AdmissionError::Unsupported(
+            NOT_HERE
+        )))
+    );
+    applied(&window, WindowCommand::RequestAttention(None));
+}
+
+/// A window is out of captures from its opening on where its platform keeps
+/// windows out, and as commanded after; elsewhere the option is left out and
+/// the command refused, but for the one that asks for nothing.
+///
+/// Red-check: take the option for granted without the capability.
+fn a_window_is_kept_out_of_captures_where_its_platform_can() {
+    let opened = |platform: &HeadlessPlatform| {
+        Opened::on(
+            platform,
+            WindowOptions::default().excluded_from_capture(true),
+        )
+        .expect("a headless window opens")
+    };
+    let excluded = |window: &Opened| mock(window).window_system().excluded_from_capture;
+    let window = opened(&HeadlessPlatform::new());
+    assert!(excluded(&window));
+    for given in [false, true] {
+        let (before, after) = applied(&window, WindowCommand::ExcludeFromCapture(given));
+        assert_eq!(before.revision, after.revision);
+        assert_eq!(excluded(&window), given);
+    }
+
+    let mut without = WindowCapabilities::ALL.into_parts();
+    without.excludes_from_capture = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let window =
+        opened(&HeadlessPlatform::new().with_window_capabilities(without.into_capabilities()));
+    assert!(!excluded(&window));
+    assert_eq!(
+        window.admit_and_apply(WindowCommand::ExcludeFromCapture(true)),
+        Err(CommandRefusal::Admission(AdmissionError::Unsupported(
+            NOT_HERE
+        )))
+    );
+    assert_eq!(
+        window.admit_and_apply(WindowCommand::ExcludeFromCapture(false)),
+        Ok(())
+    );
+}
+
+/// A window keeps its screen on from one command to the other, and no longer
+/// than it is open; where its platform keeps no screen on, only letting it go
+/// is taken.
+///
+/// Red-check: leave the screen on past the close.
+fn a_window_keeps_its_screen_on_while_it_is_told_to() {
+    let window = Opened::on(&HeadlessPlatform::new(), WindowOptions::default())
+        .expect("a headless window opens");
+    let on = || mock(&window).window_system().screen_on;
+    assert!(!on());
+    for given in [true, true, false, true] {
+        let (before, after) = applied(&window, WindowCommand::KeepScreenOn(given));
+        assert_eq!(before.revision, after.revision);
+        assert_eq!(on(), given);
+    }
+    applied(&window, WindowCommand::Close);
+    assert!(!on(), "the window is closed");
+
+    let mut without = WindowCapabilities::ALL.into_parts();
+    without.keeps_screen_on = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let platform = HeadlessPlatform::new().with_window_capabilities(without.into_capabilities());
+    let window = Opened::on(&platform, WindowOptions::default()).expect("a headless window opens");
+    assert_eq!(
+        window.admit_and_apply(WindowCommand::KeepScreenOn(true)),
+        Err(CommandRefusal::Admission(AdmissionError::Unsupported(
+            NOT_HERE
+        )))
+    );
+    applied(&window, WindowCommand::KeepScreenOn(false));
 }
 
 /// Record the snapshot read inside every `state_changed` of `window`'s handler
@@ -994,6 +1205,10 @@ fn window_state_contract() {
                 a_refused_maximize_is_accepted_and_changes_nothing as fn(),
             ),
             (
+                "the_backdrop_follows_every_material_the_host_draws",
+                the_backdrop_follows_every_material_the_host_draws as fn(),
+            ),
+            (
                 "a_false_capability_is_unsupported_and_changes_nothing",
                 a_false_capability_is_unsupported_and_changes_nothing as fn(),
             ),
@@ -1044,6 +1259,22 @@ fn window_state_contract() {
             (
                 "opening_options_are_reflected_in_the_first_snapshot",
                 opening_options_are_reflected_in_the_first_snapshot as fn(),
+            ),
+            (
+                "a_window_shows_the_icon_it_was_last_given",
+                a_window_shows_the_icon_it_was_last_given as fn(),
+            ),
+            (
+                "a_window_asks_for_attention_until_it_has_the_focus",
+                a_window_asks_for_attention_until_it_has_the_focus,
+            ),
+            (
+                "a_window_is_kept_out_of_captures_where_its_platform_can",
+                a_window_is_kept_out_of_captures_where_its_platform_can,
+            ),
+            (
+                "a_window_keeps_its_screen_on_while_it_is_told_to",
+                a_window_keeps_its_screen_on_while_it_is_told_to,
             ),
             (
                 "window_facts_arrive_only_in_the_snapshot",

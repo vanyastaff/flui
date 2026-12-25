@@ -14,8 +14,8 @@
 //!
 //! | Host | `attach` / `detach` | `poll` | `scene_frame` |
 //! |------|---------------------|--------|---------------|
-//! | desktop, iOS | yes | yes | yes, every frame |
-//! | Android | no | no | yes, every frame |
+//! | desktop, iOS | yes | yes | every frame, for a hook that [draws scenes](DevReloadHook::draws_scenes) |
+//! | Android | no | no | the same |
 //! | web | no | no | no |
 //!
 //! So an image hook ([`DevReloadHook::poll`]-driven) does nothing on Android,
@@ -45,9 +45,9 @@
 //!   ([`DevAgentHook::code_reloaded`](crate::dev_agent::DevAgentHook::code_reloaded)).
 //! - [`DevReloadHook::scene_frame`] runs on the owner thread at the start of
 //!   each window's frame, before the widget pipeline, with the window's
-//!   physical size: not while the window's frames are off, nor on a host whose
-//!   raster executor turns on its own thread (Wayland), which cannot draw a
-//!   lent scene within the call.
+//!   physical size: not while the window's frames are off, nor for a hook that
+//!   draws no scenes. An application with one that does draws every window on
+//!   the owner thread, on every host, within the call that lends the scene.
 //! - A hook that panics in any method is dropped and never called again; the
 //!   frame that caught the panic continues without a reload.
 //!
@@ -325,6 +325,10 @@ impl fmt::Debug for ReloadWake {
 /// }
 ///
 /// impl DevReloadHook for OneBuild {
+///     fn draws_scenes(&self) -> bool {
+///         false
+///     }
+///
 ///     fn attach(&mut self, wake: ReloadWake) {
 ///         self.pending = true;
 ///         wake.wake();
@@ -383,8 +387,16 @@ pub trait DevReloadHook: Send + 'static {
         None
     }
 
+    /// Whether [`scene_frame`](Self::scene_frame) draws: asked once, as the application installs
+    /// the hook, where a panic is the application's own. A host asks only a hook that says so for
+    /// its frames, and then draws every window on the thread that calls it, where others may draw
+    /// on a thread of their own: a scene is lent for the call alone. Every hook answers, so one
+    /// with a `scene_frame` of its own is not left unasked without a word.
+    fn draws_scenes(&self) -> bool;
+
     /// Let a loaded scene plugin draw this frame instead of the widget tree
-    /// (a scene plugin, on every native host). Returns `true` when `render`
+    /// (a scene plugin, on every native host, for a hook that
+    /// [`draws_scenes`](Self::draws_scenes)). Returns `true` when `render`
     /// succeeded, in which case the host skips the widget pipeline for this
     /// frame.
     ///
@@ -434,6 +446,10 @@ mod tests {
     struct PollOnly;
 
     impl DevReloadHook for PollOnly {
+        fn draws_scenes(&self) -> bool {
+            false
+        }
+
         fn attach(&mut self, _wake: ReloadWake) {}
 
         fn poll(&mut self) -> ReloadEvent {

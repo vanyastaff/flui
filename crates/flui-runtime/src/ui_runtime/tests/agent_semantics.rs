@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicU32;
 
 use super::LeasedWindow;
 use flui_foundation::RenderId;
+use flui_foundation::trail::Trail;
 use flui_protocol::method;
 use flui_protocol::session::ClientRole;
 use flui_protocol::{
@@ -104,13 +105,6 @@ pub(super) fn frame(ui_runtime: &UiRuntime, sink: &mut ScriptedSink) {
 /// the UI runtime first: the drain enters it itself, so an act still reaches a
 /// handler that lives in the UI runtime's interaction lane. Takes the answer the
 /// drain produced.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the protocol's error object is the answer under test"
-    )
-)]
 pub(super) fn answer<T>(
     ui_runtime: &UiRuntime,
     mut reply: AgentAnswer<T>,
@@ -143,14 +137,12 @@ pub(super) fn read(ui_runtime: &UiRuntime, window: &LeasedWindow) -> Tree {
 }
 
 pub(super) fn find(tree: &Tree, name: &str) -> flui_protocol::tree::Node {
-    fn walk(nodes: &[flui_protocol::tree::Node], name: &str) -> Option<flui_protocol::tree::Node> {
-        nodes.iter().find_map(|node| {
-            (node.name.as_deref() == Some(name))
-                .then(|| node.clone())
-                .or_else(|| walk(&node.children, name))
-        })
-    }
-    walk(&tree.roots, name).unwrap_or_else(|| panic!("no `{name}` in\n{}", outline(&tree.roots)))
+    tree.nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("no `{name}` in\n{}", outline(&tree.nodes)))
+        .node()
+        .clone()
 }
 
 fn element(render_id: RenderId) -> ElementId {
@@ -187,17 +179,15 @@ fn an_agent_reads_a_widget_tree_as_wire_nodes_that_round_trip_through_json() {
     let tree = read(&ui_runtime, &window);
     let window_number = ui_runtime.presentation_id().as_u64();
     let button = find(&tree, "Increment");
-    let root = &tree.roots[0];
+    let root = tree.nodes.first().expect("a window has a root");
     assert_eq!(
-        outline(&tree.roots),
-        format!(
-            "- window [ref={}] [window=w{window_number}]\n  - label \"Count: 0\" [ref={}]\n  - button \
-             \"Increment\" [ref={}] [actions=invoke,focus]\n",
-            root.id, root.children[0].id, button.id
-        )
+        outline(&tree.nodes),
+        "- window [ref=e1] [window=w1]\n  - label \"Count: 0\" [ref=e3]\n  - button \"Increment\" [ref=e4] \
+         [actions=invoke,focus]\n",
+        "each handle is its place in a tree this small"
     );
     assert_eq!(
-        root.window.map(flui_protocol::tree::WindowId::get),
+        root.window.map(flui_protocol::tree::WindowId::as_u64),
         Some(window_number)
     );
     assert_eq!(button.rect, None, "no screen rect is claimed in process");
@@ -291,7 +281,7 @@ fn dropping_the_last_agent_stops_semantics_collection() {
     let ui_runtime = UiRuntime::for_test();
     let _presses = counter(&ui_runtime, None);
     let window = ui_runtime
-        .dev_agent_window(ui_runtime.presentation_id())
+        .dev_agent_window(ui_runtime.presentation_id(), &Trail::new())
         .expect("the ui_runtime hosts its primary presentation");
     let clone = window.clone();
     let mut sink = ScriptedSink::always_presents();
@@ -470,7 +460,7 @@ fn a_panic_while_resolving_is_not_reported_as_the_handlers() {
         config.set_label("Press");
         config.add_action(
             SemanticsAction::Click,
-            std::rc::Rc::new(move |_| {
+            flui_semantics::SemanticsActionHandler::new(move |_| {
                 counter.fetch_add(1, Ordering::Relaxed);
             }),
         );
@@ -513,7 +503,7 @@ fn an_agent_for_a_closed_presentation_answers_gone() {
         .leased_window(second)
         .expect("the ui_runtime hosts the second presentation");
     let again = ui_runtime
-        .dev_agent_window(second)
+        .dev_agent_window(second, &Trail::new())
         .expect("the ui_runtime hosts the second presentation");
     assert_eq!(window.id(), again.id());
     assert!(window.agent().is_open());
@@ -522,7 +512,7 @@ fn an_agent_for_a_closed_presentation_answers_gone() {
         .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
         .expect("the inbox has room");
     assert!(ui_runtime.close_presentation_entered(second));
-    assert!(ui_runtime.dev_agent_window(second).is_none());
+    assert!(ui_runtime.dev_agent_window(second, &Trail::new()).is_none());
     assert!(
         !again.is_open(),
         "the development agent went with its presentation"
@@ -535,7 +525,7 @@ fn an_agent_for_a_closed_presentation_answers_gone() {
         (ErrorCode::Gone, Some(HandleKind::Window))
     );
     assert!(!window.agent().is_open());
-    let element = ElementId::from_u64(1).expect("non-zero");
+    let element = ElementId::nth(1).expect("non-zero");
     let fault = window
         .call::<method::ElementPerformAction>(act_params(&window, element, ActionName::Invoke))
         .expect_err("an action on a closed window answers at once");
@@ -596,7 +586,7 @@ fn a_panicking_handler_fails_its_act_reply_first_and_the_queued_read_is_served_n
         config.set_label("Boom");
         config.add_action(
             SemanticsAction::Click,
-            std::rc::Rc::new(|_call| panic!("handler boom")),
+            flui_semantics::SemanticsActionHandler::new(|_call| -> () { panic!("handler boom") }),
         );
     });
     let window = ui_runtime
@@ -626,7 +616,7 @@ fn a_panicking_handler_fails_its_act_reply_first_and_the_queued_read_is_served_n
     let error = failed.expect_err("the handler's panic is the answer");
     assert_eq!(error.code, ErrorCode::Platform);
     assert_eq!(
-        error.effect.map(|effect| effect.kind),
+        error.effect.as_ref().map(|effect| effect.kind),
         Some(EffectKind::MayHaveRun),
         "the handler may have run in part"
     );
@@ -640,7 +630,7 @@ fn a_panicking_handler_fails_its_act_reply_first_and_the_queued_read_is_served_n
     );
 
     let served = answer(&ui_runtime, queued);
-    assert_eq!(served.map(|tree| tree.count), Ok(1));
+    assert_eq!(served.map(|tree| tree.nodes.len()), Ok(1));
 }
 
 #[test]
@@ -649,7 +639,10 @@ fn a_dropped_reply_receiver_does_not_fail_the_drain() {
     let render_id = RenderId::new(1);
     install_node(&ui_runtime, render_id, |config| {
         config.set_role(SemanticsRole::Button);
-        config.add_action(SemanticsAction::Click, std::rc::Rc::new(|_| {}));
+        config.add_action(
+            SemanticsAction::Click,
+            flui_semantics::SemanticsActionHandler::new(|_| {}),
+        );
     });
     let window = ui_runtime
         .leased_window(ui_runtime.presentation_id())
@@ -683,7 +676,10 @@ fn agent_traces_carry_no_label_or_value() {
     install_node(&ui_runtime, render_id, |config| {
         config.set_role(SemanticsRole::TextInput);
         config.set_label(LABEL);
-        config.add_action(SemanticsAction::SetValue, std::rc::Rc::new(|_| {}));
+        config.add_action(
+            SemanticsAction::SetValue,
+            flui_semantics::SemanticsActionHandler::new(|_| {}),
+        );
     });
     let window = ui_runtime
         .leased_window(ui_runtime.presentation_id())
@@ -719,7 +715,9 @@ fn agent_traces_carry_no_label_or_value() {
         "the code is traced\n{log}"
     );
     assert!(
-        log.contains(&target.get().to_string()),
+        log.records()
+            .iter()
+            .any(|record| record.field("element") == Some(target.to_string().as_str())),
         "the element is traced\n{log}"
     );
     assert!(!log.contains(LABEL), "a label reached the log\n{log}");

@@ -67,6 +67,7 @@ use std::sync::{Arc, Weak};
 use std::task::Waker;
 use std::time::Duration;
 
+use flui_foundation::trail::Trail;
 use flui_protocol::events::Event;
 use flui_protocol::method::{Addressed, WindowMethod};
 use flui_protocol::session::{ClientRole, WindowHolds};
@@ -75,7 +76,7 @@ use flui_protocol::{
 };
 
 use crate::__runtime::{
-    AgentPort, LeaseEnd, LeaseId, LeaseLines, WakeSlot, WindowCall, reply_pair,
+    AgentPort, Claim, LeaseEnd, LeaseId, LeaseLines, WakeOnDrop, WakeSlot, WindowCall, reply_pair,
 };
 
 /// A development tool that serves the application's windows to an agent,
@@ -142,7 +143,8 @@ pub trait DevAgentHook: Send + 'static {
 /// an action's reading, a read of the next scene's layers).
 ///
 /// Dropping it tells the owner nobody takes the answer: a request the window
-/// holds is let go at its next look.
+/// holds is let go at its next look, and a call the owner has yet to take
+/// still runs. [`Self::withdraw`] keeps one it has not taken from running.
 ///
 /// Never wait on it on the owner thread, or inside a [`DevAgentHook`] method:
 /// the owner answers only at its drain.
@@ -155,6 +157,40 @@ pub struct AgentAnswer<T> {
     taken: bool,
     /// Woken when the answer can be taken.
     wake: Arc<WakeSlot>,
+    claim: Arc<Claim>,
+    queued: QueuedCall,
+}
+
+/// What became of a call its asker withdrew ([`AgentAnswer::withdraw`]).
+#[derive(Debug)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the owner has a call or it does not"
+)]
+pub enum Withdrawal {
+    /// The owner had not taken the call, and never runs it; a lease it opened for one ends as this
+    /// answer goes. Its place in the owner's inbox is free once the owner has passed over it.
+    Unrun(QueuedCall),
+    /// The owner had taken the call: a request it holds is let go at its next look, and any other
+    /// runs to its end.
+    Taken,
+}
+
+/// The place a call that was withdrawn still has in its owner's inbox.
+#[derive(Debug)]
+pub struct QueuedCall(Weak<WakeOnDrop>);
+
+impl QueuedCall {
+    /// The place of the call that `reply` answers: the call goes, and its reply with it.
+    pub(crate) fn of(reply: &Arc<WakeOnDrop>) -> Self {
+        Self(Arc::downgrade(reply))
+    }
+
+    /// Whether the owner has yet to pass over the call.
+    #[must_use]
+    pub fn is_queued(&self) -> bool {
+        self.0.strong_count() > 0
+    }
 }
 
 impl<T> AgentAnswer<T> {
@@ -162,12 +198,32 @@ impl<T> AgentAnswer<T> {
         rx: Receiver<Result<T, ErrorObject>>,
         asker: Arc<()>,
         wake: Arc<WakeSlot>,
+        queued: QueuedCall,
     ) -> Self {
         Self {
             rx,
             _asker: asker,
             taken: false,
             wake,
+            claim: Arc::default(),
+            queued,
+        }
+    }
+
+    /// What the owner's side of the call takes it by.
+    pub(crate) fn claim(&self) -> Arc<Claim> {
+        Arc::clone(&self.claim)
+    }
+
+    /// Withdraw the call, whose asker waits for it no longer (ADR-0421 §4). Whether the owner had
+    /// taken it is settled here, once: a call it had not taken never runs. An answer that came
+    /// already goes with this; [`Self::try_take`] takes it first.
+    #[must_use = "it says whether the call runs"]
+    pub fn withdraw(self) -> Withdrawal {
+        if self.claim.withdraw() {
+            Withdrawal::Unrun(self.queued)
+        } else {
+            Withdrawal::Taken
         }
     }
 
@@ -243,29 +299,23 @@ fn owner_gone() -> ErrorObject {
 pub struct AgentWindow {
     id: WindowId,
     port: Weak<dyn AgentPort>,
+    /// The application's trail, which what runs for the window is added to.
+    trail: Trail,
     /// Keeps the window's semantics collected; opaque to this crate.
     _collecting: Arc<dyn Any + Send + Sync>,
 }
 
-// A refusal is the protocol's error object itself, which the caller answers with: boxing it
-// would add an allocation to each refusal to save moving a few hundred bytes.
-// The error object is under the lint's size only where a pointer is 32 bits.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the error object is the answer, returned once per call"
-    )
-)]
 impl AgentWindow {
     pub(crate) fn new(
         id: WindowId,
         port: Weak<dyn AgentPort>,
         collecting: Arc<dyn Any + Send + Sync>,
+        trail: Trail,
     ) -> Self {
         Self {
             id,
             port,
+            trail,
             _collecting: collecting,
         }
     }
@@ -274,6 +324,13 @@ impl AgentWindow {
     #[must_use]
     pub fn id(&self) -> WindowId {
         self.id
+    }
+
+    /// The application's trail (ADR-0496): what ran for this window and for every other one the
+    /// same host serves. Read on any thread, without the window's owner.
+    #[must_use]
+    pub const fn trail(&self) -> &Trail {
+        &self.trail
     }
 
     /// Whether the window is still open. A window reported open can close
@@ -328,13 +385,6 @@ pub struct WindowLease {
 }
 
 // As `AgentWindow::lease`: a refusal is the protocol's error object.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the error object is the answer, returned once per call"
-    )
-)]
 impl WindowLease {
     pub(crate) fn new(
         window: WindowId,
@@ -554,7 +604,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use flui_protocol::method::{ElementPerformAction, WindowSnapshot};
-    use flui_protocol::{tree::ReadParams, tree::Tree};
+    use flui_protocol::{tree::Preorder, tree::ReadParams, tree::Tree};
 
     use super::*;
     use crate::__runtime::Reply;
@@ -614,7 +664,7 @@ mod tests {
             });
             let port = self.0.me.get().expect("set at construction").clone();
             let lease = crate::__runtime::window_lease(
-                WindowId::from_u64(3).expect("non-zero"),
+                WindowId::nth(3).expect("non-zero"),
                 id,
                 role,
                 port,
@@ -628,8 +678,9 @@ mod tests {
         }
 
         fn call(&self, _: LeaseId, call: WindowCall) -> Result<(), ErrorObject> {
+            let call = call.take().expect("nobody withdrew it");
             if let Ok((_, reply)) = call.open::<WindowSnapshot>() {
-                reply.send(Ok(Tree::new(Vec::new(), false)));
+                reply.send(Ok(Tree::new(Preorder::new(), false)));
             }
             Ok(())
         }
@@ -650,12 +701,16 @@ mod tests {
     /// answer that holds a delivered lease; a closed window refuses a lease `gone`.
     #[test]
     fn a_window_is_asked_through_the_lease_its_owner_delivered() {
-        let id = WindowId::from_u64(3).expect("non-zero");
-        let other = WindowId::from_u64(4).expect("non-zero");
+        let id = WindowId::nth(3).expect("non-zero");
+        let other = WindowId::nth(4).expect("non-zero");
         let (leasing, port) = port();
         let collecting: Arc<dyn Any + Send + Sync> = Arc::new(());
-        let window =
-            crate::__runtime::agent_window(id, Arc::downgrade(&port), Arc::clone(&collecting));
+        let window = crate::__runtime::agent_window(
+            id,
+            Arc::downgrade(&port),
+            Arc::clone(&collecting),
+            Trail::new(),
+        );
         assert_eq!(Arc::strong_count(&collecting), 2, "the window holds it");
 
         let lease = window
@@ -716,7 +771,7 @@ mod tests {
     fn a_lease_stream_counts_a_gap_before_the_next_line_that_fits() {
         use flui_protocol::events::{GapEvent, WindowEvent};
         let lines = crate::__runtime::LeaseLines::default();
-        let closed = Event::WindowClosed(WindowEvent::new(WindowId::from_u64(3).expect("w3")));
+        let closed = Event::WindowClosed(WindowEvent::new(WindowId::nth(3).expect("w3")));
         for _ in 0..crate::__runtime::LeaseLines::CAPACITY {
             assert!(lines.push(closed.clone()));
         }
@@ -745,8 +800,8 @@ mod tests {
     fn a_window_call_shows_only_its_method_and_opens_only_as_it() {
         const VALUE: &str = "correct horse battery staple";
         let element = flui_protocol::tree::ElementRef::new(
-            WindowId::from_u64(3).expect("non-zero"),
-            flui_protocol::tree::ElementId::from_u64(7).expect("non-zero"),
+            WindowId::nth(3).expect("non-zero"),
+            flui_protocol::tree::ElementId::nth(7).expect("non-zero"),
         );
         let (call, _answer) = WindowCall::new::<ElementPerformAction>(
             flui_protocol::act::ActParams::set_value(element, VALUE),
@@ -756,6 +811,8 @@ mod tests {
         assert!(!shown.contains(VALUE), "a value reached Debug: {shown}");
 
         let call = call
+            .take()
+            .expect("nobody withdrew it")
             .open::<WindowSnapshot>()
             .expect_err("an act is not a read");
         let (params, _reply) = call

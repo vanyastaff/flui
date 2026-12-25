@@ -1,10 +1,11 @@
 //! [`ClipOval`] — clips its child to the oval inscribed in its bounds.
 
 use flui_foundation::CreationSite;
-use flui_objects::{Oval, RenderClipOval};
+use flui_foundation::geometry::Rect;
+use flui_objects::{OvalClip, RenderClipOval};
 use flui_painting::paint::Clip;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Clips its child to the axis-aligned oval inscribed in this widget's bounds
 /// (a circle when the bounds are square — the common avatar case).
@@ -14,32 +15,28 @@ use flui_view::{Child, IntoView, RenderView, impl_render_view};
 #[derive(Clone, Debug)]
 pub struct ClipOval {
     clip_behavior: Clip,
-    clip_shape: Option<Oval>,
+    clip_shape: Option<Rect>,
     child: Child,
     site: CreationSite,
 }
 
 impl Default for ClipOval {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
-        Self::at(CreationSite::here())
+        Self::new()
     }
 }
 
 impl ClipOval {
-    fn at(site: CreationSite) -> Self {
+    /// Create an oval clip with the default `AntiAlias` behavior.
+    #[track_caller]
+    pub fn new() -> Self {
         Self {
             clip_behavior: Clip::AntiAlias,
             clip_shape: None,
             child: Child::empty(),
-            site,
+            site: CreationSite::here(),
         }
-    }
-
-    /// Create an oval clip with the default `AntiAlias` behavior.
-    #[track_caller]
-    pub fn new() -> Self {
-        Self::at(CreationSite::here())
     }
 
     /// Set the clip behavior (anti-aliasing / save-layer policy).
@@ -49,14 +46,14 @@ impl ClipOval {
         self
     }
 
-    /// The fixed ellipse to clip to, inscribed in the given rectangle.
+    /// The fixed ellipse to clip to: the one inscribed in `bounds`.
     ///
     /// Without it the clip is the ellipse inscribed in the widget's whole box.
     /// See [`ClipRect::clipper`](crate::ClipRect::clipper) for why this is a
     /// value rather than a callback.
     #[must_use]
-    pub fn clipper(mut self, shape: Oval) -> Self {
-        self.clip_shape = Some(shape);
+    pub fn clipper(mut self, bounds: Rect) -> Self {
+        self.clip_shape = Some(bounds);
         self
     }
 
@@ -68,28 +65,12 @@ impl ClipOval {
     }
 }
 
-impl RenderView for ClipOval {
+impl ConfiguredView for ClipOval {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderClipOval;
+    type Render = RenderClipOval;
 
-    fn create_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let mut render_object = RenderClipOval::new(self.clip_behavior);
-        let _ = render_object.set_clip_shape(self.clip_shape);
-        render_object
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_clip_behavior(self.clip_behavior);
-        impact |= render_object.set_clip_shape(self.clip_shape);
-        impact
+    fn configure(&self, _: &RenderObjectContext<'_>, _: Option<&RenderClipOval>) -> RenderClipOval {
+        RenderClipOval::of(OvalClip(self.clip_shape), self.clip_behavior)
     }
 
     flui_view::single_child_view_children!();

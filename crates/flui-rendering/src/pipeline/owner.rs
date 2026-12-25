@@ -10,10 +10,10 @@ mod subtree_arena;
 mod actions;
 mod buffer_pool;
 mod cell;
-mod compositing;
 mod construction;
 mod counters;
 mod dirty_marks;
+mod eviction;
 mod geometry;
 mod hit_query;
 mod hit_slop;
@@ -25,10 +25,11 @@ mod layout;
 mod layout_inputs;
 mod leader_watch;
 mod paint;
+mod paint_panic;
+mod paint_poison;
 mod pass;
 mod placement;
 mod poison;
-#[cfg(any(test, feature = "testing"))]
 mod presented;
 mod query;
 #[cfg(any(test, feature = "testing"))]
@@ -36,6 +37,7 @@ mod queues_for_testing;
 mod reassemble;
 mod reclaim;
 mod relocation;
+mod removed_nodes;
 mod semantics;
 mod semantics_enablement;
 mod teardown;
@@ -44,11 +46,12 @@ mod tree_edit;
 pub use cell::{PipelineCell, WeakPipelineCell};
 pub use counters::PipelineCounters;
 pub use hit_query::HitQuery;
+pub use insertion::InsertedRenderObject;
 pub(crate) use leader_watch::LeaderWatches;
 pub use leader_watch::{LeaderGeometry, LeaderWatch};
+pub use paint_panic::{PAINT_PANIC_REPORT_BOUND, PaintPanic, PaintPanicSite, TakenPaintPanics};
 pub use pass::FramePass;
 pub use placement::PresentedPlacement;
-#[cfg(any(test, feature = "testing"))]
 pub use presented::{PresentedKind, PresentedNode};
 pub use relocation::{
     AttachRenderSubtreesError, AttachRenderSubtreesFailure, DetachRenderSubtreesError,
@@ -56,7 +59,7 @@ pub use relocation::{
     ReleaseDetachedRenderSubtreesFailure,
 };
 #[cfg(any(test, feature = "testing"))]
-pub use semantics::{SemanticsAssembly, SemanticsAssemblyKind};
+pub use semantics::SemanticsAssembly;
 pub use tree_edit::{ParentDataSlot, RenderChildrenEdit};
 
 use std::cell::Cell;
@@ -117,12 +120,9 @@ const DEFAULT_DIRTY_CHANNEL_CAPACITY: usize = 256;
 /// [`run_frame`](Self::run_frame) runs every pass in order:
 ///
 /// ```text
-/// layout_pass() ─▶ Layout ─run_layout()─▶ into_compositing()
+/// layout_pass() ─▶ Layout ─run_layout()─▶ into_paint()
 ///                                           │
 ///                                           ▼
-///                  Compositing ─run_compositing()─▶ into_paint()
-///                                                     │
-///                                                     ▼
 ///                  Paint ─run_paint()─▶ into_semantics()
 ///                                         │
 ///                                         ▼
@@ -143,11 +143,6 @@ pub struct PipelineOwner {
     /// The drain buffer of `local_dirty`, kept with its capacity between
     /// frames.
     local_drained: Vec<super::local_invalidation::DrainedMarks>,
-
-    /// The UI runtime's text context, lent to every measurement in this
-    /// pipeline's layout, paint, intrinsic and dry queries (ADR-0416 §3).
-    /// A constructor argument: no pipeline exists without one.
-    text: crate::pipeline::TextContextHandle,
 
     /// The nodes that measured through `text` since the font collection
     /// last changed: the ones [`Self::apply_font_change`] lays out again.
@@ -193,7 +188,7 @@ pub struct PipelineOwner {
     /// Dirty-work scheduling subsystem: dirty sets, mid-phase side queue,
     /// phase-guard flags, and the wake-on-mark notifier clone.
     ///
-    /// Disjoint from `render_tree`, so `scheduler.mark_needs_layout(
+    /// Disjoint from `render_tree`, so `scheduler.commit_needs_layout(
     /// &mut self.render_tree, id)` compiles as a split borrow.
     scheduler: DirtyTracker,
 
@@ -201,6 +196,15 @@ pub struct PipelineOwner {
     /// counters and poison flags per node, owned here (not per-node) so a
     /// healthy tree carries zero overhead. See [`poison::LayoutPoison`].
     layout_poison: poison::LayoutPoison,
+
+    /// The render objects whose paint panicked and has not succeeded since: the paint walk
+    /// fills their boxes and leaves their subtrees out until their own state changes
+    /// (ADR-0478 §3). See [`paint_poison::PaintPoison`].
+    paint_poison: paint_poison::PaintPoison,
+
+    /// The paint panics committed and not yet taken
+    /// ([`take_paint_panics`](Self::take_paint_panics)).
+    paint_panics: paint_panic::PaintPanicQueue,
 
     /// The baselines parents' layouts read across a relayout boundary, which
     /// a relayout root's walk compares to mark the reader of a moved line
@@ -316,10 +320,10 @@ pub struct PipelineOwner {
     /// none (ADR-0439 §4): until then a hit test's answer depends on the time it asks about.
     tracks_settle_at: Option<flui_layer::TrackTime>,
 
-    /// The live [`LeaderWatch`]es of this pipeline, checked against each
-    /// layer tree paint commits. Shared with the [`PipelineCell`], which
+    /// The live [`LeaderWatch`]es of this pipeline, read in each applied
+    /// scene that changes what stands over their leaders. Shared with the [`PipelineCell`], which
     /// registers them without checking the owner out.
-    leader_watches: Rc<LeaderWatches>,
+    pub(crate) leader_watches: Rc<LeaderWatches>,
 
     /// What this owner keeps of each repaint boundary it published in the
     /// scene (ADR-0304 §8): its node, its content and where its parent placed
@@ -351,17 +355,17 @@ pub struct PipelineOwner {
     /// with no root that retires the scene, retires each one still in the
     /// version it patches, and its report clears the list.
     abandoned_nodes: Vec<flui_layer::SceneNodeId>,
-    /// Nodes of removed boundaries, retired by the paint that republishes
-    /// the parent that named them; a removal after a paint pass, and the
+    /// Boundaries that left the tree, their nodes retired by the paint that republishes
+    /// the parent that named them: a removal after a paint pass, and the
     /// report of that pass for a boundary it painted, append to the list the
     /// pass read.
-    orphaned_nodes: Vec<flui_layer::SceneNodeId>,
+    orphans: Vec<paint::Orphan>,
     /// The buffers a subtree removal walks and empties, kept between removals
     /// so a scrolled-off item allocates no id lists once they have grown.
     subtree_buffers: crate::storage::SubtreeBuffers,
-    /// The nodes a removal took out of the tree, empty between removals:
+    /// What the nodes a removal took out left to destroy, empty between removals:
     /// kept for its capacity, and drained when their destructors run.
-    removed_nodes: Vec<crate::storage::RenderNode>,
+    removed_nodes: Vec<crate::storage::RemovedNode>,
     /// The removal batch open on this owner (`PipelineCell::with_batched_removals`).
     removal_batch: tree_edit::RemovalBatch,
     /// The teardown open on this owner (`PipelineCell::with_teardown`).
@@ -439,6 +443,12 @@ pub struct PipelineOwner {
     /// `testing`.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) probes: crate::testing::ProbeTotals,
+
+    /// The UI runtime's text context, lent to every measurement in this
+    /// pipeline's layout, paint, intrinsic and dry queries (ADR-0416 §3).
+    /// A constructor argument: no pipeline exists without one. Last to go: it trims the
+    /// context, to which the render objects above give their texts back first.
+    text: super::text_context::PipelineText,
 }
 
 impl std::fmt::Debug for PipelineOwner {
@@ -731,12 +741,12 @@ mod tests {
                 an_identical_second_semantics_pass_publishes_nothing,
             ),
             (
-                "a_local_change_reassembles_only_the_affected_subtree",
-                a_local_change_reassembles_only_the_affected_subtree,
+                "a_local_change_describes_only_the_changed_path",
+                a_local_change_describes_only_the_changed_path,
             ),
             (
-                "a_change_inside_a_nested_merger_reassembles_only_that_merger",
-                a_change_inside_a_nested_merger_reassembles_only_that_merger,
+                "a_change_beside_a_nested_merger_keeps_the_merger",
+                a_change_beside_a_nested_merger_keeps_the_merger,
             ),
         ];
         for &(name, case) in cases {
@@ -747,8 +757,7 @@ mod tests {
         }
     }
 
-    /// The pipeline-level idle contract: `run_semantics` reassembles the
-    /// whole arena whenever anything is marked (flui-semantics ARCHITECTURE.md, semantics assembly), but a pass whose
+    /// The pipeline-level idle contract: a mark has the marked node described again, but a pass whose
     /// assembly reproduces the same tree must deliver NOTHING to the
     /// platform — the owner's flush diffs per-node payloads against the
     /// last delivered update. Before that diff, every marked-but-unchanged
@@ -770,7 +779,6 @@ mod tests {
         owner.layout_pass().run_layout().expect("initial layout");
         owner
             .layout_pass()
-            .into_compositing()
             .into_paint()
             .into_semantics()
             .run_semantics()
@@ -786,7 +794,6 @@ mod tests {
         owner.mark_needs_semantics(root_id);
         owner
             .layout_pass()
-            .into_compositing()
             .into_paint()
             .into_semantics()
             .run_semantics()
@@ -799,11 +806,10 @@ mod tests {
         );
     }
 
-    /// The mark-scoped assembly contract: a change under one boundary
-    /// re-assembles that boundary's subtree — counted in render-node visits
-    /// — and republishes only the node whose payload changed. The sibling
-    /// branch is neither re-visited nor republished.
-    fn a_local_change_reassembles_only_the_affected_subtree() {
+    /// A change under one boundary describes that path from the root again, counted in
+    /// render nodes, and republishes only the node whose payload changed. The sibling
+    /// branch is neither described nor republished.
+    fn a_local_change_describes_only_the_changed_path() {
         let captured = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
         let sink = std::sync::Arc::clone(&captured);
         let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
@@ -831,35 +837,39 @@ mod tests {
         }
         owner.set_semantics_enabled(true);
 
-        super::semantics::reset_assembly_visits();
         owner.layout_pass().run_layout().expect("initial layout");
         owner
             .layout_pass()
-            .into_compositing()
             .into_paint()
             .into_semantics()
             .run_semantics()
             .expect("first semantics pass");
-        let full_visits = super::semantics::assembly_visits();
-        assert_eq!(full_visits, 12, "the initializing pass walks all 12 nodes");
+        let described = |owner: &PipelineOwner| {
+            owner
+                .last_semantics_assembly()
+                .map(|assembly| assembly.described)
+        };
+        assert_eq!(
+            described(&owner),
+            Some(12),
+            "the initializing pass describes all 12 nodes"
+        );
 
         *label.lock() = "changed".to_owned();
         owner.mark_needs_semantics(a_leaf);
 
-        super::semantics::reset_assembly_visits();
         owner
             .layout_pass()
-            .into_compositing()
             .into_paint()
             .into_semantics()
             .run_semantics()
             .expect("mark-scoped semantics pass");
 
         assert_eq!(
-            super::semantics::assembly_visits(),
-            2,
-            "only the anchoring boundary A and its leaf are re-assembled — \
-             never the root or the 9-node B branch"
+            described(&owner),
+            Some(3),
+            "only the root, the branch A and the changed leaf are described again, \
+             never the 9-node B branch"
         );
 
         let updates = captured.lock();
@@ -881,14 +891,14 @@ mod tests {
         );
     }
 
-    /// A nested merger forms its own node inside an outer merge, so it
-    /// anchors a change below it like any formed node: the pass re-assembles
-    /// the nested merger's subtree, not the whole tree.
-    fn a_change_inside_a_nested_merger_reassembles_only_that_merger() {
+    /// A nested merger forms its own node inside an outer merge, so a change of what the outer
+    /// one absorbs keeps it, with all it absorbed itself.
+    fn a_change_beside_a_nested_merger_keeps_the_merger() {
         let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
         owner.set_semantics_update_callback(std::rc::Rc::new(|_: &flui_semantics::TreeUpdate| {}));
         let root = owner.set_root_render_object(Box::new(SemanticBox::empty()));
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(10.0, 10.0))));
+        let (filler, label) = MutableLeaf::labeled("original");
         let card = owner
             .insert_child_render_object(
                 root,
@@ -898,7 +908,10 @@ mod tests {
                 }),
             )
             .expect("card inserted");
-        for _ in 0..6 {
+        let changed = owner
+            .insert_child_render_object(card, Box::new(filler))
+            .expect("changing filler inserted");
+        for _ in 0..5 {
             owner
                 .insert_child_render_object(card, Box::new(SemanticBox::labeled("filler")))
                 .expect("card filler inserted");
@@ -912,38 +925,36 @@ mod tests {
                 }),
             )
             .expect("tile inserted");
-        let (leaf, label) = MutableLeaf::labeled("original");
-        let tile_leaf = owner
-            .insert_child_render_object(tile, Box::new(leaf))
+        owner
+            .insert_child_render_object(tile, Box::new(SemanticBox::labeled("In the tile")))
             .expect("tile leaf inserted");
         owner.set_semantics_enabled(true);
 
         owner.layout_pass().run_layout().expect("initial layout");
         owner
             .layout_pass()
-            .into_compositing()
             .into_paint()
             .into_semantics()
             .run_semantics()
             .expect("first semantics pass");
 
         *label.lock() = "changed".to_owned();
-        owner.mark_needs_semantics(tile_leaf);
+        owner.mark_needs_semantics(changed);
 
-        super::semantics::reset_assembly_visits();
         owner
             .layout_pass()
-            .into_compositing()
             .into_paint()
             .into_semantics()
             .run_semantics()
             .expect("mark-scoped semantics pass");
 
         assert_eq!(
-            super::semantics::assembly_visits(),
-            2,
-            "only the nested merger and its leaf are re-assembled — never the root, \
-             the card or its fillers"
+            owner
+                .last_semantics_assembly()
+                .map(|assembly| (assembly.described, assembly.kept)),
+            Some((8, 1)),
+            "the root, the card and the six fillers it absorbs are described again, and the \
+             tile is kept with its leaf"
         );
     }
 
@@ -952,9 +963,10 @@ mod tests {
     // ========================================================================
     //
     // Verifies that a render object panicking inside a third-party trait
-    // call (paint, perform_layout_raw) surfaces as
-    // RenderError::Poisoned rather than aborting the process, and that
-    // the owner remains usable for a subsequent frame.
+    // call does not abort the process: a `perform_layout_raw` panic surfaces
+    // as RenderError::Poisoned, a paint panic fills the node's box and is
+    // reported (ADR-0478), and the owner remains usable for a subsequent
+    // frame.
 
     /// Direct (non-RenderBox) RenderObject<BoxProtocol> impl whose
     /// `paint` method panics on demand. Used by the catch_unwind tests
@@ -962,7 +974,7 @@ mod tests {
     ///
     /// We bypass the RenderBox blanket impl (whose paint is a no-op)
     /// because we want to exercise the actual third-party paint call
-    /// site the pipeline owner wraps in `catch_unwind`.
+    /// site the pipeline owner catches.
     #[derive(Debug)]
     struct PanickingPaintBox {
         size: flui_foundation::geometry::Size,
@@ -1089,14 +1101,14 @@ mod tests {
         }
     }
 
-    // Panic containment matrix: paint panics and render-entry layout panics become
-    /// poisoned errors and leave the owner usable.
+    /// Panic containment matrix: a paint panic is contained in its frame and reported, and a
+    /// render-entry layout panic becomes a poisoned error; each leaves the owner usable.
     #[test]
     fn frame_panic_containment_matrix() {
         let cases: &[(&str, fn())] = &[
             (
-                "test_run_frame_catches_paint_panic",
-                test_run_frame_catches_paint_panic,
+                "test_run_frame_contains_a_paint_panic",
+                test_run_frame_contains_a_paint_panic,
             ),
             (
                 "test_render_entry_layout_catches_panic",
@@ -1259,7 +1271,7 @@ mod tests {
 
     fn recursive_layout_retires_text_and_recovers(sliver: bool, payload: RecursiveLayoutPayload) {
         use crate::constraints::SliverGeometry;
-        use crate::error::{PoisonPhase, RenderError};
+        use crate::error::RenderError;
 
         let captured = Rc::new(std::cell::Cell::new(SliverGeometry::ZERO));
         let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
@@ -1302,13 +1314,7 @@ mod tests {
                 "host reports its failed descendant geometry"
             );
         } else {
-            assert!(matches!(
-                result,
-                Err(RenderError::Poisoned {
-                    phase: PoisonPhase::Layout,
-                    ..
-                })
-            ));
+            assert!(matches!(result, Err(RenderError::Poisoned { .. })));
         }
         owner.render_tree_mut().remove_recursive(root);
         let replacement = install(&mut owner, RecursiveLayoutPayload::Healthy);
@@ -1331,12 +1337,13 @@ mod tests {
         }
     }
 
-    /// A panicking `paint` call must surface as
-    /// `RenderError::Poisoned { phase: PoisonPhase::Paint, .. }` and not
-    /// abort. The owner must remain usable for a subsequent frame.
-    fn test_run_frame_catches_paint_panic() {
+    /// A panicking `paint` call is contained in its frame: the frame commits,
+    /// and the owner hands over one report naming the node. The owner stays
+    /// usable: a paint mark of the node paints it once more, and the panic of
+    /// the same failure streak queues no second report.
+    fn test_run_frame_contains_a_paint_panic() {
         use crate::constraints::BoxConstraints;
-        use crate::error::{PoisonPhase, RenderError};
+        use crate::pipeline::PaintPanicSite;
 
         // Silence the default panic hook for the duration of this test
         // so cargo test output isn't polluted by the intentional panic.
@@ -1358,23 +1365,20 @@ mod tests {
 
         std::panic::set_hook(prev);
 
-        // The frame produces an error of the Poisoned variant.
-        let err = result
-            .expect_err("paint should panic, surface as Err")
-            .into_error();
-        match err {
-            RenderError::Poisoned { phase, .. } => {
-                assert_eq!(phase, PoisonPhase::Paint, "phase should be Paint");
-            }
-            other => panic!("expected RenderError::Poisoned, got {other:?}"),
-        }
+        result.expect("a paint panic is contained in its frame");
+        let taken = owner.take_paint_panics();
+        assert_eq!(taken.panics.len(), 1, "one report: {taken:?}");
+        assert_eq!(taken.panics[0].render_id, root_id);
+        assert_eq!(taken.panics[0].render_object, "PanickingPaintBox");
+        assert_eq!(taken.panics[0].site, PaintPanicSite::Paint);
+        assert_eq!(
+            taken.panics[0].payload_text.as_deref(),
+            Some("PanickingPaintBox::paint_raw -- intentional test panic")
+        );
+        assert_eq!(taken.unreported, 0);
 
-        // Owner is reusable for a subsequent frame -- it's back at <Idle>
-        // and another `run_frame` call must not panic. We re-mark the
-        // panicking node dirty to force the paint path to run again,
-        // since the first frame already cleared its paint dirty flag.
-        // The second frame must hit the panic site once more and
-        // surface the same Err(Poisoned).
+        // A paint mark of the node is an invalidation of its own: the next
+        // frame paints it again, which panics again in the same streak.
         owner.mark_needs_paint(root_id);
 
         let prev = std::panic::take_hook();
@@ -1382,17 +1386,19 @@ mod tests {
         let second_result = scene.run_frame(&mut owner);
         std::panic::set_hook(prev);
 
-        let _second_err =
-            second_result.expect_err("re-marked paint should hit the panicking node again");
+        second_result.expect("the repeated panic is contained too");
+        assert!(
+            owner.take_paint_panics().panics.is_empty(),
+            "a streak is reported once"
+        );
 
-        // The owner is still at Idle after the second frame and can be
-        // dropped cleanly -- the catch_unwind plumbing has not left any
-        // resources poisoned.
+        // The owner is back at Idle after the second frame and can be
+        // dropped cleanly.
         drop(owner);
     }
 
     /// A panicking `perform_layout_raw` surfaces as
-    /// `RenderError::Poisoned { phase: PoisonPhase::Layout, .. }` through
+    /// `RenderError::Poisoned { .. }` through
     /// `RenderEntry::layout`. This verifies the catch_unwind wrapper on
     /// the layout call site.
     ///
@@ -1410,7 +1416,7 @@ mod tests {
     }
 
     fn render_entry_layout_catches_text_panic(render_object: PanickingLayoutBox) {
-        use crate::error::{PoisonPhase, RenderError};
+        use crate::error::RenderError;
         use crate::storage::RenderEntry;
         use flui_foundation::geometry::Size;
 
@@ -1433,8 +1439,8 @@ mod tests {
 
         let err = result.expect_err("perform_layout_raw should panic, surface as Err");
         match err {
-            RenderError::Poisoned { phase, .. } => {
-                assert_eq!(phase, PoisonPhase::Layout, "phase should be Layout");
+            RenderError::Poisoned { render_object } => {
+                assert_eq!(render_object, "PanickingLayoutBox");
             }
             other => panic!("expected RenderError::Poisoned, got {other:?}"),
         }

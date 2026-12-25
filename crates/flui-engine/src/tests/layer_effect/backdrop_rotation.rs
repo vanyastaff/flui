@@ -11,7 +11,7 @@ fn scene(matrix: Matrix4, source: Rect<f64>, sigma: (f64, f64)) -> LayerTree {
     tree.push_child(
         tree.root(),
         Layer::from(BackdropFilterLayer::new(
-            ImageFilter::blur_directional(sigma.0, sigma.1),
+            ImageFilter::blur_directional(FilterLength::new(sigma.0), FilterLength::new(sigma.1)),
             BlendMode::Src,
             Rect::from_xywh(8.0, 8.0, 48.0, 48.0),
         )),
@@ -64,14 +64,22 @@ pub(super) fn quarter_turn_backdrops_match_baked_axes(renderer: &HeadlessRendere
             "public rotation_z({angle}) differs at {mismatch:?}"
         );
     }
-    // A real rotation still requires a directional kernel, not axis snapping.
+    // Any other turn draws the kernel that bounds the turned one, and the
+    // smallest one draws all but what no turn does.
     let skewed = Matrix4::translation(32.0, 32.0, 0.0)
         * Matrix4::rotation_z(0.01)
         * Matrix4::translation(-32.0, -32.0, 0.0);
-    assert!(matches!(
-        renderer.render_layer_tree(&scene(skewed, local_source, (4.0, 1.0)), (SIDE, SIDE)),
-        Err(crate::Error::UnsupportedBackdropFilter { .. })
-    ));
+    let drawn = capture(renderer, &scene(skewed, local_source, (4.0, 1.0)));
+    let upright = capture(
+        renderer,
+        &scene(Matrix4::IDENTITY, local_source, (4.0, 1.0)),
+    );
+    let halo = (25, 26);
+    let [turned, level] = [&drawn, &upright].map(|frame| pixel(frame, halo.0, halo.1)[0]);
+    assert!(
+        turned > 5 && turned.abs_diff(level) <= 6,
+        "the halo under a turn of a hundredth is {turned}, and {level} under none"
+    );
     expect_pixel(
         &capture(
             renderer,

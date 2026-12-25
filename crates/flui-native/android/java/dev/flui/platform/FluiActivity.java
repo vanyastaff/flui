@@ -84,6 +84,7 @@ public class FluiActivity extends NativeActivity {
         if (savedInstanceState == null
                 && intent != null
                 && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            FluiHost.pressed(this, intent);
             FluiHost.opened(intent, true);
         }
     }
@@ -122,6 +123,7 @@ public class FluiActivity extends NativeActivity {
     /** {@code received}, if any, waits for the owner, whose task comes forward. */
     private void handOver(Intent received) {
         if (received != null) {
+            FluiHost.pressed(this, received);
             FluiHost.opened(received, false);
         }
         FluiHost.showOwner(this);
@@ -178,8 +180,16 @@ public class FluiActivity extends NativeActivity {
     }
 
     @Override
+    public void onRequestPermissionsResult(
+            int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        FluiHost.permissionsResult(requestCode, grantResults);
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        FluiHost.pressed(this, intent);
         // `getIntent()` answers the latest intent from here on.
         setIntent(intent);
         FluiHost.opened(intent, false);

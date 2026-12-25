@@ -26,12 +26,13 @@
 use std::any::Any;
 use std::rc::Rc;
 
-use flui_sdk::foundation::{Listenable, Subscription};
+use flui_sdk::foundation::{CreationSite, Listenable, Subscription};
 use flui_sdk::painting::Canvas;
 use flui_sdk::painting::paint::{Paint, Path};
 use flui_sdk::painting::styling::{BorderSide, BorderStyle};
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::semantics::{SemanticsRole, Toggled};
+use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
@@ -148,6 +149,8 @@ pub struct Checkbox {
     check_color: Option<Color>,
     is_error: bool,
     identifier: Option<std::sync::Arc<str>>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 /// Binary vs tristate value storage. Keeping these as one enum (not independent
@@ -201,6 +204,7 @@ impl Checkbox {
     /// Creates a binary (on/off) checkbox. Indeterminate is not representable
     /// on this path — use [`Self::tristate`] when `None` is needed.
     #[must_use]
+    #[track_caller]
     pub fn new(value: bool) -> Self {
         Self {
             mode: CheckboxMode::Binary(value),
@@ -209,6 +213,7 @@ impl Checkbox {
             check_color: None,
             is_error: false,
             identifier: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -216,6 +221,7 @@ impl Checkbox {
     /// `Some(true)` are the off/on arms of the same cycle. See the tap-cycle
     /// order documented on [`Self::on_changed`].
     #[must_use]
+    #[track_caller]
     pub fn tristate(value: Option<bool>) -> Self {
         Self {
             mode: CheckboxMode::Tristate(value),
@@ -224,6 +230,7 @@ impl Checkbox {
             check_color: None,
             is_error: false,
             identifier: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -233,11 +240,12 @@ impl Checkbox {
     /// `Some(false) -> Some(true) -> (tristate: None, else: Some(false))
     /// -> Some(false) -> ...`.
     #[must_use]
+    #[track_caller]
     pub fn on_changed<R: flui_sdk::view::EventOutcome>(
         mut self,
         callback: impl Fn(&mut flui_sdk::view::EventContext<'_>, Option<bool>) -> R + 'static,
     ) -> Self {
-        self.on_changed = Some(crate::event_callback::value_callback(callback));
+        self.on_changed = Some(value_callback(callback));
         self
     }
 

@@ -3,7 +3,7 @@
 - **Render-tree edits on `PipelineOwner`** (`flui-rendering`): each edit applies the dirty marks
   it owes, so a caller never follows it with `apply_render_update_impact`.
   `set_render_children(parent, children) -> bool` replaces a child list and marks the parent and
-  every donor for layout, compositing bits and semantics; `edit_render_children` runs a batch of
+  every donor for layout and semantics; `edit_render_children` runs a batch of
   `RenderChildrenEdit::set_children` / `detach_child` edits and marks each changed parent once (a
   pure reorder for layout only); `update_render_object::<R>(id, f)` runs `f` on the typed render
   object and applies the `RenderUpdateImpact` it returns; `render_object::<R>(id)` reads one;
@@ -27,10 +27,11 @@
 
 - **`PipelineOwner::render_tree_mut`** is crate-private; read the tree with `render_tree` and
   edit it through the operations above.
-- **Raw `RenderTree` mutators** are crate-private: `set_children`, `drop_child`, `adopt_child`,
+- **Raw `RenderTree` mutators** are crate-private: `set_children`, `drop_child`,
   `append_unlinked_child`, `get_mut`, `insert`, `insert_box`, `insert_sliver`,
   `insert_box_child`, `insert_sliver_child`, `remove_shallow`, `remove_recursive`, `set_root`,
-  `clear` and `age_next_free_slot_for_test`; `iter_mut` and `reserve` are deleted.
+  `clear` and `age_next_free_slot_for_test`; `adopt_child`, `iter_mut` and `reserve` are
+  deleted.
 - **Raw `RenderNode` mutators** are crate-private: `reassemble`, `as_box_mut`, `as_sliver_mut`,
   `parent_data_mut`, `set_parent_data`, `clear_parent_data`, `set_creation_site`,
   `downcast_render_object_mut`, `set_offset`, `advance_layout_generation`, `set_placed_by`,

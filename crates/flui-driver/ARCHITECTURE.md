@@ -8,42 +8,85 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **A client, never linked into an app.** The crate reaches neither `flui-native` nor `flui-app`
   (`reach-forbid`), and only `flui-cli` takes a normal edge to it. Its OS code (the lanes) is a
   client's, which is why ADR-0082's rule for framework crates does not bind it.
-- **One conversation, three transports.** `connection::socket`, `connection::bidi` (feature
+- **One conversation, three transports.** `connection::socket`, `connection::page` (feature
   `chrome`) and `connection::in_process` carry the same lines (`flui_protocol::envelope`): a web
-  app's page export is reached through the Chrome lane's BiDi session (`connect` with a channel as
-  `onLine`, each line a `script.message`, each request a `send` through `script.callFunction`),
+  app's page export is reached through the Chrome lane's session (`connect` with a function that reports each
+  line through a binding, each request a `send` through `Runtime.callFunctionOn`),
   and the headless target runs the agent's own `flui_runtime::agent::Session` through
   `flui_testing::agent_service::HeadlessAgentService`, so the in-process answers are the ones a socket carries.
+  A payload is the frame right behind the answer that announced it: `connection::PendingReply` holds
+  the answer until its payload comes, and anything else there breaks the call as a protocol error.
   The transport trait, `connection::Transport`, is private. The driver is a
   `flui_protocol::client::Connection` (`client.rs`, ADR-0400 §1) over the window that had content
   when the connection was first used, kept for the session: every call, wait, input and end
   addresses it, a call whose parameters name no window is sent to it and one naming another is
   refused (`invalid_argument`), and once it closes each operation answers `gone`, the end's
-  release counting a closed window as holding nothing.
+  release counting a closed window as holding nothing. An app launched a moment ago has no window
+  yet: the first use asks for one until the session's wait for the app is spent
+  (`a_starting_app_is_asked_until_it_shows_a_window`). `Tester::attach` puts the scenario tester
+  over the driver, and the driver names no check in `Connection::end_checks`, since it reads
+  neither a ledger nor an exact frame. `tests/device.rs` lists scenarios once with `scenarios!`
+  and runs them headless, over the in-process target, and in the app's window through the agent's
+  input and the X server's
+  (`one_list_of_scenarios_runs_in_the_window_and_through_the_x_server`).
 - **Virtual time on the headless target.** The headless app's host runs on a thread of its own and
   pumps no frame by itself: a call that waits asks for one frame at a time, each 16 ms of the
   host's clock unless the launch names a longer period (`Launch::frame_period`, a window
   presenting more slowly),
   and the call's budget is counted in that time. A run is the same on every host.
-- **The headless app keeps a native app's edges.** A failure a frame contained is dropped and the
-  app serves on; the frame that closes its window ends it, and what the agent had not written goes
-  with it; the call waiting and every later one fail as the process gone.
+- **The headless app keeps a native app's edges.** What failed in a frame, a handler's panic included, is
+  told in its window's log and the app serves on (`HeadlessHost::pump_past_failures`); the frame that
+  closes its primary window ends it with exit code 0, or with 101 and the panic's text where that window's
+  end panicked, whatever else is open, and what the agent had not written goes with it; the
+  call waiting and every later one fail as the process gone.
 - **The socket goes with the driver.** One thread owns the stream, non-blocking; dropping the
   connection (a close, an error returned, a panic unwinding past it) closes its channel, and the
   thread shuts the stream down and is joined, so the app sees the driver leave on every exit. At
-  most `INCOMING_ROOM` lines wait for the caller; past that the thread stops reading, and drops
-  nothing. Why the connection broke is recorded in one place (`SocketConnection::take`), the first
-  failure kept for every later call. Before why it ended, the thread hands over every complete
-  line it read and those the stream has ready, reading at most `MAX_REPLY` bytes past the
-  failure and one more to learn whether anything followed, and why it ended names what it did
-  not hand over (an unfinished last line, a line too long, what the app sent past the bound); a
-  send that finds the thread ended keeps the lines it
-  reads to learn why.
-- **A timed-out act is never resent.** A call with no answer in its budget is `timeout`, with
-  `may_have_run` for a method that acts; a late answer is passed over by its id. `Error::Timeout`
-  says what it awaited (`Awaited`): only the app's agent leaving a call unanswered is a
-  `Connection`'s `CallError::Unanswered`, which releases the input of the connection's
-  window; a tool on the host that hung is the lane's failure, `CallError::Failed` with its
+  most `INCOMING_ROOM` frames of at most `INCOMING_BYTES` together (one payload and one line) wait
+  for the caller; past that the thread stops reading, and drops nothing. Where the app has no room
+  for a request, the thread takes in what the app sends; a payload on its way excuses an app that
+  takes nothing (`TakenIn::Payload`), lines do not. Why the connection broke is recorded in one place
+  (`SocketConnection::take`), the first failure kept for every later call. Before why it ended, the
+  thread hands over every complete line it read and those the stream has ready, reading at most
+  `INCOMING_BYTES` past the failure and one more to learn whether anything followed, and why it
+  ended names what it did not hand over (an unfinished last line, a line too long, what the app
+  sent past the bound); a send that finds the thread ended keeps the lines it reads to learn why.
+- **An event goes to one reader.** `Driver::observe_events` gives the connection a sink, which its
+  thread runs on each event as it reads it, in the order the app sent them and contained: an
+  answer that reaches the caller finds every event sent before it with the sink, however many
+  there were, and nothing is kept for a caller that does not ask. A sink that blocks stops the
+  reading, so what the app may leave unread bounds it; a sink that panics loses the event it held,
+  which `Driver::take_events` counts; a line that cannot be read may have been an event, so it ends
+  the conversation there and no event reaches the sink past a hole; and the sink is dropped after the
+  last event of the conversation, which tells who waits on it that no more come (ADR-0421 §8). Without
+  a sink the connection keeps the newest `EVENT_ROOM` events for `take_events`. A trace is made of its
+  recording's events, so a session with a sink records none.
+- **An endpoint nobody greets at is met again.** A session is connected once the hello is answered.
+  Until its wait is over (or the launched process is gone, or the `Interrupt` of `Driver::connect` is
+  raised) `SocketConnection::connect` opens and greets again after a refused connection, one closed at
+  the hello and one left silent for `HELLO_TIMEOUT`: a forwarded port accepts before the app has bound its socket, an app being replaced
+  takes a connection it will not read, and an endpoint with no room closes one. A wrong token reads
+  the same, so it is told once the wait is over. An answer that refuses the client is final. The last
+  hello has what is left of the wait and at least `HELLO_LEAST`.
+- **What was not sent is not reported as sent.** The thread closes its channel of requests before
+  it tells anybody of the end, so a call made after that fails without `may_have_run`.
+- **A call nobody waits for is withdrawn** (`connection::waiting`, ADR-0421 §4). `Driver::interruptible`
+  makes calls until an `Interrupt` is raised, by a Ctrl-C handler, a server whose client cancelled or a
+  test's own timeout, on any thread. The call under way is withdrawn with a `cancel` line, the app says
+  within `WITHDRAWN` (1 s) whether it had begun, and every later call is refused unsent. A call whose
+  budget ends is withdrawn too, without waiting for the answer: an app that was stopped reads the
+  request and its withdrawal together when it goes on. One loop waits over every transport on the wall
+  clock (`Wire`), and looks at its interrupts every 10 ms, events or none; the in-process connection
+  looks once a frame. The interrupts nest: a call ends when any of those around it is raised. The wait for
+  an app that starts takes one as well (`Launch::interruptible`), and ends the app.
+- **A timed-out call is resent only when it repeats.** A call with no answer in its budget is
+  `timeout`, with `may_have_run` and retry `never` for a call that does not repeat
+  (`Method::repeats`, ADR-0421 §4: an act, a start, a stop), and retry `soon` for one that does
+  (a read, a build status); `call_repeats` reads the rule for a call named on the wire. A late
+  answer is passed over by its id. `Error::Timeout`
+  says what it awaited (`Awaited`): the agent's answer or, where the agent answered `timeout`, what the
+  app was to come to. Either is a `Connection`'s `CallError::Unanswered`, which releases the input of the
+  connection's window; a tool on the host that hung is the lane's failure, `CallError::Failed` with its
   message.
 - **A gesture the app's agent serves is the agent's, whole; its path is the driver's.** Every
   entry to a gesture, the method table's dispatch and the `Window`, `Element` and `ElementLocator`
@@ -62,6 +105,13 @@ app's trees, frames and input, and this crate composes that with what only the O
   target over the wire, so it takes its extent from the element's whole bounds and what the call
   leaves unnamed from `gestures::Defaults::WINDOWLESS`; the agent aims at the part the window shows
   and takes the window's own gesture settings.
+- **A window not on the screen yet is waited for at the seam.** An app answers its driver before its
+  first frame shows the window, by seconds where another thread draws the frame and the machine has
+  no GPU, and the runtime counts such a window as visible, since its frames must run. So only the
+  lane says whether the window is there: `Window::on_screen` asks `Lane::locate_window` again while
+  it answers `NotFound`, for the session's `timeout`, before input goes out, and `Window::on_lane`
+  runs a capture, a read of the OS tree or an activation that found nothing once more when the
+  window came. What is not found in a window on the screen is answered at once.
 - **OS input rules are held at the seam, not by each lane.** `compose::choose_path` never falls
   back to the OS path; `lane::admit` (over `os_input::admit`, the guard's one source being
   `Lane::guard`) refuses OS input in process, and on the shared desktop or a physical device
@@ -98,6 +148,41 @@ app's trees, frames and input, and this crate composes that with what only the O
   part of it went out (`Effect::partial`, in events; Android's commands taken and unanswered in
   its detail), and no retry is invited, which would send them again; a failure with an effect of
   its own that invites no retry (a timed-out command) stays as it is.
+- **A process asked to end lets go of its input first** (`lane::ending`). What a lane pressed stays
+  down in the X server, in Windows and on a device when the driver's process goes, and a signal ends
+  it where no destructor runs. While `send_guarded` has a sequence out, and at no other time,
+  `SIGINT`, `SIGTERM` and `SIGHUP` (a console's events on Windows) are noted and held back: the
+  sequence stops, in the middle of a pause too, with `AskedToEnd`, the lane releases what it
+  holds, and the signal is then given back to what the process had set for it, its default end or a
+  host's own handler. Asked again meanwhile the process is asked once, since a closing terminal and
+  `timeout` ask twice by themselves; a lane whose call hangs holds it back for 3 s at most. A process
+  that is killed is told nothing, and its input stays down. A panic of the lane or its guard goes on
+  once the input is let go.
+- **An act through the OS answers what the app was delivered, read as a difference of counts.** A
+  window's journal counts the input of each kind the platform ever delivered to it, and the text it
+  typed there. `compose::os::perform` reads the counts before the first event, sends, and has the app
+  hold a `wait.until` over `Condition::Input` and `Condition::Typed` until each has grown by what the
+  run sent, so the answer comes with the input and not at the next poll, and no entry is read,
+  however long the session. All of it is `ran`; part of it, or none, is `may_have_run`, naming what
+  arrived of what was sent. `Expected` counts by the app's own rule, the same on every platform: a
+  text counts its UTF-16 code units, whether keys typed it, an input method committed it or the
+  platform wrote it into the field, a password field included, and the keys that typed it are not
+  counted beside it; a pointer's moves count nothing; and what a press and a release of a key count
+  is one function both sides call (`flui_protocol::input::counting::KeyCount`). Five limits remain.
+  Four can say `ran` of an act that lost a part: several scrolls are `ran` once one arrived, since a
+  host hands the app the ones of one turn as one; input that arrives late from an earlier act, or
+  from a person, counts as this act's; a key pressed again while it is held writes its text again on
+  macOS, which counts there and is not expected, since other platforms count no repeat; and a text
+  counts as the platform's lock on the field ends, also where the application edited the field from
+  inside that lock and the field drops the text. The fifth says less than happened: a press of the
+  space key that an input method takes and writes into the field itself stays `may_have_run` on
+  Windows, where the app hears nothing of the key, its release included. A window the act closes
+  answers the wait by the input that closed it. What the act changed is read from the trees before
+  the first event and after a frame, compared by `flui_protocol::snapshot::TreeSnapshot`, as the
+  agent compares its own. Each element the pointer lands on is looked at once more right before the
+  first event, and one a pointer no longer reaches at the point aimed at is refused with nothing
+  sent, unless the caller took the checks off. Pinned by `tests/os_answers.rs`, and the count of a
+  key by `flui-protocol`'s `tests/key_counts.rs`.
 - **A person's interruption followed by a failed release is cannot-verify, the held input
   named.** When the guard sees the person's input, the run stops and is cannot-verify: the input
   that reached the app is no longer the scenario's, so neither a pass nor a failure of the app can
@@ -112,11 +197,45 @@ app's trees, frames and input, and this crate composes that with what only the O
   `Lane::check` over the whole sequence before it arms the guard: a key a lane has no code for, a
   device or button it lacks, a chord the OS shell takes. Nothing is pressed, so nothing is
   released.
+- **A press carries the point it acts at.** `steps::OsEvent::PointerDown` and `PointerUp` name
+  the point the scenario put the pointer at, so no lane asks a copy of its own where a press goes,
+  and a sequence that presses a pointer it has not moved is refused for every lane where a
+  sequence is admitted (`steps`), before anything is sent. A finger goes down at that point, and
+  a macOS mouse event names it; the X11, Windows and Wayland desktops press a button and turn the
+  wheel where their one pointer is (`lane::aim`). What a lane still keeps is for what it holds: the
+  last point of a contact, a pen or the macOS mouse, where `release_all` lifts it. The Chrome lane
+  names no point either: the browser presses where that input source last moved, which no other
+  source moves. Wayland shows its pointer to no client, so its lane moves it to the point again
+  before each press and release. X11 and Windows show it, so `aim::aim_press` asks for the app's
+  window, and the guard for a person's input before and after that, brings the pointer back where
+  a scroll elsewhere or the app moved it, and begins again when it had to: the last thing read
+  before a press or a click of the wheel is the pointer at the point. Where it does not stay
+  nothing is pressed.
+- **Nothing holds a release back.** It is brought to its point and sent whatever that came to, with
+  no check of the desktop before it (`aim::aim_release`, and the macOS, Wayland and contact lanes
+  alike): the window that took the press hears its end, whatever covers the point or took the
+  keyboard by then, and held back it would leave the app with the button down. What went wrong is
+  the step's failure after it went out.
+- **What a person did is the answer to what it broke.** A check, a move or a press can fail because
+  a person moved the window or the mouse, or took the focus, after the guard was last asked.
+  `lane::send_guarded` asks it once more when an event failed, so every lane ends such a run as
+  `interrupted_by_user`, which is cannot-verify, not as a failure of the app.
+- **What is under the point is checked before a press.** On X11, Windows and macOS the app's window
+  is under every point a pointer goes to, presses or scrolls at, checked again at each press and
+  each click of an X11 wheel, and a window that moved or changed its size since the lane located it
+  takes no press and no turn, nor on macOS a move with no button held, for the sequence's points name
+  other places in it (the Android lane
+  asks the same before every event). No desktop lets a client hold the stacking still, so a window
+  that opens between the check and the press the system plays is not seen; the X11 lane does not
+  grab the server for it.
+  On macOS the window list says what covers a point, not what takes the mouse there (the Dock of
+  macOS 27 lists a window of the whole screen that every click passes), so where only other
+  processes' windows are listed over the app's, accessibility is asked whose the point is.
 - **A lane imports no other lane.** What more than one lane uses is a module of `lane`:
   `lane::walk` (the bounded accessibility walk), `lane::ax` (the macOS accessibility API's rules,
   such as an element's label, on every host, and its client on macOS, which the macOS lane and
   the iOS Simulator lane read through),
-  `lane::pacing` (the guard-watched slices of a pause and the echo deadline), `lane::screen` (a
+  `lane::pacing` (the slices of a pause and the echo deadline), `lane::screen` (a
   window's geometry from its device origin) and `lane::tool` (a host tool, `adb` or `xcrun`, run
   to its end within a deadline and a bound on what it prints).
 - **A lane's OS code builds on its OS only; its tables build everywhere.** `lane::windows` keeps
@@ -205,7 +324,8 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **The iOS Simulator lane sends no input** until a supported channel exists (the flui-driver
   spec's rule; `lane::ios_simulator::xcode` has the evidence): `Lane::check` refuses every input
   event as `not_supported` naming `ios_simulator_hid`, with the Xcode and runtime, before anything
-  is sent. It reads the screen through `simctl io screenshot`, whose file length and declared size
+  is sent. It reads the screen through `simctl io screenshot`, of the display the window fills on a
+  device that has several (`display::showing`), whose file length and declared size
   are checked against the window before a pixel is decoded, and takes no simulator nobody named
   (`FLUI_IOS_SIMULATOR_UDID`). A session holds its simulator (`SimulatorLock`), since the launch
   and the terminate name the app by its bundle identifier; it always ends the app it started with
@@ -216,9 +336,12 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **The iOS Simulator lane reads what the Simulator serves the Mac, and matches it.** The
   Simulator vends the iOS app's elements to AppKit as elements of the device's window (Apple's
   private translation framework), which the public `AXUIElement` API reads; the lane takes no
-  private framework. Apple documents none of it: the roles the bridge gives each trait are
-  inferred, whether it carries the app's identifier is unconfirmed, and until runs on a Mac pin
-  both the read stands for VoiceOver on iOS only as far as they confirm it (`docs/gaps.md`).
+  private framework. Apple documents none of it: DeviceHub's trees (Xcode 27.1) are recorded
+  through the lane's own reader and checked in as fixtures (`tests/ios/`,
+  `testing::SimulatorRecording`, written by `examples/ios_simulator_record.rs`), which pin the
+  role each row of the table is served as and the app's identifier as `AXIdentifier`;
+  Simulator.app's are not recorded, and the read stands for VoiceOver on iOS only as far as
+  they confirm it (`docs/gaps.md`).
   The read hands back the elements as served (`accessibility::ScreenElement`), and everything
   after it is pure code both the Mac and the scripted window go through (`ios_simulator::tree`).
   The window is one on screen titled `<device> – <runtime>`, found without looking the
@@ -244,9 +367,12 @@ app's trees, frames and input, and this crate composes that with what only the O
   element its call was asked of, or says that element refused it. A window's identity texts are
   read whole up to `accessibility::IDENTITY_TEXT_LIMIT` by the pure `window_identity`, every
   host's, and a longer one names something else, so a window that names the UDID is still taken
-  beside it. No run has recorded either Simulator window's tree yet (vanyastaff/flui#3152), so
-  the screen search holds for both shapes a plain group can take, the screen or a wrapper of the
-  `iOSContentGroup` (`tree::find_screen`): it reads the window's chrome first, breadth first
+  beside it. DeviceHub's window shows a plain wrapper of the `iOSContentGroup`; a plain group
+  that is the screen is Simulator.app's shape, which is not recorded, so the screen search holds
+  for both (`tree::find_screen`), a group of the app window's shape or of that window turned a
+  quarter, which DeviceHub keeps upright as the device turns (`tree::screen_scale`), and a
+  subrole the API fails to answer read as none on an element that is no group, a group's failing
+  the read (`tree::window_facts`): it reads the window's chrome first, breadth first
   within ten levels, each element's children listed by the bounded listing the screen's walk
   shares (`accessibility::list_children`), then goes into each plain group of the app window's
   shape with what is left of the budget to look for an `iOSContentGroup` under it, never into an
@@ -278,7 +404,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   names the permission in its message.
 - **The X11 lane rechecks the server before every event,** as the Windows lane does the desktop:
   the window is the app's (by the process X-Resource reports for its client, or its
-  `_NET_WM_PID`) and mapped, it has the keyboard focus, the window under the point is its own, and
+  `_NET_WM_PID`) and mapped, it has the keyboard focus, it is under a point the event lands on, and
   no button or key it did not press is held (`lane::x11::safety::Refusal`). XTEST fakes a core
   pointer and keyboard only, so touch and pen are refused before any event.
 - **Every X11 key goes through one plan over the server's keymap.** `lane::x11::held::HeldInput`
@@ -291,6 +417,14 @@ app's trees, frames and input, and this crate composes that with what only the O
   Shift taps, and a release that would still complete StickyKeys is not sent. A wheel click is a
   press and a release held as a button's are, so a click left down is released with the rest, and
   a scroll of more than `held::MAX_WHEEL_CLICKS` clicks is refused before any event.
+- **A second press of a held key is a repeat, or refused.** An X server drops a press of a key that is
+  down and repeats the key pressed last on a clock of its own, a modifier never. The lane reads that
+  clock in XKB's controls and waits an interval and a half, past the delay, which holds a repeat (`Keystroke::Repeat`,
+  `HeldInput::repeats_by`); it cannot watch for it, since XInput 2's raw events, which the guard reads,
+  show none. Where no repeat comes, on Wayland, whose
+  compositor may drop the press, and on Android, whose `input` sends a press with its release, the
+  sequence is refused before its first event. Typed text with the character of a held key goes
+  through a spare key, for the release of its own would let the held one go.
 - **The X11 guard tells the lane's XTEST input from anyone else's by counting.** It reads XInput
   2's raw events on its own connection; an event from a device other than the XTEST devices is the
   person's, and one from them past the count of events the lane faked is another program's, which
@@ -307,20 +441,40 @@ app's trees, frames and input, and this crate composes that with what only the O
   `lane::atspi::client` on the accessibility bus the session bus names, finding the app by the
   process owning its bus connection; AT-SPI off in the session is a lane the host cannot run, and
   the lane leaves the person's setting alone.
-- **A launched Linux app dies with its session.** It leads a process group of its own, which the
-  session kills when it ends, what the app started included even after the app exited: the app
-  is read without being reaped (`waitid` with `WNOWAIT`) until then, so its id names its group and
-  no other process's, and the group is killed only while `waitid` still answers for the app (a
-  driver that ignores `SIGCHLD` has its children reaped by the kernel, and kills no group then). It also dies when the thread that started it ends
-  (`PR_SET_PDEATHSIG`): that thread is the session's own (`launch::linux::Starter`), so a driver
-  moved to another thread keeps its app.
-- **The macOS lane posts to the app's process from a private, tagged source.** Every event goes
-  out through `CGEventPostToPid` from a `kCGEventSourceStatePrivate` source whose user data is the
-  lane's tag, and carries the modifiers the lane holds as its flags (a modifier is a flags-changed
-  event with the flags it leaves). Its events never reach the hardware state, so anything that
-  state shows held is someone else's and refuses the event; its guard, a listen-only session
-  tap, takes an event for the lane's only with the private state, the tag and the driver's
-  process id together, and a tap the system turned off ends the run.
+- **What the driver starts ends with it, however it goes** (`process_tree`, through which `flui` runs its
+  commands as well: a test and what lists or counts the tests). On Unix a launched
+  app, the lane's Chrome and a host tool each join a process group that a small process
+  of the system's shell leads, the keeper. It reads a pipe only the driver holds the other end of,
+  and kills its group at the pipe's end, which the system brings with the driver's process, a killed
+  one's too. The group's id is the keeper's, taken while the keeper is not reaped, so the session
+  ends the group whether or not the app still runs, and reaches nothing else. A daemon that made a
+  session of its own (`adb`'s server) is outside it. A tool that ended by itself leaves what it
+  started; one that is ended takes it along, a stream of `adb` too. A parent-death signal (`PR_SET_PDEATHSIG`) reaches one
+  process, on Linux only, and fires at the end of a thread, so it is not used.
+- **The macOS lane posts the mouse into the session and keys to the app's process.** Every event comes
+  from a `kCGEventSourceStatePrivate` source whose user data is the lane's tag, and carries the
+  modifiers the lane holds as its flags (a modifier is a flags-changed event with the flags it
+  leaves). The mouse and the wheel go out through `CGEventPost` at the session tap: the window server
+  gives them to the window under the point and moves the pointer, as for a hand. `CGEventPostToPid`
+  is for keys: AppKit gives a press, a drag or a turn of the wheel posted that way no window
+  (macOS 27). Posted at the HID tap events would show in the hardware state; posted into the session
+  they do not, so anything that state shows held is someone else's and refuses the event. The guard,
+  a listen-only session tap, takes an event for the lane's only with a state of the source's own, the
+  tag and the driver's process id together, and a tap the system turned off ends the run.
+- **The repeats of a held key go into the session, and so does its release after them.** An app gets
+  no key event marked as a repeat that is posted to its process (macOS 27). In the session a repeat
+  goes to whatever takes the keys, which the lane read as the app just before. The session counts the
+  key held from then on until it sees the release, whichever stroke lets the key up
+  (`Keystroke::ReleaseRepeated`). An interrupted run's release is posted whatever is in front: if the
+  person took another app, that app gets a key-up it does not know, and the driven one, which drops
+  its held keys as it loses the focus, gets none. The system drops a repeat that another event stands
+  behind, so the lane gives the app a moment to read one before it sends any other event.
+- **A point is computed from a window that stands.** An app that comes to the front from another space
+  slides in with it, its window listed all the way. The macOS lane locates a window it has not seen
+  at its place before only after it was at one place for a while (`front::standing`). An event that
+  finds the window elsewhere waits likewise, and then a press, a turn of the wheel or a move is
+  refused, since its point is one of the old place. A drag goes on without either: it may be what
+  moves the window.
 - **A privacy permission is asked, never awaited.** Before every event, release and read that
   needs Accessibility, Input Monitoring or Screen Recording, the macOS lane preflights it (from
   macOS 10.15, the release that brought them) and refuses with `not_supported` naming
@@ -337,9 +491,9 @@ app's trees, frames and input, and this crate composes that with what only the O
   only frameworks every release has.
 - **The Windows lane rechecks the desktop before every event.** It sends nothing off the desktop
   that takes the user's input (`UOI_IO`), and that refusal is a lane the host cannot run
-  (`cannot_verify`); then the window, the foreground, the window under the point and the physical
-  input held, each refusal with its wire code (`safety::Refusal`). Every event carries the lane's
-  tag, which is how its guard tells the lane's input from anyone else's.
+  (`cannot_verify`); then the window, the foreground, what is under a point the event lands on and
+  the physical input held, each refusal with its wire code (`safety::Refusal`). Every event carries
+  the lane's tag, which is how its guard tells the lane's input from anyone else's.
 - **Every key goes through one checked plan.** A key event and typed text become keystrokes
   planned against what the lane holds (`lane::windows::held::HeldKeys`): the shell-hotkey rule
   reads those strokes before a sequence, and the lane sends them, reading the desktop again before
@@ -368,7 +522,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   provider that timed out (`timeout`), an element that went away (`gone`) and a pattern the
   element does not offer (`action_unsupported`) from each other; a timeout or a gone element
   during an invoke carries `may_have_run`.
-- **A pause is waited out whole,** in slices with the guard looked at between them; a guard whose
+- **A pause is the run's, not the lane's.** `send_guarded` waits it out in slices with the guard and
+  `ending` looked at between them, and a lane is never handed one. A guard whose
   watcher is gone, or whose hook no longer sees the lane's own input, ends the run, never reads as
   a quiet desktop.
 - **No trampoline for the guard.** A low-level hook procedure gets no context, and a process-global
@@ -380,29 +535,31 @@ app's trees, frames and input, and this crate composes that with what only the O
   call on the lane's thread.
 - **A launched Windows app runs in a kill-on-close job.** The app starts suspended and joins the
   job before its first instruction, and the job's handle closes with the session or with the
-  driver's process, however that ends. On Unix a launched app leads a process group of its own,
-  which the session ends whole while its leader runs unreaped.
-- **The Chrome lane's browser is one session's, headless, behind one socket owner.**
-  `lane::chrome::bidi::Session` is the only owner of the BiDi WebSocket: a thread of its own writes
-  each command with a fresh id and hands each answer to the caller whose id it carries, so a late
-  answer is dropped and an error with no id answers nobody; a message past `MAX_MESSAGE` is
-  refused from its frame header, at most `MAX_PENDING` commands wait, every command has a deadline
-  and one past it is answered `timeout`, and the page's lines wait for its connection within
+  driver's process, however that ends.
+- **The Chrome lane's browser is one session's, headless, behind two pipes the driver alone holds** (ADR-0531).
+  `browser` starts it with `--remote-debugging-pipe`, so it listens on no port, and
+  `lane::chrome::devtools::Session` is the only owner of the pipes: one thread blocks writing, one reading,
+  and what they share is one record (the commands awaited by number, the app's document, the first reason the
+  session broke) that no lock is held on over a read or a write. A late answer finds nobody; a message past
+  `MAX_MESSAGE` is skipped as it comes; at most `MAX_PENDING` commands and `MAX_MESSAGE` bytes wait to be written,
+  and a write that takes nothing for 5 s breaks the session as the next caller gives up; every command has a
+  deadline and one past it is answered `timeout`; the page's lines wait for its connection within
   `PAGE_ROOM` lines and `PAGE_BYTES`, past which the page's connection breaks with why rather than
-  the socket going unread, which would starve the lane. The first break is recorded once and
-  answers every later command. The session owns the browser it runs in (the page's loopback
-  server, the ChromeDriver), ended after the socket once its last handle went; Chrome always starts
-  `--headless=new`, so its input lands on no desktop and the lane needs no guard. The lane records
-  a key, button, contact or composition as held once the browser answered the command that made
-  it, an unanswered one (a text's included) as possibly held, and its release cancels a
-  composition and sends `input.releaseActions` whatever it recorded, naming what stays held when
-  the browser refuses it. What the browser sends is untrusted: a screenshot's base64 length is checked
-  before it is decoded and its PNG goes through `pixels::codec` (`lane::chrome::screenshot`), ChromeDriver's and
-  the archives' answers are read within bounds, and the page's server answers only `GET` and
-  `HEAD` of plain names under its root, for the `Host` it bound, each connection within one
-  deadline. A launch reaches no network unless its `ChromeDriverSource` allows a fetch, which is
-  HTTPS alone and records the SHA-256 a cached ChromeDriver is checked against before it runs;
-  the cache's files are linked into place, never replaced, so parallel fetches cannot tear them.
+  the pipe going unread, which would starve the lane. The session owns the browser and the page's loopback
+  server and ends both once its last handle went, then waits for its threads: on Unix a second at most, and on Windows
+  another program started at the same moment may hold the pipes' other ends, so there the call is cancelled.
+- **What a page holds ends with its document.** The app's document is the execution context of its origin in the
+  tab's top frame, the only one whose lines count and that is called into. As it ends (loaded again, crashed, its
+  tab closed) every command it was to answer hears so at once, and `lane::chrome::devices`, the one record of
+  the keys, buttons, contacts and composition, keeps only that a contact is still to be cancelled: Chrome holds it
+  into the next document, which hears of no other until then. The record turns an event into its commands, so a
+  sequence is checked whole before its first event goes, and a release lets go of what is recorded and of
+  nothing else, an unanswered press included, naming what the browser refuses to let go of. A cancel of a
+  composition is sent for an open one alone: elsewhere Chrome takes it as deleting the selected text.
+- **What the browser sends is untrusted.** A screenshot's base64 length is checked
+  before it is decoded and its PNG goes through `pixels::codec` (`lane::chrome::screenshot`), and the page's
+  server answers only `GET` and `HEAD` of plain names under its root, for the `Host` it bound, each connection
+  within one deadline. The driver has no network client.
 - **The OS tree is read against the app's through one projection.** A lane projects its OS tree
   onto the wire's nodes, and `projection::Projection` compares the two through
   `flui_protocol::tree::normalized_outline` (ADR-0095 §4), the one definition of what only one
@@ -433,8 +590,9 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **A capture names its source, and a source the driver cannot read is named, never faked.**
   `pixels::Capture` carries its `CaptureSource`, backend, scale and frame. `os` comes from the
   lane (`Lane::capture_window`, one `pixels::Image` type for every lane); `presented` and
-  `rendered` are `not_supported` naming the method while the app does not serve it, and naming
-  `capture_payload` while the connections read no binary frame.
+  `rendered` are the app's own, the rows of RGBA that follow its answer (`Image::of_screenshot`),
+  refused when they are not as long as the answer's size takes; one the app does not serve is
+  `not_supported` naming the method.
 - **A baseline check passes only by matching.** `pixels::Baselines::compare` answers `Matched`
   or a status that fails (`Missing`, `SizeDiffers`, `Differs`, `Written`): a baseline an update
   wrote fails its check, and `FLUI_DRIVER_UPDATE_BASELINES` is refused under `CI`. A missing or
@@ -460,27 +618,180 @@ app's trees, frames and input, and this crate composes that with what only the O
   of the caller's dropped count; once the recording ended, no line of it is left to lose. A write that fails is the trace's first failure, nothing is written after it, and
   `finish_trace` answers it; a session that ends unfinished leaves no `end`, which readers report
   as incomplete, and so does a last line torn mid-write.
+- **A handle is written with a locator of its element** (`trace::aimed`, ADR-0497 §3). `Driver::command`
+  asks `element.locator` for each element the parameters are aimed at by handle, as the protocol's schema of
+  `Target` finds them, before it writes the row: after the command the element may be gone. The calls
+  are inside the command (`inside_a_command`), so they are no rows. The locators are the app's words,
+  and redacted as such. `CommandRow::with_locators` puts them in the handles' place, for the test
+  where the element is of the main window, and for a replay where no answer of its own named it.
+- **A command's rows hold what its window showed** (`trace::look`, ADR-0241 §2). `Driver::command` reads the
+  window's elements, and its pixels where the trace keeps captures, before a command that acts and after
+  one that acts, waits or failed, inside the command as the locators are, so a look is no row. The app may
+  refuse any part, or close the window under it: the look is then of what is left, or names the window alone,
+  and the command goes on. A tree is redacted before the hash that names it is taken, and a look before an
+  act that found what the last one did is not said again (`Step::before` finds it).
+- **What a step came to is judged here, once.** `rows::unmet` says whether an answer is a check that did not
+  pass, `trace::Step::failure` whether a step did what it was sent for, and `trace::Difference` what it
+  changed of its window. `flui drive`, `trace show` and the inspector's player say what these say.
 - **The app records only while a trace holds its recording.** `start_trace` makes the trace's
   files before it sends `recording.start`, and every way out after it (a recording file that cannot
   be made, a panic) sends `recording.stop` and removes what it made, never what was there: each
-  file is made new (`create_new`), and the directory goes only if the trace made it.
+  file is made new (`create_new`), and the directory goes only if the trace made it and nothing
+  else is in it. A passing run that keeps no trace removes the same files by the same rule
+  (`TraceWriter::remove`).
   `finish_trace` takes the trace out of the session before its own stop, so the stop is no row.
 - **One writer of native recordings.** `trace::native::NativeFiles` writes a recording's native
   layer for a trace and for `flui record --native` alike, and `trace::native::read` reads one
   back through `flui-protocol`'s schema, without the core.
-- **Redaction is by field over the JSON a row carries** (`trace::TEXT_FIELDS`), a command's
-  `TextMatch` kept as the caller's own; `trace::every_text_field_of_the_wire_is_redacted_or_named_as_kept`
-  holds every free string field of the protocol's schema to one side of the list. A replay never
-  sends redacted text: a redacted row ends it, refused there.
+- **Redaction follows the protocol's schema** (`trace::redact` over `trace::handles::WireSchema`).
+  A string whose schema closes it (a word, a handle, a pattern) is kept; free text is redacted
+  under the names of `trace::TEXT_FIELDS`, a command's `TextMatch` kept as the caller's own; what
+  the schema does not describe, and every string and number of a command its method does not
+  read, are redacted, since nothing says what they are.
+  `trace::every_text_field_of_the_wire_is_redacted_or_named_as_kept` holds every free string field
+  of the schema to one side of the list, so a new field cannot join the wire unread. A string that
+  names keys (`trace::KEY_FIELDS`) is kept only when none of them may have typed a character: the
+  names kept are listed (`trace::NAMED_KEYS`), since a word put where a key goes has the shape of
+  a name. A capture is text too, kept only with `keep_text` or `keep_captures` and else counted in
+  its result's `withheld`. A replay never sends redacted text (a redacted row ends it, refused
+  there) and redacts what the target answers before it compares or reports it.
+- **A replay that matched replayed the whole trace.** `ReplayReport::matched` needs the trace's
+  `end`, a command, an answer to each and no difference; what a redacted trace could not compare is
+  counted (`redacted_texts`). A failure is compared by its cause (`TraceError::cause`: the wire's
+  code, or the name of the driver's own failure), since a message is prose.
+- **A generated test claims what the trace shows** (`trace::codegen`): a statement is written for a
+  command that succeeded and a check that held, each check asserted (`Check::of`), and every other
+  command that acts is a comment with its reason. A trace can come from elsewhere, so its text
+  reaches the test only through `{:?}`, as a literal, or through `in_comment`; a handle of the
+  recorded run other than the main window's is never sent, and a recording's or a subscription's
+  number is the one the test's own start answered.
+- **A generated test is a scenario over any connection** (ADR-0400 §1): `fn name<C: Connection>(t: &mut
+  Tester<C>)`, run in the app a `Launch` starts or, by `CodegenOptions::mounted`, in the test's own
+  process. An act or a wait the `Tester` has no verb for goes by its name (`call_by_name`), which serves
+  each method of a window and `input.perform_actions`, so what is not of a window (`app.explore`) is
+  a comment. The tests an exploration writes are not of this form: they need every window
+  and the app's end.
+- **The first look for a window holds out for it.** An app that was launched or attached to a moment ago
+  shows its window later than its endpoint, and `window.list` says that it is `starting`.
+  `Driver::windows_once_shown` is the one place that looks: while the app says so it asks again, for as
+  long as the session was given to connect, once, and a session in process, where no window opens while
+  the caller waits, not at all (`only_the_first_look_for_a_window_holds_out_for_it`). An app whose windows
+  are closed has none at once. `Driver::main_window`, with it a trace's start, a generated test and a
+  `Connection`'s first call, and the calls of `flui drive`, `flui mcp` and `flui perf` that name no window
+  go through it, `flui mcp`'s for as long as it waits for an app that restarts.
 - **A trace replays against the protocol it was recorded at.** A replay compares each result
   field by field, so `trace::replay` refuses a trace whose header names another protocol than the
   app speaks (`Error::Version`), before any command.
 - **A replay reads handles only where the method's schema has one** (`trace::handles` walks
   each value along the protocol's own schema of its method, made with `schemars`): a text, a
   locator's name or an input source's id shaped like `e1` is text, though a node's `id` is a
-  handle. `trace::no_field_the_trace_redacts_holds_a_handle` keeps the redaction, which goes by
-  name, off every name that is a handle anywhere.
+  handle. The numbers of recordings and subscriptions are plain integers in the schema, and a perf
+  span has none, so `trace::handles::Hold` names each start with its stop.
+  `trace::no_field_the_trace_redacts_holds_a_handle` keeps the names the redaction goes by off
+  every name that is a handle anywhere.
+- **An exploration answers steps, not a seed** (`explore`). A failure is reproduced by a list of steps
+  on locators that was run and seen to fail. A seed gives the same steps only while the app, its tree
+  and this crate stay as they are, so it is no part of what is kept: any small generator will do
+  (`fastrand`), and a trace names no seed. The list is data (`Step` is `serde`), taken again by
+  `Explore::replay` and written as a Rust test by `Found::to_test`.
+- **The search is led by what each act has brought** (`explore::map`). `app.trail` tells which handlers,
+  writes and views ran for a step. An act never tried on its screen promises as much as its like has
+  brought elsewhere, one tried there promises again on each element and in each state of the screen it was
+  not tried on, the less the more often that was so, and what is a way off promises the less the longer
+  the way; a fresh start of the app is such a way. One measure decides between them, so there is no order
+  of phases to get stuck in. A screen is its kinds of element, not its texts, so a counter is one
+  screen in many states, and a list of a thousand rows offers one act on a thousand elements, with the
+  buttons of a row told by their places in it. What one element came to is kept of that one (`Who`: its
+  name less the numbers, and its place among those of the name): the row that ends the app takes no other
+  row with it. Ways are known from state to state and from screen to screen: the first bring the
+  search back to a basket of three with something left to do in it, the second serve an app that never
+  shows the same state twice. An app without the trail is led by its screens and their states alone.
+- **What is left alone is held before each step, not in the choice of it** (`Run::take_guarded`). A list
+  being shortened or replayed was never chosen on the screen it now meets, so the rule stands where every
+  step passes, at each frame the step waits, against the tree of that frame: the focus for a key, and for a
+  pointer the point the agent says it would aim at. The act itself waits for nothing. A list with a step
+  that was barred is none a failure is told by: whoever takes its steps elsewhere does reach that. What the
+  search reads off a tree only spares it steps that would be barred.
+- **What a hurried step came to is news of no screen.** The next step was chosen on a screen that may be
+  gone, so neither teaches the map anything but what is shown after them. A failure of its own handler is
+  looked for at once, before the next step's handler can be taken for the one that failed.
+- **An app's own end is no failure.** A step that closes the last window, ends the app with exit code 0
+  or leaves `Explore::stay_within` starts the app again. One that answers that it is shutting down has said
+  only half of it: it is waited for until it is gone (`Driver::came_of`), for a panic of its last turns is a
+  failure, in the exploration and in the test written of it. A step whose element is gone or covered was not
+  taken, and stays so where a failure met it meanwhile; where the app ended under it nobody can say, and the
+  test written of it fails at that step until the element is there. What fails is `explore::Violation`, a
+  closed list, and every new kind of it says when two of them are the same failure (`is_like`): shortening
+  keeps to the failure it began with, and another one it comes upon is a failure of its own. A callback's
+  panic names no place, so it is told by the handler that ran last before it.
+- **What shortens a list only ever holds one that failed** (`explore::shrink`), so a budget that runs
+  out leaves a longer list and never a wrong one. The list an exploration hands it is run first, with the
+  steps that could not be taken: they took their time. One that does not fail again is told as it was.
+- **What was found outlives the app.** An error of the lane or of a start ends the exploration, and it is
+  answered in place of the result only while nothing was found.
 - **The verdict rule is one function.** `flui_protocol::report::Report::verdict`: `fail` when a
   check failed, else `cannot_verify` when a check could not be made or nothing was checked, else
   `pass`.
   `Error::is_cannot_verify` decides which failures cannot be verified.
+- **The method table is the one list of methods.** `rows` reads each method's names, effect, hold
+  and schemas from `flui_protocol::for_each_method!`, for a front end that takes a method by name:
+  `flui drive`'s commands and the MCP server's tools have no list of their own.
+- **The other end is asked for what its hello lists.** An app lists what its agent serves, a `flui run`
+  what it serves itself, and a drive session of `flui drive` what its own driver composes too, so
+  `session.close` through one ends that session. What no end lists the driver composes, or refuses.
+- **The MCP server keeps sockets, not state** (`mcp`, feature `mcp`, ADR-0421 §7 to §10). What a
+  call leaves is the app's, under the lease of the connection that made it, so a server that is
+  killed leaves nothing. It keeps two connections, an observer's and a driver's, each opened by the
+  first call that needs its role and replaced when it broke: the call goes again only when
+  `call_repeats`, or when another run of the app refused it unlooked at. Both are to one run of the app:
+  one that reaches another closes those kept, which would go on answering for the run before. An
+  idle connection closes only when
+  `session.holds` says it holds nothing. A server that keeps traces (`mcp::traces`)
+  makes every call over one connection, so a trace holds them in their order, starts the trace of
+  each connection before its first call, and closes none for being idle: it takes what the app sent
+  between two calls instead, since what a person does in the app meanwhile waits in a bounded queue.
+- **A handle says which run it is of** (`rows::arguments`, ADR-0502), since each run numbers its
+  windows and elements from the start: `w1/e12@7f2m`, with four characters of the run's epoch.
+  `Row::read` takes the marks off a call's parameters, and the `Arguments` it answers give them out
+  only for the run they are of (`Arguments::for_run`), `stale` for another, so no path to the app
+  can leave the question out. `Row::qualify` and `Row::text` write the mark on an answer. Where a
+  handle stands is read from the method's schema (`trace::handles`). Neither front end keeps a
+  record of what it showed.
+- **Every request names its run** (`connection::Requests`): the epoch of the hello its connection
+  read, so the app itself refuses one that reached another run, and nothing is asked before a hello.
+- **A call holds up no other request** (`mcp::calls`). One thread makes the calls in the order they
+  came and owns the two kept connections; the serving loop answers the rest, keeps the calls that wait (64,
+  the next is refused `busy`), and says what a lost connection held on the first result it sends,
+  which the call that found out may not be: its client may have cancelled it.
+- **A wait holds up no other call** (`mcp::turns` says whose turn it is, `mcp::waits` makes the waits). A row
+  of the group `wait` is made in its turn like every other, over a connection and on a thread of its own;
+  `Event::Asked` lets the calls after it go on. What it came to goes to the loop as the end of any call,
+  by the ticket it was handed on with. One that lost its app comes back as `CameTo::Again` and is made
+  anew before those that wait. The idle clock of the two kept connections counts the waits beside them.
+  A server that keeps traces makes a wait as every other call: a trace is one line of steps.
+- **A cancelled call is withdrawn.** Each call has an `Interrupt`, which `notifications/cancelled`
+  raises: a press the app had not begun is never made, one still waiting for its app to answer is not
+  sent, and the client gets no response to either.
+- **The server ends with its calls ended.** Whichever way its client leaves, the thread of the calls is
+  let finish, so every trace has its end: the loop answers what was asked while each answer comes within
+  `ENDING` (1.5 s) of the one before, then withdraws the rest; a client that is gone, and a stop
+  the process was told, withdraw at once. `LEAVING` (2 s), over `WITHDRAWN`, bounds the wait after that.
+- **The client's streams each have a thread** (`mcp::streams`). The loop that serves waits for neither a
+  line to come nor one to be taken, so it hears that it is to end under a full pipe. The lines wait in a
+  channel without a bound of its own; what bounds them is what the loop asks for: the thread that reads
+  takes a message for each word it is given, withheld while 64 answers are unread, and the next call is
+  made while at most one is.
+- **A tool's parameters are the method's schema, shortened for a model** (`mcp::schema`): a
+  description keeps its first sentence, alternatives of one kind are joined, and a definition over
+  640 bytes is written once and referred to. `with_no_flag_the_core_methods_are_the_tools` holds
+  the size of the core list. A call is checked against the whole schema, so the short one
+  only describes.
+- **An answer that holds elements has one text** (`rows::Row::text`, ADR-0486 §1), which the MCP
+  server sends a model and `flui drive` prints. It is found by the output type (`Tree`, `Matches`,
+  `ActOutcome`, `WaitOutcome`, `Trail`), so a new method that answers with one needs no code here. The
+  server gives it a budget (`mcp::budget`). `flui_protocol::tree::TextLimit` first cuts the longest
+  texts to one length, so a document in a field hides nothing beside it; what then does not fit
+  `outline_within` leaves out level by level.
+- **An image is sent in the window's points** (`mcp::image`, ADR-0486 §2): the capture's rows averaged
+  down to the logical size and to what a model reads whole, encoded once, and announced with the
+  size, scale and length of what is sent.

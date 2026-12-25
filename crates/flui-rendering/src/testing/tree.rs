@@ -4,15 +4,10 @@
 //! [`BoxProtocol`] or a [`SliverProtocol`] render object, an optional
 //! `&'static str` label, and an ordered list of child specs. [`mount`]
 //! walks the spec top-down and inserts every node into a live
-//! [`PipelineOwner`], dispatching to the correct insertion API by the
-//! *child's* protocol:
-//!
-//! - Box child -> [`PipelineOwner::insert_child_render_object`] (full dirty
-//!   tracking, the same path the box pipeline tests use);
-//! - Sliver child -> [`PipelineOwner::insert_sliver_child_render_object`]
-//!   (full dirty tracking + ADR-0013 attach wiring, the Sliver-protocol
-//!   counterpart of `insert_child_render_object`; the root layout pass
-//!   cascades into the sliver subtree).
+//! [`PipelineOwner`] through [`PipelineOwner::insert_child_render_object`],
+//! the path the element tree mounts through: the marks and the `attach` a
+//! node gets in an application, for either protocol. The root layout pass
+//! goes on into the sliver subtree.
 //!
 //! The tree root must be a Box render object — the layout pass drives the
 //! root via [`BoxConstraints`](crate::constraints::BoxConstraints), and
@@ -228,6 +223,18 @@ pub fn mount(owner: &mut PipelineOwner, spec: TreeNode) -> (RenderId, RenderLabe
     (root_id, registry)
 }
 
+/// Moves `child`, a root or a child of another node, to the end of `parent`'s
+/// child list through [`PipelineOwner::set_render_children`], with the marks
+/// that operation makes. No-op for a stale `parent`, and for a `child` already
+/// there.
+pub fn append_child(owner: &mut PipelineOwner, parent: RenderId, child: RenderId) {
+    let mut children = owner.render_tree().children(parent).to_vec();
+    if !children.contains(&child) {
+        children.push(child);
+        let _ = owner.set_render_children(parent, &children);
+    }
+}
+
 /// Recursively inserts `spec` as a child of `parent_id`.
 fn mount_child(
     owner: &mut PipelineOwner,
@@ -236,15 +243,14 @@ fn mount_child(
     registry: &mut RenderLabelRegistry,
 ) {
     let id = match spec.payload {
-        NodePayload::Box(render_object) => owner
-            .insert_child_render_object(parent_id, render_object)
-            .expect("Box child insert must succeed: the parent id was just inserted and is valid"),
-        NodePayload::Sliver(render_object) => owner
-            .insert_sliver_child_render_object(parent_id, render_object)
-            .expect(
-                "Sliver child insert must succeed: the parent id was just inserted and is valid",
-            ),
-    };
+        NodePayload::Box(render_object) => {
+            owner.insert_child_render_object(parent_id, render_object)
+        }
+        NodePayload::Sliver(render_object) => {
+            owner.insert_child_render_object(parent_id, render_object)
+        }
+    }
+    .expect("BUG: the parent was just inserted");
     if let Some(label) = spec.label {
         registry.record(label, id);
     }

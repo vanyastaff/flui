@@ -141,6 +141,7 @@ mod run_future;
 mod simulation;
 mod stagger;
 mod switch;
+mod turn;
 mod tween;
 mod vsync;
 mod vsync_update;

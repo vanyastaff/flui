@@ -5,7 +5,7 @@
 ### Changed
 
 - `RenderGrid`, `tracks::resolve`, and `RenderSliverMainAxisGroup` now store per-layout track, placement, span, and child-offset scratch buffers inline via `SmallVec` (up to 8 tracks / 16 cells in `RenderGrid` and up to 8 children in `RenderSliverMainAxisGroup`), eliminating per-layout heap allocations in the inline budget.
-- `RawSliverLayoutContext::from_erased` now reads child geometry directly from `ErasedSliverLayoutContext::child_geometry` instead of allocating a per-sliver `Vec<Option<SliverGeometry>>` proxy cache on every layout pass, and `flui-rendering`'s dry-layout and intrinsic query walks now check per-node layout caches before copying child links into inline `SmallVec` slices.
+- Laying out a sliver now reads child geometry directly from the walk instead of allocating a per-sliver `Vec<Option<SliverGeometry>>` proxy cache on every layout pass, and `flui-rendering`'s dry-layout and intrinsic query walks now check per-node layout caches before copying child links into inline `SmallVec` slices.
 
 ### Fixed
 

@@ -33,7 +33,7 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Point, Rect as Bounds};
 use flui_protocol::{
     act::Actionability, geometry::LogicalPoint, geometry::LogicalRect, tree::ElementRef,
-    tree::TreeRevision, tree::outline,
+    tree::TextLimit, tree::TreeRevision, tree::element_line,
 };
 
 use super::{Placement, WireReadError, element_id, logical_bounds, wire_node};
@@ -79,7 +79,7 @@ impl SemanticsOwner {
                 self.device_pixel_ratio(),
                 element,
                 placement,
-                hit_rects,
+                hit_rects.as_deref(),
             );
             facts
                 .visible
@@ -92,22 +92,17 @@ impl SemanticsOwner {
         })
     }
 
-    /// Whether `element` is shown in the published tree: the `visible` fact of
-    /// [`Self::actionability_wire`], with no hit-test. `false` before the first
-    /// assembly and on a tree that breaks AccessKit's contract.
-    pub(super) fn is_shown(&self, element: ElementRef, placement: Placement) -> bool {
-        self.with_published(|state, _| {
-            let hit_rects = hit_rects_of(self, element);
-            Facts::read(
-                state,
-                self.device_pixel_ratio(),
-                element,
-                placement,
-                hit_rects,
-            )
-            .visible
-        })
-        .unwrap_or(false)
+    /// Whether `element` is shown in `state`, this owner's published tree: the `visible` fact of
+    /// [`Self::actionability_wire`], with no hit-test.
+    pub(super) fn is_shown(
+        &self,
+        state: &TreeState,
+        element: ElementRef,
+        placement: Placement,
+    ) -> bool {
+        let hit_rects = hit_rects_of(self, element);
+        let ratio = self.device_pixel_ratio();
+        Facts::read(state, ratio, element, placement, hit_rects.as_deref()).visible
     }
 
     /// The facts about `element` that decide whether input can reach it, and
@@ -141,7 +136,13 @@ impl SemanticsOwner {
         let read = self.with_published(|state, _| {
             let published_ratio = self.device_pixel_ratio();
             let hit_rects = hit_rects_of(self, element);
-            let facts = Facts::read(state, published_ratio, element, placement, hit_rects);
+            let facts = Facts::read(
+                state,
+                published_ratio,
+                element,
+                placement,
+                hit_rects.as_deref(),
+            );
             facts.into_actionability(state, point, previous, &hit, published_ratio, revision)
         });
         read.map_err(|published| match published {
@@ -183,7 +184,8 @@ impl<'s> Facts<'s> {
         if element.window != placement.window {
             return absent;
         }
-        let Some(node) = state.node_by_tree_local_id(NodeId(element.element.get()), TreeId::ROOT)
+        let Some(node) =
+            state.node_by_tree_local_id(NodeId(element.element.as_u64()), TreeId::ROOT)
         else {
             return absent;
         };
@@ -250,7 +252,11 @@ impl<'s> Facts<'s> {
                 out.covered_by = reached.and_then(|reached| {
                     let id = element_id(&reached)?;
                     let wire = wire_node(&reached, id, false);
-                    Some(outline(std::slice::from_ref(&wire)).trim_end().to_owned())
+                    Some(
+                        element_line(&wire, None, TextLimit::LEAST)
+                            .trim_end()
+                            .to_owned(),
+                    )
                 });
             }
         }
@@ -269,37 +275,37 @@ struct Hit<'h> {
     /// The render objects under the point, most specific first.
     path: &'h [RenderId],
     /// Each region node a render object of `path` authored.
-    regions: Vec<HitRegion<'h>>,
+    regions: Vec<HitRegion>,
 }
 
 /// A region node that a render object of the hit path authored.
-struct HitRegion<'h> {
+struct HitRegion {
     /// The render object that authored it.
     host: RenderId,
     node: NodeId,
     /// Where a pointer reaches it, when that is less than its bounds.
-    hit_rects: Option<&'h [Bounds<f64>]>,
+    hit_rects: Option<Vec<Bounds<f64>>>,
 }
 
 impl<'h> Hit<'h> {
     /// `path` with the regions `owner`'s tree holds for its render objects:
     /// the tree the published read is translated from, so a region found here
     /// is a node of that read.
-    fn new(owner: &'h SemanticsOwner, path: &'h [RenderId]) -> Self {
+    fn new(owner: &SemanticsOwner, path: &'h [RenderId]) -> Self {
         let regions = owner
             .tree()
             .iter()
-            .filter_map(|(_, node)| {
+            .filter_map(|(sid, node)| {
                 let (host, id) = node
                     .hosted_region()
                     .filter(|(host, _)| path.contains(host))?;
                 Some(HitRegion {
                     host,
                     node: NodeId(id.as_u64()),
-                    hit_rects: node.hit_rects(),
+                    hit_rects: owner.tree().window_hit_rects(sid),
                 })
             })
-            .collect::<Vec<HitRegion<'h>>>();
+            .collect::<Vec<HitRegion>>();
         Self { path, regions }
     }
 }
@@ -307,10 +313,10 @@ impl<'h> Hit<'h> {
 /// Where a pointer reaches `element`, when the owner's tree holds less than
 /// its bounds for it (the glyph boxes of a region that wraps), in logical
 /// pixels.
-fn hit_rects_of(owner: &SemanticsOwner, element: ElementRef) -> Option<&[Bounds<f64>]> {
-    let id = crate::AccessibilityNodeId::from_u64(element.element.get())?;
+fn hit_rects_of(owner: &SemanticsOwner, element: ElementRef) -> Option<Vec<Bounds<f64>>> {
+    let id = crate::AccessibilityNodeId::from_u64(element.element.as_u64())?;
     let sid = owner.tree().find_by_accessibility_id(id)?;
-    owner.tree().get(sid)?.hit_rects()
+    owner.tree().window_hit_rects(sid)
 }
 
 /// The node a pointer at `point` reaches: for the first render object of the
@@ -335,7 +341,7 @@ fn reached_node<'s>(
                 .filter(|region| region.host == *render)
                 .find_map(|region| {
                     let node = shown(region.node)?;
-                    let reached = match region.hit_rects {
+                    let reached = match &region.hit_rects {
                         Some(rects) => rects.iter().any(|rect| rect.contains(point)),
                         None => logical_bounds(&node, published_ratio)
                             .is_some_and(|bounds| bounds.contains(point)),

@@ -9,5 +9,4 @@
 - **`flui-view`**: `SliverMultiBoxAdaptor::map_children`, a low-level hook that wraps every child
   a lazy sliver builds, and `SliverMultiBoxAdaptor::resolved_item_count`.
 - **`flui-rendering`**, **`flui-objects`**: `PipelineOwner::sliver_layout` reads a sliver's
-  committed constraints and geometry; `RenderSliverSubtreeAnchor` is the sliver twin of
-  `RenderSubtreeAnchor`.
+  committed constraints and geometry; `RenderSubtreeAnchor` serves a sliver tree too.

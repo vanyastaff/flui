@@ -13,61 +13,7 @@
 
 use std::fmt;
 
-/// A GPU backend the renderer can draw with.
-///
-/// FLUI's own name for it, so the renderer's public surface does not carry
-/// wgpu's (ADR-0089). [`Error::NoSupportedGpu`](crate::Error::NoSupportedGpu)
-/// says why each one the renderer tried failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum GpuBackend {
-    /// Vulkan: Linux and Android's preferred backend.
-    Vulkan,
-    /// Metal: macOS and iOS.
-    Metal,
-    /// Direct3D 12 on a hardware adapter: Windows' preferred backend.
-    Dx12,
-    /// Direct3D 12 on WARP, Windows' software rasterizer, for a machine
-    /// without a WDDM 2 driver.
-    Dx12Warp,
-    /// OpenGL ES 3.0: the fallback on Linux and Android.
-    Gl,
-    /// WebGPU: the web's preferred backend.
-    WebGpu,
-    /// WebGL2: the fallback on the web.
-    WebGl2,
-}
-
-impl fmt::Display for GpuBackend {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Vulkan => "Vulkan",
-            Self::Metal => "Metal",
-            Self::Dx12 => "Direct3D 12",
-            Self::Dx12Warp => "Direct3D 12 (WARP)",
-            Self::Gl => "OpenGL ES",
-            Self::WebGpu => "WebGPU",
-            Self::WebGl2 => "WebGL2",
-        })
-    }
-}
-
-/// Why one backend the renderer tried gave it no device.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub struct BackendFailure {
-    /// The backend tried.
-    pub backend: GpuBackend,
-    /// What failed, in wgpu's or the driver's words: no adapter, a surface it
-    /// could not make, a device it refused.
-    pub reason: String,
-}
-
-impl fmt::Display for BackendFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}: {}", self.backend, self.reason)
-    }
-}
+pub use crate::error::{BackendFailure, BackendRefusal, GpuBackend};
 
 /// One backend the renderer tries: an instance over `backends` alone, asking
 /// for the software adapter when `software` is set.
@@ -158,26 +104,49 @@ const fn web_order(webgl2: bool) -> &'static [Attempt] {
     if webgl2 { &[WEBGPU, WEBGL2] } else { &[WEBGPU] }
 }
 
+/// How one attempt refused: the step and wgpu's words for it.
+#[derive(Debug)]
+pub(crate) struct Refused {
+    pub(crate) reason: BackendRefusal,
+    pub(crate) detail: String,
+}
+
+impl Refused {
+    /// A refusal at `reason`, with `error`'s text as its detail.
+    pub(crate) fn new(reason: BackendRefusal, error: impl fmt::Display) -> Self {
+        Self {
+            reason,
+            detail: error.to_string(),
+        }
+    }
+}
+
 /// The first of `attempts` that `try_one` gets a device from, with the
 /// backend it ran on, or why each failed: `try_one` answers an attempt with
-/// its device, or with what went wrong in words.
+/// its device, or with the step that refused it.
 pub(crate) async fn first_answering<T, F, Fut>(
     attempts: &[Attempt],
     mut try_one: F,
 ) -> Result<(GpuBackend, T), Vec<BackendFailure>>
 where
     F: FnMut(Attempt) -> Fut,
-    Fut: std::future::Future<Output = Result<T, String>>,
+    Fut: std::future::Future<Output = Result<T, Refused>>,
 {
     let mut failures = Vec::with_capacity(attempts.len());
     for attempt in attempts {
         match try_one(*attempt).await {
             Ok(device) => return Ok((attempt.backend, device)),
-            Err(reason) => {
-                tracing::warn!(backend = %attempt.backend, %reason, "GPU backend unavailable");
+            Err(Refused { reason, detail }) => {
+                tracing::warn!(
+                    backend.public = %attempt.backend,
+                    reason.public = %reason,
+                    detail.public = %detail,
+                    "GPU backend unavailable"
+                );
                 failures.push(BackendFailure {
                     backend: attempt.backend,
                     reason,
+                    detail,
                 });
             }
         }
@@ -200,7 +169,8 @@ pub(crate) fn attempts(order: &[Attempt], forced: Option<wgpu::Backends>) -> Vec
 #[cfg(test)]
 mod tests {
     use super::{
-        Attempt, BackendFailure, Family, GpuBackend, attempts, first_answering, web_order,
+        Attempt, BackendFailure, BackendRefusal, Family, GpuBackend, Refused, attempts,
+        first_answering, web_order,
     };
 
     /// Answers the attempts in `answering` with a device and fails the rest,
@@ -220,7 +190,7 @@ mod tests {
                     if answers {
                         Ok(())
                     } else {
-                        Err("no adapter".to_owned())
+                        Err(Refused::new(BackendRefusal::NoAdapter, "no adapter"))
                     }
                 }
             },
@@ -318,10 +288,52 @@ mod tests {
                         .map(|failure| failure.backend)
                         .collect::<Vec<_>>()
                         == case.asked
-                        && tried.iter().all(|failure| failure.reason == "no adapter") => {}
+                        && tried.iter().all(|failure| {
+                            failure.reason == BackendRefusal::NoAdapter
+                                && failure.detail == "no adapter"
+                        }) => {}
                 (result, _) => failures.push(format!("case {index}: {result:?}")),
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// Each step that can refuse a backend reaches the host as its own
+    /// `BackendRefusal`, with wgpu's words beside it and both in the
+    /// failure's text.
+    #[test]
+    fn each_backend_refusal_reaches_the_host_with_wgpus_words() {
+        let rows = [
+            (
+                BackendRefusal::NoAdapter,
+                "Vulkan: no adapter (no Vulkan adapter found)",
+            ),
+            (
+                BackendRefusal::SurfaceUnsupported,
+                "Vulkan: no surface for the window (no Vulkan adapter found)",
+            ),
+            (
+                BackendRefusal::DeviceRefused,
+                "Vulkan: device refused (no Vulkan adapter found)",
+            ),
+        ];
+        for (refusal, text) in rows {
+            let failure = pollster::block_on(first_answering(
+                &Family::Vulkan.order()[..1],
+                |_: Attempt| async move {
+                    Err::<(), _>(Refused::new(refusal, "no Vulkan adapter found"))
+                },
+            ))
+            .expect_err("the one attempt refuses");
+            assert_eq!(
+                failure,
+                [BackendFailure {
+                    backend: GpuBackend::Vulkan,
+                    reason: refusal,
+                    detail: "no Vulkan adapter found".to_owned(),
+                }],
+            );
+            assert_eq!(failure[0].to_string(), text);
+        }
     }
 }

@@ -60,16 +60,29 @@ impl PresentationState {
         }
     }
 
+    /// Whether a frame that paints nothing still publishes a version: a
+    /// texture frame the held version owes ([`Self::owes_texture_frame`]),
+    /// the frame a window that lost what it showed is owed
+    /// ([`Self::owes_lost_content`]), a background the held scene does not
+    /// clear to ([`Self::owes_background`]), or changed debug overlays on a
+    /// published scene ([`Self::owes_debug_overlays`]). None changes the tree.
+    /// The one answer every frame gate reads: the runner's tree work, the frame
+    /// work a settlement wakes for, an unseen window's and sampling admission.
+    pub(crate) fn owes_publication(&self) -> bool {
+        self.owes_texture_frame()
+            || self.owes_lost_content()
+            || self.owes_background()
+            || self.owes_debug_overlays()
+    }
+
     /// Whether frame work waits on this presentation: a demand its clock
-    /// keeps, a redraw mark, tree work, a texture frame the held version owes
-    /// ([`Self::owes_texture_frame`]), or the frame a window that lost what it
-    /// showed is owed ([`Self::owes_lost_content`]).
+    /// keeps, a redraw mark, tree work, or a version a frame that paints
+    /// nothing publishes ([`Self::owes_publication`]).
     pub(crate) fn has_retained_frame_work(&self) -> bool {
         !self.clock.demand_mask().is_empty()
             || self.redraw_pending.get()
             || self.has_pending_work_snapshot()
-            || self.owes_texture_frame()
-            || self.owes_lost_content()
+            || self.owes_publication()
     }
 
     /// When this presentation, unseen with frame work waiting, draws the
@@ -202,6 +215,11 @@ impl PresentationState {
     pub(crate) fn redraw_requested_since_watch(&self) -> bool {
         self.redraw_pending.get()
             && self.redraw_requests.get() != self.redraw_requests_watched.get()
+    }
+
+    /// Whether a redraw mark waits for this presentation's next frame.
+    pub(crate) fn is_redraw_pending(&self) -> bool {
+        self.redraw_pending.get()
     }
 
     /// Read-and-clear this presentation's wake-only redraw bit — called at

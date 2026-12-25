@@ -2,16 +2,16 @@
 //
 // This file is not a standalone shader: it is prepended to every shader whose
 // fragment stage ends in one of `include/fragment_folded.wgsl` or
-// `include/fragment_second_source.wgsl` (see `shaders/mod.rs` and
-// `effects_pipeline`), because WGSL has no include directive and module-scope
+// `include/fragment_weighted.wgsl` (see the assemblies in `shaders.rs`),
+// because WGSL has no include directive and module-scope
 // declarations are order-independent.
 //
 // `clipAlpha` reports how much of the pixel the clip admits, and an instanced
 // primitive's own SDF reports how much of the pixel its geometry covers;
 // `color.a` is how opaque the paint is. Handing the blender their product as
 // one number is exact only for a blend mode whose destination factor absorbs
-// `1 - coverage` — see `pipeline_cache::destination_alpha_scale_for` for which modes
-// those are and what the others need instead.
+// `1 - coverage`: `coverage_must_not_fold` (`pipelines/variants.rs`) says which modes
+// need the two apart.
 //
 // This file defines only the shared vocabulary — `ShadedFragment` and
 // `premultipliedSource`. The `@fragment` entry points that consume it live in
@@ -47,19 +47,40 @@ fn premultipliedSource(shaded: ShadedFragment) -> vec4<f32> {
     return vec4<f32>(shaded.color.rgb * a, a);
 }
 
-/// Bit 31 of a gradient instance's stop-count word: a tessellated mesh, not
-/// the instance's rounded box, supplies the primitive's geometry. The mesh's
-/// triangles are its coverage, so the box contributes no edge of its own.
+/// Bit 31 of a gradient's stop-count word: its box has no edge here. Set by the instance where a
+/// tessellated mesh supplies the geometry, whose triangles are its coverage, and by the vertex
+/// stage in the middle of a box (`gradients/box.wgsl`).
 const GRADIENT_MESH_BIT: u32 = 0x80000000u;
+
+/// The first bit of a gradient instance's flags word that holds the number
+/// of its mode, which the weighted entry point reads
+/// (`GRADIENT_MODE_SHIFT`, `record/effects/gradient.rs`); the bits below
+/// hold the tile mode and how the stops are encoded (`pack_gradient_flags`).
+const GRADIENT_MODE_SHIFT: u32 = 8u;
+
+/// The number of a gradient draw's mode, from its instance's flags word.
+fn gradientBlendMode(flags: u32) -> u32 {
+    return (flags >> GRADIENT_MODE_SHIFT) & 31u;
+}
 
 /// The stop count a gradient instance's stop-count word carries.
 fn gradientStopCount(word: u32) -> u32 {
     return word & ~GRADIENT_MESH_BIT;
 }
 
-/// The primitive's own edge coverage: the rounded box's for a quad, full for
-/// a mesh. `box_alpha` is evaluated by the caller in uniform control flow,
-/// because `sdfToAlpha` takes derivatives.
-fn gradientEdgeCoverage(word: u32, box_alpha: f32) -> f32 {
-    return select(box_alpha, 1.0, (word & GRADIENT_MESH_BIT) != 0u);
+/// The primitive's own edge coverage: the rounded box's, and full in the middle of one and in
+/// a mesh. `derivatives` are `p`'s screen derivatives, taken in uniform
+/// control flow (`ScreenDerivatives`) before the clip and this call.
+fn gradientEdgeCoverage(
+    word: u32,
+    p: vec2<f32>,
+    derivatives: ScreenDerivatives,
+    half: vec2<f32>,
+    rx: vec4<f32>,
+    ry: vec4<f32>,
+) -> f32 {
+    if ((word & GRADIENT_MESH_BIT) != 0u) {
+        return 1.0;
+    }
+    return ellipticalRoundedBoxCoverage(p, derivatives, half, rx, ry);
 }

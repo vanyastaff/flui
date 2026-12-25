@@ -249,6 +249,30 @@ impl WindowInstall {
         Ok(registration)
     }
 
+    /// Have `raster` let go of the window's swap chain before the platform
+    /// takes the surface away, and make another once it gives one back
+    /// ([`RasterHost::set_surface`](super::raster_host::RasterHost::set_surface)).
+    ///
+    /// The release is done as the platform's call returns. A surface given back
+    /// repaints the window in full, which goes through the UI runtime's dispatch:
+    /// that may wait for the turn that is running.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn follow_surface(&self, raster: super::raster_host::SharedRasterHost) {
+        use super::owner_dispatch::RuntimeEvent;
+
+        let dispatcher = self.dispatcher();
+        WindowRoutes::of(&**self.window.native()).route_surface_changed(move |change| {
+            let available = change == flui_platform::SurfaceChange::Rebuild;
+            if raster.set_surface(dispatcher.address, available) {
+                // A refused delivery means the presentation is gone.
+                let _ = dispatch_platform_ui_runtime(
+                    dispatcher,
+                    RuntimeTask::Event(RuntimeEvent::SurfaceRestored),
+                );
+            }
+        });
+    }
+
     #[cfg(all(
         not(target_os = "android"),
         not(target_arch = "wasm32"),

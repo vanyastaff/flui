@@ -12,13 +12,14 @@ use flui_foundation::{
     PresentationAddress, SurfaceGeneration,
     geometry::DeviceSize,
     panic::{FirstPanic, discard_payload},
+    sync::{CrossThreadMutex, CrossThreadMutexGuard},
 };
-use flui_layer::{SceneSnapshot, TrackSettled};
-use parking_lot::{Mutex, MutexGuard};
+use flui_layer::{SceneSnapshot, TrackSettled, TrackTicks};
 
-use flui_platform::DisplayColor;
+use flui_platform::{DisplayColor, SubpixelOrder};
 
-use super::command::{FrameOutcome, FrameStatus, GpuFrameTime, SlotVisibility};
+use super::command::{FrameOutcome, FrameStatus, GpuFrameTime, LateFrameFault, SlotVisibility};
+use super::snapshot::SnapshotAnswers;
 use super::surface::SlotSurface;
 use crate::{FrameLatency, error::Error};
 
@@ -34,6 +35,10 @@ pub(crate) const THREADED_DEPTH: usize = 2;
 /// How many GPU frame times a slot holds undrained: past it the oldest goes,
 /// so an owner that never reads them holds no more (ADR-0388).
 pub(crate) const UNDRAINED_GPU_TIMES: usize = 8;
+
+/// How many late error-scope corrections a slot holds undrained: past it the
+/// oldest goes, so an owner that never reads them holds no more (ADR-0460 §1).
+pub(crate) const UNDRAINED_LATE_FAULTS: usize = 8;
 
 /// Where a slot is in its life, as its record reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -95,9 +100,15 @@ impl fmt::Debug for SlotFailure {
 pub struct SlotStatus {
     /// Where the slot is in its life.
     pub phase: SlotPhase,
-    /// Frames accepted and not settled yet. The slot carries the count for the
-    /// owner's in-flight gate; no production gate reads it yet.
+    /// Frames accepted and not settled yet: none, and
+    /// [`ExecutorHandle::await_frames`](crate::ExecutorHandle::await_frames)
+    /// returns.
     pub in_flight: u32,
+    /// Surface releases accepted and not carried out yet: until none is left the
+    /// executor may still draw to the window's surface, whatever
+    /// [`surface`](Self::surface) says, and
+    /// [`ExecutorHandle::release`](crate::ExecutorHandle::release) waits.
+    pub pending_releases: u32,
     /// Settlements written and not drained yet.
     pub undrained: usize,
     /// The generation the slot's next frame must be stamped with.
@@ -107,6 +118,9 @@ pub struct SlotStatus {
     /// size, nothing until the window changes) is read here, not from the
     /// failures it takes.
     pub surface: SlotSurface,
+    /// The draws of the slot's scene that only moved its motion tracks on, since the slot was
+    /// made.
+    pub ticks: TrackTicks,
 }
 
 /// The values one slot's owner and executor exchange.
@@ -122,18 +136,37 @@ pub(crate) struct InboxState {
     pub(crate) visibility: Option<SlotVisibility>,
     /// The latest display colour reported and not applied yet.
     pub(crate) color: Option<DisplayColor>,
+    /// The latest order of stripes told and not applied yet.
+    #[expect(
+        clippy::option_option,
+        reason = "no change waits, or one to a display without stripes, or one to an order"
+    )]
+    pub(crate) subpixels: Option<Option<SubpixelOrder>>,
     /// The latest frame latency asked for and not applied yet.
     pub(crate) latency: Option<FrameLatency>,
+    /// The latest swap mode asked for and not applied yet.
+    pub(crate) swap_mode: Option<flui_foundation::SwapMode>,
+    /// The latest post-composition debug overlays asked for and not applied yet.
+    pub(crate) debug_overlays: Option<flui_foundation::DebugOverlays>,
     /// The slot's one surface-generation counter (ADR-0305 §6): a resize
     /// mints here, and so does the executor when the surface is lost.
     pub(crate) generation: SurfaceGeneration,
     /// Frames accepted and not settled yet.
     pub(crate) in_flight: u32,
+    /// Surface releases queued and not carried out yet.
+    pub(crate) pending_releases: u32,
     /// Settlements not drained yet, oldest first.
     pub(crate) settlements: VecDeque<FrameOutcome>,
+    /// Separate four-place snapshot answer record beside `settlements`
+    /// (ADR-0472 §1): snapshot answers never occupy the 1- or 2-deep frame
+    /// settlement ring.
+    pub(crate) snapshots: SnapshotAnswers,
     /// GPU frame times not drained yet, oldest first, at most
     /// [`UNDRAINED_GPU_TIMES`].
     pub(crate) gpu_times: VecDeque<GpuFrameTime>,
+    /// Late GPU fault corrections for already-drained frames, oldest first, at
+    /// most [`UNDRAINED_LATE_FAULTS`] (ADR-0460 §1).
+    pub(crate) late_faults: VecDeque<LateFrameFault>,
     /// Settlements written over the slot's life, and how many of them a wake
     /// that returned has announced: those not announced yet are the newest
     /// of `settlements`.
@@ -147,6 +180,12 @@ pub(crate) struct InboxState {
     /// The frame and the tick the slot drew its last moving track at rest at, not taken by the
     /// owner yet (ADR-0439 §6). A later one replaces it: the owner reads where the screen stands.
     pub(crate) track_settled: Option<TrackSettled>,
+    /// Whether the ticks of the slot's scene ended with its tracks on their way, and no frame was
+    /// shown since: only a frame of the owner's moves them on (ADR-0439 §3). Not taken by the
+    /// owner yet.
+    pub(crate) tracks_cut: bool,
+    /// The ticks the slot drew since it was made.
+    pub(crate) ticks: TrackTicks,
     /// Number of queued `Lifecycle::Restore` messages not yet processed by the
     /// executor for this slot.
     pub(crate) pending_restores: u32,
@@ -158,7 +197,7 @@ pub(crate) struct SlotInbox {
     pub(crate) address: PresentationAddress,
     /// How many settlements it holds undrained before its next frame waits.
     pub(crate) depth: usize,
-    state: Mutex<InboxState>,
+    state: CrossThreadMutex<InboxState>,
 }
 
 impl SlotInbox {
@@ -171,22 +210,30 @@ impl SlotInbox {
         Self {
             address,
             depth,
-            state: Mutex::new(InboxState {
+            state: CrossThreadMutex::new(InboxState {
                 frame: None,
                 surface: SlotSurface::attached(size),
                 visibility: None,
                 color: None,
+                subpixels: None,
                 latency: None,
+                swap_mode: None,
+                debug_overlays: None,
                 generation,
                 in_flight: 0,
+                pending_releases: 0,
                 settlements: VecDeque::with_capacity(depth),
+                snapshots: SnapshotAnswers::new(),
                 gpu_times: VecDeque::with_capacity(UNDRAINED_GPU_TIMES),
+                late_faults: VecDeque::with_capacity(UNDRAINED_LATE_FAULTS),
                 written: 0,
                 announced: 0,
                 phase: SlotPhase::Attaching,
                 failure: None,
                 panicked: false,
                 track_settled: None,
+                tracks_cut: false,
+                ticks: TrackTicks::default(),
                 pending_restores: 0,
             }),
         }
@@ -194,7 +241,7 @@ impl SlotInbox {
 
     /// The state, locked. Callers swap values and release it before running
     /// anything that can be user code.
-    pub(crate) fn lock(&self) -> MutexGuard<'_, InboxState> {
+    pub(crate) fn lock(&self) -> CrossThreadMutexGuard<'_, InboxState> {
         self.state.lock()
     }
 
@@ -203,9 +250,11 @@ impl SlotInbox {
         SlotStatus {
             phase: state.phase,
             in_flight: state.in_flight,
+            pending_releases: state.pending_releases,
             undrained: state.settlements.len(),
             required_generation: state.generation,
             surface: state.surface,
+            ticks: state.ticks,
         }
     }
 }
@@ -236,15 +285,22 @@ impl Drop for InboxState {
 }
 
 impl InboxState {
+    /// Count the ticks that were `shown`, and those `passed_over` before a draw.
+    pub(crate) fn count_ticks(&mut self, shown: u64, passed_over: u64) {
+        self.ticks = self.ticks.and(TrackTicks { shown, passed_over });
+    }
+
     /// Settle `frame` (the one the executor took): one fewer in flight. The
     /// settlement is marked when a panic of the slot was held since its last
     /// one: the owner tells the frame a slot's panic came with however late
-    /// it drains.
+    /// it drains. `fault` is the GPU fault the frame's work raised.
     pub(crate) fn settle(
         &mut self,
         frame: &SceneSnapshot,
         status: FrameStatus,
-        counters: Option<crate::frame::protocol::RasterCounters>,
+        counters: Option<&crate::frame::protocol::RasterCounters>,
+        fault: Option<flui_foundation::GpuFault>,
+        grant: Option<flui_foundation::PresentGrant>,
     ) {
         debug_assert!(self.in_flight > 0, "BUG: a settled frame was in flight");
         self.in_flight = self.in_flight.saturating_sub(1);
@@ -255,7 +311,9 @@ impl InboxState {
             epoch: frame.stamp.epoch,
             status,
             panicked: std::mem::take(&mut self.panicked),
-            counters,
+            counters: counters.copied(),
+            fault,
+            grant,
         });
     }
 
@@ -266,6 +324,38 @@ impl InboxState {
             let _oldest = self.gpu_times.pop_front();
         }
         self.gpu_times.push_back(time);
+    }
+
+    /// Correct an undrained optimistic settlement of `epoch` in place, or hold
+    /// a [`LateFrameFault`] when the owner already drained `epoch`'s initial
+    /// settlement (ADR-0460 §1, §2).
+    pub(crate) fn correct_or_hold_late_fault(
+        &mut self,
+        address: PresentationAddress,
+        epoch: flui_foundation::FrameEpoch,
+        status: FrameStatus,
+        fault: flui_foundation::GpuFault,
+    ) {
+        if let Some(undrained) = self
+            .settlements
+            .iter_mut()
+            .find(|settlement| settlement.epoch == epoch && settlement.fault.is_none())
+        {
+            undrained.status = status;
+            undrained.counters = None;
+            undrained.fault = Some(fault);
+            undrained.grant = None;
+            return;
+        }
+        if self.late_faults.len() >= UNDRAINED_LATE_FAULTS {
+            let _oldest = self.late_faults.pop_front();
+        }
+        self.late_faults.push_back(LateFrameFault {
+            address,
+            epoch,
+            status,
+            fault,
+        });
     }
 
     /// Mark every settlement written so far as announced: the wake that

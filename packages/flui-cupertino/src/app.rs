@@ -15,11 +15,13 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_sdk::animation::{Curve, Interval, curves};
-use flui_sdk::painting::styling::{Color, HslColor};
+use flui_sdk::foundation::CreationSite;
+use flui_sdk::painting::styling::{Color, HslColor, OpaqueColor};
 use flui_sdk::platform::Locale;
 use flui_sdk::rendering::objects::FocusRingStyle;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::prelude::*;
+use flui_sdk::widgets::__private::WindowBackground;
 use flui_sdk::widgets::{
     AppBuilder, BoxedLocalizationsDelegate, DefaultFocusRingStyle, DefaultSelectionControls,
     DefaultSelectionStyle, Opacity, PageTransitions, ParallaxPageTransition, RefreshIndicatorPhase,
@@ -142,8 +144,10 @@ pub struct CupertinoApp {
     builder: Option<AppBuilder>,
     theme: Option<CupertinoThemeData>,
     locale: Option<Locale>,
-    supported_locales: Vec<Locale>,
+    supported_locales: Option<Vec<Locale>>,
     localizations_delegates: Vec<BoxedLocalizationsDelegate>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl fmt::Debug for CupertinoApp {
@@ -157,14 +161,16 @@ impl fmt::Debug for CupertinoApp {
 }
 
 impl CupertinoApp {
+    #[track_caller]
     fn bare(routing: Routing) -> Self {
         Self {
             routing,
             builder: None,
             theme: None,
             locale: None,
-            supported_locales: vec![Locale::en_us()],
+            supported_locales: None,
             localizations_delegates: Vec::new(),
+            site: CreationSite::here(),
         }
     }
 
@@ -172,6 +178,7 @@ impl CupertinoApp {
     /// page with no URL, on which popups open — see `WidgetsApp::new` for the
     /// seeding contract.
     #[must_use]
+    #[track_caller]
     pub fn new(home: impl IntoView) -> Self {
         Self::bare(Routing::Home(home.into_view().boxed()))
     }
@@ -198,6 +205,7 @@ impl CupertinoApp {
     /// # let _ = app;
     /// ```
     #[must_use]
+    #[track_caller]
     pub fn router<R: Routable>(router: Router<R>) -> Self {
         Self::bare(Routing::Router(Box::new(WidgetsApp::router(router))))
     }
@@ -206,6 +214,7 @@ impl CupertinoApp {
     /// supplies the whole subtree — see `WidgetsApp::with_builder`. The
     /// [`CupertinoTheme`] still wraps it.
     #[must_use]
+    #[track_caller]
     pub fn with_builder(
         builder: impl Fn(&dyn BuildContext, Option<BoxedView>) -> BoxedView + 'static,
     ) -> Self {
@@ -247,7 +256,7 @@ impl CupertinoApp {
     }
 
     /// The locales this application supports — see
-    /// `WidgetsApp::supported_locales`.
+    /// `WidgetsApp::supported_locales`, its default included.
     ///
     /// # Panics
     ///
@@ -261,7 +270,7 @@ impl CupertinoApp {
             "BUG: supported_locales requires at least one locale \
              (Flutter asserts supportedLocales.isNotEmpty)"
         );
-        self.supported_locales = locales;
+        self.supported_locales = Some(locales);
         self
     }
 
@@ -318,7 +327,11 @@ impl StatelessView for CupertinoApp {
         // A selection below takes the stem-and-knob handles; WidgetsApp's own
         // scope beneath sets only the menu, so these reach every page.
         let app = DefaultSelectionControls::new(app).handles(CupertinoHandles);
-        CupertinoTheme::new(theme, app)
+        // The window clears to the colour a page scaffold paints by default,
+        // so no frame shows white under a dark theme (ADR-0469 §1); a
+        // translucent background leaves the window's colour as it is.
+        let background = OpaqueColor::try_new(resolved.scaffold_background_color).ok();
+        CupertinoTheme::new(theme, WindowBackground::new(background, app))
     }
 }
 
@@ -388,9 +401,12 @@ impl CupertinoApp {
                 .boxed()
         });
         let app = app
-            .supported_locales(self.supported_locales.clone())
             .localizations_delegates(self.localizations_delegates.clone())
             .text_style(text_style);
+        let app = match &self.supported_locales {
+            Some(locales) => app.supported_locales(locales.clone()),
+            None => app,
+        };
         match &self.locale {
             Some(locale) => app.locale(locale.clone()),
             None => app,

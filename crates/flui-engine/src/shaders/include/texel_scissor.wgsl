@@ -17,3 +17,10 @@ fn clampToTexelScissor(device: vec2<f32>, packed: vec2<u32>, root_origin: vec2<f
     let scissor = unpackTexelScissor(packed);
     return clamp(device - root_origin, scissor.xy, scissor.zw) + root_origin;
 }
+
+/// Whether the scissor cuts nothing of the box `[left, top, width, height]`, in device pixels.
+fn texelScissorHolds(box: vec4<f32>, packed: vec2<u32>, root_origin: vec2<f32>) -> bool {
+    let scissor = unpackTexelScissor(packed);
+    let near = box.xy - root_origin;
+    return all(near >= scissor.xy) && all(near + box.zw <= scissor.zw);
+}

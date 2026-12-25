@@ -115,7 +115,7 @@ impl Marker for SceneNodeMarker {}
 
 /// A node's slot and generation, without its lineage: how a version refers
 /// to its own nodes, since every node of one version shares its lineage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct NodeKey(GenId<SceneNodeMarker>);
 
 impl NodeKey {

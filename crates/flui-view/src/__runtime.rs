@@ -33,6 +33,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fmt;
 use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Weak};
 use std::task::Waker;
@@ -41,6 +42,7 @@ use std::time::Duration;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::sync::{CrossThreadCondvar, WaitEnd};
+use flui_foundation::trail::Trail;
 use flui_protocol::events::{Event, GapEvent};
 use flui_protocol::method::{Method, SessionHolds, WindowMethod};
 use flui_protocol::session::ClientRole;
@@ -50,9 +52,10 @@ use flui_protocol::{error::ErrorObject, tree::WindowId};
 // The owners a composition root builds and drives: the binding, the build
 // owner and its element tree, the root element they mount, the presentation's
 // capability source and key scope, and what a frame's build reports.
+use crate::WriterSource;
 pub use crate::binding::{AttachError, WidgetsBinding};
 pub use crate::close_guard::{CloseGuardSource, SettledClose};
-use crate::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
+use crate::dev_agent::{AgentAnswer, AgentWindow, QueuedCall, WindowLease};
 pub use crate::element::render_object_element::RenderTreeRootElement;
 pub use crate::element::root::{RootElement, RootElementImpl};
 pub use crate::flush_registry::{
@@ -64,8 +67,9 @@ pub use crate::navigation::url_owner::{
     BackParticipant, BackRootRegistration, UrlOwnerRegistration, UrlOwnerSlot,
 };
 pub use crate::owner::{
-    BuildOwner, BuildPremise, BuildTotals, CapabilitySource, DuplicateGlobalKey, FrameBuildReport,
-    GlobalKeyScope, LifecycleHook, PresentationCapabilities, RecoveredAt, RecoveredPanic,
+    BuildOwner, BuildPremise, BuildProfile, BuildTotals, CapabilitySource, DuplicateGlobalKey,
+    FrameBuildReport, GlobalKeyScope, LifecycleHook, PresentationCapabilities, RecoveredAt,
+    RecoveredPanic, ViewBuilds,
 };
 pub use crate::owner_notify::{LifecycleEvent, OwnerNotify, Undeliverable};
 pub use crate::reactive::{BuildInProgress, SlotInfo};
@@ -76,15 +80,6 @@ pub use crate::windows::{OpenTicket, WindowHost, WindowTable};
 
 /// What an [`AgentWindow`] and its [`WindowLease`]s call: one window's requests, enqueued on its
 /// owner. The runtime's development-agent port is the implementation.
-// A refusal is the protocol's error object itself, which the window answers with.
-// The error object is under the lint's size only where a pointer is 32 bits.
-#[cfg_attr(
-    target_pointer_width = "64",
-    expect(
-        clippy::result_large_err,
-        reason = "the error object is the answer, returned once per call"
-    )
-)]
 pub trait AgentPort: Send + Sync {
     /// Whether the window is still open. A port a call still holds outlives
     /// its window's close, so this, not the port's lifetime, says whether
@@ -141,49 +136,94 @@ impl LeaseId {
     }
 }
 
-/// One window method's call on its way to the window's owner: the method,
-/// its parameters and the reply its answer goes to, with the method's types
-/// erased so one port method and one command carry every method.
-///
-/// Only [`WindowLease::call`] makes one for `M`, and the owner opens it as
-/// the method it is ([`Self::open`]), so the types inside always are `M`'s.
-/// [`WindowLease::holds`] makes the one call that is no window method, the
-/// ask of `session.holds` through a lease, which the owner opens with
-/// [`Self::open_holds`].
+/// Whose a call is, settled once by whichever comes first (ADR-0421 §4): the owner that takes it,
+/// or the asker that withdraws it. So a call that was withdrawn untaken never runs, and its asker
+/// knows that it did not.
+#[derive(Default)]
+pub(crate) struct Claim(AtomicU8);
+
+impl Claim {
+    const OPEN: u8 = 0;
+    const TAKEN: u8 = 1;
+    const WITHDRAWN: u8 = 2;
+
+    /// The owner takes the call; `false` when it was withdrawn.
+    fn take(&self) -> bool {
+        self.settle(Self::TAKEN)
+    }
+
+    /// The asker withdraws the call; `false` when the owner had taken it.
+    pub(crate) fn withdraw(&self) -> bool {
+        self.settle(Self::WITHDRAWN)
+    }
+
+    fn settle(&self, whose: u8) -> bool {
+        self.0
+            .compare_exchange(Self::OPEN, whose, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+}
+
+/// One window method's call on its way to the window's owner, who has it once it
+/// [takes](Self::take) it. Only [`WindowLease::call`] makes one for a method, and
+/// [`WindowLease::holds`] the one call that is no window method, the ask of `session.holds`
+/// through a lease.
 pub struct WindowCall {
-    method: TypeId,
-    name: &'static str,
-    params: Box<dyn Any + Send>,
-    reply: Box<dyn Any + Send>,
+    call: TakenCall,
+    claim: Arc<Claim>,
 }
 
 impl WindowCall {
     /// A call of `M` with `params`, and the answer its reply fills.
     pub(crate) fn new<M: WindowMethod>(params: M::Params) -> (Self, AgentAnswer<M::Output>) {
-        let (reply, answer) = reply_pair::<M::Output>();
-        let call = Self {
-            method: TypeId::of::<M>(),
-            name: M::NAME,
-            params: Box::new(params),
-            reply: Box::new(reply),
-        };
-        (call, answer)
+        Self::erased::<M, _>(params)
     }
 
     /// The ask of `session.holds` through a lease: what the lease holds in its window, and the
     /// answer its reply fills (ADR-0421 §6). It travels as a call, so it follows every call the
     /// lease sent before it.
     pub(crate) fn holds() -> (Self, AgentAnswer<WindowHolds>) {
-        let (reply, answer) = reply_pair::<WindowHolds>();
-        let call = Self {
-            method: TypeId::of::<SessionHolds>(),
-            name: SessionHolds::NAME,
-            params: Box::new(()),
-            reply: Box::new(reply),
-        };
-        (call, answer)
+        Self::erased::<SessionHolds, _>(())
     }
 
+    fn erased<M: Method, T: Send + 'static>(params: impl Any + Send) -> (Self, AgentAnswer<T>) {
+        let (reply, answer) = reply_pair::<T>();
+        let call = TakenCall {
+            method: TypeId::of::<M>(),
+            name: M::NAME,
+            params: Box::new(params),
+            reply: Box::new(reply),
+        };
+        let claim = answer.claim();
+        (Self { call, claim }, answer)
+    }
+
+    /// Takes the call to be answered; `None` when its asker withdrew it, and nothing is to run.
+    #[must_use]
+    pub fn take(self) -> Option<TakenCall> {
+        self.claim.take().then_some(self.call)
+    }
+}
+
+impl fmt::Debug for WindowCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WindowCall")
+            .field("method", &self.call.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A call its owner took: the method, its parameters and the reply its answer goes to, with the
+/// method's types erased so one port method and one command carry every method. The owner opens it
+/// as the method it is ([`Self::open`]), so the types inside always are that method's.
+pub struct TakenCall {
+    method: TypeId,
+    name: &'static str,
+    params: Box<dyn Any + Send>,
+    reply: Box<dyn Any + Send>,
+}
+
+impl TakenCall {
     /// The reply of an ask of what the lease holds ([`WindowLease::holds`]), or the call back
     /// when it is a window method's.
     ///
@@ -199,12 +239,6 @@ impl WindowCall {
             .downcast::<Reply<WindowHolds>>()
             .expect("BUG: an ask of a lease's holds carries a reply of them");
         Ok(*reply)
-    }
-
-    /// The method's wire name, for traces.
-    #[must_use]
-    pub fn name(&self) -> &'static str {
-        self.name
     }
 
     /// The parameters and reply of a call of `M`, or the call back when it
@@ -229,9 +263,9 @@ impl WindowCall {
     }
 }
 
-impl fmt::Debug for WindowCall {
+impl fmt::Debug for TakenCall {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WindowCall")
+        f.debug_struct("TakenCall")
             .field("method", &self.name)
             .finish_non_exhaustive()
     }
@@ -282,13 +316,6 @@ impl<T> Reply<T> {
     /// # Errors
     ///
     /// The answer, when nobody takes it.
-    #[cfg_attr(
-        target_pointer_width = "64",
-        expect(
-            clippy::result_large_err,
-            reason = "the answer given back is the one the owner sent, returned once"
-        )
-    )]
     pub fn deliver(&self, answer: Result<T, ErrorObject>) -> Result<(), Result<T, ErrorObject>> {
         match self.tx.try_send(answer) {
             Ok(()) => {
@@ -316,7 +343,7 @@ impl<T> fmt::Debug for Reply<T> {
 
 /// Wakes its slot when the last reply that shares it drops: the answer can
 /// be taken then, as the owner gone if nothing was sent.
-struct WakeOnDrop(Arc<WakeSlot>);
+pub(crate) struct WakeOnDrop(Arc<WakeSlot>);
 
 impl Drop for WakeOnDrop {
     fn drop(&mut self) {
@@ -395,19 +422,28 @@ pub fn reply_pair<T>() -> (Reply<T>, AgentAnswer<T>) {
         asker: Arc::downgrade(&asker),
         wake: Arc::new(WakeOnDrop(Arc::clone(&wake))),
     };
-    (reply, AgentAnswer::new(rx, asker, wake))
+    let queued = QueuedCall::of(&reply.wake);
+    (reply, AgentAnswer::new(rx, asker, wake, queued))
 }
 
 /// The [`AgentWindow`] for window `id`, answering through `port` while the
 /// port is alive and `gone` after, and holding `collecting` (the window's
-/// semantics handle) while any clone of it is alive.
+/// semantics handle) while any clone of it is alive. `trail` is the application's, which what runs
+/// for the window is added to.
 #[must_use]
 pub fn agent_window(
     id: WindowId,
     port: Weak<dyn AgentPort>,
     collecting: Arc<dyn Any + Send + Sync>,
+    trail: Trail,
 ) -> AgentWindow {
-    AgentWindow::new(id, port, collecting)
+    AgentWindow::new(id, port, collecting, trail)
+}
+
+/// Says in the trail of `source`'s window that a key other than a modifier went down, and whether
+/// anyone took it (ADR-0496 §1). Which key is not said.
+pub fn trail_key(source: &WriterSource, taken: bool) {
+    source.enter_key(taken);
 }
 
 /// The lease `id` of window `window`, opened in `role`: calls go through `port`, its end through

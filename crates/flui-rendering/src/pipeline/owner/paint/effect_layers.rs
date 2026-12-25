@@ -9,21 +9,26 @@ use flui_layer::{
 };
 use smallvec::SmallVec;
 
+use super::own_reach::OwnReach;
 use crate::{
     context::FragmentScope,
-    traits::{Motion, PaintClip, PaintEffects, PaintTransform, resolve_path_clip},
+    traits::{Motion, PaintClip, PaintEffects, PaintTransform, filter_moved, resolve_path_clip},
 };
 
-/// The effect entries one node pushed in a content, and the origin it
-/// painted at.
+/// The effect entries one node pushed in a content, the origin it painted at and what the walk
+/// read of its effects there, which no patch of them changes.
 #[derive(Clone, Debug)]
 pub(super) struct EffectSlots {
-    pub(super) indices: SmallVec<[EntryIndex; 3]>,
+    pub(super) indices: SmallVec<[EntryIndex; OWN_EFFECTS]>,
     pub(super) origin: Offset,
+    pub(super) reach: OwnReach,
 }
 
+/// The most effects a node states: an opacity, a clip, a filter and a transform.
+pub(super) const OWN_EFFECTS: usize = 4;
+
 /// Adds to `layers` the layers a node pushes for its OWN effects, in push order (outermost
-/// first: opacity, clip, transform), built from the single
+/// first: opacity, clip, filter, transform), built from the single
 /// [`PaintEffects`] value the paint walk reads off the node.
 ///
 /// One value in, two callers, deliberately: the paint walk pushes these
@@ -31,11 +36,11 @@ pub(super) struct EffectSlots {
 /// without painting. Two copies of this construction would drift, and the
 /// drift would be a wrong-looking layer on a frame no test paints.
 ///
-/// `origin` matters to the clip and the transform, not the opacity: both a
-/// clip shape and a transform matrix are reported in the node's LOCAL
+/// `origin` matters to the clip, an image filter's transform and the transform, not the opacity: a
+/// clip shape, a filter's map and a transform matrix are reported in the node's LOCAL
 /// coordinates while every run inside the layer space carries the
-/// accumulated origin, so both are conjugated by it ([`clip_layer`] for the
-/// clip, [`conjugate`] for the transform). The opacity layer is
+/// accumulated origin, so each is conjugated by it ([`clip_layer`] for the
+/// clip, [`filter_moved`] for the filter, [`conjugate`] for the transform). The opacity layer is
 /// origin-independent (always `Offset::ZERO`), which is why an alpha-only
 /// update is correct no matter where the node sits.
 pub(super) fn own_effect_layers(
@@ -43,23 +48,33 @@ pub(super) fn own_effect_layers(
     origin: Offset,
     layers: &mut impl Extend<Effect>,
 ) {
-    if let Some(opacity) = effects.opacity {
-        layers.extend(Some(Effect::from(OpacityLayer::with_offset(
-            opacity.alpha(),
+    if let Some(fade) = effects.fade {
+        layers.extend(Some(Effect::from(OpacityLayer::tracked(
+            fade,
+            Offset::ZERO,
+        ))));
+    } else if let Some(opacity) = effects.opacity {
+        layers.extend(Some(Effect::from(OpacityLayer::group(
+            opacity.composite(),
             Offset::ZERO,
         ))));
     }
     if let Some(clip) = effects.clip {
         layers.extend(Some(clip_layer(clip, origin)));
     }
+    if let Some(filter) = effects.filter {
+        layers.extend(Some(filter.layer(origin)));
+    }
     if let Some(track) = effects.track {
-        // The translation the track states is in the parent's space, so it commutes with the
-        // conjugation by `origin`: the layer is the conjugated matrix moved along the track
-        // (ADR-0439 §2).
+        // The track is a motion of the node's own space, as the matrix is, so both are placed
+        // at `origin` (ADR-0439 §2).
         let base = effects.transform.map_or(Matrix4::IDENTITY, |transform| {
             conjugate(*transform.matrix(), origin)
         });
-        layers.extend(Some(Effect::from(TransformLayer::tracked(base, track))));
+        layers.extend(Some(Effect::from(TransformLayer::tracked(
+            base,
+            track.placed_at(origin),
+        ))));
     } else if let Some(transform) = effects.transform {
         // Same math and same reason as the per-child `PushTransform` fragment
         // op (RenderFlow and friends).
@@ -101,27 +116,6 @@ pub(super) fn conjugate(
     }
 }
 
-/// A backdrop filter recorded in a node's local space, moved into the space
-/// of a layer that draws the node at `origin`: a transform filter's focal
-/// point stays where the node put it. A move that leaves the transform
-/// non-finite keeps the filter as recorded, so nothing non-finite reaches
-/// the scene.
-fn backdrop_filter_at(
-    filter: flui_painting::paint::ImageFilter,
-    origin: Offset,
-) -> flui_painting::paint::ImageFilter {
-    if origin == Offset::ZERO {
-        return filter;
-    }
-    match filter.try_translated(origin) {
-        Ok(moved) => moved,
-        Err(error) => {
-            tracing::warn!(?origin, %error, "a backdrop filter's transform could not follow its node");
-            filter
-        }
-    }
-}
-
 /// Maps a recorded effect-layer scope onto its `flui-layer` layer.
 ///
 /// Scope shapes/bounds are recorded in the node's LOCAL coordinates, while
@@ -133,14 +127,14 @@ fn backdrop_filter_at(
 /// parent origin would apply at the layer's (0,0) instead of the node's
 /// position.
 ///
-/// Always a real layer today; lowering non-composited clips back into
-/// canvas clips inside a picture is a composer-side optimization
-/// gated on the `needs_compositing` bits — correctness is identical
+/// Always a real layer today; lowering a clip that needs no layer back into
+/// a canvas clip inside a picture is a composer-side optimization:
+/// correctness is identical
 /// either way, so the recording API does not expose the choice.
 pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
     match scope {
         FragmentScope::Opacity(opacity) => {
-            Effect::from(OpacityLayer::with_offset(opacity.alpha(), Offset::ZERO))
+            Effect::from(OpacityLayer::group(opacity.composite(), Offset::ZERO))
         }
         FragmentScope::Clip(clip) => clip_layer(clip, origin),
         FragmentScope::ShaderMask {
@@ -159,7 +153,7 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
             group,
         } => Effect::from(
             BackdropFilterLayer::new(
-                backdrop_filter_at(filter, origin),
+                filter_moved(filter, origin),
                 blend_mode,
                 bounds.translate_offset(origin),
             )

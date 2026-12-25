@@ -11,7 +11,7 @@ use flui_painting::{
     styling::Color,
 };
 
-use crate::{frame::encoder::GpuWork, painter::FramePainter};
+use crate::{device::encoder::GpuWork, painter::FramePainter};
 
 fn pixel_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let idx = ((y * width + x) * 4) as usize;
@@ -85,13 +85,16 @@ fn analytic_sdf_lines_render_butt_square_round_caps_and_anisotropic_hairlines() 
         .expect("render sdf lines");
     let bytes = capture.read_rgba().expect("read sdf lines rgba");
 
+    let gpu = capture.counters().gpu;
     assert_eq!(
-        capture.counters().gpu,
+        gpu,
         GpuWork::default()
             .render_passes(1)
             .pipeline_binds(1)
             .bind_group_binds(1)
-            .draws(1),
+            .draws(1)
+            .bind_group_creations(1)
+            .uploaded_bytes(gpu.uploaded_bytes),
         "background rect + all 7 SDF lines (AA, aliased, Butt, Square, Round, hairlines) must coalesce into 1 draw"
     );
 
@@ -320,19 +323,21 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
 
     // 2. Rollback under the SAME `ClipRRect` as a preceding `draw_image` (extending an
     //    existing `DrawRun::CachedImage` range) AND under a fresh `ClipRRect` (interning a new
-    //    `ClipTable` entry), plus overflow when `ClipTable` is full (`MAX_SEGMENT_CLIPS = 64`).
+    //    `ClipTable` entry), plus overflow when `ClipTable` is full (`MAX_SEGMENT_CLIPS`).
     let ulp_boundary = (2.0_f64).powi(57) - 16.0;
     {
         let domain = std::sync::Arc::clone(renderer.context().domain());
         let mut p = FramePainter::with_domain(domain, wgpu::TextureFormat::Rgba8Unorm, (64, 64));
-        let cache = p.texture_cache_mut();
         let mut segment = Box::new(crate::record::command_ir::DrawSegment::default());
         let mut order = Vec::new();
         let mut pool = crate::record::batches::SegmentPool::new();
+        let mut ramps = crate::record::ramps::Ramps::default();
         let mut target = crate::record::batches::RecordTarget {
             segment: &mut segment,
             order: &mut order,
             pool: &mut pool,
+            ramps: &mut ramps,
+            blends: crate::shaders::keys::BlendSources::Two,
         };
         let mut state = crate::record::state_stack::GpuStateStack::new();
 
@@ -342,7 +347,7 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
         crate::record::batches::DrawBatcher::draw_image(
             &mut target,
             &state,
-            cache,
+            p.resources_mut().texture_cache_and_memory_mut(),
             &icon_img,
             Rect::from_xywh(8.0, 8.0, 16.0, 16.0),
             flui_painting::paint::BlendMode::SrcOver,
@@ -358,7 +363,7 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
         crate::record::batches::DrawBatcher::draw_image_repeat(
             &mut target,
             &state,
-            cache,
+            p.resources_mut().texture_cache_and_memory_mut(),
             &tile_img,
             Rect::from_ltrb(ulp_boundary, 0.0, (2.0_f64).powi(57) + 32.0, 16.0),
             ImageRepeat::RepeatX,
@@ -387,7 +392,7 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
         crate::record::batches::DrawBatcher::draw_image_repeat(
             &mut target,
             &state,
-            cache,
+            p.resources_mut().texture_cache_and_memory_mut(),
             &tile_img,
             Rect::from_ltrb(ulp_boundary, 0.0, (2.0_f64).powi(57) + 32.0, 16.0),
             ImageRepeat::RepeatX,
@@ -401,15 +406,15 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
         );
     }
 
-    // Full clip table (`63` distinct rounded clips + slot 0 = `64 == MAX_SEGMENT_CLIPS`) followed
-    // by a 64th clip and a stalling repeat: must seal before checkpointing and never panic in `visit_scissors`!
+    // Full clip table (a distinct rounded clip in every entry but that of no clip) followed
+    // by one clip more and a stalling repeat: must seal before checkpointing and never panic in `visit_scissors`!
     let mut full_clip_canvas = Canvas::new();
     full_clip_canvas.draw_image(icon_img, Rect::from_xywh(8.0, 8.0, 16.0, 16.0), None);
-    for i in 1..=63_u32 {
+    for i in 1..crate::record::clip_table::MAX_SEGMENT_CLIPS as u32 {
         full_clip_canvas.save();
         full_clip_canvas.clip_rrect(RRect::from_rect_circular(
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
-            f64::from(i) * 0.25,
+            f64::from(i) * 0.15,
         ));
         full_clip_canvas.draw_rect(
             Rect::from_xywh(40.0, 40.0, 4.0, 4.0),

@@ -11,30 +11,35 @@
 //! imperatively push and pop it.
 
 use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect, Size};
-use flui_layer::Motion;
-use flui_painting::paint::{Clip, Path};
+use flui_layer::{GroupComposite, Motion, MotionTrack, TrackTime};
+use flui_painting::paint::{BlendMode, Clip, Path};
 
-use flui_interaction::pointer::PathClipTarget;
+use flui_interaction::pointer::{
+    InteractionDispatchError, PathClipTarget, read_path_clip_target, resolve_path_clip_target,
+};
+
+use super::PaintFilter;
 
 /// A node's own paint effects, in the order they wrap the node's content.
 ///
-/// # Nesting is fixed on the type, outermost first: `opacity`, `clip`,
+/// # Nesting is fixed on the type, outermost first: `opacity`, `clip`, `filter`,
 /// then `transform`
 ///
-/// Transform is innermost by necessity: [`Self::opacity`] and
-/// [`Self::clip`] are both stated in the node's own coordinate space, and
+/// Transform is innermost by necessity: [`Self::opacity`], [`Self::clip`]
+/// and [`Self::filter`] are stated in the node's own coordinate space, and
 /// the transform maps a child's space into that space — anything placed
 /// inside the transform would be read in the child's (possibly scaled)
-/// coordinates instead. Opacity is outermost because it is a
-/// coordinate-free group alpha over everything the node contributes: it
-/// commutes with both a clip and a transform, so putting it outside
-/// matches every producer that combines opacity with either.
+/// coordinates instead. The filter is inside the clip, so that a blur does
+/// not spill past the node's clip and a tint of transparent pixels fills the
+/// clip and no more. Opacity is outermost because it is a group alpha over
+/// everything the node contributes: it fades the picture the filter finished
+/// (ADR-0447 §2). It commutes with the clip only under a mode that keeps what is
+/// behind a transparent group: one that does not reaches all the clips above the
+/// node allow, which the node's own clip does not bound.
 ///
-/// A node that needs opacity *inside* a future filter or mask (once those
-/// fields exist) expresses that by introducing a child node for the
-/// filtered content, exactly as it would with any other layer ordering —
-/// never by reordering the fields on this type. A node that genuinely
-/// needs a different nesting keeps that scope in `paint` instead of
+/// A node that needs opacity *inside* a filter, or a blur that spills past
+/// its clip, says so with another node and never by reordering the fields
+/// on this type. A node that genuinely needs a different nesting keeps that scope in `paint` instead of
 /// reaching for this value, and forgoes the update-only path for it.
 ///
 /// # `Clip::None` is still a layer
@@ -69,7 +74,7 @@ use flui_interaction::pointer::PathClipTarget;
 ///
 /// # Size
 ///
-/// Small enough to return by value (≈128 bytes): built once per node per
+/// Small enough to return by value (344 bytes at most): built once per node per
 /// read and consumed by move, never stored.
 ///
 /// # Examples
@@ -89,15 +94,25 @@ use flui_interaction::pointer::PathClipTarget;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct PaintEffects {
-    /// Coordinate-free group opacity applied over everything this node
-    /// paints, including its clip and transform. `None` means the node
-    /// contributes no opacity layer.
+    /// The group everything this node paints is composited as, its clip,
+    /// filter and transform included: an alpha and a blend mode. `None` means
+    /// the node contributes no group of its own.
     pub opacity: Option<PaintOpacity>,
+
+    /// The track the alpha of the node's group follows, source-over, in place of
+    /// [`Self::opacity`] (ADR-0439 §2). Shared as [`Self::track`] is.
+    pub fade: Option<std::sync::Arc<MotionTrack>>,
 
     /// The clip scope this node opens around its content, in the node's
     /// own (pre-transform) coordinate space. `None` means the node opens
     /// no clip layer.
     pub clip: Option<PaintClip>,
+
+    /// The filter over everything this node paints, in the node's own space, inside its clip.
+    /// `None` means the node opens no filter layer. A filter that changes no pixel keeps its
+    /// layer, so an animation through it changes no structure, and the engine opens no group for
+    /// it.
+    pub filter: Option<PaintFilter>,
 
     /// The transform this node applies to its content, mapping the
     /// node's children into the node's own space. `None` means the node
@@ -105,7 +120,7 @@ pub struct PaintEffects {
     /// states (ADR-0425 §2).
     pub transform: Option<PaintTransform>,
 
-    /// The track the node's transform follows: a translation in the node's parent's space,
+    /// The track the node's transform follows: a motion in the node's own space,
     /// applied over [`Self::transform`] or, without one, alone (ADR-0439 §2). The scene
     /// carries it on the node's transform layer, which the raster side samples at each tick;
     /// the node answers the same track from `hit_test_transform`. Shared, so stating it
@@ -113,12 +128,16 @@ pub struct PaintEffects {
     pub track: Option<std::sync::Arc<flui_layer::TransformTrack>>,
 }
 
+const _: () = assert!(size_of::<PaintEffects>() <= 352);
+
 impl PaintEffects {
-    /// No effects: the node contributes no opacity, clip, or transform
+    /// No effects: the node contributes no opacity, clip, filter, or transform
     /// layer of its own.
     pub const NONE: Self = Self {
         opacity: None,
+        fade: None,
         clip: None,
+        filter: None,
         transform: None,
         track: None,
     };
@@ -144,6 +163,13 @@ impl PaintEffects {
         self
     }
 
+    /// Returns `self` with [`Self::filter`] set.
+    #[must_use]
+    pub fn with_filter(mut self, filter: PaintFilter) -> Self {
+        self.filter = Some(filter);
+        self
+    }
+
     /// Returns `self` with [`Self::transform`] set.
     ///
     /// Not `const fn`: kept symmetric with [`Self::with_clip`] rather
@@ -152,6 +178,32 @@ impl PaintEffects {
     pub fn with_transform(mut self, transform: PaintTransform) -> Self {
         self.transform = Some(transform);
         self
+    }
+
+    /// The matrix the node's content is drawn under: [`Self::transform`], moved to where
+    /// [`Self::track`] comes to rest, since a coordinate query names no time (ADR-0439 §4). `None`
+    /// without either.
+    pub(crate) fn matrix_at_rest(&self) -> Option<Matrix4> {
+        self.tracked_matrix(TrackTime::REST)
+            .or_else(|| self.transform.map(|transform| *transform.matrix()))
+    }
+
+    /// The matrix the node's content is drawn under at `at` while [`Self::track`] moves it;
+    /// `None` without a track.
+    pub(crate) fn tracked_matrix(&self, at: TrackTime) -> Option<Matrix4> {
+        let moved = self.track.as_ref()?.matrix_at(at);
+        Some(self.transform.map_or(moved, |base| moved * *base.matrix()))
+    }
+
+    /// The alpha the window shows the node's group at, at `at`: that of [`Self::fade`] then, or of
+    /// [`Self::opacity`].
+    pub(crate) fn shown_alpha(&self, at: TrackTime) -> f64 {
+        let group = match (&self.fade, self.opacity) {
+            (Some(fade), _) => PaintOpacity::new(fade.evaluate(at).value),
+            (None, Some(group)) => group,
+            (None, None) => return 1.0,
+        };
+        group.composite().shown_alpha()
     }
 }
 
@@ -199,33 +251,61 @@ impl PaintTransform {
     }
 }
 
-/// A node's own group opacity, expressed as a paint effect.
+/// A node's own group, expressed as a paint effect: the alpha and the blend mode everything the
+/// node paints is composited with, once.
 ///
-/// Alpha remains continuous until the compositor's output conversion.
-/// Construction guarantees a finite value in `0.0..=1.0`, so equality is
-/// reflexive and callers cannot publish an invalid effect.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// [`Self::new`] states an alpha, source-over. [`Self::with_blend`] and [`Self::isolated`] state
+/// the rest of the [`GroupComposite`] the group's layer holds, which answers every question about
+/// it (ADR-0447 §3).
+///
+/// ```
+/// use flui_painting::paint::BlendMode;
+/// use flui_rendering::traits::PaintOpacity;
+///
+/// let shade = PaintOpacity::new(0.4).with_blend(BlendMode::Multiply);
+/// assert_eq!(shade.alpha(), 0.4);
+/// assert_eq!(shade.composite().blend(), BlendMode::Multiply);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PaintOpacity {
-    alpha: f64,
+    composite: GroupComposite,
 }
 
-// The private field is always finite; NaN is never representable.
-impl Eq for PaintOpacity {}
-
 impl PaintOpacity {
-    /// Creates a group opacity, clamping to `0.0..=1.0`.
+    /// Creates a group opacity, source-over, clamping to `0.0..=1.0`.
     ///
     /// NaN and negative values become zero; positive infinity becomes one.
     /// Both zero signs are canonicalized to positive zero.
     #[must_use]
     pub const fn new(alpha: f64) -> Self {
-        let alpha = if alpha > 0.0 {
-            if alpha < 1.0 { alpha } else { 1.0 }
-        } else {
-            0.0
-        };
-        Self { alpha }
+        Self {
+            composite: GroupComposite::new(alpha, BlendMode::SrcOver),
+        }
+    }
+
+    /// The same group composited in `mode` with what is behind it: the nearest group above it
+    /// that has a target of its own, or the page. An isolated group stays isolated.
+    #[must_use]
+    pub const fn with_blend(self, mode: BlendMode) -> Self {
+        let composite = GroupComposite::new(self.composite.alpha(), mode);
+        Self {
+            composite: if self.composite.is_isolated() {
+                composite.isolated()
+            } else {
+                composite
+            },
+        }
+    }
+
+    /// The same group over a target of its own, also at alpha 1: what blends inside it reads the
+    /// group and not the page. A parent that fades a blending child states it, so that the end
+    /// of the fade changes nothing but the alpha.
+    #[must_use]
+    pub const fn isolated(self) -> Self {
+        Self {
+            composite: self.composite.isolated(),
+        }
     }
 
     /// The normalized alpha applied to everything the node paints.
@@ -234,7 +314,13 @@ impl PaintOpacity {
     /// opacity instead of omitting its opacity effect.
     #[must_use]
     pub const fn alpha(self) -> f64 {
-        self.alpha
+        self.composite.alpha()
+    }
+
+    /// How the group is composited.
+    #[must_use]
+    pub const fn composite(self) -> GroupComposite {
+        self.composite
     }
 }
 
@@ -312,21 +398,72 @@ pub enum PaintClip {
     },
 }
 
-/// Resolves a [`PaintClip::PathTarget`] through the active owner lane.
-///
-/// On any resolution failure — no lane active (`InactiveRuntime`), an
-/// unregistered target — the clip degrades to the whole box: a rectangle
-/// path of `size` at the origin. That is the same degrade
-/// `RenderClip<Path>` performs for a token it cannot resolve, kept in one
-/// place so paint, hit-test and semantics agree.
-pub fn resolve_path_clip(target: PathClipTarget, size: Size) -> Path {
-    match flui_interaction::pointer::resolve_path_clip_target(target, size) {
-        Ok(path) => path,
-        Err(error) => {
-            tracing::debug!(?error, "path clip target resolution failed");
-            let mut path = Path::new();
-            path.add_rect(Rect::from_origin_size(Point::ZERO, size));
-            path
+impl PaintClip {
+    /// How content outside the clip is handled.
+    #[must_use]
+    pub const fn behavior(&self) -> Clip {
+        match self {
+            Self::Rect { behavior, .. }
+            | Self::RRect { behavior, .. }
+            | Self::RSuperellipse { behavior, .. }
+            | Self::Path { behavior, .. }
+            | Self::PathTarget { behavior, .. } => *behavior,
         }
     }
+
+    /// Whether `position` is inside the shape, whatever the behaviour. A [`Self::PathTarget`] is
+    /// read as the paint last drew it ([`read_path_clip`]).
+    #[must_use]
+    pub fn contains(&self, position: Point) -> bool {
+        match self {
+            Self::Rect { rect, .. } => rect.contains(position),
+            Self::RRect { rrect, .. } => rrect.contains(position),
+            Self::RSuperellipse { rsuperellipse, .. } => rsuperellipse.contains(position),
+            Self::Path { path, .. } => path.contains(position),
+            Self::PathTarget { target, size, .. } => {
+                read_path_clip(target.clone(), *size).contains(position)
+            }
+        }
+    }
+
+    /// A rectangle that holds the part of the shape inside a box of `size`, for a reader that
+    /// asks what is certainly cut. It may be larger than the shape: the bounds of a path are the
+    /// box, since its own would take a walk over its curves.
+    #[must_use]
+    pub fn approximate_bounds(&self, size: Size) -> Rect {
+        match self {
+            Self::Rect { rect, .. } => *rect,
+            Self::RRect { rrect, .. } => rrect.bounding_rect(),
+            Self::RSuperellipse { rsuperellipse, .. } => rsuperellipse.outer_rect(),
+            Self::Path { .. } | Self::PathTarget { .. } => {
+                Rect::from_origin_size(Point::ZERO, size)
+            }
+        }
+    }
+}
+
+/// The path of a [`PaintClip::PathTarget`] for a paint: the application's function is asked anew,
+/// through the active owner lane.
+///
+/// On any resolution failure (no lane active, an unregistered target) the clip degrades to the
+/// whole box, a rectangle path of `size` at the origin, as in [`read_path_clip`].
+#[must_use]
+pub fn resolve_path_clip(target: PathClipTarget, size: Size) -> Path {
+    given_or_whole_box(resolve_path_clip_target(target, size), size)
+}
+
+/// The path of a [`PaintClip::PathTarget`] for a reader beside the paint, a hit test or the bounds a
+/// `RenderPhysicalShape` answers for assistive technology: what the function gave
+/// the last paint for `size`, so that a pointer moving over the clip does not run it at each
+/// event ([`read_path_clip_target`]).
+#[must_use]
+pub fn read_path_clip(target: PathClipTarget, size: Size) -> Path {
+    given_or_whole_box(read_path_clip_target(target, size), size)
+}
+
+fn given_or_whole_box(given: Result<Path, InteractionDispatchError>, size: Size) -> Path {
+    given.unwrap_or_else(|error| {
+        tracing::debug!(?error, "path clip target resolution failed");
+        Path::rectangle(Rect::from_origin_size(Point::ZERO, size))
+    })
 }

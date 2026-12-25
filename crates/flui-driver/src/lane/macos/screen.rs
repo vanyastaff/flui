@@ -1,5 +1,5 @@
-//! Where an app's window sits on a macOS desktop, in the units the driver maps with, and which
-//! window the window server shows at a point.
+//! Where an app's window sits on a macOS desktop, in the units the driver maps with, and whether a
+//! click at a point reaches it.
 //!
 //! Every source the lane reads speaks one space: global display points with the origin at the top
 //! left of the main display and y growing downwards (the window list's bounds, the accessibility
@@ -53,6 +53,16 @@ impl PointRect {
     pub fn contains(&self, point: Point) -> bool {
         (self.x..self.x + self.width).contains(&point.x)
             && (self.y..self.y + self.height).contains(&point.y)
+    }
+}
+
+impl std::fmt::Display for PointRect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} x {} at ({}, {})",
+            self.width, self.height, self.x, self.y
+        )
     }
 }
 
@@ -197,13 +207,51 @@ impl WindowInfo {
     }
 }
 
-/// The window the window server shows at `point` among `windows`, listed front to back: the first
-/// that covers it and is not fully transparent.
-#[must_use]
-pub fn window_at(windows: &[WindowInfo], point: Point) -> Option<&WindowInfo> {
-    windows
-        .iter()
-        .find(|window| window.alpha > 0.0 && window.bounds.contains(point))
+/// Whether a click at `point` reaches the window `number` of the app `pid`, given `windows`, listed
+/// front to back.
+///
+/// The list says what covers a point, not what takes the mouse there: the Dock keeps a window of
+/// the whole screen above every app's (macOS 27), opaque in the list and passed through by every
+/// click outside its strip, and no key of the list tells the two apart. So where only other
+/// processes' windows are listed over the app's, `hit` is asked for the process the system would
+/// hit there. It is not asked where the list alone answers: the app's window is the first, is not
+/// there, or is under another window of the app, which the process would not tell from it.
+///
+/// # Errors
+///
+/// What has the point in the window's place, for people; none where nothing is there. A `hit` that
+/// names no process, or could not be asked, leaves the point to the window the list has in front.
+pub fn reaches(
+    windows: &[WindowInfo],
+    (pid, number): (i32, u32),
+    point: Point,
+    hit: impl FnOnce() -> Option<i32>,
+) -> Result<(), Option<String>> {
+    let there = || {
+        windows
+            .iter()
+            .filter(|window| window.alpha > 0.0 && window.bounds.contains(point))
+    };
+    let Some(first) = there().next() else {
+        return Err(None);
+    };
+    if first.number == number {
+        return Ok(());
+    }
+    if !there().any(|window| window.number == number) {
+        return Err(Some(first.describe()));
+    }
+    let mut over = there().take_while(|window| window.number != number);
+    if let Some(own) = over.clone().find(|window| window.pid == pid) {
+        return Err(Some(own.describe()));
+    }
+    match hit() {
+        Some(hit) if hit == pid => Ok(()),
+        hit => {
+            let taker = over.find(|window| Some(window.pid) == hit);
+            Err(Some(taker.unwrap_or(first).describe()))
+        }
+    }
 }
 
 /// The frontmost ordinary window among `windows`, listed front to back.

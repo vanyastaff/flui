@@ -13,15 +13,17 @@
 
 use std::rc::Rc;
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::interaction::FocusNode;
 use flui_sdk::platform::text_store::TextInputOptions;
 use flui_sdk::view::element::ElementKind;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::{TextFormFieldConfig, TextFormFieldCore};
-use flui_sdk::widgets::{AutovalidateMode, FormFieldHandle, TextEditingController};
+use flui_sdk::widgets::{AutovalidateMode, FieldLines, FormFieldHandle, TextEditingController};
 
 use crate::input_decorator::InputDecoration;
 use crate::text_field::TextField;
+use flui_sdk::view::handler::{event_callback, ref_callback};
 
 /// A Material [`TextField`] in a [`FormField<String>`].
 ///
@@ -34,6 +36,7 @@ use crate::text_field::TextField;
 pub struct TextFormField {
     config: TextFormFieldConfig,
     decoration: InputDecoration,
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for TextFormField {
@@ -41,7 +44,7 @@ impl std::fmt::Debug for TextFormField {
         f.debug_struct("TextFormField")
             .field("config", &self.config)
             .field("decoration", &self.decoration)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -49,19 +52,23 @@ impl TextFormField {
     /// A field editing `controller`; its initial value is the controller's
     /// text when the field mounts.
     #[must_use]
+    #[track_caller]
     pub fn new(controller: TextEditingController) -> Self {
         Self {
             config: TextFormFieldConfig::with_controller(controller),
             decoration: InputDecoration::default(),
+            site: CreationSite::here(),
         }
     }
 
     /// A field that owns its controller, starting at `value`.
     #[must_use]
+    #[track_caller]
     pub fn with_initial_value(value: impl Into<String>) -> Self {
         Self {
             config: TextFormFieldConfig::with_initial_value(value.into()),
             decoration: InputDecoration::default(),
+            site: CreationSite::here(),
         }
     }
 
@@ -84,30 +91,26 @@ impl TextFormField {
     /// Receive the text when the form saves, with the `&mut EventContext<'_>`
     /// passed to `FormHandle::save`.
     #[must_use]
+    #[track_caller]
     pub fn on_saved<F, R>(mut self, on_saved: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &String) -> R + 'static,
         R: EventOutcome,
     {
-        self.config.on_saved = Some(Rc::new(
-            move |ctx: &mut EventContext<'_>, value: &String| {
-                on_saved(ctx, value).report();
-            },
-        ));
+        self.config.on_saved = Some(ref_callback(on_saved));
         self
     }
 
     /// Called after the field resets, with the `&mut EventContext<'_>` passed to
     /// the reset.
     #[must_use]
+    #[track_caller]
     pub fn on_reset<F, R>(mut self, on_reset: F) -> Self
     where
         F: Fn(&mut EventContext<'_>) -> R + 'static,
         R: EventOutcome,
     {
-        self.config.on_reset = Some(Rc::new(move |ctx: &mut EventContext<'_>| {
-            on_reset(ctx).report();
-        }));
+        self.config.on_reset = Some(event_callback(on_reset));
         self
     }
 
@@ -147,6 +150,14 @@ impl TextFormField {
         self
     }
 
+    /// How many lines the input shows (default [`FieldLines::ONE`]); see
+    /// [`EditableText::lines`](flui_sdk::widgets::EditableText::lines).
+    #[must_use]
+    pub fn lines(mut self, lines: FieldLines) -> Self {
+        self.config.lines = lines;
+        self
+    }
+
     /// What the field asks of the input method and the on-screen keyboard
     /// (default [`TextInputOptions::TEXT`]).
     #[must_use]
@@ -165,14 +176,13 @@ impl TextFormField {
     /// Called with the dispatch's `&mut EventContext<'_>` and the text when Enter
     /// is pressed.
     #[must_use]
+    #[track_caller]
     pub fn on_submitted<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &str) -> R + 'static,
         R: EventOutcome,
     {
-        self.config.on_submitted = Some(Rc::new(move |ctx: &mut EventContext<'_>, text: &str| {
-            callback(ctx, text).report();
-        }));
+        self.config.on_submitted = Some(ref_callback(callback));
         self
     }
 
@@ -188,6 +198,10 @@ impl TextFormField {
 impl View for TextFormField {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 
@@ -227,6 +241,7 @@ impl ViewState<TextFormField> for TextFormFieldState {
                 .enabled(input.enabled)
                 .autofocus(input.autofocus)
                 .obscure_text(input.obscure_text)
+                .lines(input.lines)
                 .text_input(input.text_input)
                 .on_changed(input.on_changed());
             if let Some(node) = &input.focus_node {

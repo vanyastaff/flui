@@ -128,13 +128,13 @@ pub(crate) fn viewport_lays_out_forward_slivers_and_applies_content_dimensions()
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let root_id = owner.insert(Box::new(viewport));
     let first_id = owner
-        .insert_sliver_child_render_object(
+        .insert_child_render_object(
             root_id,
             Box::new(FixedSliver::new(70.0)) as BoxedSliverObject,
         )
         .expect("first sliver");
     let second_id = owner
-        .insert_sliver_child_render_object(
+        .insert_child_render_object(
             root_id,
             Box::new(FixedSliver::new(90.0)) as BoxedSliverObject,
         )
@@ -209,7 +209,7 @@ pub(crate) fn a_position_seeded_past_content_that_fits_is_clamped_by_its_first_l
                 };
                 let sliver_id = with_sliver.then(|| {
                     owner
-                        .insert_sliver_child_render_object(
+                        .insert_child_render_object(
                             root_id,
                             Box::new(FixedSliver::new(70.0)) as BoxedSliverObject,
                         )
@@ -285,6 +285,27 @@ pub(crate) fn a_position_applies_its_first_extents_although_they_equal_its_initi
     );
 }
 
+/// A position seeded with a NaN starts at zero, before any extents and after them: a NaN names no
+/// place, and no extents could clamp it into their range. An infinite seed names an end, which the
+/// first extents give.
+pub(crate) fn a_position_seeded_with_a_nan_starts_at_zero() {
+    for (seed, start, bounded) in [
+        (f64::NAN, 0.0, 0.0),
+        (f64::INFINITY, f64::INFINITY, 300.0),
+        (f64::NEG_INFINITY, f64::NEG_INFINITY, 0.0),
+    ] {
+        let (written, _writer) = ScrollPosition::with_writer(seed);
+        for (constructor, mut position) in [
+            ("fixed", ScrollPosition::fixed(seed)),
+            ("with_writer", written),
+        ] {
+            assert_eq!(position.pixels(), start, "{constructor}({seed})");
+            let _ = position.apply_content_dimensions(0.0, 300.0);
+            assert_eq!(position.pixels(), bounded, "{constructor}({seed}), bounded");
+        }
+    }
+}
+
 /// A sliver reports its painted area in its own paint coordinates; the
 /// viewport's scroll places it in the window.
 pub(crate) fn a_sliver_reports_its_painted_area_as_an_input_region() {
@@ -296,7 +317,7 @@ pub(crate) fn a_sliver_reports_its_painted_area_as_an_input_region() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let root_id = owner.insert(Box::new(viewport));
     owner
-        .insert_sliver_child_render_object(
+        .insert_child_render_object(
             root_id,
             Box::new(FixedSliver::new(70.0)) as BoxedSliverObject,
         )
@@ -304,7 +325,7 @@ pub(crate) fn a_sliver_reports_its_painted_area_as_an_input_region() {
     let mut reporting = FixedSliver::new(90.0);
     reporting.excludes_system_gestures = true;
     owner
-        .insert_sliver_child_render_object(root_id, Box::new(reporting) as BoxedSliverObject)
+        .insert_child_render_object(root_id, Box::new(reporting) as BoxedSliverObject)
         .expect("second sliver");
 
     let owner = laid_out(owner, root_id);
@@ -398,14 +419,14 @@ pub(crate) fn viewport_positions_first_sliver_for_axis_and_growth_matrix() {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let root_id = owner.insert(Box::new(viewport));
         let sliver_id = owner
-            .insert_sliver_child_render_object(
+            .insert_child_render_object(
                 root_id,
                 Box::new(FixedSliver::new(40.0)) as BoxedSliverObject,
             )
             .expect("sliver");
         if growth == GrowthDirection::Reverse {
             owner
-                .insert_sliver_child_render_object(
+                .insert_child_render_object(
                     root_id,
                     Box::new(FixedSliver::new(20.0)) as BoxedSliverObject,
                 )

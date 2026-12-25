@@ -122,7 +122,8 @@ impl GeometryProjection {
     }
 }
 
-fn pixel_context(presentation: &PresentationState) -> DevicePixelRatio {
+/// The scale `presentation`'s content is laid out for.
+pub(super) fn pixel_context(presentation: &PresentationState) -> DevicePixelRatio {
     presentation
         .renderer()
         .root_pipeline_owner()
@@ -483,10 +484,16 @@ impl UiRuntime {
 
     pub(crate) fn apply_preferences(&self, snapshot: SystemPreferencesSnapshot) {
         let motion_changed;
+        let saver_changed;
+        let smoothing_changed;
         {
             let current = self.preferences.borrow();
-            motion_changed = current.as_ref().and_then(|current| current.values.motion())
-                != snapshot.values.motion();
+            let before = current.as_ref().map(|current| &current.values);
+            motion_changed = before.and_then(|values| values.motion()) != snapshot.values.motion();
+            saver_changed =
+                before.and_then(|values| values.energy_saver()) != snapshot.values.energy_saver();
+            smoothing_changed = before.and_then(|values| values.text_smoothing())
+                != snapshot.values.text_smoothing();
             if let Some(current) = current.as_ref() {
                 assert!(
                     Rc::ptr_eq(&current.origin, &snapshot.origin),
@@ -520,7 +527,11 @@ impl UiRuntime {
             first_failure.contain(|| {
                 refresh(presentation, &snapshot.values, self.clock.now(), true);
             });
-            if motion_changed {
+            // The host tells the interval of a machine that saves energy, or does no more, with
+            // the window's next frame, and nothing else tells the tracks that move meanwhile.
+            let tracks_wait = saver_changed && presentation.tracks_move_each().is_some();
+            // The window's surface takes the stripes of its text with its next frame.
+            if motion_changed || tracks_wait || smoothing_changed {
                 // A redraw request runs contained so other presentations are refreshed.
                 first_failure.contain(|| self.request_redraw_for(presentation));
             }

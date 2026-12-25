@@ -3,12 +3,12 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use super::identity::Architecture;
 use super::signing::Signer;
 use crate::build::error::{BuildError, BuildResult};
+use crate::build::util::process::{rendered, run_captured};
 
 /// How long `makeappx` or `makemsix` may take to pack the layout.
 const PACK_DEADLINE: Duration = Duration::from_secs(600);
@@ -156,7 +156,7 @@ impl Packager {
 pub(super) fn pack(packager: &Packager, layout: &Path, package: &Path) -> BuildResult<()> {
     let args = packager.args(layout, package);
     let shown = rendered(packager.program(), &args);
-    run_tool(packager.program(), &args, &shown, None, PACK_DEADLINE)?;
+    run_captured(packager.program(), &args, &shown, None, PACK_DEADLINE)?;
     if package.is_file() {
         Ok(())
     } else {
@@ -180,58 +180,11 @@ pub(super) fn pack(packager: &Packager, layout: &Path, package: &Path) -> BuildR
 pub(super) fn sign(signtool: &Path, signer: &Signer, package: &Path) -> BuildResult<()> {
     let (args, shown_args) = signer.signtool_args(package);
     let shown = rendered(signtool, &shown_args);
-    run_tool(
+    run_captured(
         signtool,
         &args,
         &shown,
         signer.password().map(super::signing::Password::as_os_str),
         SIGN_DEADLINE,
     )
-}
-
-/// `program` and `args` as one line, for a message.
-fn rendered(program: &Path, args: &[OsString]) -> String {
-    std::iter::once(program.as_os_str())
-        .chain(args.iter().map(OsString::as_os_str))
-        .map(OsStr::to_string_lossy)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Run `program` with `args` under `deadline`; a failure is reported as
-/// `shown`, with what the tool printed (`makeappx` prints its errors on
-/// stdout), `secret` cut from it wherever the tool echoed it.
-fn run_tool(
-    program: &Path,
-    args: &[OsString],
-    shown: &str,
-    secret: Option<&OsStr>,
-    deadline: Duration,
-) -> BuildResult<()> {
-    crate::ui::debug(format!("running: {shown}"));
-    let output = crate::proc::output_with_timeout(Command::new(program).args(args), deadline)
-        .map_err(|error| BuildError::CommandFailed {
-            command: shown.to_owned(),
-            exit_code: -1,
-            stderr: error.to_string(),
-        })?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let mut printed = [output.stdout, output.stderr]
-        .iter()
-        .map(|stream| String::from_utf8_lossy(stream).trim().to_owned())
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    if let Some(secret) = secret.map(OsStr::to_string_lossy)
-        && !secret.is_empty()
-    {
-        printed = printed.replace(secret.as_ref(), "<password>");
-    }
-    Err(BuildError::CommandFailed {
-        command: shown.to_owned(),
-        exit_code: output.status.code().unwrap_or(-1),
-        stderr: printed,
-    })
 }

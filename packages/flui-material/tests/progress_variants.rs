@@ -27,7 +27,7 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Alternative, ControlSpec, Directionality, GestureAlternatives, RefreshController,
+    Alternative, Column, ControlSpec, Directionality, GestureAlternatives, RefreshController,
     RefreshIndicator, RefreshIntent, ScrollController, ScrollView, SingleChildScrollView, SizedBox,
 };
 use flui_testing::a11y::Role;
@@ -285,6 +285,50 @@ pub fn linear_gap_and_stop() {
         circles(&drawn(&mut t), primary).is_empty(),
         "unknown work has no end to mark"
     );
+}
+
+/// A linear indicator states how far it draws, the stop dot of one lower than the dot included
+/// (a build with debug assertions refuses a bound it leaves), so one out of view is measured
+/// without a canvas.
+///
+/// Fails against a bound of the indicator's box, and against a painter that states none.
+pub fn linear_states_its_bound() {
+    let (primary, _) = colors();
+    let bar = |value: f64| LinearProgressIndicator::new().value(Some(value));
+    for direction in [TextDirection::Ltr, TextDirection::Rtl] {
+        let mut t = mount(bar(0.25), WIDTH, 2.0, direction);
+        let across = if direction == TextDirection::Ltr {
+            238.0
+        } else {
+            2.0
+        };
+        assert_eq!(circles(&drawn(&mut t), primary), [(across, 1.0, 2.0)]);
+        t.finish();
+    }
+    // One of no width draws nothing, its stop included, and any other draws its bar.
+    for (width, draws) in [(0.0, false), (0.5, true)] {
+        let narrow = Constrain::tight(Size::new(width, 4.0)).child(bar(0.25));
+        let mut t = mount(narrow, WIDTH, 4.0, TextDirection::Ltr);
+        assert_eq!(!drawn(&mut t).is_empty(), draws, "{width} px wide");
+        t.finish();
+    }
+
+    let page = |value: f64| {
+        let below = Column::new(vec![
+            SizedBox::new(WIDTH, 400.0).boxed(),
+            bar(value).boxed(),
+        ]);
+        themed(
+            SingleChildScrollView::new().child(below),
+            TextDirection::Ltr,
+        )
+    };
+    let mut t = Tester::mount_in(page(0.25), TestWindow::new(WindowSpec::new(240, 100)));
+    let window = t.measure(|t| t.replace_root(page(0.5)));
+    let work = window.report().expect("the window stands").pipeline;
+    assert!(work.nodes_measured > 0, "{work:?}");
+    assert_eq!(work.canvases_measured, 0, "{work:?}");
+    t.finish();
 }
 
 /// A determinate circular indicator: the active arc clockwise from 12 o'clock and the track

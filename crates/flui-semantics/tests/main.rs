@@ -7,14 +7,20 @@
 )]
 #[path = "actionability.rs"]
 mod actionability;
+#[path = "agent_tree.rs"]
+mod agent_tree;
 #[path = "announce.rs"]
 mod announce;
+#[path = "arguments.rs"]
+mod arguments;
 #[path = "assistive_focus.rs"]
 mod assistive_focus;
 #[path = "audit.rs"]
 mod audit;
 #[path = "delta.rs"]
 mod delta;
+#[path = "derive.rs"]
+mod derive;
 #[path = "dirty_room.rs"]
 mod dirty_room;
 #[path = "fixture.rs"]
@@ -25,8 +31,12 @@ mod identifier;
 mod identity_source;
 #[path = "incremental_flush.rs"]
 mod incremental_flush;
+#[path = "kept_nodes.rs"]
+mod kept_nodes;
 #[path = "locate.rs"]
 mod locate;
+#[path = "moved_content.rs"]
+mod moved_content;
 #[path = "reading_order.rs"]
 mod reading_order;
 #[path = "route_change.rs"]

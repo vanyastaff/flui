@@ -115,11 +115,12 @@ pub mod testing;
 
 pub use alignment::{Alignment, AlignmentDirectional, AlignmentGeometry};
 pub use box_fit::{BoxFit, BoxShape, FittedSizes};
-pub use canvas::Canvas;
+pub use canvas::{Canvas, Measured, MeasuringCanvas, Recorded, RecordingCanvas};
 pub use display_list::{
-    BlurSigma, CommandValues, DamageExtent, DisplayList, DrawCommand, DrawCommandBuf, DrawCommands,
-    DrawOp, FontBlob, FontFace, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects,
-    NonFiniteOps, Payload, PayloadId, ShapedGlyph, ShapedParagraph, ShapedRun, SpatialPlacement,
+    BlurSigma, BoxShadowSide, CommandValues, DamageExtent, DisplayList, DrawCommand,
+    DrawCommandBuf, DrawCommands, DrawOp, FontBlob, FontFace, GlyphFill, GridPlacement,
+    ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
+    PlacedGradient, RefusedOps, ShapedGlyph, ShapedParagraph, ShapedRun, SpatialPlacement,
     SpriteAtlas, TexturePlacement, VertexMesh,
 };
 pub use error::RegisterFontError;
@@ -130,7 +131,8 @@ pub use text_layout::{
     SystemFallback, TextContext, TextLayoutError, TextLayoutResult,
 };
 pub use text_painter::{
-    Invalidation, RetiredTextSizingCohort, TextMeasurement, TextMeasurementError, TextPainter,
-    TextPreparationPendingError, TextResolvedSize, TextSizing, TextSizingAdmission,
-    TextSizingAdmissionError, TextSizingCohort, TextSizingConflict, TextSizingSource,
+    Invalidation, LineLayouts, LongTextPainter, RetiredTextSizingCohort, TextConstraints,
+    TextMeasurement, TextMeasurementError, TextPainter, TextPreparationPendingError,
+    TextResolvedSize, TextSizing, TextSizingAdmission, TextSizingAdmissionError, TextSizingCohort,
+    TextSizingConflict, TextSizingKind, TextSizingSource,
 };

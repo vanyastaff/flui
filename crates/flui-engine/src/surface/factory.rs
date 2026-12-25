@@ -9,58 +9,22 @@
 //! wgpu sees the target.
 //!
 //! The factory is owner-local: it is built on an [`Rc`], so code that makes a
-//! surface on the raster thread does not compile. That is where the Apple and
-//! Android targets answer `Unavailable`. The surface it makes is `Send` and
-//! travels to the executor in a `RasterCommand::Attach` or `Restore`.
+//! surface on a window from the raster thread does not compile. That is where the
+//! Apple and Android targets answer `Unavailable`. The surface it makes is `Send`
+//! and travels to the executor in a `RasterCommand::Attach` or `Restore`, with the
+//! layers of a window composed of them, whose surfaces the slot makes
+//! (`surface::layers`, ADR-0500).
 
 use std::{fmt, rc::Rc, sync::Arc};
 
 use flui_platform::{DisplayConnection, SurfaceTarget};
-use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle};
 
 use crate::{
     error::{Error, Result},
+    surface::layers::{HeldSurface, LayeredChains},
     surface::lease::{SurfaceLease, probe_target},
     surface::target::WindowTarget,
 };
-
-/// The host's display connection as wgpu's instance holds it: one clone of the
-/// host's `Arc`, kept for the instance's life.
-pub(crate) struct HeldDisplay(pub(crate) Arc<dyn DisplayConnection>);
-
-impl fmt::Debug for HeldDisplay {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("HeldDisplay")
-    }
-}
-
-impl HasDisplayHandle for HeldDisplay {
-    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-        self.0.display_handle()
-    }
-}
-
-/// The instance descriptor of one backend attempt over `display`: made on the
-/// display when it answers one, without a display when it answers none (a
-/// headless host), which only offscreen slots and no window can use.
-pub(crate) fn instance_descriptor(
-    display: &Arc<dyn DisplayConnection>,
-    backends: wgpu::Backends,
-    backend_options: wgpu::BackendOptions,
-) -> wgpu::InstanceDescriptor {
-    let base = if display.display_handle().is_ok() {
-        wgpu::InstanceDescriptor::new_with_display_handle(Box::new(HeldDisplay(Arc::clone(
-            display,
-        ))))
-    } else {
-        wgpu::InstanceDescriptor::new_without_display_handle()
-    };
-    wgpu::InstanceDescriptor {
-        backends,
-        backend_options,
-        ..base
-    }
-}
 
 /// `target` as the surface lease holds it, after the checks every surface
 /// passes before wgpu sees it: the target answers its handles, and its
@@ -146,7 +110,12 @@ impl SurfaceFactory {
             .instance
             .create_surface(Arc::clone(&leased))
             .map_err(Error::surface_creation)?;
-        Ok(PendingSurface::new(leased, target, surface))
+        Ok(PendingSurface::new(
+            leased,
+            target,
+            (surface, &self.parts.instance),
+            self.parts.display.waits_for_room(),
+        ))
     }
 }
 
@@ -156,9 +125,11 @@ impl SurfaceFactory {
 /// [`RasterCommand::Restore`](crate::executor::RasterCommand::Restore).
 pub struct PendingSurface {
     /// The surface and the target it needs (ADR-0063): the surface drops first.
-    pub(crate) lease: SurfaceLease<wgpu::Surface<'static>>,
+    pub(crate) lease: SurfaceLease<HeldSurface>,
     /// The same target, which the slot tells before each present.
     pub(crate) target: Arc<dyn SurfaceTarget>,
+    /// What the surfaces on the window's layers are made on.
+    pub(crate) instance: wgpu::Instance,
 }
 
 static_assertions::assert_impl_all!(PendingSurface: Send);
@@ -175,12 +146,21 @@ impl PendingSurface {
     pub(crate) fn new(
         leased: Arc<dyn WindowTarget>,
         target: Arc<dyn SurfaceTarget>,
-        surface: wgpu::Surface<'static>,
+        (surface, instance): (wgpu::Surface<'static>, &wgpu::Instance),
+        host_waits: bool,
     ) -> Self {
+        let held = HeldSurface::on_window(surface);
         Self {
-            lease: SurfaceLease::from_parts(leased, surface, target.frame_pacing()),
+            lease: SurfaceLease::from_parts(leased, held, target.frame_pacing(), host_waits),
             target,
+            instance: instance.clone(),
         }
+    }
+
+    /// The layers of the window, where its swap chains go on layers: asked on the
+    /// thread that presents, once the layers of the surface before are dropped.
+    pub(crate) fn layers(&self, adapter: &wgpu::Adapter) -> Option<LayeredChains> {
+        LayeredChains::of(&self.target, &self.instance, adapter)
     }
 }
 
@@ -221,7 +201,9 @@ mod tests {
         }
     }
 
-    struct Display(Option<Handle>);
+    /// A display connection, and whether its host waits for the room of a swap
+    /// chain.
+    struct Display(Option<Handle>, bool);
 
     impl HasDisplayHandle for Display {
         fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
@@ -231,7 +213,11 @@ mod tests {
         }
     }
 
-    impl DisplayConnection for Display {}
+    impl DisplayConnection for Display {
+        fn waits_for_room(&self) -> bool {
+            self.1
+        }
+    }
 
     /// A window on `display`; `None` for a window whose handle is gone.
     struct Window {
@@ -305,7 +291,7 @@ mod tests {
             ),
         ];
         for (name, display, target, expected) in cases {
-            let display: Arc<dyn DisplayConnection> = Arc::new(Display(display));
+            let display: Arc<dyn DisplayConnection> = Arc::new(Display(display, false));
             let factory = SurfaceFactory::new(
                 wgpu::Instance::new(wgpu::InstanceDescriptor {
                     backends: wgpu::Backends::empty(),
@@ -323,8 +309,35 @@ mod tests {
             assert_eq!(found, expected, "{name}");
         }
         assert!(
-            checked_target(&Display(Some(ours)), &window(ours, Some(7))).is_ok(),
+            checked_target(&Display(Some(ours), false), &window(ours, Some(7))).is_ok(),
             "a window on the factory's display passes the checks"
         );
+    }
+
+    /// One party waits for a chain's room: where the display's host does, its
+    /// instance makes chains that do not, and every surface made for it asks for
+    /// the chain's signal to hand over (ADR-0495); elsewhere the chain waits as a
+    /// frame takes its texture.
+    ///
+    /// Red-check: make the instance wait whatever the host says, and each present
+    /// of a Win32 window needs room twice.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_chains_room_is_waited_for_by_its_host_or_by_the_chain() {
+        use crate::device::recipe::dx12_options;
+        use wgpu::Dx12UseFrameLatencyWaitableObject::{DontWait, Wait};
+
+        let ours = Handle::Xlib(0);
+        for (host_waits, chain) in [(true, DontWait), (false, Wait)] {
+            let display: Arc<dyn DisplayConnection> = Arc::new(Display(Some(ours), host_waits));
+            assert_eq!(
+                dx12_options(display.waits_for_room()).latency_waitable_object,
+                chain
+            );
+            let surface = crate::testing::noop_surface_factory(display)
+                .create(window(ours, Some(7)))
+                .expect("a no-op surface");
+            assert_eq!(surface.lease.host_waits(), host_waits);
+        }
     }
 }

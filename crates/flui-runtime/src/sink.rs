@@ -10,7 +10,7 @@
 use std::num::NonZeroUsize;
 
 use flui_foundation::{FrameEpoch, PresentationAddress};
-use flui_layer::ScenePublication;
+use flui_layer::{ScenePublication, TrackTime};
 
 /// What one submitted frame did, as the UI runtime's frame transaction needs to
 /// classify it: the behavioral buckets the UI runtime's submit arms distinguish,
@@ -52,14 +52,14 @@ use flui_layer::ScenePublication;
 pub enum SubmitVerdict {
     /// The frame rendered and reached `present()`.
     Presented,
-    /// The frame rendered successfully but had nothing to present — the
-    /// backend reported no damage — so no vsync block happened and the
+    /// The frame rendered successfully but had nothing to present: the
+    /// backend reported no damage, so no present paces the next frame and the
     /// caller's no-present fallback pacing applies. The work was genuinely
     /// finished; nothing is left to retry.
     NoPresent,
     /// The frame rendered successfully and then could not be shown: the
     /// backend owed content it had nowhere to put on screen (an occluded
-    /// surface, or one its owner had released). Also no vsync block, but
+    /// surface, or one its owner had released). No present paces the next frame either, but
     /// unlike [`Self::NoPresent`] the work was CONSUMED and never reached
     /// the screen — so the caller commits nothing (its tree and input regions
     /// wait for a frame that is shown) and retries it by publishing the same
@@ -125,6 +125,11 @@ pub struct FrameSettlement {
     /// Raster counters recorded while rendering the frame, when the backend
     /// produces them.
     pub counters: Option<flui_foundation::RasterCounters>,
+    /// What the GPU refused of the frame's work, when it refused any: the
+    /// runtime reports it as
+    /// [`FrameFailureKind::GpuFault`](crate::frame_failure::FrameFailureKind::GpuFault)
+    /// beside what the verdict asks for (ADR-0460 §2).
+    pub fault: Option<flui_foundation::GpuFault>,
 }
 
 impl FrameSettlement {
@@ -140,6 +145,7 @@ impl FrameSettlement {
             epoch,
             verdict,
             counters: None,
+            fault: None,
         }
     }
 
@@ -147,6 +153,13 @@ impl FrameSettlement {
     #[must_use]
     pub const fn counters(mut self, counters: Option<flui_foundation::RasterCounters>) -> Self {
         self.counters = counters;
+        self
+    }
+
+    /// Attaches what the GPU refused of the frame's work.
+    #[must_use]
+    pub const fn fault(mut self, fault: Option<flui_foundation::GpuFault>) -> Self {
+        self.fault = fault;
         self
     }
 }
@@ -164,6 +177,45 @@ pub enum Settled {
     /// No pending frame has the settlement's address and epoch (another runtime's, an earlier
     /// life's, one already settled): it was traced and ignored.
     Stale,
+}
+
+/// What a sink did with the motion tracks of the scene its window shows, in a frame of the
+/// window's ([`FrameSink::draw_tracks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "either the sink moves the tracks or the window's frames do; there is no third way"
+)]
+pub enum TracksDrawn {
+    /// Nothing: the sink draws them by its own clock, on the cadence each scene states, or
+    /// shows none.
+    OnCadence,
+    /// The window's frames move them.
+    InFrame {
+        /// What became of the scene the window showed.
+        redraw: TracksRedraw,
+        /// Whether a track is still on its way, so the window wants a frame at the next
+        /// refresh.
+        moving: bool,
+    },
+}
+
+/// What a frame of the window's that moves the tracks did with the scene the window showed
+/// ([`TracksDrawn::InFrame`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the scene is drawn again or not, and a draw is presented or not; there is no fourth way"
+)]
+pub enum TracksRedraw {
+    /// It was not drawn again: the frame's own scene shows the frame's time, every track rests,
+    /// or the draw failed, which leaves the tracks where they were.
+    NotDrawn,
+    /// Its tracks stand at the frame's time, and nothing the window shows moved: the window
+    /// presented nothing, so no display paces the next frame.
+    Unchanged,
+    /// Its tracks stand at the frame's time, and the window presented them there.
+    Presented,
 }
 
 /// The seam a UI runtime's frame transaction submits through: the surface size
@@ -203,6 +255,13 @@ pub trait FrameSink {
         NonZeroUsize::MIN
     }
 
+    /// Configures the post-composition debug overlays for this presentation's
+    /// slot ahead of [`Self::submit`] (ADR-0459 §4). A sink without a raster
+    /// slot keeps the default.
+    fn set_debug_overlays(&mut self, overlays: flui_foundation::DebugOverlays) {
+        let _ = overlays;
+    }
+
     /// Submit one composited scene for rasterization and classify what
     /// happened.
     ///
@@ -212,6 +271,15 @@ pub trait FrameSink {
     /// them: the host stamps the frame with it, so what the frame becomes is
     /// matched to it by stamp, not by being the latest (ADR-0305 §4).
     fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict;
+
+    /// Move the motion tracks of the scene the window shows to `at`, the time of the frame that
+    /// is running (ADR-0439 §3). The runtime calls it once in each frame, after the frame's own
+    /// scene, if it had one, was submitted. A sink whose raster side has a clock of its own
+    /// draws them itself and keeps the default.
+    fn draw_tracks(&mut self, at: TrackTime) -> TracksDrawn {
+        let _ = at;
+        TracksDrawn::OnCadence
+    }
 
     /// Move into `into` the GPU times of the frames this sink was handed, read back since the
     /// last call, each under the epoch its frame was submitted with (ADR-0388). The runtime asks
@@ -229,6 +297,14 @@ pub trait FrameSink {
     /// backend that records them. Queued frames carry their counters on their
     /// [`FrameSettlement`] instead.
     fn take_raster_counters(&mut self) -> Option<flui_foundation::RasterCounters> {
+        None
+    }
+
+    /// Take what the GPU refused of the frame this sink just answered inline
+    /// in [`Self::submit`], when it refused any. Queued frames carry it on
+    /// their [`FrameSettlement`] instead. A sink that reaches no GPU keeps the
+    /// default.
+    fn take_gpu_fault(&mut self) -> Option<flui_foundation::GpuFault> {
         None
     }
 }

@@ -8,6 +8,7 @@
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) §4
   and [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md) §1
   for §1's `Send + Sync` bound and `Arc` handle on `PlatformTextInput` only: it is owner-local (`Rc<dyn PlatformTextInput>`)
+- **Revised:** 2026-12-23 (§1: the store a commit in place goes through)
 - **Revised:** 2026-11-03 — §4's failure clause states ADR-0281's rule; which backends serve a
   text store host is [`docs/platform-parity.md`](../platform-parity.md)'s.
 - **Revised:** 2026-10-22 — following [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md)
@@ -54,7 +55,9 @@ composition must still end somewhere.
    `Abandoned` and either error the caller commits in place:
    `text_store::commit_composition_in_place` clears the composing range under an asynchronous
    lock and keeps the text, the one function every caller uses; it returns the lock's outcome,
-   and a `Deferred` commit is accepted work its caller owes a later run. The host is shared as
+   and a `Deferred` commit is accepted work its caller owes a later run. The commit goes through the
+   store `TextStoreHost::commits_through` names: the caller's own, or the one a host that follows
+   what is written into the field keeps before it. The host is shared as
    `Rc<dyn TextStoreHost>` and is not `Send`.
 2. **Only owner-thread proof reaches it.** `OwnerPlatform::text_store_host(&Rc<dyn HostWindow>)`
    reads the window's host through `HostWindow::text_store_host`, whose argument, an

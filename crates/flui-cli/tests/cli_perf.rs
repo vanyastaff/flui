@@ -8,6 +8,10 @@ use assert_cmd::cargo::cargo_bin_cmd;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+/// The methods the app of a span serves.
+#[cfg(unix)]
+const SERVED: &[&str] = &["window.list", "perf.start", "perf.stop"];
+
 /// One record line: `scenario`'s report on run `run` of the Linux leg, its 90th percentile `p90`.
 fn record(run: u64, scenario: &str, p90: f64) -> Value {
     json!({
@@ -288,7 +292,7 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
     use std::os::unix::net::UnixListener;
     use std::process::{Command, Stdio};
 
-    use super::cli_record::{Peer, TOKEN};
+    use super::peer::{Peer, TOKEN};
 
     let dir = TempDir::new().expect("temp dir");
     let listener = UnixListener::bind(dir.path().join("agent.sock")).expect("bind");
@@ -312,15 +316,22 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn flui perf record");
-    let mut peer = Peer::accept(&listener);
+    let mut peer = Peer::serving(&listener, SERVED);
     assert!(peer.hello.contains("\"observer\""), "{}", peer.hello);
-    let (id, method, _) = peer.request();
-    assert_eq!(method, "window.list");
-    peer.answer(&id, &json!({ "windows": ["w1"] }));
+    // The app has just started: its window is there at the second look.
+    for windows in [
+        json!({ "windows": [], "starting": true }),
+        json!({ "windows": ["w1"] }),
+    ] {
+        let (id, method, _) = peer.request();
+        assert_eq!(method, "window.list");
+        peer.answer(&id, &windows);
+    }
     let (id, method, params) = peer.request();
     assert_eq!(
-        (method.as_str(), &params["window"]),
-        ("perf.start", &json!("w1"))
+        (method.as_str(), &params),
+        ("perf.start", &json!({ "window": "w1", "views": 0 })),
+        "a trend judges frames: no build is timed"
     );
     peer.answer(&id, &json!({}));
     // The steps are done: a line stops the span, whatever its bytes.
@@ -341,14 +352,17 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
         "frame_time": { "p50": 4.0, "p90": 7.5, "p95": 8.0, "p99": 11.0, "max": 16.0 },
         "refresh_period_ms": 16.67,
         "dropped": 0,
-        "janky": 0
+        "janky": 0,
+        "track_ticks": { "shown": 640, "passed_over": 3 }
     });
     peer.answer(&id, &report);
     let output = child.wait_with_output().expect("flui perf record ends");
+    let said = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
     assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        said.contains("7.50 ms, 640 more drawn from motion tracks alone (3 passed over),"),
+        "{said}"
     );
     let text = fs::read_to_string(&records).expect("the records file");
     let lines: Vec<&str> = text.lines().collect();
@@ -390,6 +404,107 @@ fn a_recorded_span_is_a_records_line_the_trend_reads() {
     );
 }
 
+/// `flui perf views` against a stand-in agent, asked for `args` beside: it measures the window it
+/// was given until its input ends, with as many views as it was told to name, and gives its output
+/// for the `views` the app reports.
+#[cfg(unix)]
+fn perf_views(args: &[&str], asked: u32, views: &Value) -> std::process::Output {
+    use std::os::unix::net::UnixListener;
+    use std::process::{Command, Stdio};
+
+    use super::peer::{Peer, TOKEN};
+
+    let dir = TempDir::new().expect("temp dir");
+    let listener = UnixListener::bind(dir.path().join("agent.sock")).expect("bind");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_flui"))
+        .current_dir(dir.path())
+        .env("FLUI_AGENT_ENDPOINT", dir.path().join("agent.sock"))
+        .env("FLUI_AGENT_TOKEN", TOKEN)
+        .args(["perf", "views", "--window", "w2@0001"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn flui perf views");
+    let mut peer = Peer::serving(&listener, SERVED);
+    assert!(peer.hello.contains("\"observer\""), "{}", peer.hello);
+    let (id, method, params) = peer.request();
+    assert_eq!(
+        (method.as_str(), params),
+        ("perf.start", json!({ "window": "w2", "views": asked }))
+    );
+    peer.answer(&id, &json!({}));
+    // The script is done: its pipe closes.
+    drop(child.stdin.take());
+    let (id, method, params) = peer.request();
+    assert_eq!(
+        (method.as_str(), params),
+        ("perf.stop", json!({ "window": "w2" }))
+    );
+    peer.answer(
+        &id,
+        &json!({
+            "frames": 12,
+            "frame_time": { "p50": 4.0, "p90": 7.5, "p95": 8.0, "p99": 11.0, "max": 16.0 },
+            "refresh_period_ms": 16.67,
+            "dropped": 0,
+            "janky": 0,
+            "views": views,
+        }),
+    );
+    let output = child.wait_with_output().expect("flui perf views ends");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+/// The views an app reports are a table, or one event with `--json`; an app that built none is said
+/// to have built none.
+#[cfg(unix)]
+#[test]
+fn the_views_that_built_are_printed() {
+    let views = json!([{
+        "view": "Row", "type_name": "todo::Row", "builds": 40, "skips": 3, "ms": 1.5,
+        "causes": [{ "cause": "parent_update", "builds": 40 }], "uncompared": "on_open",
+    }]);
+    let output = perf_views(&[], 20, &views);
+    let table = String::from_utf8_lossy(&output.stdout);
+    let row: Vec<&str> = table
+        .lines()
+        .find(|line| line.starts_with("Row"))
+        .unwrap_or_else(|| panic!("no row: {table}"))
+        .split_whitespace()
+        .collect();
+    assert_eq!(
+        row,
+        ["Row", "40", "3", "1.50", "parent_update", "40", "on_open"]
+    );
+
+    let output = perf_views(&["--top", "3"], 3, &json!([]));
+    let said = [output.stdout, output.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert!(said.contains("No view built"), "{said}");
+    assert!(said.contains("12 frames"), "{said}");
+
+    let output = perf_views(&["--json"], 20, &views);
+    let events = String::from_utf8_lossy(&output.stdout);
+    let event = events
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event.to_string().contains("perf.views"))
+        .unwrap_or_else(|| panic!("no event: {events}"));
+    let said = event.to_string();
+    assert!(
+        said.contains("\"todo::Row\"") && said.contains("\"frames\":12"),
+        "{said}"
+    );
+    assert!(!events.contains("Builds"), "no table: {events}");
+}
+
 /// `flui perf record` in `dir` against the stand-in agent there, appending to `records`.
 #[cfg(unix)]
 fn record_command(dir: &Path, records: &Path) -> std::process::Command {
@@ -399,7 +514,7 @@ fn record_command(dir: &Path, records: &Path) -> std::process::Command {
     command
         .current_dir(dir)
         .env("FLUI_AGENT_ENDPOINT", dir.join("agent.sock"))
-        .env("FLUI_AGENT_TOKEN", super::cli_record::TOKEN)
+        .env("FLUI_AGENT_TOKEN", super::peer::TOKEN)
         .args(["perf", "record", "--scenario", "app_start"])
         .arg(records)
         .stdin(Stdio::piped())
@@ -415,7 +530,7 @@ fn record_command(dir: &Path, records: &Path) -> std::process::Command {
 fn a_refusal_at_each_request_fails_the_recorder_with_its_reason() {
     use std::os::unix::net::UnixListener;
 
-    use super::cli_record::Peer;
+    use super::peer::Peer;
 
     let report = json!({
         "frames": 90,
@@ -423,31 +538,36 @@ fn a_refusal_at_each_request_fails_the_recorder_with_its_reason() {
     });
     // The request that fails, the app's answer (a refusal's message, or a result), what the
     // command says.
-    let cases: [(&str, Result<Value, &str>, &str); 5] = [
+    let cases: [(&str, Result<Value, &str>, &str); 6] = [
+        (
+            "window.list",
+            Ok(json!({ "windows": [] })),
+            "the app shows no window",
+        ),
         (
             "window.list",
             Err("no window yet"),
-            "the app did not list its windows: no window yet",
+            "the app did not list its windows: busy: no window yet",
         ),
         (
             "window.list",
             Ok(json!({ "nope": 1 })),
-            "the app's window list did not parse",
+            "did not list its windows: protocol: the answer to `window.list` does not read as its output",
         ),
         (
             "perf.start",
             Err("a span is running"),
-            "the app did not start the span: a span is running",
+            "the app did not start the span: busy: a span is running",
         ),
         (
             "perf.stop",
             Err("no span"),
-            "the app did not stop the span: no span",
+            "the app did not stop the span: busy: no span",
         ),
         (
             "perf.stop",
             Ok(json!({ "frames": "many" })),
-            "the app's perf.stop answer is not a report",
+            "did not stop the span: protocol: the answer to `perf.stop` does not read as its output",
         ),
     ];
     for (failing, answer, said) in cases {
@@ -457,7 +577,7 @@ fn a_refusal_at_each_request_fails_the_recorder_with_its_reason() {
         let mut child = record_command(dir.path(), &records)
             .spawn()
             .expect("spawn flui perf record");
-        let mut peer = Peer::accept(&listener);
+        let mut peer = Peer::serving(&listener, SERVED);
         for (method, normal) in [
             ("window.list", json!({ "windows": ["w1"] })),
             ("perf.start", json!({})),
@@ -488,6 +608,33 @@ fn a_refusal_at_each_request_fails_the_recorder_with_its_reason() {
     }
 }
 
+/// A window that closed is named as the person did, with its run.
+#[cfg(unix)]
+#[test]
+fn a_refused_span_names_its_window_with_the_run() {
+    use std::os::unix::net::UnixListener;
+
+    use super::peer::Peer;
+
+    let dir = TempDir::new().expect("temp dir");
+    let listener = UnixListener::bind(dir.path().join("agent.sock")).expect("bind");
+    let child = record_command(dir.path(), &dir.path().join("frame-times.jsonl"))
+        .args(["--window", "w9@0001"])
+        .spawn()
+        .expect("spawn flui perf record");
+    let mut peer = Peer::serving(&listener, SERVED);
+    let (id, _, params) = peer.request();
+    assert_eq!(params["window"], "w9");
+    let closed = json!({
+        "code": "unknown_handle", "message": "it closed", "retry": "never",
+        "kind": "window", "handle": "w9",
+    });
+    peer.refuse_with(&id, &closed);
+    let output = child.wait_with_output().expect("the command ends");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("w9@0001"), "{said}");
+}
+
 /// What the recorder refuses before it measures, or cannot keep after: a window handle that does
 /// not parse, no app to connect to, a records file that cannot be written.
 #[cfg(unix)]
@@ -495,7 +642,7 @@ fn a_refusal_at_each_request_fails_the_recorder_with_its_reason() {
 fn the_recorder_refuses_what_it_cannot_measure_or_keep() {
     use std::os::unix::net::UnixListener;
 
-    use super::cli_record::Peer;
+    use super::peer::Peer;
 
     let dir = TempDir::new().expect("temp dir");
     let records = dir.path().join("frame-times.jsonl");
@@ -525,10 +672,10 @@ fn the_recorder_refuses_what_it_cannot_measure_or_keep() {
     let listener = UnixListener::bind(dir.path().join("agent.sock")).expect("bind");
     let unwritable = dir.path().join("missing/frame-times.jsonl");
     let mut child = record_command(dir.path(), &unwritable)
-        .args(["--window", "w1"])
+        .args(["--window", "w1@0001"])
         .spawn()
         .expect("spawn flui perf record");
-    let mut peer = Peer::accept(&listener);
+    let mut peer = Peer::serving(&listener, SERVED);
     let (id, method, _) = peer.request();
     assert_eq!(method, "perf.start");
     peer.answer(&id, &json!({}));

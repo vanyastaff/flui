@@ -18,19 +18,18 @@
 //!
 //! A runtime holds at most [`MAX_RECORDINGS`] recordings, its observers' leases at most
 //! [`MAX_OBSERVER_RECORDINGS`] of them, so a driver always finds a place; one lease holds at most
-//! [`MAX_LEASE_RECORDINGS`].
+//! [`MAX_LEASE_RECORDINGS`](super::agent_lease::MAX_LEASE_RECORDINGS).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Weak};
 
 use flui_foundation::sync::CrossThreadMutex;
-use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
 use flui_protocol::input_recording::{self as rec, Row};
 use flui_protocol::method;
 use flui_protocol::record::{
     RecordEvent, RecordLayer, RecordNativeEvent, RecordParams, RecordStopParams, RecordSummary,
-    Recording,
+    Recording, RecordingNumber,
 };
 use flui_protocol::session::ClientRole;
 use flui_protocol::{native_recording, tree::WindowId};
@@ -40,7 +39,8 @@ use smallvec::SmallVec;
 
 use super::UiRuntime;
 use super::agent::AgentError;
-use super::agent_lease::{MAX_LEASE_RECORDINGS, MAX_OBSERVER_RECORDINGS};
+use super::agent_lease::MAX_OBSERVER_RECORDINGS;
+use super::agent_lease::hold;
 use super::agent_serve::{Answer, Serve, ServeContext};
 use crate::input_record::InputRecord;
 use crate::input_tap::{InputTap, InputTapHandle};
@@ -75,12 +75,12 @@ struct WriterState {
 struct RecordQueue {
     lines: Arc<LeaseLines>,
     window: WindowId,
-    number: u64,
+    number: RecordingNumber,
     state: CrossThreadMutex<WriterState>,
 }
 
 impl RecordQueue {
-    fn new(lines: Arc<LeaseLines>, window: WindowId, number: u64) -> Self {
+    fn new(lines: Arc<LeaseLines>, window: WindowId, number: RecordingNumber) -> Self {
         Self {
             lines,
             window,
@@ -247,7 +247,8 @@ fn miss_native(state: &mut WriterState, stream: u32) {
     *missed = missed.saturating_add(1);
 }
 
-/// The most setup lines kept per native stream for a recording that starts later.
+/// The most setup lines kept per native stream for a recording that starts later, less those
+/// a later one replaced ([`replaces`]).
 const PREFIX_ROWS: usize = 64;
 
 /// The forms of a native line a host makes for its recordings (ADR-0215 §5).
@@ -265,9 +266,10 @@ pub struct NativeForms {
 /// each runtime it hosts with [`UiRuntime::attach_native_journal`].
 ///
 /// It hands each line to every recording of the layer, and keeps each stream's header and its
-/// last 64 setup lines, so a recording started later begins each stream with them,
-/// after a `gap` when the bound let some go. The journal calls it on its own thread, so it is
-/// shared behind a lock held only to queue or keep a line, never across a waker.
+/// last 64 setup lines, of those about one state the last alone. A recording started later
+/// begins each stream with them, after a `gap` when the bound let some go. The journal calls
+/// it on its own thread, so it is shared behind a lock held only to queue or keep a line,
+/// never across a waker.
 #[derive(Clone, Default)]
 pub struct NativeLines(Arc<CrossThreadMutex<NativeFanOut>>);
 
@@ -467,11 +469,45 @@ impl NativeFanOut {
             prefix.header = Some(Box::new(forms));
             return;
         }
+        if let native_recording::Line::Row(row) = kept {
+            prefix.setup.retain(|earlier| {
+                !matches!(&earlier.kept, native_recording::Line::Row(earlier)
+                    if replaces(row, earlier))
+            });
+        }
         prefix.setup.push_back(forms);
         if prefix.setup.len() > PREFIX_ROWS {
-            prefix.setup.pop_front();
+            // A step goes first: a state's last row is all that is left of it.
+            let step = prefix
+                .setup
+                .iter()
+                .position(|line| {
+                    !matches!(&line.kept, native_recording::Line::Row(row) if replaces(row, row))
+                })
+                .unwrap_or(0);
+            prefix.setup.remove(step);
             prefix.dropped = prefix.dropped.saturating_add(1);
         }
+    }
+}
+
+/// Whether a setup `row` leaves `earlier` nothing to tell a recording that starts later: both
+/// are about one state and `row` gives the whole of it. A device added or removed gives a
+/// step, and a read that failed says nothing of what the last one observed.
+fn replaces(row: &native_recording::Row, earlier: &native_recording::Row) -> bool {
+    use native_recording::{DisplayRead, PreferenceRead, Row};
+    match (row, earlier) {
+        (Row::ClickSettings { .. }, Row::ClickSettings { .. })
+        | (Row::State { .. }, Row::State { .. }) => true,
+        (Row::Preferences { read }, Row::Preferences { read: earlier }) => {
+            matches!(read, PreferenceRead::Observed(_))
+                || matches!(earlier, PreferenceRead::Failed(_))
+        }
+        (Row::Displays { read, .. }, Row::Displays { read: earlier, .. }) => {
+            matches!(read, DisplayRead::Observed { .. })
+                || matches!(earlier, DisplayRead::Failed(_))
+        }
+        _ => false,
     }
 }
 
@@ -514,14 +550,14 @@ impl Drop for RecordingTap {
 /// One recording a lease holds. Dropping it removes its tap with no `end` row: the lease's
 /// reader went.
 pub(crate) struct RecordingHold {
-    number: u64,
+    number: RecordingNumber,
     queue: Arc<RecordQueue>,
     tap: InputTapHandle,
 }
 
 impl RecordingHold {
     /// The recording's number in its window.
-    pub(super) fn number(&self) -> u64 {
+    pub(super) fn number(&self) -> RecordingNumber {
         self.number
     }
 
@@ -608,8 +644,13 @@ impl UiRuntime {
 }
 
 impl Serve for method::RecordingStart {
+    type Hold = hold::Recording;
+
     /// Starts a recording held by the call's lease, writing to its stream (module docs).
-    fn serve(ctx: &mut ServeContext<'_, Recording>, params: RecordParams) -> Answer<Recording> {
+    fn serve(
+        ctx: &mut ServeContext<'_, Recording, hold::Recording>,
+        params: RecordParams,
+    ) -> Answer<Recording> {
         if let Some(refused) = refuse_layers(&params) {
             return Answer::Now(Err(refused));
         }
@@ -654,27 +695,9 @@ impl Serve for method::RecordingStart {
         if !runtime.input_taps.admits_install() {
             return tap_refused();
         }
-        let lease = ctx.lease;
-        let admitted = UiRuntime::with_leases(ctx.state, |leases| {
-            let Some((holds, _)) = leases.observed_mut(lease) else {
-                return Err(AgentError::LeaseEnded);
-            };
-            if holds.recordings.len() >= MAX_LEASE_RECORDINGS {
-                return Err(AgentError::TooManyRecordings);
-            }
-            // Minted after every refusal above, so a refusal spends no number.
-            let number = leases
-                .next_number()
-                .ok_or(AgentError::NumbersSpent { kind: "recording" })?;
-            let (_, lines) = leases
-                .observed_mut(lease)
-                .expect("BUG: the lease was found in the table above");
-            Ok((number, Arc::clone(lines)))
-        });
-        let (number, lines) = match admitted {
-            Some(Ok(admitted)) => admitted,
-            Some(Err(error)) => return Answer::Now(Err(error)),
-            None => return Answer::Now(Err(AgentError::PresentationGone)),
+        let (number, lines) = match ctx.held.admit() {
+            Ok(admitted) => admitted,
+            Err(error) => return Answer::Now(Err(error)),
         };
         let queue = Arc::new(RecordQueue::new(lines, ctx.window, number));
         // `admits_install` answered above on this thread, and nothing between installs a tap.
@@ -690,49 +713,25 @@ impl Serve for method::RecordingStart {
         let hold = RecordingHold { number, queue, tap };
         // The table holds it before the answer goes: an answer nobody takes leaves it writing to
         // the lease's stream, listed among the lease's holds.
-        let held = UiRuntime::with_leases(ctx.state, |leases| match leases.observed_mut(lease) {
-            Some((holds, _)) => {
-                holds.recordings.push(hold);
-                None
-            }
-            None => Some(hold),
-        });
-        if let Some(Some(unheld)) = held {
-            drop(unheld);
-            return Answer::Now(Err(AgentError::LeaseEnded));
+        if let Err(error) = ctx.held.keep(hold) {
+            return Answer::Now(Err(error));
         }
-        Answer::Now(Ok(Recording::new(ctx.window, number, header)))
+        let recorded_as = ctx.state.window_id().get().get();
+        Answer::Now(Ok(Recording::new(ctx.window, number, recorded_as, header)))
     }
 }
 
 impl Serve for method::RecordingStop {
+    type Hold = hold::Recording;
+
     /// Ends one recording of the call's lease with its `end` row and answers what it came to.
     fn serve(
-        ctx: &mut ServeContext<'_, RecordSummary>,
+        ctx: &mut ServeContext<'_, RecordSummary, hold::Recording>,
         params: RecordStopParams,
     ) -> Answer<RecordSummary> {
-        let lease = ctx.lease;
-        let taken = UiRuntime::with_leases(ctx.state, |leases| {
-            let Some((holds, _)) = leases.observed_mut(lease) else {
-                return Err(AgentError::LeaseEnded);
-            };
-            let at = holds
-                .recordings
-                .iter()
-                .position(|hold| hold.number == params.recording)
-                .ok_or(AgentError::UnknownHold {
-                    kind: HandleKind::Recording,
-                    number: params.recording,
-                })?;
-            Ok(holds.recordings.remove(at))
-        });
-        match taken {
-            // Ended with the table let go: the tap's last rows run the tap's code alone, and the
-            // reader's wake is the reader's.
-            Some(Ok(hold)) => Answer::Now(Ok(hold.end())),
-            Some(Err(error)) => Answer::Now(Err(error)),
-            None => Answer::Now(Err(AgentError::PresentationGone)),
-        }
+        // Ended with the table let go: the tap's last rows run the tap's code alone, and the reader's
+        // wake is the reader's.
+        Answer::Now(ctx.held.take(params.recording).map(RecordingHold::end))
     }
 }
 
@@ -746,6 +745,7 @@ mod tests {
 
     use flui_protocol::events::Event;
     use flui_protocol::native_recording;
+    use flui_protocol::record::RecordingNumber;
     use flui_protocol::tree::WindowId;
     use flui_view::__runtime::LeaseLines;
 
@@ -824,8 +824,13 @@ mod tests {
 
     /// A recording of window 1, writing to a lease's stream of its own.
     fn recording() -> Arc<RecordQueue> {
-        let window = WindowId::from_u64(1).expect("a non-zero window id");
-        Arc::new(RecordQueue::new(Arc::new(LeaseLines::default()), window, 1))
+        let window = WindowId::nth(1).expect("a non-zero window id");
+        let number = RecordingNumber::new(std::num::NonZeroU32::MIN);
+        Arc::new(RecordQueue::new(
+            Arc::new(LeaseLines::default()),
+            window,
+            number,
+        ))
     }
 
     /// The native lines a recording wrote to its lease's stream, in order.
@@ -960,5 +965,151 @@ mod tests {
         );
         assert_eq!(rows[0].0, 2);
         assert!(matches!(rows[0].1, native_recording::Line::Header(_)));
+    }
+
+    #[test]
+    fn a_late_recording_begins_with_the_last_of_each_state_and_every_step() {
+        let lines = NativeLines::default();
+        let at = |row: serde_json::Value| line(serde_json::json!({ "row": row }));
+        let clicks = |interval_ns: u64| {
+            at(serde_json::json!({
+                "row": "click_settings",
+                "settings": { "interval_ns": interval_ns, "width": 4.0, "height": 4.0 },
+            }))
+        };
+        let preferences = |text_scale: f64| {
+            at(serde_json::json!({
+                "row": "preferences", "read": { "observed": { "text_scale": text_scale } },
+            }))
+        };
+        let displays = |revision: u64| {
+            at(serde_json::json!({
+                "row": "displays", "read": { "observed": { "revision": revision, "displays": [] } },
+            }))
+        };
+        let state = |revision: u64| {
+            let native = [
+                "sets_title",
+                "sets_position",
+                "sets_size",
+                "sets_constraints",
+                "sets_resizable",
+                "sets_frame",
+                "app_title_bar",
+                "minimizes",
+                "maximizes",
+                "enters_fullscreen",
+                "hides",
+                "shows",
+                "activates",
+                "closes",
+                "material",
+                "reports_presentation",
+                "observes_position",
+                "observes_minimized",
+                "places_at_open",
+                "frame_rate_hint",
+            ];
+            at(serde_json::json!({ "row": "state", "state": {
+                "revision": revision,
+                "outer": {
+                    "position": { "display": 1, "at": [0.0, 0.0] }, "size": [800.0, 600.0],
+                },
+                "content_size": [800.0, 600.0],
+                "mode": "normal",
+                "visible": true,
+                "occluded": false,
+                "focused": true,
+                "constraints": {},
+                "resizable": true,
+                "frame": "system",
+                "appearance": "light",
+                "safe_area": [0.0, 0.0, 0.0, 0.0],
+                "execution": "running",
+                "hovered": false,
+                "active": true,
+                "capabilities": native
+                    .into_iter()
+                    .map(|name| (name.to_owned(), "native".into()))
+                    .collect::<serde_json::Map<_, _>>(),
+            } }))
+        };
+        let failed = |row: &str| {
+            at(serde_json::json!({ "row": row, "read": { "failed": { "kind": row } } }))
+        };
+        let setup = |line: &native_recording::Line| {
+            lines.line(3, true, Some(line), Some(line));
+        };
+        setup(&header());
+        setup(&row("sleep"));
+        // Each more often than a stream keeps lines.
+        for count in 0..100_u32 {
+            setup(&clicks(count.into()));
+            setup(&failed("preferences"));
+            setup(&preferences(1.0 + f64::from(count)));
+            setup(&failed("displays"));
+            setup(&displays(count.into()));
+            setup(&state(count.into()));
+            if count == 50 {
+                setup(&row("wake"));
+            }
+        }
+        // A failed read leaves what the last one observed, and is told once.
+        for _ in 0..100 {
+            setup(&failed("preferences"));
+            setup(&failed("displays"));
+        }
+        let queue = recording();
+
+        lines.join(&queue, Privacy::Redact);
+
+        let rows = native_rows(&queue)
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows[1..],
+            [
+                row("sleep"),
+                row("wake"),
+                clicks(99),
+                preferences(100.0),
+                displays(99),
+                state(99),
+                failed("preferences"),
+                failed("displays"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_steps_past_the_bound_leave_the_last_of_a_state() {
+        let lines = NativeLines::default();
+        let clicks = line(serde_json::json!({ "row": {
+            "row": "click_settings",
+            "settings": { "interval_ns": 1, "width": 4.0, "height": 4.0 },
+        } }));
+        let step = |device: u64| {
+            line(serde_json::json!({ "row": {
+                "row": "remove_device", "device": device, "time_ns": 0,
+            } }))
+        };
+        for line in std::iter::once(header())
+            .chain(std::iter::once(clicks.clone()))
+            .chain((0..100).map(step))
+        {
+            lines.line(3, true, Some(&line), Some(&line));
+        }
+        let queue = recording();
+
+        lines.join(&queue, Privacy::Redact);
+
+        let rows = native_rows(&queue)
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect::<Vec<_>>();
+        let lost = native_recording::Line::Gap { rows: 37 };
+        assert_eq!(rows[1..3], [lost, clicks]);
+        assert_eq!(rows[3..], (37..100).map(step).collect::<Vec<_>>());
     }
 }

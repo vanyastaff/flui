@@ -10,7 +10,7 @@
 //! it, so all three clipped modes were one picture. Now:
 //!
 //! - a **rounded** clip honours `HardEdge` vs `AntiAlias`;
-//! - rect and curved clip chains resolve exact membership on a common sample grid;
+//! - rect and curved clip chains count the samples of one grid inside every clip;
 //! - `AntiAliasWithSaveLayer` renders the clipped subtree into an offscreen and
 //!   applies the clip's coverage ONCE, to the finished group. The offscreen
 //!   remains active inside image filters; ordered filter input preserves the
@@ -150,9 +150,9 @@ fn inside_a_clip(
 /// The squircle used by the `ClipSuperellipseLayer` tests: the whole surface,
 /// corner radius equal to the half-extent — an iOS app-icon shape.
 ///
-/// Independent fourth-power membership gives the witness points: (2,2) is
+/// The fourth-power equation gives the witness points: (2,2) is
 /// outside, (7,7) inside the squircle but outside an equal-radius circle, and
-/// (32,32) deep inside. All points are clear of the common 8x8 resolve fringe.
+/// (32,32) deep inside. All points are clear of the edge.
 fn icon_squircle() -> flui_foundation::geometry::RSuperellipse {
     flui_foundation::geometry::RSuperellipse::from_rect_circular(
         Rect::from_xywh(0.0, 0.0, f64::from(SIDE as f32), f64::from(SIDE as f32)),
@@ -160,11 +160,9 @@ fn icon_squircle() -> flui_foundation::geometry::RSuperellipse {
     )
 }
 
-/// The GPU analytic membership in `shaders/clip_mask.wgsl` and the independent
-/// CPU parametric path agree away from the boundary. Neighbour-disagreement
-/// points are excluded because finite sample coverage is fractional there.
-/// The historical function name is preserved; the production evaluator is
-/// Boolean membership followed by one common-grid resolve, not the old SDF.
+/// A mask of the superellipse and the independent CPU parametric path agree
+/// away from the boundary. Neighbour-disagreement points are excluded because
+/// finite sample coverage is fractional there.
 fn the_squircle_sdf_agrees_with_the_cpu_path_across_the_whole_boundary() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -530,7 +528,9 @@ fn a_clip_beside_a_sibling(with_filter: bool) -> Scene {
     let mut builder = SceneBuilder::new();
     builder.push_offset(flui_foundation::geometry::Offset::ZERO);
     if with_filter {
-        builder.push_image_filter(flui_painting::paint::ImageFilter::blur(1.0));
+        builder.push_image_filter(flui_painting::paint::ImageFilter::blur(
+            flui_painting::paint::FilterLength::new(1.0),
+        ));
     }
 
     // The sibling is flushed into ordered filter input before the clip group.
@@ -702,14 +702,15 @@ fn every_canvas_clip_shape_refuses_difference_rather_than_inverting() {
 #[test]
 fn clip_layers_read_back_as_the_clip_contract_specifies() {
     #[cfg(feature = "testing")]
-    lazy_pipeline_admission_recovers();
+    a_mask_refused_for_room_draws_once_there_is_some();
     clip_failures_and_singular_membership_recover();
     grouped_clip_prefix_and_destructive_coverage();
     path_clip_fill_rules_and_implicit_close();
     transformed_nested_clip_on_antialiased_path();
     nested_exact_clip_geometry_and_coverage();
-    hard_clip_membership_scales_to_a_full_hd_frame();
-    an_antialiased_clip_resolves_its_interior_without_sampling();
+    a_full_hd_frame_under_nested_hard_clips_is_covered();
+    a_window_under_nested_antialiased_clips_is_admitted();
+    a_path_clip_of_any_size_cuts_its_frame();
     command_transform_changes_preserve_captured_clips();
     inline_picture_replay_owns_its_root_clips();
     display_list_and_save_layer_scopes_own_their_clips();
@@ -748,14 +749,14 @@ fn inline_picture_replay_owns_its_root_clips() {
         let mut picture = source.finish();
         if nested {
             let mut wrapper = flui_painting::DisplayList::new();
-            wrapper.append_isolated(picture);
+            wrapper.append_isolated(&mut picture);
             picture = wrapper;
         }
 
         let mut ambient = Canvas::new();
         ambient.clip_rect(Rect::from_xywh(0.0, 0.0, 48.0, 48.0));
         let mut frame = ambient.finish();
-        frame.append_isolated(picture);
+        frame.append_isolated(&mut picture);
         // A plain append after the run: no enclosing save/restore that would
         // hide a clip the run leaked.
         let mut after = Canvas::new();
@@ -767,7 +768,7 @@ fn inline_picture_replay_owns_its_root_clips() {
             Rect::from_xywh(52.0, 52.0, 8.0, 8.0),
             &Paint::fill(Color::BLUE),
         );
-        frame.append(after.finish());
+        frame.append(&mut after.finish());
         let mut builder = SceneBuilder::new();
         builder.add_picture(frame);
         let pixels = renderer
@@ -945,7 +946,7 @@ fn command_transform_changes_preserve_captured_clips() {
     }
 }
 
-/// Pins immutable nested membership and one AA resolve through consumer recording.
+/// Nested clips cut by what all of them leave, counted once an antialiased pixel.
 fn nested_exact_clip_geometry_and_coverage() {
     use flui_foundation::geometry::RRect;
     use flui_painting::paint::ClipOp;
@@ -979,7 +980,7 @@ fn nested_exact_clip_geometry_and_coverage() {
     assert_eq!(sample(&nested, 32, 32), [0, 0, 255, 255]);
     // The bounds fit to the grid (ADR-0425 §4) and the corner keeps its coverage: pixel
     // (10, 10) lies a fifth of a pixel inside the arc of the corner at (16, 16).
-    let [once, twice] = [1, 2].map(|repetitions| {
+    let repeated = |repetitions: usize, between: bool| {
         capture(&|canvas| {
             for _ in 0..repetitions {
                 canvas.clip_rrect_with(
@@ -987,19 +988,30 @@ fn nested_exact_clip_geometry_and_coverage() {
                     ClipOp::Intersect,
                     Clip::AntiAlias,
                 );
+                // Cuts nothing, but a chain with it is no slot's: a mask counts each link.
+                if between {
+                    canvas.clip_rect_with(
+                        Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
+                        ClipOp::Intersect,
+                        Clip::AntiAlias,
+                    );
+                }
             }
         })
-    });
-    let corner = sample(&once, 10, 10);
-    assert!(
-        (8..=247).contains(&corner[0]),
-        "precondition: the corner pixel is covered in part: {corner:?}"
-    );
-    for (actual, expected) in sample(&twice, 10, 10).into_iter().zip(corner) {
+    };
+    for between in [false, true] {
+        let [once, twice] =
+            [1, 2].map(|repetitions| sample(&repeated(repetitions, between), 10, 10));
         assert!(
-            actual.abs_diff(expected) <= 1,
-            "an AA repetition preserves the corner's coverage"
+            (8..=247).contains(&once[0]),
+            "precondition: the corner pixel is covered in part: {once:?}"
         );
+        for (actual, expected) in twice.into_iter().zip(once) {
+            assert!(
+                actual.abs_diff(expected) <= 1,
+                "an AA repetition preserves the corner's coverage (a clip between: {between})"
+            );
+        }
     }
     let excluded = capture(&|canvas| {
         for operation in [ClipOp::Intersect, ClipOp::Difference] {
@@ -1044,7 +1056,7 @@ fn nested_exact_clip_geometry_and_coverage() {
     {
         assert!(
             actual.abs_diff(expected) <= 1,
-            "AA rect resolves 48 of64 membership samples"
+            "an antialiased rect holds 48 of 64 samples"
         );
     }
 }
@@ -1087,7 +1099,8 @@ fn clip_failures_and_singular_membership_recover() {
             .expect("a non-finite clip is refused at record, not by the frame");
         assert_eq!(sample(&frame, 32, 32), [255, 255, 255, 255]);
     }
-    // Finite but invalid geometry is the engine's typed refusal.
+    // Finite but invalid geometry is the engine's typed refusal, a fault of
+    // the list that leaves it out of the frame (ADR-0463 §1).
     let invalid: [InvalidClip; 2] = [
         |c| c.clip_rect(Rect::from_xywh(8.0, 8.0, -4.0, 32.0)),
         |c| {
@@ -1103,12 +1116,13 @@ fn clip_failures_and_singular_membership_recover() {
             clip(c);
             full_surface(c, Color::BLUE);
         });
-        assert!(
-            matches!(
-                renderer.render_scene(&tree, (SIDE, SIDE)),
-                Err(crate::Error::InvalidGeometry(_))
-            ),
-            "invalid clip returns typed geometry refusal"
+        let frame = renderer
+            .render_scene(&tree, (SIDE, SIDE))
+            .expect("a list with an invalid clip is left out of its frame");
+        assert_eq!(
+            sample(&frame, 32, 32),
+            [255, 255, 255, 255],
+            "nothing of the left-out list is drawn"
         );
         let frame = renderer
             .render_scene(
@@ -1119,9 +1133,9 @@ fn clip_failures_and_singular_membership_recover() {
         assert_eq!(sample(&frame, 32, 32), [0, 255, 0, 255]);
     }
     let depth = canvas_clip_tree(|c| {
-        for _ in 0..65 {
+        for past in 0..65_u32 {
             c.clip_rrect(RRect::from_rect_circular(
-                Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+                Rect::from_xywh(0.0, 0.0, 64.0 + f64::from(past), 64.0),
                 8.0,
             ));
         }
@@ -1340,185 +1354,105 @@ fn path_clip_fill_rules_and_implicit_close() {
     );
 }
 
-/// A window-sized antialiased clip pays its samples only at its corners.
-/// Mask pixels whose every sample passes every leaf take full coverage
-/// without walking the tape (`MaskInterior`), are charged one unit each, and
-/// read back byte for byte as sampling resolves them.
-fn an_antialiased_clip_resolves_its_interior_without_sampling() {
-    use flui_foundation::geometry::{Point, RRect, RSuperellipse, Radius};
-    use flui_painting::paint::{ClipOp, Path};
+/// A window-sized antialiased clip is worked out along its corners, so a deep
+/// chain of them fits the frame's allowance, over the frame and over a group.
+fn a_window_under_nested_antialiased_clips_is_admitted() {
+    use flui_foundation::geometry::RRect;
+    use flui_painting::paint::ClipOp;
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let blue = Paint::fill(Color::BLUE).with_anti_alias(false);
-    let at = |frame: &[u8], width: u32, x: u32, y: u32| {
-        let offset = ((y * width + x) * 4) as usize;
-        [
-            frame[offset],
-            frame[offset + 1],
-            frame[offset + 2],
-            frame[offset + 3],
-        ]
-    };
-
-    // Sixteen leaves of one window-sized rounded rectangle: sampled whole,
-    // the mask is 1024·1024·64·16 = 1,073,741,824 membership units, over the
-    // frame's 1e9 limit, so the frame and the full-surface group were
-    // refused; at the edges' cost both fit.
     let side = 1024;
     let full = Rect::from_xywh(0.0, 0.0, f64::from(side), f64::from(side));
-    let window = RRect::from_rect_circular(full, 32.0);
-    for group in [false, true] {
+    for (group, inside) in [(false, 0..=0), (true, 100..=160)] {
         let tree = canvas_clip_tree(|canvas| {
-            for _ in 0..16 {
-                canvas.clip_rrect_with(window, ClipOp::Intersect, Clip::AntiAlias);
+            for past in (0..16_u32).rev().map(f64::from) {
+                canvas.clip_rrect_with(
+                    RRect::from_rect_circular(full.inflate(past, past), 32.0),
+                    ClipOp::Intersect,
+                    Clip::AntiAlias,
+                );
             }
             if group {
                 canvas.save_layer_alpha(None, 128);
             }
-            canvas.draw_rect(full, &blue);
+            canvas.draw_rect(full, &Paint::fill(Color::BLUE).with_anti_alias(false));
             if group {
                 canvas.restore();
             }
         });
         let frame = renderer
             .render_scene(&tree, (side, side))
-            .unwrap_or_else(|error| {
-                panic!("a window-sized antialiased clip (group {group}) is admitted: {error}")
-            });
-        let center = at(&frame, side, 512, 512);
+            .unwrap_or_else(|error| panic!("group {group}: {error}"));
+        let centre = &frame[((512 * side + 512) * 4) as usize..][..4];
         assert!(
-            center[2] == 255
-                && if group {
-                    center[0] > 100 && center[0] < 160
-                } else {
-                    center[0] == 0
-                },
-            "the interior is covered (group {group}): {center:?}"
+            centre[2] == 255 && inside.contains(&centre[0]),
+            "the inside is covered (group {group}): {centre:?}"
         );
         assert_eq!(
-            at(&frame, side, 0, 0),
+            frame[..4],
             [255, 255, 255, 255],
             "the corner outside the arc stays clear (group {group})"
         );
     }
+}
 
-    // The same scene with and without a leaf the interior test cannot read
-    // (a path, here a triangle around the whole frame, which every sample is
-    // inside) must read back identically: the leaf changes no coverage and
-    // turns the fast path off.
-    let side = 256;
-    let frame_rect = Rect::from_xywh(0.0, 0.0, f64::from(side), f64::from(side));
-    type Scene = fn(&mut Canvas);
-    let rows: [(&str, Scene); 6] = [
-        ("a rounded rectangle at fractional edges", |canvas| {
-            canvas.clip_rrect_with(
-                RRect::from_rect_circular(Rect::from_xywh(8.5, 8.25, 239.0, 238.5), 24.0),
-                ClipOp::Intersect,
-                Clip::AntiAlias,
-            );
-        }),
-        ("a superellipse", |canvas| {
-            canvas.clip_rsuperellipse_with(
-                RSuperellipse::from_rect_circular(Rect::from_xywh(4.75, 6.5, 240.0, 236.0), 40.0),
-                ClipOp::Intersect,
-                Clip::AntiAlias,
-            );
-        }),
-        ("a scaled and translated rounded rectangle", |canvas| {
-            canvas.translate(0.25, 0.75);
-            canvas.scale(1.5, 1.25);
-            canvas.clip_rrect_with(
-                RRect::from_rect_circular(Rect::from_xywh(4.0, 4.0, 160.0, 190.0), 12.0),
-                ClipOp::Intersect,
-                Clip::AntiAlias,
-            );
-        }),
-        ("elliptical corners", |canvas| {
-            canvas.clip_rrect_with(
-                RRect::from_rect_and_corners(
-                    Rect::from_xywh(2.5, 3.5, 250.0, 248.0),
-                    Radius::new(40.0, 8.0),
-                    Radius::new(6.0, 30.0),
-                    Radius::new(20.0, 20.0),
-                    Radius::new(3.0, 50.0),
-                ),
-                ClipOp::Intersect,
-                Clip::AntiAlias,
-            );
-        }),
-        ("a subtracted hole", |canvas| {
-            canvas.clip_rrect_with(
-                RRect::from_rect_circular(Rect::from_xywh(8.5, 8.5, 239.0, 239.0), 16.0),
-                ClipOp::Intersect,
-                Clip::AntiAlias,
-            );
-            canvas.clip_rect_with(
-                Rect::from_xywh(60.5, 100.25, 80.0, 40.0),
-                ClipOp::Difference,
-                Clip::AntiAlias,
-            );
-        }),
-        ("hard and antialiased leaves", |canvas| {
-            canvas.clip_rect_with(
-                Rect::from_xywh(3.5, 3.5, 250.0, 250.0),
-                ClipOp::Intersect,
-                Clip::HardEdge,
-            );
-            canvas.clip_rrect_with(
-                RRect::from_rect_circular(Rect::from_xywh(0.25, 0.25, 255.0, 255.0), 32.0),
-                ClipOp::Intersect,
-                Clip::AntiAlias,
-            );
-        }),
-    ];
-    for (row, push) in rows {
-        let render = |with_path: bool| {
-            let tree = canvas_clip_tree(|canvas| {
-                if with_path {
-                    let mut around = Path::new();
-                    around.move_to(Point::new(-1000.0, -1000.0));
-                    around.line_to(Point::new(3000.0, -1000.0));
-                    around.line_to(Point::new(-1000.0, 3000.0));
-                    around.close();
-                    canvas.clip_path_with(&around, ClipOp::Intersect, Clip::AntiAlias);
-                }
-                push(canvas);
-                canvas.draw_rect(frame_rect, &blue);
-            });
-            renderer
-                .render_scene(&tree, (side, side))
-                .unwrap_or_else(|error| panic!("{row} renders: {error}"))
-        };
-        let (fast, sampled) = (render(false), render(true));
-        assert_eq!(
-            at(&fast, side, 128, 64),
-            [0, 0, 255, 255],
-            "{row}: the clip's inside is covered"
-        );
-        assert!(
-            fast.as_chunks::<4>()
-                .0
-                .iter()
-                .any(|px| px[0] > 0 && px[0] < 255),
-            "{row}: some edge pixel is partially covered, so the rows below compare sampled coverage"
-        );
-        if let Some(index) =
-            (0..fast.len() / 4).find(|i| fast[i * 4..i * 4 + 4] != sampled[i * 4..i * 4 + 4])
-        {
-            let (x, y) = (index as u32 % side, index as u32 / side);
-            panic!(
-                "{row}: pixel ({x}, {y}) reads {:?} with the interior skipped, {:?} sampled",
-                at(&fast, side, x, y),
-                at(&sampled, side, x, y)
-            );
+/// A path clip takes as many points as an application draws: a ring of two
+/// thousand teeth over a whole window, and one whose card grows from a
+/// millionth of its size, so that its frame lies far outside of any `f32`
+/// pixel it is seen at.
+fn a_path_clip_of_any_size_cuts_its_frame() {
+    use flui_foundation::geometry::Point;
+    use flui_painting::paint::{ClipOp, Path};
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let side = 512_u32;
+    let teeth = |centre: f64, radius: f64| {
+        let mut ring = Path::new();
+        for tooth in 0..4000_u32 {
+            let (sin, cos) = (f64::from(tooth) * std::f64::consts::TAU / 4000.0).sin_cos();
+            let reach = radius * if tooth % 2 == 0 { 1.0 } else { 0.9 };
+            let at = Point::new(centre + cos * reach, centre + sin * reach);
+            if tooth == 0 {
+                ring.move_to(at);
+            } else {
+                ring.line_to(at);
+            }
         }
+        ring.close();
+        ring
+    };
+    for (row, scale) in [("at its size", 1.0), ("a millionth of it", 1e-6)] {
+        let tree = canvas_clip_tree(|canvas| {
+            canvas.scale(scale, scale);
+            canvas.clip_path_with(
+                &teeth(256.0 / scale, 200.0 / scale),
+                ClipOp::Intersect,
+                Clip::AntiAlias,
+            );
+            canvas.draw_rect(
+                Rect::from_xywh(0.0, 0.0, 512.0 / scale, 512.0 / scale),
+                &Paint::fill(Color::BLUE).with_anti_alias(false),
+            );
+        });
+        let frame = renderer
+            .render_scene(&tree, (side, side))
+            .unwrap_or_else(|error| panic!("{row}: {error}"));
+        let red = |x: u32, y: u32| frame[((y * side + x) * 4) as usize];
+        assert_eq!(red(256, 256), 0, "{row}: the inside is covered");
+        assert_eq!(red(256, 40), 255, "{row}: the outside is clear");
+        // Between the feet of the teeth and their tips half of a pixel is in.
+        assert!(
+            red(256, 66).abs_diff(128) < 48,
+            "{row}: the teeth part a pixel: {}",
+            red(256, 66)
+        );
     }
 }
 
-/// A routine full-HD hard-clipped frame fits the bounded work allowance.
-/// Evaluating the same pixel-centre membership 64 times needlessly refuses it.
-fn hard_clip_membership_scales_to_a_full_hd_frame() {
+/// A frame under eight hard clips that agree on every pixel is covered whole.
+fn a_full_hd_frame_under_nested_hard_clips_is_covered() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
@@ -1536,7 +1470,7 @@ fn hard_clip_membership_scales_to_a_full_hd_frame() {
     });
     let frame = renderer
         .render_scene(&tree, size)
-        .expect("full-HD hard membership is admitted without supersample work");
+        .expect("full-HD hard membership is admitted");
     for (x, y) in [(0, 0), (960, 540), (1919, 1079)] {
         let offset = ((y * size.0 + x) * 4) as usize;
         assert_eq!(&frame[offset..offset + 4], &[0, 0, 255, 255]);
@@ -1546,9 +1480,10 @@ fn hard_clip_membership_scales_to_a_full_hd_frame() {
 // A private quota seam exercises failure before driver object creation; the
 // public painter intentionally does not expose device-domain limits.
 #[cfg(feature = "testing")]
-fn lazy_pipeline_admission_recovers() {
+fn a_mask_refused_for_room_draws_once_there_is_some() {
     use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
-    use crate::replay::clip_mask::{ClipMaskPipeline, MaskMapping, MaskNode};
+    use crate::device::{encoder::FrameEncoder, pipeline_device::PipelineSource};
+    use crate::replay::clip_mask::{ClipMaskPipeline, tiles::MaskTiles};
     use crate::{Error, resources::GpuResources};
     use std::sync::Arc;
 
@@ -1556,98 +1491,52 @@ fn lazy_pipeline_admission_recovers() {
     else {
         return;
     };
-    for shape in [0, 1, 3] {
-        let domain = DeviceDomain::with_limits(
-            Arc::clone(&device),
-            Arc::clone(&queue),
-            PreparedIrLimits {
-                cost: PreparedCost {
-                    objects: 7,
-                    ..PreparedIrLimits::default().cost
-                },
-                ..Default::default()
-            },
-        );
-        let pipeline = ClipMaskPipeline::new(crate::pipelines::PipelineDevice::uncached(&device));
-        let nodes = [MaskNode {
-            bounds: [0.0, 0.0, 4.0, 4.0],
-            radii_x: [1.0; 4],
-            radii_y: [1.0; 4],
-            inverse: [1.0, 0.0, 0.0, 1.0],
-            translation: [0.0; 4],
-            meta: [shape, 0, 1, 0],
-            path_range: [0; 4],
-        }];
-        let mapping = MaskMapping {
-            attachment_to_root: [1.0, 0.0, 0.0, 1.0],
-            translation: [0.0; 4],
-            extent_counts: [4, 4, 0, 0],
-            interior: [[0; 4]; 2],
-        };
-        let prepare = |pipeline: &ClipMaskPipeline,
-                       resources: &mut GpuResources,
-                       encoder: &mut crate::frame::encoder::FrameEncoder| {
-            pipeline.prepare(
-                crate::pipelines::PipelineDevice::uncached(&device),
-                resources,
-                encoder,
-                &nodes,
-                &[],
-                mapping,
-                usize::MAX,
-            )
-        };
-        // Leave room for the mask (6 objects) but not its first membership pipeline (+1 object).
-        for occupied in [1, 2] {
-            let blocker = domain
-                .reserve(PreparedCost {
-                    objects: occupied,
-                    ..Default::default()
-                })
-                .expect("competing allocation fits");
-            let mut resources = GpuResources::new(Arc::clone(&domain));
-            let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-            assert!(
-                matches!(
-                    prepare(&pipeline, &mut resources, &mut encoder),
-                    Err(Error::PreparedResourceLimit { .. })
-                ),
-                "shape {shape} must reject preparation under competing occupancy {occupied}"
-            );
-            drop(encoder);
-            drop(resources);
-            drop(blocker);
-        }
-        // Recovery on the very same pipeline/domain must release failed work
-        // and leave a refused specialization available for first use.
-        let mut resources = GpuResources::new(Arc::clone(&domain));
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-        let mask = prepare(&pipeline, &mut resources, &mut encoder)
-            .expect("valid clip prepares after failed admission");
-        let submission = queue.submit(encoder.finish());
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: submission,
-                timeout: None,
-            })
-            .expect("recovered clip completes");
-        drop(mask);
-        drop(resources);
-        // A materialized pipeline requires no second creation charge.
+    // Room for a mask and its tiles, and nothing beside them.
+    let domain = DeviceDomain::with_limits(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        PreparedIrLimits {
+            cost: PreparedCost::objects(2),
+            ..Default::default()
+        },
+    );
+    let pipeline = ClipMaskPipeline::default();
+    let draw = |resources: &mut GpuResources, encoder: &mut FrameEncoder| {
+        pipeline.draw(
+            PipelineSource::default().ahead(&device),
+            resources,
+            encoder,
+            &MaskTiles::default(),
+            (4, 4),
+        )
+    };
+    for occupied in [1, 2] {
         let blocker = domain
-            .reserve(PreparedCost {
-                objects: 1,
-                ..Default::default()
-            })
-            .expect("competing allocation fits after completion");
+            .reserve(PreparedCost::objects(occupied))
+            .expect("competing allocation fits");
         let mut resources = GpuResources::new(Arc::clone(&domain));
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-        prepare(&pipeline, &mut resources, &mut encoder)
-            .expect("repeat use fits without another pipeline allocation");
-        drop(encoder);
-        drop(resources);
-        drop(blocker);
+        let mut encoder = FrameEncoder::new(&device, None);
+        assert!(
+            matches!(
+                draw(&mut resources, &mut encoder),
+                Err(Error::PreparedResourceLimit { .. })
+            ),
+            "no mask is drawn under competing occupancy {occupied}"
+        );
+        drop((encoder, resources, blocker));
     }
+    // The same pipeline and domain draw once the room is there.
+    let mut resources = GpuResources::new(Arc::clone(&domain));
+    let mut encoder = FrameEncoder::new(&device, None);
+    let mask = draw(&mut resources, &mut encoder).expect("a mask draws after a refused one");
+    let submission = queue.submit(encoder.finish());
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: submission,
+            timeout: None,
+        })
+        .expect("the mask completes");
+    drop((mask, resources));
 }
 
 /// A list holding a NaN rectangle beside a finite one draws the finite one:

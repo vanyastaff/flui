@@ -12,7 +12,7 @@
 //! Both colours come from the frame's scene, read in paint order, in the logical pixels the
 //! frame was laid out in:
 //!
-//! - the text's colour is its run's span colour, or the paragraph command's, composited over
+//! - the text's colour is its run's own fill, or the paragraph command's, composited over
 //!   what is behind it when it is translucent;
 //! - what is behind it is the last solid fill painted before it that covers the whole visible
 //!   box of the text (the line boxes its glyphs are set in, inside every clip and save layer's
@@ -36,6 +36,8 @@
 //!   [`ContrastUnknown::PaintedOver`];
 //! - bold and regular spans mixed at a size where only bold text is large (from 18.66 px to
 //!   under 24 px), when its runs do not say which is which: [`ContrastUnknown::MixedWeight`];
+//! - a run filled with a gradient, whose lowest contrast may lie between two stops that both
+//!   pass: [`ContrastUnknown::GradientFill`];
 //! - a run whose font size, as painted, is not a finite positive number:
 //!   [`ContrastUnknown::NonFinite`].
 //!
@@ -147,6 +149,9 @@ pub enum ContrastUnknown {
     /// The text mixes bold and regular spans at a size where only bold text is large, and its
     /// runs do not say which is which.
     MixedWeight,
+    /// The text, or some of it, is filled with a gradient: its lowest contrast may lie between
+    /// two stops that both pass.
+    GradientFill,
     /// A run's font size, as painted, is not a finite positive number.
     NonFinite,
 }
@@ -172,6 +177,7 @@ impl fmt::Display for ContrastUnknown {
             Self::MixedWeight => {
                 "the text mixes bold and regular spans at a size where only bold counts as large"
             }
+            Self::GradientFill => "the text is filled with a gradient, not one colour",
             Self::NonFinite => "the text's font size is not a finite positive number",
         })
     }
@@ -253,13 +259,14 @@ fn judge(text: &PaintedText) -> ContrastOutcome {
     }
 }
 
-/// One run's reading: `color` at `font_size` against `backdrop`.
+/// One run's reading: `color`, `None` for a gradient, at `font_size` against `backdrop`.
 fn reading(
-    color: Color,
+    color: Option<Color>,
     font_size: f64,
     bold: Boldness,
     backdrop: &Backdrop,
 ) -> Result<ContrastReading, ContrastUnknown> {
+    let color = color.ok_or(ContrastUnknown::GradientFill)?;
     if !font_size.is_finite() || font_size <= 0.0 {
         return Err(ContrastUnknown::NonFinite);
     }
@@ -307,10 +314,10 @@ fn contrast_ratio(a: Color, b: Color) -> f64 {
 }
 
 /// WCAG's relative luminance of an opaque sRGB colour, computed in `f64` from the colour's `f32`
-/// channels.
+/// channels, an extended channel clipped to `0.0..=1.0` first (WCAG defines it in sRGB).
 fn relative_luminance(color: Color) -> f64 {
     let channel = |value: f32| {
-        let value = f64::from(value);
+        let value = f64::from(value.clamp(0.0, 1.0));
         if value <= 0.040_45 {
             value / 12.92
         } else {
@@ -340,11 +347,11 @@ mod tests {
         };
         for size in [f64::NAN, f64::INFINITY, 0.0, -16.0] {
             assert_eq!(
-                reading(Color::BLACK, size, Boldness::Regular, &white),
+                reading(Some(Color::BLACK), size, Boldness::Regular, &white),
                 Err(ContrastUnknown::NonFinite),
                 "{size}"
             );
         }
-        assert!(reading(Color::BLACK, 16.0, Boldness::Regular, &white).is_ok());
+        assert!(reading(Some(Color::BLACK), 16.0, Boldness::Regular, &white).is_ok());
     }
 }

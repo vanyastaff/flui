@@ -12,18 +12,33 @@
 //!
 //! - `shape` — [`ParagraphSpec`] in, [`ParagraphLayout`] out, through
 //!   `TextContext::shape`.
-//! - `shape_cache` — the laid-out paragraphs a [`TextContext`](crate::TextContext)
-//!   keeps by their whole spec, shared with the next layout of the same one.
+//! - `glyph_fills`: what the spans' glyphs are painted with, which no shaping holds.
+//! - `shape_cache`: the laid-out paragraphs a [`TextContext`](crate::TextContext)
+//!   keeps by the text they are shaped from, for the next layout of it in any box.
 //! - `caret` — the caret, selection, hit-test, line and word queries on a
 //!   [`ParagraphLayout`], in the painted box's coordinates.
+//! - `cut`: which text of a line an ellipsis stands for (ADR-0503).
+//! - `line_ends`: the lines of shaped text at a width, found by addition
+//!   (ADR-0491).
+//! - `once_bool`: a yes or no of a shaped text, found when it is first asked.
+//! - `stable_widths`: breaking shaped text into lines again, with the range of
+//!   widths that breaks the same ones.
 
 mod caret;
+mod cut;
+mod glyph_fills;
+mod line_ends;
+mod once_bool;
 mod shape;
 mod shape_cache;
+mod stable_widths;
 
+pub(crate) use glyph_fills::GlyphFills;
 #[cfg(test)]
 pub(crate) use shape::holds_exactly;
-pub(crate) use shape::{DecoratedStretch, LinePlacement, SpanBrush, span_paint_color};
+pub(crate) use shape::{
+    DecoratedStretch, Dropped, LinePlacement, Moved, Purpose, ShapingBuffers, Unpainted,
+};
 pub use shape::{ParagraphLayout, ParagraphSpec};
 pub(crate) use shape_cache::ShapeCache;
 #[cfg(any(test, feature = "testing"))]

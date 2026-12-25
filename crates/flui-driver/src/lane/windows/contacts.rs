@@ -5,7 +5,7 @@
 //! updates where they are. A touch contact exists from its press to its release; its id is the
 //! lowest one free, as a digitizer numbers fingers. A pen is one contact that hovers in range
 //! before and after it touches, and leaves range when the lane releases everything. A move of a
-//! touch contact that is not down only places it: touch has no hover.
+//! touch contact that is not down injects nothing: touch has no hover.
 //!
 //! The contacts are what the OS holds: each change is handed to an injection and recorded only
 //! once it succeeds, so a press Windows refused is not lifted later and a release it refused is
@@ -93,8 +93,6 @@ struct Pen {
 #[derive(Debug, Clone, Default)]
 pub struct Contacts {
     touch: Vec<Contact>,
-    /// Touch sources placed by a move and not yet pressed.
-    placed: Vec<(String, DevicePoint)>,
     pen: Option<Pen>,
 }
 
@@ -112,31 +110,8 @@ impl Contacts {
         Self::default()
     }
 
-    /// Where `pointer` of `kind` is: down, placed by a move, or in range.
-    #[must_use]
-    pub fn position(&self, pointer: &str, kind: PointerKind) -> Option<DevicePoint> {
-        match kind {
-            PointerKind::Touch => self
-                .touch
-                .iter()
-                .find(|c| c.pointer == pointer)
-                .map(|c| c.at)
-                .or_else(|| {
-                    self.placed
-                        .iter()
-                        .find(|(placed, _)| placed == pointer)
-                        .map(|(_, at)| *at)
-                }),
-            PointerKind::Pen => self
-                .pen
-                .as_ref()
-                .filter(|pen| pen.pointer == pointer)
-                .map(|pen| pen.at),
-        }
-    }
-
     /// Move `pointer` of `kind` to `at`, injecting the frame through `inject` when the contact is
-    /// down or a pen; a touch contact that is not down is only placed.
+    /// down or a pen; a touch contact that is not down has no place on the device yet.
     ///
     /// # Errors
     ///
@@ -151,8 +126,6 @@ impl Contacts {
         match kind {
             PointerKind::Touch => {
                 let Some(index) = self.touch.iter().position(|c| c.pointer == pointer) else {
-                    self.placed.retain(|(placed, _)| placed != pointer);
-                    self.placed.push((pointer.to_owned(), at));
                     return Ok(());
                 };
                 let mut next = self.touch.clone();
@@ -183,16 +156,17 @@ impl Contacts {
         }
     }
 
-    /// Put `pointer` of `kind` down where it was moved to, through `inject`.
+    /// Put `pointer` of `kind` down at `at`, through `inject`.
     ///
     /// # Errors
     ///
-    /// `not_supported` for a contact never moved anywhere, one already down, or an eleventh touch
+    /// `not_supported` for a pen out of range, a contact already down, or an eleventh touch
     /// contact; the injection's failure, after which the contact is not down.
     pub fn down(
         &mut self,
         pointer: &str,
         kind: PointerKind,
+        at: DevicePoint,
         inject: impl FnOnce(&Frame) -> Result<()>,
     ) -> Result<()> {
         match kind {
@@ -200,12 +174,6 @@ impl Contacts {
                 if self.touch.iter().any(|c| c.pointer == pointer) {
                     return Err(unsent("a touch press of a contact already down", pointer));
                 }
-                let at = self
-                    .placed
-                    .iter()
-                    .find(|(placed, _)| placed == pointer)
-                    .map(|(_, at)| *at)
-                    .ok_or_else(|| unsent("a touch press with no position", pointer))?;
                 let id = (0..MAX_TOUCH_CONTACTS)
                     .find(|id| self.touch.iter().all(|c| c.id != *id))
                     .ok_or_else(|| unsent("more than ten touch contacts at once", pointer))?;
@@ -218,7 +186,6 @@ impl Contacts {
                 });
                 inject(&touch_frame(&next, pointer, Phase::Down))?;
                 self.touch = next;
-                self.placed.retain(|(placed, _)| placed != pointer);
                 Ok(())
             }
             PointerKind::Pen => {
@@ -226,12 +193,13 @@ impl Contacts {
                     .pen
                     .as_ref()
                     .filter(|pen| pen.pointer == pointer)
-                    .ok_or_else(|| unsent("a pen press with no position", pointer))?;
+                    .ok_or_else(|| unsent("a press of a pen out of range", pointer))?;
                 if pen.down {
                     return Err(unsent("a pen press while the pen is down", pointer));
                 }
-                inject(&pen_frame(pen.at, Phase::Down))?;
+                inject(&pen_frame(at, Phase::Down))?;
                 if let Some(pen) = &mut self.pen {
+                    pen.at = at;
                     pen.down = true;
                 }
                 Ok(())
@@ -277,7 +245,7 @@ impl Contacts {
     }
 
     /// Lift every touch contact the OS holds and take the pen out of range, through `inject`;
-    /// what an injection failed to lift stays held, and placements are forgotten.
+    /// what an injection failed to lift stays held.
     ///
     /// # Errors
     ///
@@ -285,7 +253,6 @@ impl Contacts {
     /// and the pen still down or in range, and the first injection that failed.
     pub fn release_all(&mut self, mut inject: impl FnMut(&Frame) -> Result<()>) -> Result<()> {
         let mut first = None;
-        self.placed.clear();
         if !self.touch.is_empty() {
             let frame = Frame {
                 kind: PointerKind::Touch,

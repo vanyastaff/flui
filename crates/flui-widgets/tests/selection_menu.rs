@@ -45,6 +45,7 @@ use flui_protocol::input::PointerButton as WireButton;
 use flui_protocol::locator::Locator;
 use flui_protocol::wire::Role as WireRole;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+use flui_rendering::layout::Mounted;
 use flui_testing::a11y::{A11yTree, Action, ActionRequest, Role, TreeId};
 use flui_testing::replay::{MouseScript, PointerScript};
 use flui_testing::scenario::find::One;
@@ -289,7 +290,10 @@ impl Scene {
 
     /// The handles and the toolbar's follower layers in the overlay.
     fn followers(&mut self) -> usize {
-        self.t.frame().render_all::<RenderFollowerLayer>().len()
+        self.t
+            .frame()
+            .render_all::<Mounted<RenderFollowerLayer>>()
+            .len()
     }
 
     fn long_press(&mut self, at: LogicalPoint) {
@@ -1239,6 +1243,12 @@ pub(crate) fn a_secondary_click_opens_the_popup_on_the_selection() {
     scene.click(scene.center_of(Role::MenuItem, "Copy"));
     assert_eq!(scene.laid.clipboard().text().as_deref(), Some("beta"));
     assert!(scene.popup().is_empty(), "a chosen item closes the popup");
+
+    scene.controller.set_selection(6, 10);
+    scene.settle();
+    scene.secondary_click(scene.along(width_of("alpha beta")));
+    assert_eq!(scene.controller.selection(), 6..10, "a click on its end");
+    scene.key(NamedKey::Escape);
 
     scene.secondary_click(scene.along(width_of("alpha beta ga")));
     assert!(!scene.controller.has_selection(), "the caret moved there");

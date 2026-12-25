@@ -17,7 +17,7 @@ use std::time::Duration;
 use common::{LaidOut, lay_out_animated, tight};
 use flui_material::{CloseAction, ContainerTransition, MaterialApp, OpenAction, OpenContainer};
 use flui_sdk::animation::{Curve, MotionOverride, Vsync, curves};
-use flui_sdk::geometry::{EdgeInsets, Point, Radius};
+use flui_sdk::geometry::{EdgeInsets, Point, RRect, Radius};
 use flui_sdk::painting::styling::{BorderRadius, Color};
 use flui_sdk::painting::{Alignment, DrawOp};
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
@@ -25,8 +25,8 @@ use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::navigation::{RouteParseError, RoutePath};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    ColoredBox, Column, Padding, PageHandle, Routable, RouteResultError, Router, ScrollController,
-    ScrollView, Semantics, SingleChildScrollView, SizedBox, Transform,
+    ActionOutcome, ColoredBox, Column, Padding, PageHandle, Routable, RouteResultError, Router,
+    ScrollController, ScrollView, Semantics, SingleChildScrollView, SizedBox, Transform,
 };
 use flui_testing::a11y::{Action, ActionRequest, TreeId};
 
@@ -313,13 +313,13 @@ fn assert_closed_again(rig: &Rig) {
     assert!(sample_of(&rig.app, PAGE).is_none(), "the page is gone");
 }
 
-/// The fill path the morph's surface paints in `color`, in its own coordinates.
-fn surface_path(app: &LaidOut, color: Color) -> Option<flui_sdk::painting::paint::Path> {
+/// The outline the morph's surface paints in `color`, in its own coordinates.
+fn surface_outline(app: &LaidOut, color: Color) -> Option<RRect> {
     app.draw_ops()
         .into_iter()
         .find_map(|command| match &command.op {
-            DrawOp::Path { path, paint } if paint.color == color => {
-                Some(command.payload(*path).clone())
+            DrawOp::RRect { rrect, paint } if paint.color == color => {
+                Some(*command.payload(*rrect))
             }
             _ => None,
         })
@@ -399,9 +399,9 @@ fn half_time_rect_is_between_and_the_placeholder_keeps_size() {
     close(marker.left, 0.0, PX, "the marker's left");
 
     let color = Color::lerp(CLOSED_SURFACE, OPEN_SURFACE, t);
-    let path = surface_path(&rig.app, color).expect("the surface paints its morphed colour");
+    let outline = surface_outline(&rig.app, color).expect("the surface paints its morphed colour");
     assert!(
-        surface_path(&rig.app, CLOSED_SURFACE).is_none(),
+        surface_outline(&rig.app, CLOSED_SURFACE).is_none(),
         "the closed surface is not drawn beside the morph"
     );
     let elevation = shadow_elevation(&rig.app).expect("the surface casts a shadow");
@@ -413,11 +413,11 @@ fn half_time_rect_is_between_and_the_placeholder_keeps_size() {
     );
     let corner = Point::new(0.3, 0.3);
     assert!(
-        !path.contains(corner),
+        !outline.contains(corner),
         "the corners are still rounded at half time: radius {}",
         CLOSED_RADIUS * (1.0 - t)
     );
-    let bounds = path.compute_bounds();
+    let bounds = outline.rect;
     assert!(
         bounds.width() > CLOSED_WIDTH && bounds.width() < WIDTH,
         "the surface is between the closed and the open width: {}",
@@ -606,14 +606,16 @@ fn the_closed_container_is_a_button_and_one_surface_is_announced() {
     assert_eq!(buttons[0].role(), flui_testing::a11y::Role::Button);
     assert!(buttons[0].supports_action(Action::Click));
     let id = buttons[0].id();
-    rig.app
-        .invoke_semantics_action(ActionRequest {
+    // The second is asked for before a frame shows what the first did.
+    for expected in [ActionOutcome::Performed, ActionOutcome::NotPerformed] {
+        let did = rig.app.invoke_semantics_action(ActionRequest {
             action: Action::Click,
             target_tree: TreeId::ROOT,
             target_node: id,
             data: None,
-        })
-        .expect("the button accepts a click");
+        });
+        assert_eq!(did.expect("the button accepts a click"), expected);
+    }
     rig.app.pump_for(Duration::ZERO);
     rig.app.pump_for(ms(150));
     assert_eq!(rig.routes(), 2, "the click opened the page");

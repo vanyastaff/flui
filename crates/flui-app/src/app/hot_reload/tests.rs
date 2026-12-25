@@ -92,6 +92,10 @@ impl Scripted {
 }
 
 impl DevReloadHook for Scripted {
+    fn draws_scenes(&self) -> bool {
+        false
+    }
+
     fn attach(&mut self, wake: ReloadWake) {
         let mut script = self.0.lock();
         script.attaches += 1;
@@ -176,6 +180,10 @@ struct Panics {
 }
 
 impl DevReloadHook for Panics {
+    fn draws_scenes(&self) -> bool {
+        false
+    }
+
     fn attach(&mut self, _wake: ReloadWake) {
         self.calls.fetch_add(1, Ordering::SeqCst);
         assert!(!self.in_attach, "attach panics");

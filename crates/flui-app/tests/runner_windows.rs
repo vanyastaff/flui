@@ -4,7 +4,7 @@
 //! `OpenWindow` asks that window to close for its owner, which a hold of the
 //! window's guard refuses as `CloseReason::Owner`; `close_now` passes the
 //! hold; a user close reads `Closed`; a drop before the owner turn leaves no
-//! window; a root that panics as it mounts fails as `Panicked`, and the
+//! window; a root that panics as it mounts, or whose first paint panics, fails as `Panicked`, and the
 //! application's own frame-failure handler still hears that panic; a quit the
 //! application asks for closes an opened window; and a window the last
 //! window opens as it closes opens and keeps the loop.
@@ -20,6 +20,7 @@ use flui_app::{
     FrameFailureHandlerFactory, FrameFailureKind,
 };
 use flui_native::testing::HeadlessPlatform;
+use flui_platform::{IconImage, WindowIcon};
 use flui_view::{
     BuildContext, CloseGuard, CloseHold, CloseReason, IntoView, LifecycleContext, NewWindow,
     OpenError, OpenState, OpenWindow, StatefulView, View, ViewState, Windows,
@@ -135,6 +136,47 @@ pub(crate) fn on_ready_opens_a_window_through_windows() {
     drop(run);
 }
 
+/// Every window of an application opens with its icon, and a window given
+/// another through its handle leaves the others theirs.
+pub(crate) fn every_window_opens_with_the_applications_icon() {
+    let icon = |pixel: u8| {
+        WindowIcon::from(IconImage::try_new(1, vec![pixel; 4]).expect("one pixel is an image"))
+    };
+    let kept = Kept::default();
+    let run = HeadlessRun::start(
+        Application::new().config(AppConfig::new().icon(icon(1))),
+        Opener {
+            kept: Rc::clone(&kept),
+        },
+    );
+    assert_open(&run, &kept);
+    let shown = || {
+        let mut shown: Vec<Option<u8>> = run
+            .open_windows()
+            .iter()
+            .map(|window| window.icon().map(|icon| icon.images()[0].rgba()[0]))
+            .collect();
+        shown.sort_unstable();
+        shown
+    };
+    assert_eq!(shown(), [Some(1), Some(1)]);
+
+    let give = |icon| {
+        kept.borrow()
+            .as_ref()
+            .and_then(OpenWindow::handle)
+            .expect("the opened window has a handle")
+            .set_icon(icon)
+            .expect("a headless window takes an icon");
+        run.run_owner_turn();
+    };
+    give(Some(icon(2)));
+    assert_eq!(shown(), [Some(1), Some(2)]);
+    give(None);
+    assert_eq!(shown(), [None, Some(1)]);
+    drop(run);
+}
+
 /// Dropping the `OpenWindow` asks its window to close for the owner; with
 /// nothing holding the close, the window closes and the main one stays.
 pub(crate) fn dropping_the_open_window_closes_it() {
@@ -236,14 +278,38 @@ struct Shared {
     holds: Rc<RefCell<Vec<CloseHold>>>,
 }
 
+/// How the opened window's content fails in its first frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    /// It mounts and paints.
+    None,
+    /// Its root panics as it is built.
+    Mount,
+    /// Its root mounts and its paint panics.
+    Paint,
+}
+
+/// Panics in paint, every time it is asked to paint.
+#[derive(Debug)]
+struct PanickingPainter;
+
+impl flui_rendering::delegates::CustomPainter for PanickingPainter {
+    fn paint(&self, _ctx: &mut flui_rendering::delegates::CustomPaintContext<'_>) {
+        panic!("the opened window's paint panics");
+    }
+
+    fn should_repaint(&self, _old: &dyn flui_rendering::delegates::CustomPainter) -> bool {
+        false
+    }
+}
+
 /// The content of a window `on_ready` opens: acquires its window's close
-/// guard, holds the close when `hold` is set, and panics as it is built
-/// when `panics` is.
+/// guard, holds the close when `hold` is set, and fails as `fault` says.
 #[derive(Clone)]
 struct Content {
     shared: Shared,
     hold: bool,
-    panics: bool,
+    fault: Fault,
 }
 
 struct ContentState;
@@ -252,7 +318,10 @@ impl StatefulView for Content {
     type State = ContentState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        assert!(!self.panics, "the opened window's root panics");
+        assert!(
+            self.fault != Fault::Mount,
+            "the opened window's root panics"
+        );
         let guard = ctx.close_guard().expect("a hosted window has a guard");
         if self.hold {
             self.shared.holds.borrow_mut().push(guard.hold());
@@ -269,8 +338,14 @@ impl View for Content {
 }
 
 impl ViewState<Content> for ContentState {
-    fn build(&self, _view: &Content, _ctx: &dyn BuildContext) -> impl IntoView {
-        SizedBox::new(10.0, 10.0)
+    fn build(&self, view: &Content, _ctx: &dyn BuildContext) -> impl IntoView {
+        let content =
+            flui_widgets::CustomPaint::new().size(flui_foundation::geometry::Size::new(10.0, 10.0));
+        if view.fault == Fault::Paint {
+            content.painter(PanickingPainter)
+        } else {
+            content
+        }
     }
 }
 
@@ -299,11 +374,37 @@ pub(crate) fn a_root_that_panics_while_mounting_fails_as_panicked() {
     let (run, kept) = opening(Content {
         shared: Shared::default(),
         hold: false,
-        panics: true,
+        fault: Fault::Mount,
     });
     match settle(&run, &kept) {
         OpenState::Failed(OpenError::Panicked(text)) => {
             assert!(text.contains("the opened window's root panics"), "{text}");
+        }
+        other => panic!("the window fails as panicked, got {other:?}"),
+    }
+    for _ in 0..4 {
+        run.run_owner_turn();
+    }
+    assert_eq!(run.open_windows().len(), 1, "the failed window closes");
+    drop(run);
+}
+
+/// A window whose root mounts and whose first frame's paint panics fails its open as `Panicked`
+/// with the panic's text, and the runner closes it, as it does a root that panics while mounting:
+/// the frame is presented with the painter's box filled (ADR-0478), and the opener asked for
+/// content that did not paint whole.
+///
+/// Fails against a runner whose first-mount witness matches only a recovered view panic: the
+/// window reaches `Open`.
+pub(crate) fn a_window_whose_first_frame_paint_panics_fails_its_open() {
+    let (run, kept) = opening(Content {
+        shared: Shared::default(),
+        hold: false,
+        fault: Fault::Paint,
+    });
+    match settle(&run, &kept) {
+        OpenState::Failed(OpenError::Panicked(text)) => {
+            assert!(text.contains("the opened window's paint panics"), "{text}");
         }
         other => panic!("the window fails as panicked, got {other:?}"),
     }
@@ -321,7 +422,7 @@ pub(crate) fn dropping_an_opening_window_leaves_no_window() {
     let content = Content {
         shared: shared.clone(),
         hold: false,
-        panics: false,
+        fault: Fault::None,
     };
     let application = Application::new().on_ready(move |_, windows| {
         let windows = windows.expect("the desktop runner hands on_ready the capability");
@@ -350,7 +451,7 @@ pub(crate) fn a_held_window_refuses_its_owner_and_close_now_passes_the_hold() {
         let (run, kept) = opening(Content {
             shared: shared.clone(),
             hold: true,
-            panics: false,
+            fault: Fault::None,
         });
         assert!(settle(&run, &kept).is_open(), "the window opens");
         let window = kept.borrow_mut().take().expect("on_ready opened a window");
@@ -517,7 +618,7 @@ pub(crate) fn the_application_handler_hears_a_root_panic_of_an_opened_window() {
                     Content {
                         shared: Shared::default(),
                         hold: false,
-                        panics: true,
+                        fault: Fault::Mount,
                     },
                 )
                 .expect("the runner admits the open");

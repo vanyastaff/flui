@@ -1,24 +1,22 @@
 //! The layer half of [`LayerDispatcher`]: the clip, transform and effect
 //! pushes and pops the layer walk makes to mirror a layer tree's nesting onto
 //! the [`FramePainter`](crate::painter::FramePainter)'s state stack. Each
-//! push records what it opened (`clip_frames`, `transform_scopes`), so the
-//! pop that takes no argument closes exactly that.
+//! push records what it opened as a [`WalkScope`] on the painter's one stack
+//! of them (ADR-0463 §5), so the pop that takes no argument closes exactly
+//! that.
 
 use flui_foundation::geometry::{Offset, RRect, Rect};
-use flui_layer::TransformLayer;
+use flui_layer::{GroupComposite, TransformLayer};
 use flui_painting::{
     paint::{Paint, Path},
     styling::Color,
 };
 use smallvec::SmallVec;
 
-use super::{
-    ClipFrame, LayerDispatcher, clip_is_disabled, flatten_compose, transform_pass,
-    validate_image_filter_parameters,
-};
-use crate::record::command_ir::{
-    GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter, MorphOp,
-};
+use super::{LayerDispatcher, clip_is_disabled};
+use crate::painter::{ClipFrame, TransformScope, WalkScope};
+use crate::record::command_ir::{GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter};
+use crate::record::filter_chain::{self, DrawnKernels};
 
 // Layer scopes operate on the ambient CTM. Each push and pop flushes the
 // command override before changing a scope, leaving captured command clips
@@ -123,30 +121,22 @@ impl LayerDispatcher<'_> {
     /// Pop the most recent clip from the clip stack.
     pub(super) fn pop_clip(&mut self) {
         self.flush_active_transform();
-        match self.clip_frames.pop() {
-            Some(ClipFrame::SaveLayer) => {
+        // An unmatched pop must not reach the painter: restoring there would
+        // pop the save of an enclosing offset or transform, dropping a
+        // transform every later draw depends on.
+        match self
+            .painter
+            .close_walk_scope(|scope| matches!(scope, WalkScope::Clip(_)))
+        {
+            Some(WalkScope::Clip(ClipFrame::SaveLayer)) => {
                 // Inside out: the layer was opened after the save, so it closes
                 // before it. Reversing these leaves the composite reading the
                 // parent's clip state instead of the clip's own.
                 self.painter.restore_layer();
                 self.painter.restore();
             }
-            Some(ClipFrame::Save) => self.painter.restore(),
-            None => {
-                // An unmatched pop, and it must NOT reach the painter.
-                //
-                // `FramePainter::restore` leaves state unchanged only when its
-                // own stack is EMPTY. Here the clip stack ran out while the
-                // painter's may not have: an enclosing `push_offset` or
-                // `push_transform` has a save on it, and restoring would pop
-                // THAT, silently dropping a transform every later draw depends
-                // on. The clip stack is the one that underflowed, so the clip
-                // stack is the only one that reports it.
-                tracing::warn!(
-                    "LayerDispatcher::pop_clip: no clip frame is open; the layer walk emitted a \
-                     pop_clip without a matching push_clip_* -- painter state left untouched"
-                );
-            }
+            Some(_) => self.painter.restore(),
+            None => {}
         }
     }
 
@@ -155,8 +145,8 @@ impl LayerDispatcher<'_> {
         self.flush_active_transform();
         self.painter.save();
         self.painter.translate(offset);
-        self.transform_scopes
-            .push(crate::painter::TransformScope::Saved);
+        self.painter
+            .open_walk_scope(WalkScope::Transform(TransformScope::Saved));
     }
 
     /// Push a transform scope onto the transform stack. The painter reads its
@@ -165,7 +155,30 @@ impl LayerDispatcher<'_> {
     pub(crate) fn push_transform(&mut self, transform: &TransformLayer) {
         self.flush_active_transform();
         let scope = self.painter.open_transform_layer(transform);
-        self.transform_scopes.push(scope);
+        self.painter.open_walk_scope(WalkScope::Transform(scope));
+    }
+
+    /// Push the transform a follower at `at` resolves to: its leader's,
+    /// closed by [`Self::pop_follower`] with the same `at`.
+    pub(crate) fn push_follower(
+        &mut self,
+        at: flui_layer::EntryAddress,
+        transform: &TransformLayer,
+    ) {
+        self.flush_active_transform();
+        let transform = self.painter.open_transform_layer(transform);
+        self.painter
+            .open_walk_scope(WalkScope::Follower { at, transform });
+    }
+
+    /// Pop the transform [`Self::push_follower`] pushed for `at`.
+    pub(crate) fn pop_follower(&mut self, at: flui_layer::EntryAddress) {
+        self.flush_active_transform();
+        if let Some(WalkScope::Follower { transform, .. }) = self.painter.close_walk_scope(
+            |scope| matches!(scope, WalkScope::Follower { at: open, .. } if *open == at),
+        ) {
+            self.painter.close_transform_layer(transform);
+        }
     }
 
     /// The tick this frame samples the scene's tracks at (ADR-0439 §4): a
@@ -177,29 +190,19 @@ impl LayerDispatcher<'_> {
     /// Pop the most recent transform from the transform stack.
     pub(crate) fn pop_transform(&mut self) {
         self.flush_active_transform();
-        match self.transform_scopes.pop() {
-            Some(scope) => self.painter.close_transform_layer(scope),
-            None => {
-                // Without a matching push the painter's own restore reports
-                // the underflow and leaves its state as it is.
-                self.painter.restore();
-            }
+        if let Some(WalkScope::Transform(scope)) = self
+            .painter
+            .close_walk_scope(|scope| matches!(scope, WalkScope::Transform(_)))
+        {
+            self.painter.close_transform_layer(scope);
         }
     }
 
-    /// Push an opacity layer with an explicit blend mode onto the effect stack.
-    pub(super) fn push_opacity_blend(
-        &mut self,
-        alpha: f32,
-        blend: flui_painting::paint::BlendMode,
-    ) {
+    /// Open the group of an opacity layer, with no bounds of its own: its region is
+    /// cut to what it holds where it closes.
+    pub(super) fn push_group(&mut self, composite: GroupComposite) {
         self.flush_active_transform();
-        // Propagate the explicit blend mode into the saveLayer paint so the
-        // compositor reads it from `paint.blend_mode`: an advanced mode takes
-        // the dst-read path, and any other mode composites the layer's whole
-        // region (the clip, as the layer is unbounded) with its own factors.
-        let paint = Paint::fill(Color::WHITE.with_opacity(f64::from(alpha))).with_blend_mode(blend);
-        self.painter.save_layer(None, &paint);
+        self.painter.save_group(None, composite);
     }
 
     /// Pop the most recent opacity from the effect stack.
@@ -223,7 +226,7 @@ impl LayerDispatcher<'_> {
                 // built from bit-exact 0.0/1.0 literals, so a transitive equality
                 // check correctly skips the GPU pass without ULP slop.
                 let identity = flui_painting::paint::ColorMatrix::identity();
-                if m.values == identity.values {
+                if *m == identity {
                     self.painter.save_layer(None, &Paint::fill(Color::WHITE));
                     tracing::trace!("push_color_filter: identity matrix — no-op layer");
                     return;
@@ -231,9 +234,9 @@ impl LayerDispatcher<'_> {
                 // Real color-matrix: open a filter layer.  The GPU shader applies the
                 // full 5×4 matrix per-pixel (unpremul → matrix → clamp → repremul).
                 self.painter
-                    .save_layer_with_filter(None, LayerFilter::ColorMatrix(m.values));
+                    .save_layer_with_filter(None, LayerFilter::ColorMatrix(*m));
                 tracing::trace!(
-                    matrix = ?m.values,
+                    matrix = ?m,
                     "push_color_filter: GPU color-matrix filter layer"
                 );
             }
@@ -268,16 +271,6 @@ impl LayerDispatcher<'_> {
                     .save_layer_with_filter(None, LayerFilter::Gamma(GammaDirection::SrgbToLinear));
                 tracing::trace!("push_color_filter: GPU SrgbToLinear gamma filter layer");
             }
-            // `ColorFilter` is `#[non_exhaustive]`; a wildcard arm is required by
-            // the compiler.  Open a balanced no-op layer so `pop_color_filter` has a
-            // matching restore, and warn once so unknown variants surface in logs.
-            _ => {
-                tracing::warn!(
-                    "push_color_filter: unknown ColorFilter variant (future extension?) \
-                     — falling back to no-op layer to keep push/pop balanced"
-                );
-                self.painter.save_layer(None, &Paint::fill(Color::WHITE));
-            }
         }
     }
 
@@ -287,139 +280,55 @@ impl LayerDispatcher<'_> {
         self.painter.restore_layer();
     }
 
-    /// Push an image filter onto the effect stack.
-    pub(super) fn push_image_filter(&mut self, filter: &flui_painting::paint::ImageFilter) {
-        use flui_painting::paint::ImageFilter;
-
+    /// Push an image filter onto the effect stack, lowered through
+    /// `filter_chain::lower` (the single `ImageFilter` conversion shared with
+    /// backdrop filters). Answers how its kernels are drawn, `None` for a
+    /// filter refused.
+    pub(super) fn push_image_filter(
+        &mut self,
+        filter: &flui_painting::paint::ImageFilter,
+    ) -> Option<DrawnKernels> {
         self.flush_active_transform();
-        if let Err(error) = validate_image_filter_parameters(filter) {
-            self.painter.reject_image_filter_parameter(error);
-        }
         let matrix = self.painter.current_transform_matrix().m;
-
-        match filter {
-            ImageFilter::Blur {
-                sigma_x,
-                sigma_y,
-                tile_mode,
-            } => {
+        let mut passes: SmallVec<[ImageFilterPass; 4]> = SmallVec::new();
+        let kernels = match filter_chain::lower(filter, &matrix, &mut passes) {
+            Ok(kernels) => kernels,
+            Err(refusal) => {
+                // Refused: the entry's scope takes the layer out, and the plain
+                // group is what it rewinds.
                 self.painter
-                    .save_layer_with_image_filter(ImageFilterSpec::Blur {
-                        sigma_x: (*sigma_x as f32),
-                        sigma_y: (*sigma_y as f32),
-                        tile_mode: *tile_mode,
-                    });
-                tracing::trace!(
-                    sigma_x,
-                    sigma_y,
-                    ?tile_mode,
-                    "push_image_filter(Blur): GPU blur layer opened"
-                );
+                    .reject_image_filter(refusal.into_record_error());
+                self.painter.save_layer(None, &Paint::fill(Color::WHITE));
+                return None;
             }
-            ImageFilter::Dilate { radius } => {
+        };
+        match passes.as_slice() {
+            // An empty Compose: open a plain group, so that save and restore stay
+            // balanced with no filter pass.
+            [] => {
+                self.painter.save_layer(None, &Paint::fill(Color::WHITE));
+            }
+            // One or more color matrices fuse into the compositor's layer-filter
+            // pass without an extra filter transient.
+            _ if passes
+                .iter()
+                .all(|pass| matches!(pass, ImageFilterPass::ColorMatrix(_))) =>
+            {
+                let chain: crate::record::command_ir::LayerFilterChain = passes
+                    .into_iter()
+                    .map(|pass| match pass {
+                        ImageFilterPass::ColorMatrix(values) => LayerFilter::ColorMatrix(values),
+                        _ => unreachable!("checked all passes are ColorMatrix"),
+                    })
+                    .collect();
+                self.painter.save_layer_with_filter_chain(None, chain);
+            }
+            _ => {
                 self.painter
-                    .save_layer_with_image_filter(ImageFilterSpec::Morph {
-                        radius: (*radius as f32),
-                        op: MorphOp::Dilate,
-                    });
-                tracing::trace!(
-                    radius,
-                    "push_image_filter(Dilate): GPU morphology dilate layer opened"
-                );
-            }
-            ImageFilter::Erode { radius } => {
-                self.painter
-                    .save_layer_with_image_filter(ImageFilterSpec::Morph {
-                        radius: (*radius as f32),
-                        op: MorphOp::Erode,
-                    });
-                tracing::trace!(
-                    radius,
-                    "push_image_filter(Erode): GPU morphology erode layer opened"
-                );
-            }
-            ImageFilter::Matrix(matrix) => {
-                // Full GPU color-matrix pass, no approximation.
-                self.painter
-                    .save_layer_with_filter(None, LayerFilter::ColorMatrix(matrix.values));
-                tracing::trace!(
-                    matrix = ?matrix.values,
-                    "push_image_filter(Matrix): GPU color-matrix filter layer"
-                );
-            }
-            ImageFilter::ColorAdjust(adjustment) => {
-                let matrix = adjustment.to_color_matrix();
-                self.painter
-                    .save_layer_with_filter(None, LayerFilter::ColorMatrix(matrix.values));
-                tracing::trace!(
-                    ?adjustment,
-                    "push_image_filter(ColorAdjust): GPU color-matrix filter layer"
-                );
-            }
-            ImageFilter::ColorLut(lut) => {
-                self.painter
-                    .save_layer_with_image_filter(ImageFilterSpec::Lut(lut.clone()));
-            }
-            ImageFilter::Compose(filters) => {
-                // Flatten the AST at record time (depth-first, left-to-right =
-                // inner-first).  The resulting flat `passes` vec is
-                // carried by `ImageFilterSpec::Chain` and handed to `restore_layer`,
-                // which emits a single `DrawItem::Filter` with `cumulative_growth`
-                // bounds and the full ordered chain.
-                let mut passes: SmallVec<[ImageFilterPass; 4]> = SmallVec::new();
-                if let Err(error) = flatten_compose(filters, &matrix, &mut passes) {
-                    self.painter.reject_image_filter(error);
-                    passes.clear();
-                }
-
-                if passes.is_empty() {
-                    // Degenerate empty Compose: no filter math to apply.  Open a
-                    // plain group layer so that save/restore remains balanced without
-                    // emitting a `DrawItem::Filter` for a zero-length chain.
-                    let paint = Paint::fill(Color::WHITE);
-                    self.painter.save_layer(None, &paint);
-                    tracing::trace!(
-                        "push_image_filter(Compose): empty Compose — opened plain group"
-                    );
-                } else {
-                    self.painter
-                        .save_layer_with_image_filter(ImageFilterSpec::Chain(passes));
-                    tracing::trace!(
-                        "push_image_filter(Compose): {} flattened passes",
-                        filters.len(),
-                    );
-                }
-            }
-            ImageFilter::Transform {
-                transform,
-                sampling,
-            } => match transform_pass(transform, *sampling, &matrix) {
-                Ok(pass) => self
-                    .painter
-                    .save_layer_with_image_filter(ImageFilterSpec::Chain(smallvec::smallvec![
-                        pass
-                    ])),
-                Err(error) => {
-                    // The frame fails; a plain group keeps save/restore balanced.
-                    self.painter.reject_image_filter(error);
-                    self.painter.save_layer(None, &Paint::fill(Color::WHITE));
-                }
-            },
-            #[cfg(debug_assertions)]
-            ImageFilter::OverflowIndicator {
-                overflow_h,
-                overflow_v,
-                ..
-            } => {
-                let paint = Paint::fill(Color::WHITE);
-                self.painter.save_layer(None, &paint);
-                tracing::debug!(
-                    "push_image_filter(OverflowIndicator): h={:.1}, v={:.1}",
-                    overflow_h,
-                    overflow_v,
-                );
+                    .save_layer_with_image_filter(ImageFilterSpec::Chain(passes));
             }
         }
+        Some(kernels)
     }
 
     /// Pop the most recent image filter from the effect stack.

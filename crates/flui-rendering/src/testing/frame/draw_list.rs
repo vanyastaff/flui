@@ -139,10 +139,10 @@ impl DrawList {
                 | DrawOp::Points { paint, .. }
                 | DrawOp::Vertices { paint, .. }
                 | DrawOp::Paint { paint } => Some(paint.color),
-                DrawOp::Paragraph { color, .. }
-                | DrawOp::ParagraphShadow { color, .. }
+                DrawOp::Paragraph { fill, .. } => fill.color(),
+                DrawOp::ParagraphShadow { color, .. }
                 | DrawOp::Shadow { color, .. }
-                | DrawOp::InsetShadow { color, .. }
+                | DrawOp::BoxShadow { color, .. }
                 | DrawOp::Color { color, .. } => Some(*color),
                 _ => None,
             })
@@ -241,7 +241,7 @@ pub fn scene_commands(
                     .expect("BUG: each effect entry has a layer, in paint order");
                 top.next_effect += 1;
                 let local = match layer {
-                    Layer::Transform(layer) => Some(layer.transform()),
+                    Layer::Transform(layer) => Some(layer.transform().flattened()),
                     Layer::Follower(_) => version.follower_transform(EntryAddress {
                         node: top.node,
                         entry: index,

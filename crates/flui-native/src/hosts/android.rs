@@ -12,7 +12,7 @@ use crate::display::android::AndroidDisplays;
 use crate::drag::android::AndroidTransfer;
 use crate::error::PlatformError;
 use crate::haptics::android::AndroidHaptics;
-use crate::host::{Host, NativeClipboard};
+use crate::host::{Absent, Host, NativeClipboard, position};
 use crate::input::android::AndroidInput;
 use crate::lifecycle::android::ActivityRule;
 use crate::lifecycle::notice::SystemNotices;
@@ -41,12 +41,12 @@ impl Host for Android {
     type Loop = AndroidLoop;
     type Window = AndroidWindow;
     type Displays = AndroidLoop;
-    type Input = AndroidLoop;
+    type Input = Absent<position::Input>;
     type Text = ViewInputMethod;
     type Accessibility = AndroidAccessibility;
     // The loop holds the clipboard and the transport `AndroidHost` makes.
     type Clipboard = AndroidLoop;
-    type PrimarySelection = crate::host::Absent<crate::host::position::PrimarySelection>;
+    type PrimarySelection = Absent<position::PrimarySelection>;
     type Drag = AndroidLoop;
     type Haptics = AndroidHaptics;
     type Preferences = AndroidLoop;
@@ -97,8 +97,8 @@ impl AndroidHost for Android {
     }
 
     /// The input feature's translation of the Activity's queue.
-    fn input() -> Box<dyn ActivityInput> {
-        Box::new(AndroidInput::default())
+    fn input() -> Rc<dyn ActivityInput> {
+        Rc::new(AndroidInput::default())
     }
 }
 

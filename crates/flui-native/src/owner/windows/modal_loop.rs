@@ -23,8 +23,8 @@ use smallvec::SmallVec;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, KillTimer, MSG, MsgWaitForMultipleObjects, PM_NOREMOVE, PM_QS_SENDMESSAGE,
-    PM_REMOVE, PeekMessageW, QS_SENDMESSAGE, SMTO_NORMAL, SendMessageTimeoutW, SetTimer,
-    USER_TIMER_MAXIMUM, USER_TIMER_MINIMUM, WM_APP, WM_TIMER,
+    PM_REMOVE, PeekMessageW, PostQuitMessage, QS_SENDMESSAGE, SMTO_NORMAL, SendMessageTimeoutW,
+    SetTimer, USER_TIMER_MAXIMUM, USER_TIMER_MINIMUM, WM_APP, WM_QUIT, WM_TIMER,
 };
 
 use super::{ClassWindows, FrameCount, WindowsLoop};
@@ -52,7 +52,7 @@ const _: () = assert!(LONGEST_WAIT_MS == USER_TIMER_MAXIMUM);
 pub(crate) struct ModalFrames {
     app: Rc<AppDelivery>,
     windows: RcWeak<dyn ClassWindows>,
-    frames: Rc<FrameCount>,
+    frames: FrameCount,
     /// The owner whose turn a due turn deadline brings, through its window
     /// message, which a modal loop dispatches like any other.
     signal: Weak<OwnerSignal>,
@@ -64,7 +64,7 @@ impl ModalFrames {
     pub(crate) fn new(
         app: Rc<AppDelivery>,
         windows: RcWeak<dyn ClassWindows>,
-        frames: Rc<FrameCount>,
+        frames: FrameCount,
         signal: Weak<OwnerSignal>,
     ) -> Self {
         Self {
@@ -289,7 +289,8 @@ const POSTED_PER_DELIVERY: usize = 64;
 
 /// Dispatch the posted messages of FLUI's range waiting on this thread, as
 /// the main loop would; `true` when more were left than one delivery takes.
-/// The procedures run user code; nothing is borrowed here.
+/// A request to quit, which a peek answers whatever range it names, stays for that
+/// loop. The procedures run user code; nothing is borrowed here.
 pub(crate) fn dispatch_posted_messages() -> bool {
     /// The first message `RegisterWindowMessage` hands out.
     const REGISTERED_MESSAGES: u32 = 0xC000;
@@ -308,6 +309,11 @@ pub(crate) fn dispatch_posted_messages() -> bool {
             )
         };
         if !taken.as_bool() {
+            return false;
+        }
+        if msg.message == WM_QUIT {
+            // SAFETY: no pointer; the request goes back to this thread's queue.
+            unsafe { PostQuitMessage(msg.wParam.0 as i32) };
             return false;
         }
         // SAFETY: the message the peek just removed from this thread's queue,

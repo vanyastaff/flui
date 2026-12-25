@@ -5,12 +5,12 @@
 //! [`OverflowClip`] is the answer of a box that clips its children to its own size only while
 //! one of them lies outside it (`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`,
 //! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
-//! `RenderAnimatedInset`). [`SliverParts`] is the answer of a sliver that shows some of the
-//! children it lays out, whole or each under a clip of its own (`RenderSliverList`,
-//! `RenderSliverVariedExtentList`, `RenderSliverFixedExtentList`, `RenderSliverGrid`,
-//! `RenderSliverCarousel`, `RenderSliverResizingHeader`). The sliver clips keep a third shown
-//! record, `ShownClip`, beside their render object (`sliver/sliver_clip.rs`): one child under one
-//! shape, read in a [`SliverFrame`].
+//! `RenderAnimatedInset`, `RenderSingleChildViewport`). [`SliverParts`] is the answer of a sliver
+//! that shows some of the children it lays out, whole or each under a clip of its own
+//! (`RenderSliverList`, `RenderSliverVariedExtentList`, `RenderSliverFixedExtentList`,
+//! `RenderSliverGrid`, `RenderSliverCarousel`, `RenderSliverResizingHeader`). The sliver clips
+//! keep a third shown record, `ShownClip`, beside their render object (`sliver/sliver_clip.rs`):
+//! one child under one shape, read in a [`SliverFrame`].
 //!
 //! # The overflow clip
 //!
@@ -119,9 +119,7 @@ use flui_rendering::constraints::{
     AxisDirection, GrowthDirection, SliverConstraints, SliverGeometry, right_way_up,
 };
 use flui_rendering::context::{PaintContext, SliverHitTestContext};
-use flui_rendering::{
-    BoxLayoutContext, BoxProtocol, LayoutContextApi, ParentData, Protocol, RenderResult,
-};
+use flui_rendering::{BoxLayoutContext, BoxProtocol, ParentData, Protocol, RenderResult};
 
 /// Whether a box must clip its children to its size: `true` until a layout that returned `Ok`,
 /// from a pass with no stand-in and with a size the walk accepts, says no child lies outside it.
@@ -147,16 +145,14 @@ impl OverflowClip {
     /// ([`Protocol::validate_layout_output`]), which runs after `perform_layout` returns and
     /// fails the pass otherwise. `Err` stores nothing. In each of those cases the box keeps
     /// clipping as [`Self::begin`] left it.
-    pub(crate) fn commit<'ctx, A, PD>(
+    pub(crate) fn commit<A, PD>(
         &mut self,
-        ctx: &BoxLayoutContext<'ctx, A, PD>,
+        ctx: &BoxLayoutContext<'_, A, PD>,
         laid_out: RenderResult<(Size, bool)>,
     ) -> RenderResult<Size>
     where
         A: Arity,
         PD: ParentData + Default,
-        <BoxProtocol as Protocol>::LayoutContext<'ctx, A, PD>:
-            LayoutContextApi<'ctx, BoxProtocol, A, PD>,
     {
         let (size, overflows) = laid_out?;
         let answer = (!ctx.descendant_layout_degraded()).then_some(overflows);
@@ -170,16 +166,14 @@ impl OverflowClip {
     /// read); `Ok((size, None))` is a pass in which one of them read a stand-in, which stores
     /// nothing. A stand-in among the other children holds the answer back no more than where
     /// they lie does: they are neither painted, hit nor published.
-    pub(crate) fn commit_shown<'ctx, A, PD>(
+    pub(crate) fn commit_shown<A, PD>(
         &mut self,
-        ctx: &BoxLayoutContext<'ctx, A, PD>,
+        ctx: &BoxLayoutContext<'_, A, PD>,
         laid_out: RenderResult<(Size, Option<bool>)>,
     ) -> RenderResult<Size>
     where
         A: Arity,
         PD: ParentData + Default,
-        <BoxProtocol as Protocol>::LayoutContext<'ctx, A, PD>:
-            LayoutContextApi<'ctx, BoxProtocol, A, PD>,
     {
         let (size, answer) = laid_out?;
         self.store(ctx, size, answer);
@@ -187,16 +181,10 @@ impl OverflowClip {
     }
 
     /// Stores `answer` when there is one and the walk accepts `size`.
-    fn store<'ctx, A, PD>(
-        &mut self,
-        ctx: &BoxLayoutContext<'ctx, A, PD>,
-        size: Size,
-        answer: Option<bool>,
-    ) where
+    fn store<A, PD>(&mut self, ctx: &BoxLayoutContext<'_, A, PD>, size: Size, answer: Option<bool>)
+    where
         A: Arity,
         PD: ParentData + Default,
-        <BoxProtocol as Protocol>::LayoutContext<'ctx, A, PD>:
-            LayoutContextApi<'ctx, BoxProtocol, A, PD>,
     {
         let Some(overflows) = answer else {
             return;

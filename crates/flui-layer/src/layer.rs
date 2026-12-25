@@ -18,6 +18,7 @@ mod clip_rrect;
 mod clip_superellipse;
 mod color_filter;
 mod effect;
+mod filter;
 mod follower;
 mod image_filter;
 mod leader;
@@ -37,7 +38,8 @@ pub use clip_rect::ClipRectLayer;
 pub use clip_rrect::ClipRRectLayer;
 pub use clip_superellipse::ClipSuperellipseLayer;
 pub use color_filter::ColorFilterLayer;
-pub use effect::Effect;
+pub use effect::{Effect, EffectReach};
+pub use filter::LayerFilter;
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::paint::Clip;
 pub use follower::{FollowerLayer, LeaderClip};
@@ -45,10 +47,12 @@ pub use image_filter::ImageFilterLayer;
 pub use leader::LeaderLayer;
 pub use mesh_surface::MeshSurfaceLayer;
 pub use offset::OffsetLayer;
-pub use opacity::OpacityLayer;
+pub use opacity::{GroupComposite, OpacityLayer};
 pub use picture::PictureLayer;
 pub use shader_mask::ShaderMaskLayer;
 pub use transform::{Motion, TransformLayer};
+
+use crate::track::{BlurTrack, MotionTrack, TrackTime, TransformTrack};
 
 /// One compositor primitive.
 ///
@@ -59,11 +63,12 @@ pub use transform::{Motion, TransformLayer};
 /// `ARCHITECTURE.md`, mapping decision 1).
 ///
 /// Hot-path payloads (`Picture`, `ClipRect`, `Offset`, `Transform`, `Opacity`,
-/// `Leader`) sit inline with `TransformLayer`'s 2D affine fast-path, so steady
-/// animation ticks and `SceneWriter::with_effects` updates allocate nothing;
-/// the ten larger clip, filter, follower, annotation and surface payloads sit
-/// behind `Arc` so a [`Layer`] and an [`Effect`] fit in one 64-byte cache line
-/// and clone without heap allocation.
+/// `Leader`) sit inline with `TransformLayer`'s 2D affine fast-path, and so do
+/// `ColorFilter` and `ImageFilter`, which share their filter with whoever
+/// states it, so steady animation ticks and `SceneWriter::with_effects`
+/// updates allocate nothing; the eight larger clip, mask, backdrop, follower,
+/// annotation and surface payloads sit behind `Arc` so a [`Layer`] and an
+/// [`Effect`] fit in one 64-byte cache line and clone without heap allocation.
 ///
 /// ```rust
 /// use flui_layer::{ClipRectLayer, Layer, OpacityLayer};
@@ -101,9 +106,9 @@ pub enum Layer {
     /// Blends the subtree at an alpha.
     Opacity(OpacityLayer),
     /// Recolours the subtree.
-    ColorFilter(Arc<ColorFilterLayer>),
+    ColorFilter(ColorFilterLayer),
     /// Filters the subtree's pixels (blur, dilate, erode).
-    ImageFilter(Arc<ImageFilterLayer>),
+    ImageFilter(ImageFilterLayer),
     /// Masks the subtree with a shader.
     ShaderMask(Arc<ShaderMaskLayer>),
     /// Filters what is already behind the subtree.
@@ -145,6 +150,31 @@ impl Layer {
             | Layer::ColorFilter(_)
             | Layer::ImageFilter(_)
             | Layer::Follower(_) => None,
+        }
+    }
+
+    /// The first time from which the track this layer states rests, or `None` for a layer that
+    /// states none. The one list of the layers that move on a track: what asks when a scene
+    /// rests and what tells a render object that its motion did both read it.
+    #[must_use]
+    pub fn track_settles_at(&self) -> Option<TrackTime> {
+        match self {
+            Layer::Transform(layer) => layer.track().map(TransformTrack::settles_at),
+            Layer::Opacity(layer) => layer.track().map(MotionTrack::settles_at),
+            Layer::ImageFilter(layer) => layer.track().map(BlurTrack::settles_at),
+            Layer::BackdropFilter(layer) => layer.track().map(BlurTrack::settles_at),
+            Layer::Picture(_)
+            | Layer::Offset(_)
+            | Layer::ClipRect(_)
+            | Layer::ClipRRect(_)
+            | Layer::ClipPath(_)
+            | Layer::ClipSuperellipse(_)
+            | Layer::ColorFilter(_)
+            | Layer::ShaderMask(_)
+            | Layer::Leader(_)
+            | Layer::Follower(_)
+            | Layer::AnnotatedRegion(_)
+            | Layer::MeshSurface(_) => None,
         }
     }
 
@@ -289,21 +319,6 @@ impl Layer {
     }
 }
 
-/// Normalises a caller-supplied alpha into `0.0..=1.0`.
-///
-/// `f64::clamp` lets `NaN` through, which would leave an `OpacityLayer`
-/// outside the range its type promises. `NaN` becomes 1.0 —
-/// the effect disappears rather than the content — and a debug build trips,
-/// since a `NaN` alpha is a caller bug.
-pub(crate) fn unit_alpha(alpha: f64) -> f64 {
-    debug_assert!(!alpha.is_nan(), "BUG: alpha must be a number in 0.0..=1.0");
-    if alpha.is_nan() {
-        1.0
-    } else {
-        alpha.clamp(0.0, 1.0)
-    }
-}
-
 macro_rules! layer_from_impls {
     (
         inline { $( $inline_variant:ident => $inline_ty:ty; )* }
@@ -333,14 +348,14 @@ layer_from_impls! {
         Offset => OffsetLayer;
         Transform => TransformLayer;
         Opacity => OpacityLayer;
+        ColorFilter => ColorFilterLayer;
+        ImageFilter => ImageFilterLayer;
         Leader => LeaderLayer;
     }
     shared {
         ClipRRect => ClipRRectLayer;
         ClipPath => ClipPathLayer;
         ClipSuperellipse => ClipSuperellipseLayer;
-        ColorFilter => ColorFilterLayer;
-        ImageFilter => ImageFilterLayer;
         ShaderMask => ShaderMaskLayer;
         BackdropFilter => BackdropFilterLayer;
         Follower => FollowerLayer;
@@ -369,7 +384,9 @@ mod tests {
         assert!(!clip(10.0).same_effect(&clip(20.0)));
         let backdrop = |sigma| {
             Layer::from(BackdropFilterLayer::new(
-                flui_painting::paint::ImageFilter::blur(sigma),
+                flui_painting::paint::ImageFilter::blur(flui_painting::paint::FilterLength::new(
+                    sigma,
+                )),
                 flui_painting::paint::BlendMode::SrcOver,
                 Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
             ))
@@ -381,12 +398,6 @@ mod tests {
             !picture.same_effect(&picture.clone()),
             "a leaf is no effect"
         );
-    }
-
-    #[test]
-    #[cfg_attr(debug_assertions, should_panic(expected = "alpha must be a number"))]
-    fn nan_alpha_never_escapes_the_unit_range() {
-        assert_eq!(unit_alpha(f64::NAN), 1.0);
     }
 
     #[test]

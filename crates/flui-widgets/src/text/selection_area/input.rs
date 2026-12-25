@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 use std::rc::{Rc, Weak};
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Size};
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::{events::PointerEvent, pointer::HitTestBehavior};
 use flui_interaction::{
@@ -22,7 +22,6 @@ use flui_interaction::{
     },
 };
 use flui_objects::RenderParagraph;
-use flui_painting::TextPainter;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{LineMetrics, TextAffinity, TextPosition};
 use flui_platform::input::capabilities::PointerKindSet;
@@ -33,8 +32,7 @@ use flui_view::prelude::*;
 
 use super::handles::{play_step, run_direction_at};
 use super::{
-    HandleSide, SelectableEntry, SelectionChangeCause, SelectionInput, SelectionModel,
-    paragraph_beneath,
+    HandleSide, SelectableEntry, SelectionChangeCause, SelectionInput, SelectionModel, paragraph_of,
 };
 use crate::interaction::actions::ErasedAction;
 use crate::interaction::recognizer_attachment::RecognizerAttachment;
@@ -126,7 +124,7 @@ pub(super) struct PointerState {
 /// whole text, and the keys move only through what is shown.
 pub(super) struct Ordered {
     pub(super) entry: Rc<SelectableEntry>,
-    pub(super) text: String,
+    pub(super) text: Rc<str>,
     pub(super) shown: usize,
 }
 
@@ -137,7 +135,7 @@ impl SelectionModel {
         self.reading_order(&entries)
             .into_iter()
             .map(|(index, shown)| {
-                let text = entries[index].text.borrow().clone();
+                let text = Rc::clone(&entries[index].text.borrow());
                 Ordered {
                     entry: Rc::clone(&entries[index]),
                     shown: shown.unwrap_or(text.len()).min(text.len()),
@@ -147,22 +145,23 @@ impl SelectionModel {
             .collect()
     }
 
-    /// Runs `f` with the laid-out paragraph of `entry` and its transform to
-    /// the render root; `None` before layout or while the pipeline is busy.
+    /// Runs `f` with the laid-out paragraph of `entry`, its transform to
+    /// the render root and its size; `None` before layout or while the pipeline is
+    /// busy.
     fn with_paragraph<R>(
         &self,
         entry: &SelectableEntry,
-        f: impl FnOnce(&RenderParagraph, &Matrix4) -> Option<R>,
+        f: impl FnOnce(&RenderParagraph, &Matrix4, Size) -> Option<R>,
     ) -> Option<R> {
         let pipeline = self.pipeline.borrow().clone()?;
         pipeline
             .try_with_layout(|owner| {
-                let (node, paragraph) = paragraph_beneath(owner, &entry.subtree)?;
+                let (node, paragraph) = paragraph_of(owner, &entry.subtree)?;
                 if !paragraph.painter().has_layout() {
                     return None;
                 }
                 let to_root = owner.transform_to(node, owner.root_id()?)?;
-                f(paragraph, &to_root)
+                f(paragraph, &to_root, owner.box_size(node)?)
             })
             .flatten()
     }
@@ -190,54 +189,70 @@ impl SelectionModel {
         Some((index, DocumentPosition::new(entry.anchor.clone(), byte)))
     }
 
-    /// Runs `f` on the paragraph holding `side`'s end, with its plain text,
-    /// the end's position in it and the paragraph's transform to the render
-    /// root. The start sits on the line after it and the end on the line it
-    /// ends, as the paragraph publishes them, where the highlight ends: on
-    /// the current text's grapheme boundaries.
+    /// Runs `f` on the paragraph holding `side`'s end, with its size, its transform
+    /// to the render root and the end's position in its plain text. The start sits on the line
+    /// after it and the end on the line it ends, as the paragraph publishes them, where the
+    /// highlight ends: on the current text's grapheme boundaries.
     fn with_end<R>(
         &self,
         side: HandleSide,
-        f: impl FnOnce(&TextPainter, &str, TextPosition, &Matrix4) -> Option<R>,
+        f: impl FnOnce(&RenderParagraph, Size, &Matrix4, TextPosition) -> Option<R>,
     ) -> Option<R> {
         let ordered = self.ordered();
         let (index, at) = self.end(&ordered, side)?;
-        self.with_paragraph(&ordered[index].entry, |paragraph, to_root| {
-            let painter = paragraph.painter();
-            let text = painter
-                .text()
-                .map_or_default(flui_painting::typography::InlineSpan::to_plain_text);
-            let byte = text_boundaries::grapheme_floor(&text, at.byte());
+        self.with_paragraph(&ordered[index].entry, |paragraph, to_root, size| {
+            let byte = text_boundaries::grapheme_floor(&paragraph.plain_text(), at.byte());
             let position = if side == HandleSide::End {
                 TextPosition::upstream(byte)
             } else {
                 TextPosition::downstream(byte)
             };
-            f(painter, &text, position, to_root)
+            f(paragraph, size, to_root, position)
         })
     }
 
-    /// Where `side`'s end sits: the middle of its line, in render-root
-    /// coordinates, and the line's height.
+    /// Where `side`'s end sits: the middle of what is shown of its line, in render-root
+    /// coordinates, and how high that is, as the leader of its handle is.
     pub(super) fn end_line(&self, side: HandleSide) -> Option<(Offset<f64>, f64)> {
-        self.with_end(side, |painter, _text, position, to_root| {
-            let caret = painter.offset_for_caret(position);
-            let upstream = position.affinity == TextAffinity::Upstream;
-            let height = line_of(&painter.line_metrics(), position.offset, upstream)?.height;
-            let (x, y) = to_root.transform_point(caret.dx, caret.dy + height / 2.0);
-            Some((Offset::new(x, y), height))
+        self.with_end(side, |paragraph, size, to_root, position| {
+            let caret = paragraph.shown_caret(position, size);
+            let (x, y) = to_root.transform_point(caret.left(), caret.center().y);
+            Some((Offset::new(x, y), caret.height()))
+        })
+    }
+
+    /// The point of the text's shown part nearest to where [`end_line`](Self::end_line) has
+    /// `side`'s end, and the height of its line: a clip hides the handle of an end past it, and
+    /// the menu stays with what is seen of the selection.
+    pub(super) fn shown_end_line(&self, side: HandleSide) -> Option<(Offset<f64>, f64)> {
+        self.with_end(side, |paragraph, size, to_root, position| {
+            let (caret, shown) = (
+                paragraph.shown_caret(position, size),
+                paragraph.shown_bounds(size),
+            );
+            let (x, y) = to_root.transform_point(
+                caret.left().clamp(shown.left(), shown.right()),
+                caret.center().y.clamp(shown.top(), shown.bottom()),
+            );
+            Some((Offset::new(x, y), caret.height()))
         })
     }
 
     /// The direction of the run `side`'s end sits in, while it is laid out:
     /// see [`run_direction_at`].
     pub(super) fn end_run_direction(&self, side: HandleSide) -> Option<TextDirection> {
-        self.with_end(side, |painter, text, position, _to_root| {
-            run_direction_at(painter, text, position)
+        self.with_end(side, |paragraph, _, _, position| {
+            let painter = paragraph.painter();
+            run_direction_at(
+                &paragraph.plain_text(),
+                position,
+                |range| painter.boxes_for_selection(range.start, range.end),
+                painter.text_direction(),
+            )
         })
     }
 
-    /// The height of the line `side`'s end sits on, while it is laid out.
+    /// How high the box shows the line `side`'s end sits on, while it is laid out.
     pub(super) fn end_line_height(&self, side: HandleSide) -> Option<f64> {
         self.end_line(side).map(|(_, height)| height)
     }
@@ -361,13 +376,11 @@ impl SelectionModel {
         ordered
             .iter()
             .filter_map(|text| {
-                self.with_paragraph(&text.entry, |paragraph, to_root| {
+                self.with_paragraph(&text.entry, |paragraph, to_root, size| {
                     let (x, y) = to_root.try_inverse()?.transform_point(global.dx, global.dy);
-                    let size = paragraph.painter().size();
                     // Texts are ranked by distance in root coordinates, so
                     // a scaled ancestor does not shrink its texts' gaps.
-                    let bounds =
-                        to_root.transform_rect(&Rect::from_ltwh(0.0, 0.0, size.width, size.height));
+                    let bounds = to_root.transform_rect(&paragraph.shown_bounds(size));
                     let gap = |at: f64, low: f64, high: f64| {
                         if at < low {
                             low - at
@@ -381,7 +394,7 @@ impl SelectionModel {
                         gap(global.dy, bounds.top(), bounds.bottom()),
                         gap(global.dx, bounds.left(), bounds.right()),
                     );
-                    let hit = paragraph.painter().position_for_offset(Offset::new(x, y));
+                    let hit = paragraph.shown_position(Offset::new(x, y), size);
                     Some((
                         distance,
                         Hit {
@@ -410,7 +423,7 @@ impl SelectionModel {
             Unit::Character => (at.clone(), at.clone()),
             Unit::Text => (within(0), within(text.text.len())),
             Unit::Word => self
-                .with_paragraph(&text.entry, |paragraph, _| {
+                .with_paragraph(&text.entry, |paragraph, _, _| {
                     Some(
                         paragraph
                             .painter()
@@ -787,7 +800,7 @@ impl SelectionModel {
         end: bool,
         upstream: bool,
     ) -> Option<usize> {
-        self.with_paragraph(entry, |paragraph, _| {
+        self.with_paragraph(entry, |paragraph, _, _| {
             let lines = paragraph.painter().line_metrics();
             let line = line_of(&lines, byte, upstream)?;
             Some(if end {
@@ -813,7 +826,7 @@ impl SelectionModel {
         let entry = &ordered[index].entry;
         // The horizontal place in root coordinates, and the next line
         // within this text, if any.
-        let (column, within) = self.with_paragraph(entry, |paragraph, to_root| {
+        let (column, within) = self.with_paragraph(entry, |paragraph, to_root, _| {
             let painter = paragraph.painter();
             let caret = painter.offset_for_caret(if memory.upstream {
                 TextPosition::upstream(byte)
@@ -847,7 +860,7 @@ impl SelectionModel {
         } else {
             ordered.get(index.checked_sub(1)?)?
         };
-        self.with_paragraph(&neighbour.entry, |paragraph, to_root| {
+        self.with_paragraph(&neighbour.entry, |paragraph, to_root, _| {
             let painter = paragraph.painter();
             let lines = painter.line_metrics();
             let line = if down { lines.first()? } else { lines.last()? };

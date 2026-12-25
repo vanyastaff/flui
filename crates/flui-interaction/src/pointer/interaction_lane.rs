@@ -20,7 +20,9 @@ use flui_foundation::geometry::Matrix4;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_painting::paint::{Path, Shader};
 
-use super::hit_test::{EventPropagation, HitTestEntry, HitTestResult, transform_pointer_event};
+use super::hit_test::{
+    EventPropagation, HitTestEntry, HitTestResult, LocalEvent, transform_pointer_event,
+};
 use super::pointer_capture::{CaptureRequest, ContactCapture, PointerCapture, PointerCaptureError};
 use crate::containment::{FirstPanic, catch, caught};
 use crate::events::{
@@ -29,10 +31,10 @@ use crate::events::{
 
 static NEXT_LANE_ID: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct LaneId(NonZeroU64);
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct TargetId(NonZeroU64);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -233,6 +235,23 @@ pub struct LocalPayloadTarget {
 
 impl_lane_ticket!(LocalPayloadTarget, target_id);
 
+/// Which registration a [`LocalPayloadTarget`] names, without the lane it is reached through: a
+/// request made on the owner thread that ends on another one names its receiver by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LocalPayloadId {
+    lane: LaneId,
+    target: TargetId,
+}
+
+impl LocalPayloadTarget {
+    pub(crate) fn id(&self) -> LocalPayloadId {
+        LocalPayloadId {
+            lane: self.lane_id,
+            target: self.target_id,
+        }
+    }
+}
+
 /// Opaque key for an owner-local resolved route.
 ///
 /// It carries its minting lane identity, so UI runtime recreation cannot make an old
@@ -291,6 +310,12 @@ impl RouteResolution {
     }
 }
 
+/// Which targets a lane had minted at one point: those registered later are the ones
+/// [`InteractionDispatchHandle::withdraw_targets_since`] takes out.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct TargetMark(u64);
+
 /// One lane-local id domain, refusing with the lane's error once spent.
 struct MonotonicIdSource(IdMint<NonZeroU64>);
 
@@ -303,6 +328,10 @@ impl MonotonicIdSource {
         self.0
             .next()
             .map_err(|IdExhausted| InteractionDispatchError::IdentifierExhausted)
+    }
+
+    fn last(&self) -> u64 {
+        self.0.last()
     }
 }
 
@@ -687,12 +716,15 @@ type SmartZoomCell = ClaimCell<dyn Fn(SmartZoomDispatch) -> EventPropagation + '
 
 struct PathClipCell {
     current: RefCell<PathClipper>,
+    /// The path the current function last gave, and the size it gave it for.
+    given: RefCell<Option<(Size, Path)>>,
 }
 
 impl PathClipCell {
     fn new(clipper: PathClipper) -> Self {
         Self {
             current: RefCell::new(clipper),
+            given: RefCell::new(None),
         }
     }
 
@@ -701,7 +733,26 @@ impl PathClipCell {
     }
 
     fn replace(&self, clipper: PathClipper) -> PathClipper {
+        self.given.replace(None);
         std::mem::replace(&mut *self.current.borrow_mut(), clipper)
+    }
+
+    fn given(&self, size: Size) -> Option<Path> {
+        self.given
+            .borrow()
+            .as_ref()
+            .and_then(|(asked, path)| (*asked == size).then(|| path.clone()))
+    }
+
+    /// Asks the function, with nothing borrowed, and keeps its answer. A function replaced while
+    /// it ran leaves nothing for its successor.
+    fn ask(&self, clipper: &PathClipper, size: Size) -> Path {
+        self.given.replace(None);
+        let path = clipper(size);
+        if Rc::ptr_eq(clipper, &self.current.borrow()) {
+            self.given.replace(Some((size, path.clone())));
+        }
+        path
     }
 }
 
@@ -771,6 +822,9 @@ struct ResolvedHitEntry {
 
 struct ResolvedHitRoute {
     entries: Vec<ResolvedHitEntry>,
+    /// What an entry in a space of its own hears, kept between deliveries. Taken
+    /// out for one: a delivery a callback starts meanwhile localizes into its own.
+    local_event: Cell<LocalEvent>,
 }
 
 impl Drop for ResolvedHitRoute {
@@ -812,6 +866,7 @@ impl ResolvedHitRoute {
         let selected = (!matches!(event, PointerEvent::Down(_)))
             .then(|| capture.and_then(|capture| capture.delivery_target()))
             .flatten();
+        let mut local_event = self.local_event.take();
         for entry in &self.entries {
             if selected
                 .as_ref()
@@ -823,10 +878,10 @@ impl ResolvedHitRoute {
             if entry.owner.is_closed() || !entry.handler_cell.hears(event) {
                 continue;
             }
-            let local_event = match &entry.local_transform {
+            let local = match &entry.local_transform {
                 LocalEventTransform::Global => None,
                 LocalEventTransform::Local(local) => {
-                    let Some(event) = transform_pointer_event(event, local) else {
+                    let Some(event) = local_event.localize(event, local) else {
                         continue;
                     };
                     Some(event)
@@ -837,7 +892,7 @@ impl ResolvedHitRoute {
             // No localised event means the entry composed no transform, so its
             // own space IS the root's.
             let dispatch = PointerDispatch {
-                local: local_event.as_ref().unwrap_or(event),
+                local: local.unwrap_or(event),
                 global: event,
                 capture: capture.map(|contact| CaptureRequest {
                     contact,
@@ -864,6 +919,7 @@ impl ResolvedHitRoute {
                 "pointer target snapshot cleanup",
             );
         }
+        self.local_event.set(local_event);
         first_panic
     }
 }
@@ -987,6 +1043,38 @@ impl LocalLaneInner {
         OwnerLatch {
             lane: Rc::clone(&self.owner),
             presentation: self.target_owners.borrow().get(&id).cloned(),
+        }
+    }
+
+    /// Detach the targets `ids` from the lane, their declarations included, into a custody that
+    /// destroys their captures under `failure`.
+    ///
+    /// Every one is out of the lane before the first capture is destroyed, which may reenter it.
+    /// A cached route that still holds one of the cells keeps it.
+    fn detach_targets(
+        &self,
+        ids: &[TargetId],
+        failure: crate::close::ClosePanic,
+    ) -> DispatchCustody {
+        {
+            let mut owners = self.target_owners.borrow_mut();
+            let mut feeds = self.scroll_contact_feeds.borrow_mut();
+            for id in ids {
+                owners.remove(id);
+                feeds.remove(id);
+            }
+        }
+        DispatchCustody {
+            failure: Some(failure),
+            pointers: take_targets(&self.targets, ids),
+            mice: take_targets(&self.mouse_targets, ids),
+            scrolls: take_targets(&self.scroll_targets, ids),
+            scroll_axes: take_targets(&self.scroll_target_axes, ids),
+            pans: take_targets(&self.pan_zoom_targets, ids),
+            smart_zooms: take_targets(&self.smart_zoom_targets, ids),
+            clips: take_targets(&self.path_clip_targets, ids),
+            masks: take_targets(&self.shader_mask_targets, ids),
+            payloads: take_targets(&self.payload_targets, ids),
         }
     }
 
@@ -1441,6 +1529,7 @@ pub struct DispatchCustody {
     pointers: Vec<Rc<HandlerCell>>,
     mice: Vec<Rc<MouseRegionCell>>,
     scrolls: Vec<Rc<ScrollCell>>,
+    scroll_axes: Vec<ScrollAxisDeclaration>,
     pans: Vec<Rc<PanZoomCell>>,
     smart_zooms: Vec<Rc<SmartZoomCell>>,
     clips: Vec<Rc<PathClipCell>>,
@@ -1449,6 +1538,22 @@ pub struct DispatchCustody {
 }
 
 impl DispatchCustody {
+    /// The custody of an owner whose lane is gone, and its captures with it.
+    fn of_nothing(failure: crate::close::ClosePanic) -> Self {
+        Self {
+            failure: Some(failure),
+            pointers: Vec::new(),
+            mice: Vec::new(),
+            scrolls: Vec::new(),
+            scroll_axes: Vec::new(),
+            pans: Vec::new(),
+            smart_zooms: Vec::new(),
+            clips: Vec::new(),
+            masks: Vec::new(),
+            payloads: Vec::new(),
+        }
+    }
+
     /// Destroy the withdrawn captures, or retain them once `mode` (or a
     /// failure during retirement) is preserving. The first failure resumes.
     pub(crate) fn retire(mut self, mode: crate::close::CloseMode) {
@@ -1477,6 +1582,9 @@ impl DispatchCustody {
         }
         for cell in std::mem::take(&mut self.scrolls) {
             failure.retire(cell);
+        }
+        for declaration in std::mem::take(&mut self.scroll_axes) {
+            failure.retire(declaration);
         }
         for cell in std::mem::take(&mut self.pans) {
             failure.retire(cell);
@@ -1599,44 +1707,47 @@ impl InteractionDispatchHandle {
         // The close's reentry window stays open until the custody retires.
         let failure = crate::close::ClosePanic::for_close(mode, owner.mode.clone());
         owner.closed.set(true);
-        let mut custody = DispatchCustody {
-            failure: Some(failure),
-            pointers: Vec::new(),
-            mice: Vec::new(),
-            scrolls: Vec::new(),
-            pans: Vec::new(),
-            smart_zooms: Vec::new(),
-            clips: Vec::new(),
-            masks: Vec::new(),
-            payloads: Vec::new(),
-        };
         let Some(lane) = lane else {
-            return Some(custody);
+            return Some(DispatchCustody::of_nothing(failure));
         };
-        let ids = {
-            let mut owners = lane.target_owners.borrow_mut();
-            let mut ids: Vec<_> = owners
-                .iter()
-                .filter_map(|(id, held)| Rc::ptr_eq(held, owner).then_some(*id))
-                .collect();
-            ids.sort_unstable();
-            for id in &ids {
-                owners.remove(id);
-            }
-            ids
+        let mut ids: Vec<_> = lane
+            .target_owners
+            .borrow()
+            .iter()
+            .filter_map(|(id, held)| Rc::ptr_eq(held, owner).then_some(*id))
+            .collect();
+        ids.sort_unstable();
+        Some(lane.detach_targets(&ids, failure))
+    }
+
+    /// Which targets the lane has minted so far, for
+    /// [`Self::withdraw_targets_since`]; `None` once the lane is gone.
+    pub fn target_mark(&self) -> Option<TargetMark> {
+        let lane = self.lane.upgrade()?;
+        Some(TargetMark(lane.target_ids.last()))
+    }
+
+    /// Withdraw every target this owner registered since `mark` that is still
+    /// registered, for a creation that failed before a render object held them
+    /// and could release them. An identity kept elsewhere answers
+    /// [`InteractionDispatchError::TargetGone`] from then on.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the first panic of a destructor among what their handlers
+    /// captured, once every target is withdrawn and its handler destroyed.
+    pub fn withdraw_targets_since(&self, mark: TargetMark) {
+        let Some(lane) = self.lane.upgrade() else {
+            return;
         };
-        // Detach every typed target before any capture can reenter this lane.
-        // A cached route that still holds one of these cells keeps it; the
-        // route's own release follows this close's policy.
-        custody.pointers = take_targets(&lane.targets, &ids);
-        custody.mice = take_targets(&lane.mouse_targets, &ids);
-        custody.scrolls = take_targets(&lane.scroll_targets, &ids);
-        custody.pans = take_targets(&lane.pan_zoom_targets, &ids);
-        custody.smart_zooms = take_targets(&lane.smart_zoom_targets, &ids);
-        custody.clips = take_targets(&lane.path_clip_targets, &ids);
-        custody.masks = take_targets(&lane.shader_mask_targets, &ids);
-        custody.payloads = take_targets(&lane.payload_targets, &ids);
-        Some(custody)
+        let ids: Vec<_> = (mark.0..lane.target_ids.last())
+            .filter_map(|before| NonZeroU64::new(before + 1))
+            .map(TargetId)
+            .filter(|&id| self.validate_target(&lane, self.lane_id, id).is_ok())
+            .collect();
+        let mode = self.owner.rejection_mode();
+        let failure = crate::close::ClosePanic::for_rejection(mode);
+        lane.detach_targets(&ids, failure).retire(mode);
     }
 
     fn active_lane(&self) -> Result<Rc<LocalLaneInner>, InteractionDispatchError> {
@@ -1873,7 +1984,7 @@ impl InteractionDispatchHandle {
     ///
     /// This is a lane-level primitive, not the still-mounted-region case: a
     /// render object that is merely rebuilt with an empty callback set stays
-    /// registered (see `MouseRegion::sync_mouse_region_target`,
+    /// registered (see `MouseRegion::part`,
     /// `crates/flui-widgets/src/interaction/mouse_region.rs`, which calls
     /// [`replace_mouse_region`](Self::replace_mouse_region) with the empty
     /// set instead of this method: a mounted region's callbacks are replaced
@@ -2007,10 +2118,11 @@ impl InteractionDispatchHandle {
             .remove(&target.target_id)
             .ok_or(InteractionDispatchError::TargetGone)?;
         lane.target_owners.borrow_mut().remove(&target.target_id);
-        lane.scroll_target_axes
+        let declared = lane
+            .scroll_target_axes
             .borrow_mut()
             .remove(&target.target_id);
-        drop(removed);
+        drop((removed, declared));
         Ok(())
     }
 
@@ -2031,9 +2143,11 @@ impl InteractionDispatchHandle {
     ) -> Result<(), InteractionDispatchError> {
         let lane = self.active_lane()?;
         self.validate_target(&lane, target.lane_id, target.target_id)?;
-        lane.scroll_target_axes
+        let replaced = lane
+            .scroll_target_axes
             .borrow_mut()
             .insert(target.target_id, (axis, Rc::new(can_scroll)));
+        drop(replaced);
         Ok(())
     }
 
@@ -2044,9 +2158,11 @@ impl InteractionDispatchHandle {
     ) -> Result<(), InteractionDispatchError> {
         let lane = self.active_lane()?;
         self.validate_target(&lane, target.lane_id, target.target_id)?;
-        lane.scroll_target_axes
+        let declared = lane
+            .scroll_target_axes
             .borrow_mut()
             .remove(&target.target_id);
+        drop(declared);
         Ok(())
     }
 
@@ -2369,12 +2485,39 @@ impl InteractionDispatchHandle {
         Ok(())
     }
 
-    /// Invoke a registered path clipper synchronously.
+    /// Ask a registered path clipper for its path, and keep the answer for
+    /// [`read_path_clipper`](Self::read_path_clipper).
     pub fn invoke_path_clipper(
         &self,
         target: PathClipTarget,
         size: Size,
     ) -> Result<Path, InteractionDispatchError> {
+        Ok(Self::ask_path(&self.path_clip_cell(target)?, size))
+    }
+
+    /// The path a registered path clipper last gave for `size`; the clipper is
+    /// asked when it gave none since it was registered or replaced.
+    pub fn read_path_clipper(
+        &self,
+        target: PathClipTarget,
+        size: Size,
+    ) -> Result<Path, InteractionDispatchError> {
+        let cell = self.path_clip_cell(target)?;
+        Ok(cell
+            .given(size)
+            .unwrap_or_else(|| Self::ask_path(&cell, size)))
+    }
+
+    fn ask_path(cell: &Rc<PathClipCell>, size: Size) -> Path {
+        invoke_snapshot(Rc::clone(cell), cell.snapshot(), |clipper| {
+            cell.ask(clipper, size)
+        })
+    }
+
+    fn path_clip_cell(
+        &self,
+        target: PathClipTarget,
+    ) -> Result<Rc<PathClipCell>, InteractionDispatchError> {
         let lane = self.active_lane()?;
         self.validate_lane(target.lane_id)?;
         let cell = lane
@@ -2383,12 +2526,10 @@ impl InteractionDispatchHandle {
             .get(&target.target_id)
             .cloned()
             .ok_or(InteractionDispatchError::TargetGone)?;
-        let latch = lane.owner_latch(target.target_id);
-        if latch.is_closed() {
+        if lane.owner_latch(target.target_id).is_closed() {
             return Err(InteractionDispatchError::TargetGone);
         }
-        let clipper = cell.snapshot();
-        Ok(invoke_snapshot(cell, clipper, |clipper| clipper(size)))
+        Ok(cell)
     }
 
     /// Register a shader-mask factory in the active owner lane.
@@ -2606,9 +2747,13 @@ impl InteractionDispatchHandle {
         };
 
         let route_id = RouteId(lane.route_ids.try_next()?);
-        lane.routes
-            .borrow_mut()
-            .insert(route_id, Rc::new(ResolvedHitRoute { entries }));
+        lane.routes.borrow_mut().insert(
+            route_id,
+            Rc::new(ResolvedHitRoute {
+                entries,
+                local_event: Cell::default(),
+            }),
+        );
         Ok(RouteResolution {
             token: ResolvedRouteToken {
                 lane_id: self.lane_id,
@@ -2847,20 +2992,20 @@ impl InteractionDispatchHandle {
         let pointer = crate::events::pointer_source(event).copied();
         let position = event.position();
         let mut first_panic = FirstPanic::new();
+        let mut local_event = LocalEvent::default();
         for entry in resolved {
             if let Some((cell, transform, latch)) = entry.pointer {
-                let local_event = match &transform {
-                    LocalEventTransform::Local(local) => transform_pointer_event(event, local),
+                let heard = match &transform {
+                    LocalEventTransform::Local(local) => local_event.localize(event, local),
                     LocalEventTransform::Global | LocalEventTransform::NonInvertible => None,
                 };
                 // An earlier callback may have closed this entry's owner.
                 if !latch.is_closed()
                     && !matches!(transform, LocalEventTransform::NonInvertible)
-                    && (!matches!(transform, LocalEventTransform::Local(_))
-                        || local_event.is_some())
+                    && (!matches!(transform, LocalEventTransform::Local(_)) || heard.is_some())
                 {
                     let handler = cell.snapshot();
-                    let dispatch = match local_event.as_ref() {
+                    let dispatch = match heard {
                         Some(local) => {
                             let dispatch = PointerDispatch::new(local, event);
                             match &transform {
@@ -2921,10 +3066,7 @@ impl InteractionDispatchHandle {
     }
 }
 
-fn take_targets<T: ?Sized>(
-    targets: &RefCell<FxHashMap<TargetId, Rc<T>>>,
-    ids: &[TargetId],
-) -> Vec<Rc<T>> {
+fn take_targets<T>(targets: &RefCell<FxHashMap<TargetId, T>>, ids: &[TargetId]) -> Vec<T> {
     let mut targets = targets.borrow_mut();
     ids.iter().filter_map(|id| targets.remove(id)).collect()
 }
@@ -2936,16 +3078,33 @@ impl fmt::Debug for InteractionDispatchHandle {
     }
 }
 
-/// Resolve a path clipper target through its owner lane.
+/// Ask a path clipper target for its path through its owner lane.
 ///
 /// Render objects use this narrow function to keep executable clipper closures
 /// out of render storage while still resolving a size-dependent clip path at
-/// paint/hit-test time.
+/// paint time. The path is kept for [`read_path_clip_target`].
 pub fn resolve_path_clip_target(
     target: PathClipTarget,
     size: Size,
 ) -> Result<Path, InteractionDispatchError> {
     target.lane_handle()?.invoke_path_clipper(target, size)
+}
+
+/// The path a path clipper target last gave for `size`, for a hit test and the
+/// semantics: they read what the last paint drew, and a pointer that moves over
+/// a clip runs its function once and not at each event. The function is asked
+/// when it gave no path since it was registered or replaced, or gave it for
+/// another size.
+///
+/// # Errors
+///
+/// As [`resolve_path_clip_target`]: the lane is not entered, or is gone, or the
+/// target is unregistered.
+pub fn read_path_clip_target(
+    target: PathClipTarget,
+    size: Size,
+) -> Result<Path, InteractionDispatchError> {
+    target.lane_handle()?.read_path_clipper(target, size)
 }
 
 /// Resolve a shader-mask target through its owner lane.

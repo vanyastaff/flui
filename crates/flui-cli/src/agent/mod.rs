@@ -11,8 +11,8 @@
 //!   environment, and an Android app with them as the launching intent's
 //!   extras, its endpoint an abstract socket that [`forward::AdbForward`]
 //!   carries a loopback port to.
-//! - `flui mcp` ([`mcp`]) serves MCP over stdio and forwards each tool call
-//!   to that endpoint through a [`client::Connection`].
+//! - `flui mcp` and `flui drive` find the app by that file and call it through `flui_driver`;
+//!   what the run itself answers they ask of it ([`run`]).
 //! - `flui record` ([`record`]) connects as an observer and writes a recording
 //!   of the app's input to a file.
 //! - `flui run` without `--agent` creates an unlisted [`Session`] (no file) for a desktop app
@@ -25,22 +25,30 @@
 pub(crate) mod app_process;
 pub(crate) mod browser;
 pub(crate) mod build_report;
-pub(crate) mod client;
+pub(crate) mod drive_session;
+pub(crate) mod explorer;
 pub(crate) mod forward;
 pub(crate) mod listener;
-pub(crate) mod mcp;
+pub(crate) mod named_window;
 pub(crate) mod record;
 pub(crate) mod reload_outcome;
+pub(crate) mod run;
+mod serving;
 pub(crate) mod supervisor;
 pub(crate) mod unwritten;
 
 use std::fmt;
 use std::fs;
 use std::io::{self, Write as _};
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
+use flui_driver::Driver;
+pub(crate) use flui_driver::Endpoint;
+use flui_driver::session;
+pub(crate) use flui_driver::session::Credentials;
+use flui_protocol::events::Event;
 pub(crate) use flui_protocol::launch::{ENDPOINT_ENV, TOKEN_ENV};
 use flui_protocol::launch::{ENDPOINT_EXTRA, TOKEN_EXTRA};
 
@@ -53,121 +61,58 @@ use crate::error::{CliError, CliResult, ResultExt};
 /// in a build without debug assertions; a debug build carries it without one.
 pub(crate) const DRIVER_FEATURE: &str = "driver";
 
-/// The file `flui run --agent` writes beside the build output so
-/// `flui mcp` finds the running app without arguments.
-const SESSION_FILE: &str = "flui-agent.json";
-
 /// The longest Unix socket path every supported OS accepts (`sun_path` is 104
 /// bytes on macOS, 108 on Linux, one of them the terminating NUL).
 #[cfg(unix)]
 const MAX_SOCKET_PATH: usize = 100;
 
-/// Where a client reaches an app's agent.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Endpoint {
-    /// The endpoint the app binds on this host: a pipe name on Windows, a
-    /// socket path elsewhere.
-    Local(String),
-    /// A loopback port that `adb forward` carries to an Android app's
-    /// abstract socket.
-    Forwarded(SocketAddr),
-}
+/// How long a command waits for the app to accept it: it may still be building.
+const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
-impl fmt::Display for Endpoint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Local(address) => f.write_str(address),
-            Self::Forwarded(address) => write!(f, "{address} (adb forward)"),
-        }
-    }
-}
-
-/// Where a client reaches the app and the token that admits it. Written to
-/// the session file, so it is what `flui mcp` reads.
-#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
-pub(crate) struct Credentials {
-    pub(crate) endpoint: Endpoint,
-    /// At least 32 bytes, hex.
-    pub(crate) token: String,
-    /// The `flui run` process that owns the session.
-    pub(crate) pid: u32,
-    /// Where that `flui run` serves `app.reload`, on this host, admitting the same token
-    /// ([`supervisor`], ADR-0401); absent when the run does not rebuild the app on saves
-    /// (`--no-hot-reload`, `--release`), and in the credentials the
-    /// environment names.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) run: Option<String>,
-}
-
-impl fmt::Debug for Credentials {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Credentials")
-            .field("endpoint", &self.endpoint)
-            .field("token", &"<redacted>")
-            .field("pid", &self.pid)
-            .field("run", &self.run)
-            .finish()
-    }
-}
-
-impl Credentials {
-    /// The credentials in [`ENDPOINT_ENV`] and [`TOKEN_ENV`], when both are
-    /// set and non-empty.
-    pub(crate) fn from_env() -> Option<Self> {
-        let endpoint = std::env::var(ENDPOINT_ENV).ok().filter(|v| !v.is_empty())?;
-        let token = std::env::var(TOKEN_ENV).ok().filter(|v| !v.is_empty())?;
-        Some(Self {
-            endpoint: Endpoint::Local(endpoint),
-            token,
-            pid: 0,
-            run: None,
-        })
-    }
-
-    /// The credentials a client uses now: the session file named on its command line, else
-    /// the environment, else the nearest `target/flui-agent.json`.
-    pub(crate) fn find(session: Option<&Path>) -> Result<Self, String> {
-        if let Some(path) = session {
-            return Self::read(path);
-        }
-        if let Some(credentials) = Self::from_env() {
-            return Ok(credentials);
-        }
-        let cwd = std::env::current_dir().map_err(|e| format!("no working directory: {e}"))?;
-        match find_session_file(&cwd, target_dir_override().as_deref()) {
-            Some(path) => Self::read(&path),
-            None => Err(format!(
-                "no running FLUI app found from {}. Start one with `flui run --agent`, \
-                 or pass --session <file>, or set {ENDPOINT_ENV} and {TOKEN_ENV}",
-                cwd.display()
-            )),
-        }
-    }
-
-    /// Reads a session file.
-    pub(crate) fn read(path: &Path) -> Result<Self, String> {
-        let bytes =
-            fs::read(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| format!("{} is not a flui agent session: {e}", path.display()))
-    }
-}
-
-/// Where `start` or a directory above it keeps its session file.
+/// The credentials of the app `session`, or discovery, names.
 ///
-/// `target_dir` (the command's [`target_dir_override`]) wins; otherwise the
-/// nearest ancestor's `target/` that holds one is the answer for a reader, and
-/// `start`'s own workspace root for a writer ([`session_file_for_writing`]).
-pub(crate) fn find_session_file(start: &Path, target_dir: Option<&Path>) -> Option<PathBuf> {
-    if let Some(dir) = target_dir {
-        let file = dir.join(SESSION_FILE);
-        return file.is_file().then_some(file);
-    }
-    start
-        .ancestors()
-        .map(|dir| dir.join("target").join(SESSION_FILE))
-        .find(|file| file.is_file())
+/// # Errors
+///
+/// [`CliError::Missing`], saying how one is started.
+pub(crate) fn find(session: Option<&Path>) -> CliResult<Credentials> {
+    Credentials::find(session).map_err(|error| CliError::Missing(error.to_string()))
+}
+
+/// The app `session`, or discovery, names, watched beside the client that drives it.
+///
+/// # Errors
+///
+/// No session names an app, or the app does not accept the command in time.
+pub(crate) fn observe_app(session: Option<&Path>) -> CliResult<Driver> {
+    reach(session, |endpoint, token| {
+        Driver::observe(endpoint, token, CONNECT_WAIT)
+    })
+}
+
+/// As [`observe_app`], each event the app sends handed to `sink` as it comes.
+///
+/// # Errors
+///
+/// As [`observe_app`].
+pub(crate) fn observe_app_events(
+    session: Option<&Path>,
+    sink: impl FnMut(Event) + Send + 'static,
+) -> CliResult<Driver> {
+    reach(session, |endpoint, token| {
+        Driver::observe_events(endpoint, token, CONNECT_WAIT, sink)
+    })
+}
+
+fn reach(
+    session: Option<&Path>,
+    connect: impl FnOnce(&flui_driver::Endpoint, &str) -> Result<Driver, flui_driver::Error>,
+) -> CliResult<Driver> {
+    let credentials = find(session)?;
+    connect(&credentials.endpoint, &credentials.token).map_err(|error| {
+        CliError::Missing(format!(
+            "{error}. Is the app running? Start it with `flui run --agent`."
+        ))
+    })
 }
 
 /// Where a session started in `start` writes its file: beside the build
@@ -182,16 +127,7 @@ fn session_file_for_writing(
         || workspace_root.unwrap_or(start).join("target"),
         Path::to_path_buf,
     );
-    target.join(SESSION_FILE)
-}
-
-/// The target directory `CARGO_TARGET_DIR` names, which every project builds
-/// into and keeps its session file in. Each command reads it once and passes
-/// it on, so nothing above reads the environment.
-pub(crate) fn target_dir_override() -> Option<PathBuf> {
-    std::env::var_os("CARGO_TARGET_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    target.join(session::FILE_NAME)
 }
 
 /// An agent session owned by one `flui run`: the credentials, what keeps the endpoint (the
@@ -226,7 +162,7 @@ enum Held {
 impl Session {
     /// A new session for the project at `start` (`workspace_root` is the
     /// workspace it belongs to, when it has one; `target_dir` the
-    /// command's [`target_dir_override`]), written to its session file so
+    /// command's [`session::target_dir_override`]), written to its session file so
     /// `flui mcp` finds it.
     pub(crate) fn create(
         start: &Path,
@@ -330,7 +266,7 @@ impl Session {
         self.file.as_deref()
     }
 
-    /// Names `address` as where the run serves `app.reload` and `app.process`
+    /// Names `address` as where the run serves `app.reload`, `app.process` and `app.explore`
     /// ([`supervisor::RunEndpoint`]), rewriting the session file, so `flui mcp` finds it with the
     /// app, and keeps `processes`, which that endpoint reads, for the run to record the app's
     /// processes in. Called once the endpoint is bound: the file never names one nobody serves.
@@ -367,48 +303,69 @@ impl Session {
         self.driver_feature.as_deref()
     }
 
-    /// Gives `cmd` (the cargo that builds and runs the app) the endpoint and
-    /// token. The driver feature is the build's: `flui run` adds it with
-    /// the other features the run builds with.
-    pub(crate) fn apply(&self, cmd: &mut Command) {
-        cmd.env(ENDPOINT_ENV, &self.app_endpoint)
-            .env(TOKEN_ENV, &self.credentials.token);
+    /// The launch of the app's next run. What the run before it left at the endpoint is cleared:
+    /// a socket file a killed app could not remove would fail the next bind. This is the only way
+    /// to the values an app is launched with, so no run finds the endpoint taken.
+    pub(crate) fn next_run(&self) -> AppLaunch<'_> {
+        self.clear_endpoint();
+        AppLaunch {
+            endpoint: &self.app_endpoint,
+            token: &self.credentials.token,
+        }
     }
 
-    /// The `am start` arguments that hand an Android app the endpoint and the
-    /// token as the launching intent's string extras.
-    pub(crate) fn intent_extras(&self) -> [&str; 6] {
-        [
-            "--es",
-            ENDPOINT_EXTRA,
-            &self.app_endpoint,
-            "--es",
-            TOKEN_EXTRA,
-            &self.credentials.token,
-        ]
-    }
-
-    /// Clears what a previous run of the app left at the endpoint: a socket
-    /// file a killed app could not remove would fail the next bind. An
-    /// abstract socket and a named pipe leave nothing behind.
+    /// Clears what a run of the app left at the endpoint. An abstract socket and a named pipe
+    /// leave nothing behind.
     #[cfg_attr(
         windows,
         expect(clippy::unused_self, reason = "a named pipe leaves no file behind")
     )]
-    pub(crate) fn clear_endpoint(&self) {
+    fn clear_endpoint(&self) {
         #[cfg(unix)]
         if let Endpoint::Local(address) = &self.credentials.endpoint {
             let _ = fs::remove_file(address);
         }
     }
+}
 
-    /// The launch values a page's app is given in its launch object: the global it defines its
-    /// export as, and the token.
-    pub(crate) fn page_launch(&self) -> [(&str, &str); 2] {
-        [
-            (ENDPOINT_EXTRA, &self.app_endpoint),
-            (TOKEN_EXTRA, &self.credentials.token),
-        ]
+/// The values one run of the app is launched with ([`Session::next_run`]), in each platform's
+/// spelling of them.
+pub(crate) struct AppLaunch<'a> {
+    /// The address the app binds.
+    endpoint: &'a str,
+    token: &'a str,
+}
+
+impl AppLaunch<'_> {
+    /// Gives `cmd`, which runs the app or the cargo that builds and runs it, the values as
+    /// environment variables. The driver feature is the build's: `flui run` adds it with
+    /// the other features the run builds with.
+    pub(crate) fn apply(&self, cmd: &mut Command) {
+        cmd.env(ENDPOINT_ENV, self.endpoint)
+            .env(TOKEN_ENV, self.token);
+    }
+
+    /// Gives `cmd` (the `simctl launch` that starts the app on an iOS Simulator) the values as the
+    /// app's own environment: `simctl` hands the app each `SIMCTL_CHILD_` variable without the
+    /// prefix.
+    pub(crate) fn apply_to_simulator(&self, cmd: &mut Command) {
+        cmd.env(format!("SIMCTL_CHILD_{ENDPOINT_ENV}"), self.endpoint)
+            .env(format!("SIMCTL_CHILD_{TOKEN_ENV}"), self.token);
+    }
+
+    /// The `am start` arguments that hand an Android app the values as the launching intent's
+    /// string extras.
+    pub(crate) fn intent_extras(&self) -> impl Iterator<Item = &str> {
+        self.values()
+            .into_iter()
+            .flat_map(|(key, value)| ["--es", key, value])
+    }
+
+    /// The values a page's app is given in its launch object, by key. A page keeps the ones it
+    /// was opened with, however often it is loaded again: each load is a run of the app that names
+    /// an epoch of its own.
+    pub(crate) fn values(&self) -> [(&str, &str); 2] {
+        [(ENDPOINT_EXTRA, self.endpoint), (TOKEN_EXTRA, self.token)]
     }
 }
 
@@ -422,7 +379,7 @@ impl Drop for Session {
         self.clear_endpoint();
         // Only our own file: a newer session in the same project replaced it.
         if let Some(file) = &self.file
-            && Credentials::read(file).is_ok_and(|c| c.pid == self.credentials.pid)
+            && Credentials::is_of(file, self.credentials.pid)
         {
             let _ = fs::remove_file(file);
         }
@@ -515,9 +472,9 @@ impl Drop for StagedFile<'_> {
     }
 }
 
-/// Writes `credentials` to `path` for the current user alone, staging in a
+/// Writes `content` to `path` for the current user alone, staging in a
 /// freshly created private sibling file and replacing `path` in one step.
-fn write_private(path: &Path, credentials: &Credentials) -> io::Result<()> {
+fn write_private(path: &Path, content: &impl serde::Serialize) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -529,7 +486,7 @@ fn write_private(path: &Path, credentials: &Credentials) -> io::Result<()> {
         .and_then(|name| name.to_str())
         .unwrap_or("agent-session.json");
     let temp = parent.join(format!(".{stem}.{nonce}.tmp"));
-    let payload = serde_json::to_vec_pretty(credentials).map_err(io::Error::other)?;
+    let payload = serde_json::to_vec_pretty(content).map_err(io::Error::other)?;
     let file = open_new_private_file(&temp)?;
     // Declared before `file` is rebound into `mut file` below so `file` closes before `Drop`
     // unlinks `temp` on any early return or unwind.
@@ -636,6 +593,41 @@ mod tests {
         assert_ne!(credentials.endpoint, other.credentials().endpoint);
     }
 
+    /// Each run is given the session's endpoint and token, in every platform's spelling, and finds
+    /// the endpoint free of what the run before left there.
+    #[test]
+    fn each_run_of_a_session_finds_its_endpoint_clear() {
+        let project = tempfile::tempdir().expect("a project directory");
+        let session = Session::create(project.path(), None, None).expect("a session");
+        for _ in 0..2 {
+            let launch = session.next_run();
+            let mut command = Command::new("app");
+            launch.apply(&mut command);
+            let given = |key: &str| {
+                command
+                    .get_envs()
+                    .find(|(name, _)| *name == key)
+                    .and_then(|(_, value)| value?.to_str())
+            };
+            let token = session.credentials().token.as_str();
+            assert_eq!(given(ENDPOINT_ENV), Some(session.app_endpoint()));
+            assert_eq!(given(TOKEN_ENV), Some(token));
+            assert_eq!(
+                launch.values(),
+                [
+                    (ENDPOINT_EXTRA, session.app_endpoint()),
+                    (TOKEN_EXTRA, token)
+                ],
+                "a page and an Android app are given the same"
+            );
+            #[cfg(unix)]
+            {
+                assert!(!Path::new(session.app_endpoint()).exists());
+                fs::write(session.app_endpoint(), "what a killed app left").expect("a file");
+            }
+        }
+    }
+
     #[test]
     fn the_session_file_is_what_flui_mcp_discovers_and_goes_with_the_session() {
         let project = tempfile::tempdir().unwrap();
@@ -643,7 +635,7 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         let session = Session::create(project.path(), None, None).unwrap();
 
-        let found = find_session_file(&nested, None).expect("found from a nested directory");
+        let found = session::find_file(&nested, None).expect("found from a nested directory");
         assert_eq!(found, session.file().expect("a listed session"));
         assert_eq!(Credentials::read(&found).unwrap(), *session.credentials());
 
@@ -662,6 +654,22 @@ mod tests {
         assert_eq!(mode(session.file().expect("a listed session")), 0o600);
         let socket_dir = Path::new(session.app_endpoint()).parent().unwrap();
         assert_eq!(mode(socket_dir), 0o700, "the app refuses anything wider");
+    }
+
+    /// On a mount that gives every file one owner the session still removes its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_removes_its_file_whoever_owns_it() {
+        use std::os::unix::fs::MetadataExt as _;
+        let project = tempfile::tempdir().expect("a project directory");
+        let session = Session::create(project.path(), None, None).expect("a session");
+        let file = session.file().expect("a listed session").to_owned();
+        // Only the superuser can give a file away.
+        if fs::metadata(&file).expect("the file").uid() == 0 {
+            std::os::unix::fs::chown(&file, Some(1001), None).expect("the superuser may");
+        }
+        drop(session);
+        assert!(!file.exists(), "the session removes its file");
     }
 
     /// A run that opens a session only to report its builds leaves the session `flui mcp` finds
@@ -827,11 +835,11 @@ mod tests {
         assert!(socket.starts_with("flui-agent-"), "{socket}");
         assert_eq!(
             session.credentials().endpoint,
-            Endpoint::Forwarded(SocketAddr::from(([127, 0, 0, 1], 43123))),
+            Endpoint::Forwarded(([127, 0, 0, 1], 43123).into()),
             "a client connects to the forwarded port"
         );
         assert_eq!(
-            session.intent_extras(),
+            session.next_run().intent_extras().collect::<Vec<&str>>(),
             [
                 "--es",
                 "flui.agent.endpoint",
@@ -889,7 +897,7 @@ mod tests {
             "{refused:?}"
         );
         assert!(
-            find_session_file(project.path(), None).is_none(),
+            session::find_file(project.path(), None).is_none(),
             "no session file names a port nobody forwards"
         );
     }

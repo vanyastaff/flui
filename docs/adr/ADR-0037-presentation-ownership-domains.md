@@ -60,7 +60,7 @@ raster executor     RasterExecutor slot: surface, renderer, GPU submission,
 |---|---|---|
 | Event-loop side: the backend's `PlatformWindow` plus `AppRuntime`'s `WindowRegistry` | platform/event-loop lane | native window lifetime, event delivery, OS callback registration, redraw requests, the native-window → presentation map |
 | `PresentationState` | stored by value in its `UiRuntime`; `!Send + !Sync` (statically asserted) | the presentation's UI root and pipeline, frame/input state, focus, gestures, mouse tracking, text-input session, semantics |
-| `RasterExecutor` slot (`flui-engine`) | raster executor (inline on the owner thread) | renderer, GPU surface, configure/present ordering, `SurfaceGeneration` |
+| `RasterExecutor` slot (`flui-engine`) | raster executor (ADR-0305 §10: its raster thread or the owner thread) | renderer, GPU surface, configure/present ordering, `SurfaceGeneration` |
 
 `PresentationRuntime` survives only as the name of the contract those owners
 form. It is not a public struct, a crate, an `Arc` shared among lanes, a bundle
@@ -89,7 +89,7 @@ returns `OwnerGone`.
 Owners on different threads exchange owned `Send` data through bounded
 channels or dedicated one-shot completions — never UI closures or a generic
 "run this on the UI thread" job. `RuntimeEvent` (native/host observations → UI runtime) and
-`RasterSendError`-checked commands (UI → raster) and each slot's settlement record (raster → UI) are the shapes of that traffic; the executor turns on a raster thread on the Wayland host and inline on the owner thread elsewhere (ADR-0305 §10), and in both a `Frame` and a `Configure` go through the slot's mutex-guarded inbox, and the lifecycle commands (`Attach`, `Release`, `Restore`, `Detach`, `RetryDevice`) through one bounded channel (`LIFECYCLE_CAPACITY`) that the executor drains with `try_recv` on the thread it turns on; the channel is a queue the bounded-queue rule below covers. The rules:
+`RasterSendError`-checked commands (UI → raster) and each slot's settlement record (raster → UI) are the shapes of that traffic; the executor turns on a raster thread on the Linux and Win32 hosts and inline on the owner thread elsewhere (ADR-0305 §10), and in both a `Frame` and a `Configure` go through the slot's mutex-guarded inbox, and the lifecycle commands (`Attach`, `Release`, `Restore`, `Detach`, `RetryDevice`) through one bounded channel (`LIFECYCLE_CAPACITY`) that the executor drains with `try_recv` on the thread it turns on; the channel is a queue the bounded-queue rule below covers. The rules:
 
 - every routable message carries, or is structurally bound to, its exact
   `PresentationAddress`;

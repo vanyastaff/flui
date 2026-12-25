@@ -98,11 +98,11 @@ mod tests {
         assert_eq!(native.name, "macOS");
         assert_eq!(
             native.version,
-            OsVersion {
+            Some(OsVersion {
                 major: 15,
                 minor: 4,
                 patch: 1
-            }
+            })
         );
         assert_eq!(native.architecture, Architecture::Aarch64);
         let intel = info("macOS", (13, 0, 0), Architecture::X86_64, false);

@@ -59,6 +59,9 @@ pub(crate) struct ManifestFacts<'a> {
     /// What leads every provider's authority: the application id as the
     /// packager that reads the manifest knows it.
     pub(crate) application_id: ApplicationId<'a>,
+    /// Whether the application declares its languages, and so carries the
+    /// resource that lists them ([`android_locales`](super::android_locales)).
+    pub(crate) names_languages: bool,
 }
 
 /// The application id as the manifest names it.
@@ -102,9 +105,37 @@ pub(crate) fn render(facts: &ManifestFacts<'_>, declarations: &Declarations) -> 
                 declarations,
             ),
         )
-        .replace("{{app_name}}", &xml_escape(facts.label))
+        .replace(
+            "{{locale_config}}\n",
+            &if facts.names_languages {
+                format!(
+                    "        android:localeConfig=\"{}\"\n",
+                    super::android_locales::reference()
+                )
+            } else {
+                String::new()
+            },
+        )
+        .replace("{{app_name}}", &xml_escape(&literal(facts.label)))
         .replace("{{lib_name}}", &xml_escape(facts.lib_name))
         .replace("{{activity}}", ACTIVITY)
+}
+
+/// `text` as an attribute that `aapt2` reads as that text. `aapt2` takes a
+/// value whose first character past the white space is `@` or `?` for a
+/// resource or theme reference, and a backslash for the start of an escape
+/// (`\u0041` is `A`); a backslash before either keeps it as written.
+fn literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut leading = true;
+    for ch in text.chars() {
+        if ch == '\\' || (leading && matches!(ch, '@' | '?')) {
+            out.push('\\');
+        }
+        leading &= ch.is_whitespace();
+        out.push(ch);
+    }
+    out
 }
 
 /// A `<provider>` per content provider the linked crates declare, under the
@@ -247,6 +278,7 @@ mod tests {
         label: "R&D <Notes>",
         lib_name: "notes",
         application_id: ApplicationId::Written("com.example.notes"),
+        names_languages: true,
     };
 
     /// The declarations of the `flui` facade built for Android, as an
@@ -295,6 +327,17 @@ mod tests {
         );
         let without = render(&FACTS, &Declarations::default());
         assert!(!without.contains("<uses-permission"), "{without}");
+        let unnamed = ManifestFacts {
+            names_languages: false,
+            ..FACTS
+        };
+        let named = "        android:localeConfig=\"@xml/flui_locales\"\n";
+        assert!(without.contains(named), "{without}");
+        assert_eq!(
+            render(&unnamed, &Declarations::default()),
+            without.replace(named, ""),
+            "without languages the manifest names no list of them and lacks nothing else"
+        );
 
         let native = Path::new(env!("CARGO_MANIFEST_DIR")).join("../flui-native");
         let dex: Vec<(&str, &Path)> = declarations.android_dex().collect();
@@ -439,6 +482,24 @@ mod tests {
             !gradle.contains("com.example.notes.flui.documents"),
             "{gradle}"
         );
+    }
+
+    /// A name `aapt2` would read as a reference or an escape reaches the
+    /// manifest behind a backslash, which `aapt2` takes off again; the same
+    /// characters where they mean nothing to it stay as written.
+    #[test]
+    fn a_label_is_the_name_whatever_aapt2_reads_in_it() {
+        for (label, written) in [
+            ("?home", "\\?home"),
+            ("@string/x", "\\@string/x"),
+            (" ?home", " \\?home"),
+            ("\\u0041", "\\\\u0041"),
+            ("Who? @home", "Who? @home"),
+        ] {
+            let manifest = render(&ManifestFacts { label, ..FACTS }, &Declarations::default());
+            let line = format!("android:label=\"{written}\"");
+            assert_eq!(manifest.matches(&line).count(), 2, "{label}: {manifest}");
+        }
     }
 
     /// The manifest a FLUI application that turns on `http` gets on

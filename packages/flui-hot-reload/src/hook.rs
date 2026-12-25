@@ -195,6 +195,10 @@ impl DevReloadHook for ScenePluginHook {
         ReloadEvent::Unchanged
     }
 
+    fn draws_scenes(&self) -> bool {
+        true
+    }
+
     #[expect(
         unsafe_code,
         reason = "implements the plugin payload lifetime contract"

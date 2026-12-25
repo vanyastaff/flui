@@ -28,13 +28,14 @@ use flui_platform::text::store::{
     utf16::{Utf16Offset, Utf16Range},
 };
 use flui_platform::transfer::data::{
-    DataTransferOffer, DropFeedback, Mime, RepresentationDescriptor, RepresentationIndex,
-    TransferActions, TransferError, TransferFormat, TransferLimits, TransferPayload,
+    DataTransferOffer, DropConclusion, DropFeedback, Mime, RepresentationDescriptor,
+    RepresentationIndex, TransferActions, TransferError, TransferFormat, TransferLimits,
+    TransferPayload,
 };
 use flui_platform::transfer::drag::{
     DragError, DragSessionKey, OsDragEnd, OsDragRequest, OsDragStart, OsDragTerms, ProcessNonce,
 };
-use flui_platform::{DispatchEventResult, WindowOptions};
+use flui_platform::{DispatchEventResult, EventTime, WindowOptions};
 use flui_platform::{DragDropEvent, PlatformInput};
 use flui_testing::text_store_kit::InMemoryTextStore;
 use wasm_bindgen::prelude::*;
@@ -45,8 +46,14 @@ wasm_bindgen_test_configure!(run_in_browser);
 #[path = "web_browser/http.rs"]
 mod http;
 
+#[path = "web_browser/page.rs"]
+mod page;
+
 #[path = "web_browser/accessibility.rs"]
 mod accessibility;
+
+#[path = "web_browser/text_scale.rs"]
+mod text_scale;
 
 #[wasm_bindgen(inline_js = r#"
 function canvas() { return document.getElementById('flui-canvas'); }
@@ -96,7 +103,7 @@ function dispatch(event) {
     document.body.addEventListener(event.type, ancestor);
     canvas().dispatchEvent(event);
     document.body.removeEventListener(event.type, ancestor);
-    return [event.defaultPrevented, reached, event.timeStamp];
+    return [event.defaultPrevented, reached];
 }
 export function wheel(ctrl, mode, dx, dy, x, y) {
     return dispatch(new WheelEvent('wheel', {
@@ -192,6 +199,12 @@ export function dragEnd(dropEffect) {
     drag.dropEffect = dropEffect;
     canvas().dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: drag }));
 }
+// The engine of the browser the page runs in, by its user agent, and whether it has `EditContext`.
+export function browserEngine() {
+    const agent = navigator.userAgent;
+    return /Chrome\//.test(agent) ? 'chromium' : /Firefox\//.test(agent) ? 'gecko' : 'webkit';
+}
+export function editContextExists() { return 'EditContext' in globalThis; }
 let hiddenEditContext;
 // Open the next window as a browser without EditContext would.
 export function hideEditContext() { hiddenEditContext = globalThis.EditContext; delete globalThis.EditContext; }
@@ -445,6 +458,10 @@ extern "C" {
     fn hide_edit_context();
     #[wasm_bindgen(js_name = restoreEditContext)]
     fn restore_edit_context();
+    #[wasm_bindgen(js_name = browserEngine)]
+    fn browser_engine() -> String;
+    #[wasm_bindgen(js_name = editContextExists)]
+    fn edit_context_exists() -> bool;
     #[wasm_bindgen(js_name = focusCanvas)]
     fn focus_canvas() -> bool;
     #[wasm_bindgen(js_name = editContextText)]
@@ -545,14 +562,12 @@ fn started() -> Started {
 struct Dispatched {
     prevented: bool,
     reached_ancestor: bool,
-    time_ns: u64,
 }
 
 fn dispatched(values: &[f64]) -> Dispatched {
     Dispatched {
         prevented: values[0] != 0.0,
         reached_ancestor: values[1] != 0.0,
-        time_ns: (values[2] * 1_000_000.0) as u64,
     }
 }
 
@@ -560,6 +575,29 @@ async fn wait(millis: u32) {
     js_sys::futures::JsFuture::from(sleep(millis))
         .await
         .expect("a timeout resolves");
+}
+
+/// Waits for `met` to hold, two seconds at most, and says whether it did.
+async fn until(met: impl Fn() -> bool) -> bool {
+    for _ in 0..100 {
+        if met() {
+            return true;
+        }
+        wait(20).await;
+    }
+    met()
+}
+
+/// Returns once the page has drawn two frames and their observers have run.
+/// What the browser sends with a frame (a `scroll` event, the entries of a
+/// `ResizeObserver`) has arrived by then, and so has what the answer to it
+/// causes in the next one, however long a busy machine takes over a frame.
+async fn two_frames_drawn() {
+    js_sys::futures::JsFuture::from(frames(2))
+        .await
+        .expect("two frames");
+    // The observers run after the frame's callbacks, in the same task.
+    wait(0).await;
 }
 
 /// A window on the page's canvas whose input callback records every input
@@ -574,6 +612,8 @@ struct CanvasWindow {
     /// What a drop target under every hover would accept, as a runtime
     /// caches it while the hover is dispatched.
     accept: Rc<Cell<Option<TransferActions>>>,
+    /// What the target of a drop concludes inside its event, if it does.
+    conclude: Rc<Cell<Option<DropConclusion>>>,
     /// Run inside the dispatch of the next pointer press.
     on_press: PressHook,
 }
@@ -591,11 +631,13 @@ impl CanvasWindow {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let answer = Rc::new(Cell::new(DispatchEventResult::resolved(false, true)));
         let accept = Rc::new(Cell::new(None));
+        let conclude = Rc::new(Cell::new(None));
         let on_press: PressHook = Rc::default();
-        let (record, reply, accepting, pressed) = (
+        let (record, reply, accepting, concluding, pressed) = (
             Rc::clone(&seen),
             Rc::clone(&answer),
             Rc::clone(&accept),
+            Rc::clone(&conclude),
             Rc::clone(&on_press),
         );
         let transfer = flui_native::testing::data_transfer(&platform);
@@ -612,6 +654,11 @@ impl CanvasWindow {
                         accept: accepting.get(),
                     },
                 );
+            }
+            if let PlatformInput::DragDrop(DragDropEvent::Dropped { id, .. }) = &input
+                && let Some(conclusion) = concluding.get()
+            {
+                transfer.conclude_drop(*id, conclusion);
             }
             if matches!(input, PlatformInput::Pointer(PointerEvent::Down(_))) {
                 let run = pressed.borrow_mut().take();
@@ -632,6 +679,7 @@ impl CanvasWindow {
             seen,
             answer,
             accept,
+            conclude,
             on_press,
         }
     }
@@ -793,7 +841,13 @@ fn a_wheel_scroll_is_answered_with_its_dispatch_result() {
 #[wasm_bindgen_test]
 async fn a_ctrl_wheel_pinch_reaches_the_application_as_a_pan_zoom() {
     let window = CanvasWindow::open();
-    assert_eq!(window.trackpad_gestures(), Some(Availability::Emulated));
+    // Safari reports a trackpad pinch as gesture events of its own as well.
+    let expected = if browser_engine() == "webkit" {
+        Availability::Native
+    } else {
+        Availability::Emulated
+    };
+    assert_eq!(window.trackpad_gestures(), Some(expected));
     let first = dispatched(&wheel(true, 0, 0.0, -100.0 * 1.25_f64.ln(), 40.0, 30.0));
     let last = dispatched(&wheel(true, 0, 0.0, -100.0 * 1.2_f64.ln(), 41.0, 30.0));
     assert!(
@@ -824,7 +878,7 @@ async fn a_ctrl_wheel_pinch_reaches_the_application_as_a_pan_zoom() {
     );
     assert_eq!(
         end[0].3,
-        last.time_ns + 120_000_000,
+        steps[2].3 + 120_000_000,
         "stamped with the deadline: the last step plus the gap"
     );
 }
@@ -1162,7 +1216,7 @@ async fn an_html_drag_over_the_canvas_is_offered_and_dropped() {
     else {
         panic!("enter, move, drop: {events:?}");
     };
-    assert_eq!(*allowed, TransferActions::COPY | TransferActions::MOVE);
+    assert_eq!(*allowed, TransferActions::COPY, "files are never moved");
     assert_eq!(*action, TransferActions::COPY);
     assert_eq!(offer.id(), *id);
     let transfer = flui_native::testing::data_transfer(&window.platform);
@@ -1206,13 +1260,100 @@ async fn an_html_drag_over_the_canvas_is_offered_and_dropped() {
             .await,
         Err(TransferError::TooLarge { .. })
     ));
-    transfer.conclude_drop(*id);
+    transfer.conclude_drop(*id, DropConclusion::Taken);
     assert!(matches!(
         transfer
             .request(*id, text_index(offer), TransferLimits::default())
             .await,
         Err(TransferError::StaleOffer(_))
     ));
+}
+
+/// The source hears at its `dragend` the effect the drop event returned with: the
+/// action once the target has what it asked for, none when it does not, and none
+/// for a move whose data is still being read, since its source would delete the
+/// original.
+#[wasm_bindgen_test]
+fn a_drop_event_returns_with_what_its_target_concluded() {
+    let window = CanvasWindow::open();
+    for (action, conclusion, told) in [
+        (TransferActions::MOVE, Some(DropConclusion::Taken), "move"),
+        (TransferActions::MOVE, Some(DropConclusion::Failed), "none"),
+        (TransferActions::MOVE, None, "none"),
+        (TransferActions::COPY, None, "copy"),
+    ] {
+        window.accept.set(Some(action));
+        window.conclude.set(conclusion);
+        begin_drag(r#"[["text/plain","hello"]]"#, "[]", "copyMove");
+        drag_answer("dragenter");
+        drag_answer("dragover");
+        let drop = drag_answer("drop");
+        assert_eq!(drop.drop_effect, told, "{action:?}, {conclusion:?}");
+    }
+}
+
+/// A drag that a canvas of the page started hears what a drop on another came to from that drop,
+/// whatever effect its `dragend` names: Chromium names the last `dragover`'s answer there. One that
+/// dropped elsewhere has the browser's word alone, and not the drop of the drag before it.
+#[wasm_bindgen_test]
+fn a_drag_of_the_page_hears_its_drop_on_a_canvas_from_the_drop() {
+    const MOVE: TransferActions = TransferActions::MOVE;
+    let window = CanvasWindow::open();
+    let transfer = flui_native::testing::data_transfer(&window.platform);
+    let source = window
+        .window
+        .drag_source()
+        .expect("the web starts HTML drags");
+    window.accept.set(Some(MOVE));
+    for (what, accepts, conclusion, end) in [
+        (
+            "taken",
+            true,
+            Some(DropConclusion::Taken),
+            OsDragEnd::Dropped(MOVE),
+        ),
+        (
+            "failed",
+            true,
+            Some(DropConclusion::Failed),
+            OsDragEnd::Cancelled,
+        ),
+        ("still being taken", true, None, OsDragEnd::Cancelled),
+        ("declined at the drop", false, None, OsDragEnd::Cancelled),
+    ] {
+        window.conclude.set(conclusion);
+        let ended = Rc::new(RefCell::new(Vec::new()));
+        for on_canvas in [true, false] {
+            if !on_canvas {
+                // The drop of another page's drag, which ends before this one starts.
+                begin_drag(r#"[["text/plain","hello"]]"#, "[]", "copyMove");
+                for kind in ["dragenter", "dragover", "drop"] {
+                    drag_answer(kind);
+                }
+            }
+            press_mouse("pointerdown", 40.0, 30.0);
+            source
+                .start(os_drag_request(&ended))
+                .expect("a press can start a drag");
+            assert!(!started().prevented, "{what}: the HTML drag runs");
+            if on_canvas {
+                drop(window.drag_events());
+                drag_answer("dragenter");
+                assert_eq!(drag_answer("dragover").drop_effect, "move", "{what}");
+                let events = window.drag_events();
+                let Some(DragDropEvent::Entered { offer, .. }) = events.first() else {
+                    panic!("{what}: the drag enters: {events:?}");
+                };
+                if !accepts {
+                    transfer.update_drop_feedback(offer.id(), DropFeedback { accept: None });
+                }
+                drag_answer("drop");
+            }
+            drag_end("move");
+            press_mouse("pointercancel", 40.0, 30.0);
+        }
+        assert_eq!(*ended.borrow(), [end, OsDragEnd::Dropped(MOVE)], "{what}");
+    }
 }
 
 fn text_index(offer: &DataTransferOffer) -> RepresentationIndex {
@@ -1462,24 +1603,38 @@ fn as_store(store: &Rc<InMemoryTextStore>) -> Rc<dyn TextStore> {
     Rc::clone(store) as Rc<dyn TextStore>
 }
 
+/// Whether this browser has `EditContext`, which serves a field on the canvas itself; one without
+/// it serves the field through the hidden textarea. Chromium has it, so a Chromium that reports
+/// none fails here instead of passing as a browser that never had it.
+fn has_edit_context() -> bool {
+    let has = edit_context_exists();
+    assert!(has || browser_engine() != "chromium", "Chromium has it");
+    has
+}
+
 /// Where the browser has `EditContext`, the focused field's store is served
 /// through one on the canvas: it starts with the store's text and
 /// selection, the browser's text updates edit the store, the update made
 /// while composing is the store's composition until `compositionend`, and
 /// the application's own edit reaches the browser's copy. Unfocusing the
-/// field takes the context off the canvas.
+/// field takes the context off the canvas. A browser without one serves the
+/// store through the textarea, whose behaviour
+/// `a_textarea_serves_the_field_without_edit_context` holds.
 #[wasm_bindgen_test]
 fn an_edit_context_serves_the_focused_field() {
+    if !has_edit_context() {
+        let canvas = HostedCanvas::open();
+        let store = InMemoryTextStore::new("hello");
+        canvas.host.focus_store(Some(as_store(&store)));
+        assert_eq!(editor().expect("the textarea").value, "hello");
+        return;
+    }
     for application_commit in [false, true] {
         let canvas = HostedCanvas::open();
         assert!(focus_canvas());
         let store = InMemoryTextStore::new("hello");
         canvas.host.focus_store(Some(as_store(&store)));
-        assert_eq!(
-            edit_context_text().as_deref(),
-            Some("hello"),
-            "Chrome has EditContext"
-        );
+        assert_eq!(edit_context_text().as_deref(), Some("hello"));
 
         text_update(5, 5, " world", 11, 11);
         assert_eq!(store.text(), "hello world");
@@ -1532,14 +1687,19 @@ fn escape_while_the_field_composes_is_the_input_methods() {
     assert!(focus_canvas());
     let store = InMemoryTextStore::new("");
     canvas.host.focus_store(Some(as_store(&store)));
+    let compose: fn(&str) = if has_edit_context() {
+        edit_context_composition
+    } else {
+        editor_composition
+    };
 
-    edit_context_composition("compositionstart");
+    compose("compositionstart");
     assert!(
         !key_at_focus("Escape", None),
         "the input method's default stays"
     );
     assert_eq!(canvas.last_key().composition, ImeComposition::Active);
-    edit_context_composition("compositionend");
+    compose("compositionend");
     key_at_focus("Escape", None);
     assert_eq!(canvas.last_key().composition, ImeComposition::Inactive);
     key_at_focus("Escape", Some(229));
@@ -1956,6 +2116,10 @@ impl TextStore for RefusingStore {
         self.inner.run_deferred_grants()
     }
 
+    fn pending_grants(&self) -> usize {
+        self.inner.pending_grants()
+    }
+
     fn set_commit_gate(&self, gate: CommitGate) {
         self.inner.set_commit_gate(gate);
     }
@@ -2108,8 +2272,9 @@ fn the_hidden_editor_states_each_purpose_and_enter_action() {
 
 /// An `EditContext` serving a field on the page's own canvas writes its
 /// `inputmode` and `enterkeyhint`, and the page's own values come back once
-/// the field goes; closing the window leaves a canvas that had no `style`
-/// attribute with none.
+/// the field goes (a browser without `EditContext` never writes them there);
+/// closing the window leaves a canvas that had no `style` attribute with
+/// none.
 #[wasm_bindgen_test]
 fn a_page_canvas_gets_back_the_inputmode_and_the_style_it_had() {
     use flui_platform::text::store::{EnterAction, TextInputOptions, TextInputPurpose};
@@ -2120,12 +2285,16 @@ fn a_page_canvas_gets_back_the_inputmode_and_the_style_it_had() {
         TextInputOptions::new(TextInputPurpose::Email).enter_action(EnterAction::Next),
     );
     canvas.host.focus_store(Some(as_store(&store)));
+    let on_the_canvas = has_edit_context();
     assert_eq!(
         canvas_attribute("inputmode").as_deref(),
-        Some("email"),
-        "the field's"
+        Some(if on_the_canvas { "email" } else { "decimal" }),
+        "the field's, where the canvas serves it"
     );
-    assert_eq!(canvas_attribute("enterkeyhint").as_deref(), Some("next"));
+    assert_eq!(
+        canvas_attribute("enterkeyhint").as_deref(),
+        on_the_canvas.then_some("next")
+    );
     canvas.host.focus_store(None);
     assert_eq!(
         canvas_attribute("inputmode").as_deref(),
@@ -2180,6 +2349,51 @@ fn the_window_keeps_its_canvas_and_hosts_in_order_and_takes_them_out() {
     fresh_canvas();
 }
 
+/// Every input is stamped when the browser made its event, on the timeline the
+/// frames and the owner's own readings are on: the page was open for a while
+/// before that timeline began, and no stamp carries the difference.
+#[wasm_bindgen_test]
+fn an_input_is_stamped_on_the_timeline_the_owner_reads() {
+    /// What a browser rounds its clocks to, with a margin.
+    const ROUNDING: Duration = Duration::from_millis(1);
+    let window = CanvasWindow::open();
+    let before = EventTime::now();
+    // The key first: with no `EditContext`, the editor a tap focuses keeps the
+    // page's focus from the canvas for the tap's two frames.
+    assert!(focus_canvas(), "the canvas takes the focus");
+    key_at_focus("a", None);
+    pointer_at("pointerdown", 2, "touch", 0, 1, 40.0, 30.0);
+    pointer_at("pointerup", 2, "touch", 0, 0, 40.0, 30.0);
+    wheel(false, 0, 0.0, 40.0, 50.0, 30.0);
+    wheel(true, 0, 0.0, -10.5, 40.0, 30.0);
+    gesture("gesturestart", 1.0, 0.0, 40.0, 30.0);
+    let after = EventTime::now();
+    let stamps: Vec<(&str, EventTime)> = window
+        .seen
+        .borrow()
+        .iter()
+        .filter_map(|input| match input {
+            PlatformInput::Pointer(PointerEvent::Down(press)) => Some(("press", press.sample.time)),
+            PlatformInput::Pointer(PointerEvent::Scroll(scroll)) => Some(("scroll", scroll.time)),
+            PlatformInput::Pointer(PointerEvent::PanZoom(gesture)) => Some(("pinch", gesture.time)),
+            PlatformInput::Keyboard(key) => Some(("key", key.time)),
+            _ => None,
+        })
+        .collect();
+    for kind in ["press", "scroll", "pinch", "key"] {
+        assert!(
+            stamps.iter().any(|(seen, _)| *seen == kind),
+            "no {kind}: {stamps:?}"
+        );
+    }
+    for (kind, time) in stamps {
+        assert!(
+            time + ROUNDING >= before && time <= after + ROUNDING,
+            "a {kind} at {time:?}, made between {before:?} and {after:?}"
+        );
+    }
+}
+
 /// A frame request carries the browser's own frame time, not the moment the callback ran: a frame
 /// the page's thread was held for before the backend's callback sees a vsync that old. Each frame asks
 /// for the next, as a running animation does: the backend produces a frame only when one is asked for.
@@ -2191,7 +2405,7 @@ async fn an_animation_frame_request_is_stamped_with_the_browsers_frame_time() {
     let seen = Rc::new(RefCell::new((0_usize, Duration::ZERO)));
     let (record, window) = (Rc::clone(&seen), Rc::clone(&canvas.window));
     canvas.handler.react_to_frame(move |request| {
-        let now = flui_platform::EventTime::from_nanos(flui_native::event_timestamp_ns());
+        let now = EventTime::now();
         let mut seen = record.borrow_mut();
         seen.0 += 1;
         if seen.0 == 2 {

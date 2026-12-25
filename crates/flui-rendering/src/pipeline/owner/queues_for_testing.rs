@@ -23,15 +23,6 @@ impl PipelineOwner {
             .collect()
     }
 
-    /// The nodes queued for a compositing-bits update, in queue order.
-    pub fn queued_for_compositing_bits(&self) -> Vec<RenderId> {
-        self.scheduler
-            .nodes_needing_compositing_bits_update()
-            .iter()
-            .map(|node| node.id)
-            .collect()
-    }
-
     /// The nodes queued for a semantics update, in queue order.
     pub fn queued_for_semantics(&self) -> Vec<RenderId> {
         self.scheduler

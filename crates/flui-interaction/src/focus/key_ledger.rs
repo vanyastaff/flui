@@ -222,7 +222,7 @@ impl KeyLedger {
 /// Whether `key` only modifies other keys. Pressing one does not show focus:
 /// Alt on its way to Alt+Tab, or Shift before a click, says nothing about how
 /// the user is moving focus.
-pub(super) fn is_modifier(key: &Key) -> bool {
+pub(crate) fn is_modifier(key: &Key) -> bool {
     matches!(
         key,
         Key::Named(

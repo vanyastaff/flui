@@ -33,7 +33,8 @@
 //! # Vocabulary
 //!
 //! [`Locator`], [`Match`], [`Pick`], [`StateFilter`], [`TextMatch`], [`Node`], [`Tree`],
-//! [`Role`], [`InspectField`], [`InspectNode`], [`InspectReading`], [`InspectValue`],
+//! [`Role`], [`Preorder`], [`Place`], [`InspectField`], [`InspectHandle`], [`InspectNode`],
+//! [`InspectReading`], [`InspectValue`],
 //! [`LogicalPoint`] and [`LogicalRect`] are the agent protocol's types
 //! (`flui_protocol`), re-exported here so a scenario and the agent speak one
 //! vocabulary.
@@ -56,14 +57,15 @@ use flui_protocol::{
     input::ActionSequence, input::ImeAction, input::InputParams, input::InputSource,
     input::KeyAction, input::PointerAction, input::PointerButton, input::PointerDevice,
     input::PressKeysParams, inspect::InspectParams, locator::LocateParams, session::ClientRole,
-    session::WindowParams, tree::ElementId, tree::ReadParams, tree::TreeDiagnostic, tree::outline,
-    wire::Checked,
+    session::WindowParams, tree::ReadParams, tree::TextLimit, tree::TreeDiagnostic,
+    tree::element_line, tree::outline, wire::Checked,
 };
 // The agent protocol's types that `Tester` takes and returns (see the module docs).
 pub use flui_protocol::{
-    geometry::LogicalPoint, geometry::LogicalRect, inspect::InspectField, inspect::InspectNode,
-    inspect::InspectReading, inspect::InspectValue, locator::Locator, locator::Match,
-    locator::Pick, locator::StateFilter, locator::TextMatch, tree::Node, tree::Tree, wire::Role,
+    geometry::LogicalPoint, geometry::LogicalRect, inspect::InspectField, inspect::InspectHandle,
+    inspect::InspectNode, inspect::InspectReading, inspect::InspectValue, locator::Locator,
+    locator::Match, locator::Pick, locator::StateFilter, locator::TextMatch, tree::Node,
+    tree::Place, tree::Preorder, tree::Tree, wire::Role,
 };
 
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
@@ -104,7 +106,7 @@ use crate::scenario::window::WindowStorage;
 pub enum TestError {
     /// Nothing matches the locator.
     #[error(
-        "nothing matches {locator:?}.\nThe window shows:\n{shown}\nA widget that publishes no \
+        "nothing matches {locator}.\nThe window shows:\n{shown}\nA widget that publishes no \
          semantics is found by an identifier on a group around it: wrap it in \
          `Semantics::new().container(true).role(SemanticsRole::Group).identifier(..)` and find it \
          with `find::id`. An identifier alone forms no node a reader sees."
@@ -119,7 +121,7 @@ pub enum TestError {
     /// the agent and the accessibility adapters lift into its parent, so
     /// nothing selects it by that identifier (ADR-0240 §3).
     #[error(
-        "nothing matches {locator:?}: the identifier {identifier:?} is on a node that publishes \
+        "nothing matches {locator}: the identifier {identifier:?} is on a node that publishes \
          nothing of its own (no role, label or text, or a generic or presentation role), which the \
          agent and accessibility clients lift into its parent, so nothing \
          selects it. {fix}\nThe window shows:\n{shown}",
@@ -138,7 +140,7 @@ pub enum TestError {
     },
     /// The locator matches several elements where one is needed.
     #[error(
-        "{count} elements match {locator:?}; narrow it, or pick one with `.pick(Pick::First)` or \
+        "{count} elements match {locator}; narrow it, or pick one with `.pick(Pick::First)` or \
          `Pick::Nth`:\n{candidates}"
     )]
     Ambiguous {
@@ -162,7 +164,7 @@ pub enum TestError {
     /// An expectation's condition is false and the application has no frame
     /// or work due: waiting would only move the clock.
     #[error(
-        "expected {expected} of {locator:?}, found {found}; the application is idle{next}.\nThe \
+        "expected {expected} of {locator}, found {found}; the application is idle{next}.\nThe \
          window shows:\n{shown}",
         next = next_deadline.map_or_else(String::new, |at| format!(
             " until a deadline {at:?} away (advance the clock with `pump_for` to reach it)"
@@ -183,7 +185,7 @@ pub enum TestError {
     /// An expectation's condition stayed false while the application worked
     /// for the whole timeout.
     #[error(
-        "expected {expected} of {locator:?} within {timeout:?}, found {found}.\nThe window \
+        "expected {expected} of {locator} within {timeout:?}, found {found}.\nThe window \
          shows:\n{shown}"
     )]
     Timeout {
@@ -212,7 +214,7 @@ pub enum TestError {
     },
     /// The window's agent refused or failed a call.
     #[error("the window's agent answered {}: {}", .0.code, .0.message)]
-    Agent(Box<ErrorObject>),
+    Agent(ErrorObject),
     /// Frames kept changing the window between a locate and the readings of
     /// what it found (its semantics tree, or the scene a drawing is read
     /// from), every time it was read.
@@ -265,7 +267,7 @@ pub enum TestError {
 
 impl From<ErrorObject> for TestError {
     fn from(error: ErrorObject) -> Self {
-        Self::Agent(Box::new(error))
+        Self::Agent(error)
     }
 }
 
@@ -679,7 +681,7 @@ impl Tester {
             let found = self.resolve(locator)?;
             // A render-formed node's id is its render object's packed id;
             // an authored region's carries a domain bit no render id has.
-            let Some(render) = flui_foundation::RenderId::from_u64(found.element.element.get())
+            let Some(render) = flui_foundation::RenderId::from_u64(found.element.element.as_u64())
             else {
                 return Err(TestError::NoRenderObject {
                     element: line_of(&found.node),
@@ -733,10 +735,8 @@ impl Tester {
         while let Some(root) = roots.pop() {
             let mut cut = Vec::new();
             let reading = self.inspect_render_from(root, None)?;
-            let mut pending = vec![&reading];
-            while let Some(node) = pending.pop() {
-                pending.extend(&node.children);
-                let id = render_of(node);
+            for node in &reading {
+                let id = render_of(&node);
                 painters.insert(id);
                 if node.omitted_children > 0 {
                     cut.push(id);
@@ -744,18 +744,20 @@ impl Tester {
             }
             for parent in cut {
                 let level = self.inspect_render_from(parent, Some(1))?;
-                if level.omitted_children > 0 {
+                let parent = level
+                    .first()
+                    .expect("BUG: an inspection reads the node it starts from first");
+                if parent.omitted_children > 0 {
                     // Its children alone are more than one inspection lists.
                     return Err(TestError::TooManyChildren {
                         element: line_of(element),
-                        children: level.omitted_children,
+                        children: parent.omitted_children,
                     });
                 }
                 roots.extend(
-                    level
-                        .children
-                        .iter()
-                        .map(render_of)
+                    parent
+                        .children()
+                        .map(|child| render_of(&child))
                         .filter(|child| !painters.contains(child)),
                 );
             }
@@ -763,20 +765,20 @@ impl Tester {
         Ok(painters)
     }
 
-    /// One `inspect.render_tree` reading from `root`, `max_depth` levels deep.
+    /// The nodes one `inspect.render_tree` reads from `root`, itself first, `max_depth` levels deep.
     fn inspect_render_from(
         &mut self,
         root: flui_foundation::RenderId,
         max_depth: Option<u32>,
-    ) -> Result<flui_protocol::inspect::InspectNode, TestError> {
+    ) -> Result<Preorder<InspectNode>, TestError> {
         let mut params = InspectParams::new(self.window.id());
-        params.root = Some(flui_foundation::inspect::Link::Render(root).to_string());
+        let handle = flui_foundation::inspect::Link::Render(root)
+            .to_string()
+            .parse();
+        params.root = Some(handle.expect("BUG: a render object's link names a node"));
         params.max_depth = max_depth;
         let call = self.lease.call::<InspectRenderTree>(params)?;
-        let reading = self.answered(call)?;
-        let [node] = <[flui_protocol::inspect::InspectNode; 1]>::try_from(reading.roots)
-            .expect("BUG: an inspection from one root reads one root");
-        Ok(node)
+        Ok(self.answered(call)?.nodes)
     }
 
     /// The draw commands the one element `locator` names painted, as
@@ -997,10 +999,10 @@ impl Tester {
         // the chords' ticks; the agent plays them as one act, which leaves a key the lease
         // already holds held.
         let sequence = flui_protocol::input::gestures::chords(&keys).map_err(|error| {
-            TestError::Agent(Box::new(ErrorObject::new(
+            TestError::Agent(ErrorObject::new(
                 flui_protocol::error::ErrorCode::InvalidArgument,
                 error.to_string(),
-            )))
+            ))
         })?;
         let call = self
             .lease
@@ -1489,7 +1491,11 @@ impl Tester {
             return None;
         }
         let tree = self.try_snapshot().ok()?;
-        scopes.retain(|identifier| !carries_identifier(&tree.roots, identifier));
+        let is_published = |identifier: &str| {
+            let mut nodes = tree.nodes.iter();
+            nodes.any(|node| node.identifier.as_deref() == Some(identifier))
+        };
+        scopes.retain(|identifier| !is_published(identifier));
         let mut wanted = scopes;
         wanted.extend(locator.identifier.as_deref());
         // A node lifted inside a control is preferred, since that fix
@@ -1509,9 +1515,9 @@ impl Tester {
         let first = lifted.peek().map(|(identifier, _)| (*identifier).clone())?;
         let (identifier, control) = lifted
             .find_map(|(identifier, parent)| {
-                let control =
-                    find_node(&tree.roots, parent).filter(|node| names_from_contents(node.role))?;
-                Some((identifier.clone(), Some(line_of(control))))
+                let control = tree.nodes.iter().find(|node| node.id == parent)?;
+                names_from_contents(control.role)
+                    .then(|| (identifier.clone(), Some(line_of(&control))))
             })
             .unwrap_or((first, None));
         Some(TestError::UnpublishedIdentifier {
@@ -1598,7 +1604,7 @@ impl Tester {
     fn shown(&mut self) -> String {
         match self.try_snapshot() {
             Ok(tree) => {
-                let full = outline(&tree.roots);
+                let full = outline(&tree.nodes);
                 let mut lines: Vec<&str> = full.lines().take(SHOWN_LINES).collect();
                 if full.lines().count() > SHOWN_LINES {
                     lines.push("…");
@@ -1827,47 +1833,21 @@ fn names_from_contents(role: Role) -> bool {
     )
 }
 
-/// Whether a node under `roots` is published with `identifier`.
-fn carries_identifier(roots: &[Node], identifier: &str) -> bool {
-    let mut pending: Vec<&Node> = roots.iter().collect();
-    while let Some(node) = pending.pop() {
-        if node.identifier.as_deref() == Some(identifier) {
-            return true;
-        }
-        pending.extend(&node.children);
-    }
-    false
-}
-
-/// The node `id` names among `roots` and their descendants.
-fn find_node(roots: &[Node], id: ElementId) -> Option<&Node> {
-    let mut pending: Vec<&Node> = roots.iter().collect();
-    while let Some(node) = pending.pop() {
-        if node.id == id {
-            return Some(node);
-        }
-        pending.extend(&node.children);
-    }
-    None
-}
-
-/// `node` as one outline line.
 /// The render object an `inspect.render_tree` node names.
-fn render_of(node: &flui_protocol::inspect::InspectNode) -> flui_foundation::RenderId {
-    match node.id.parse::<flui_foundation::inspect::Link>() {
+fn render_of(node: &InspectNode) -> flui_foundation::RenderId {
+    match node.id.as_str().parse::<flui_foundation::inspect::Link>() {
         Ok(flui_foundation::inspect::Link::Render(id)) => id,
         _ => panic!(
-            "BUG: inspect.render_tree names its nodes by render handle, not {:?}",
+            "BUG: inspect.render_tree names its nodes by render handle, not `{}`",
             node.id
         ),
     }
 }
 
+/// `node` as one outline line.
 fn line_of(node: &Node) -> String {
-    outline(std::slice::from_ref(node))
-        .lines()
-        .next()
-        .unwrap_or_default()
+    element_line(node, None, TextLimit::WHOLE)
+        .trim_end()
         .to_owned()
 }
 

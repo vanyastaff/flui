@@ -82,6 +82,16 @@ impl DisplayHost {
         });
     }
 
+    /// The open windows, each with its presentation, in the order they opened.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(super) fn followed_windows(
+        &self,
+    ) -> Vec<(flui_foundation::PresentationAddress, Rc<dyn PlatformWindow>)> {
+        (self.state.borrow().windows.iter())
+            .filter_map(|followed| Some((followed.dispatcher.address, followed.window.upgrade()?)))
+            .collect()
+    }
+
     /// The runtime's demand for the refresh rate changed: remember it and
     /// pass it to the window of `address`. A presentation nobody follows has
     /// no window to ask.
@@ -110,7 +120,7 @@ impl DisplayHost {
 
     /// Send the window of `address` the demand it holds again, after its native
     /// surface was replaced and the request that rode on the old one is gone.
-    #[cfg(any(test, target_os = "android", target_os = "ios"))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn reapply_frame_rate(&self, address: flui_foundation::PresentationAddress) {
         let (window, demand) = {
             let state = self.state.borrow();

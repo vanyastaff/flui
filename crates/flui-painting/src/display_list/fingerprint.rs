@@ -16,16 +16,18 @@
 
 use std::hash::{Hash, Hasher};
 use std::mem;
+use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Radius, Rect, Size};
 use rustc_hash::FxHasher;
 
+use super::box_shadow::BoxShadowSide;
 use super::command::{DrawCommand, DrawOp};
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
-use super::{DisplayList, ShapedParagraph};
+use super::{DisplayList, GlyphFill, ShapedParagraph};
 use crate::paint::ColorFilter;
-use crate::paint::{DashPattern, Image, ImageShader, Paint, Shader};
-use crate::styling::Color;
+use crate::paint::{DashPattern, Image, ImageContent, ImageRange, ImageShader, Paint, Shader};
+use crate::styling::{Color, ColorRamp};
 
 impl DisplayList {
     /// A hash of what the list's commands draw, so two lists of one length
@@ -54,7 +56,9 @@ impl DisplayList {
     /// answers for certain where a hash answers almost surely. An image and a
     /// 3D mesh are compared by the allocations that hold their pixels or
     /// geometry, which never change once built: two decodings of one file, or
-    /// two meshes built from the same vertices, read apart.
+    /// two meshes built from the same vertices, read apart. A shaped paragraph that both lists
+    /// draw from one allocation is its own equal, and none of its glyphs are read; one shaped
+    /// twice is compared by its values.
     /// A path that is still the shape it was constructed as (a rectangle, an
     /// oval, a rounded rectangle) is compared by that shape and the offset it
     /// was moved by, and builds no curves. A shape moved after it was
@@ -74,16 +78,49 @@ impl DisplayList {
             values.0.reserve(FIRST_VALUE_BYTES);
         }
         self.iter().zip(other).all(|(command, theirs)| {
+            // Where a command stands and what kind it is tell most changed ones apart, before
+            // any value it holds is read.
+            if !same_bits(command.transform, theirs.transform)
+                || mem::discriminant(command.op) != mem::discriminant(theirs.op)
+            {
+                return false;
+            }
+            let shared = shared_paragraph(command.op, theirs.op);
             values.0.clear();
-            Fingerprint(Values(&mut values.0)).command(command);
+            Fingerprint(Values {
+                written: &mut values.0,
+                shared,
+            })
+            .drawn(command);
             let mut against = Fingerprint(Against {
                 expected: &values.0,
                 same: true,
+                shared,
             });
-            against.command(theirs);
+            against.drawn(theirs);
             against.0.same && against.0.expected.is_empty()
         })
     }
+}
+
+/// Whether two transforms hold the same values bit for bit.
+fn same_bits(a: &Matrix4, b: &Matrix4) -> bool {
+    std::iter::zip(&a.m, &b.m).all(|(a, b)| a.to_bits() == b.to_bits())
+}
+
+/// The paragraph both ops draw, where they hold one allocation of it: a paragraph never changes
+/// once shaped, so it is its own equal, whatever it holds.
+fn shared_paragraph<'a>(a: &'a DrawOp, b: &'a DrawOp) -> Option<&'a ShapedParagraph> {
+    fn drawn(op: &DrawOp) -> Option<&Arc<ShapedParagraph>> {
+        match op {
+            DrawOp::Paragraph { paragraph, .. } | DrawOp::ParagraphShadow { paragraph, .. } => {
+                Some(paragraph)
+            }
+            _ => None,
+        }
+    }
+    let (ours, theirs) = drawn(a).zip(drawn(b))?;
+    Arc::ptr_eq(ours, theirs).then_some(&**ours)
 }
 
 /// The room [`CommandValues`] starts with: the values of a command that holds
@@ -116,6 +153,12 @@ pub(crate) trait Sink: Hasher {
     /// that shape. A hash feeds the pixels, the mesh's content hash and the
     /// curves, so it reads the same in the next run of the program.
     const COMPARES: bool;
+
+    /// Whether a paragraph is one allocation that both commands of a comparison draw, which
+    /// then says nothing of how they differ and is not fed. A hash reads every paragraph.
+    fn shares(&self, _paragraph: &ShapedParagraph) -> bool {
+        false
+    }
 }
 
 impl Sink for FxHasher {
@@ -123,11 +166,15 @@ impl Sink for FxHasher {
 }
 
 /// The values of one command, written into the room a comparison was lent.
-struct Values<'a>(&'a mut Vec<u8>);
+struct Values<'a> {
+    written: &'a mut Vec<u8>,
+    /// The paragraph the other command draws too.
+    shared: Option<&'a ShapedParagraph>,
+}
 
 impl Hasher for Values<'_> {
     fn write(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(bytes);
+        self.written.extend_from_slice(bytes);
     }
 
     /// Nothing reads a hash of the kept values.
@@ -138,6 +185,11 @@ impl Hasher for Values<'_> {
 
 impl Sink for Values<'_> {
     const COMPARES: bool = true;
+
+    fn shares(&self, paragraph: &ShapedParagraph) -> bool {
+        self.shared
+            .is_some_and(|shared| std::ptr::eq(shared, paragraph))
+    }
 }
 
 /// The values of one command read against the kept values of another:
@@ -145,6 +197,8 @@ impl Sink for Values<'_> {
 struct Against<'a> {
     expected: &'a [u8],
     same: bool,
+    /// The paragraph the other command draws too.
+    shared: Option<&'a ShapedParagraph>,
 }
 
 impl Hasher for Against<'_> {
@@ -163,6 +217,11 @@ impl Hasher for Against<'_> {
 
 impl Sink for Against<'_> {
     const COMPARES: bool = true;
+
+    fn shares(&self, paragraph: &ShapedParagraph) -> bool {
+        self.shared
+            .is_some_and(|shared| std::ptr::eq(shared, paragraph))
+    }
 }
 
 /// The sink a fingerprint is taken with, and how each value feeds it.
@@ -172,6 +231,11 @@ impl<S: Sink> Fingerprint<S> {
     /// One command: its transform, its op and the payload the op names.
     fn command(&mut self, command: DrawCommand<'_>) {
         self.matrix(command.transform);
+        self.drawn(command);
+    }
+
+    /// What a command draws, wherever it stands: its op and the payload the op names.
+    fn drawn(&mut self, command: DrawCommand<'_>) {
         self.op(command.op);
         match command.op.payload_index() {
             Some(index) => {
@@ -305,9 +369,13 @@ impl<S: Sink> Fingerprint<S> {
             stroke_width,
             stroke_cap,
             stroke_join,
+            stroke_miter_limit,
             blend_mode,
             anti_alias,
+            shares_edges,
+            filter_quality,
             shader,
+            mask_filter,
             dash_pattern,
         } = paint;
         self.tag(style);
@@ -315,11 +383,19 @@ impl<S: Sink> Fingerprint<S> {
         self.f64(*stroke_width);
         self.tag(stroke_cap);
         self.tag(stroke_join);
+        self.f64(*stroke_miter_limit);
         self.tag(blend_mode);
         self.bool(*anti_alias);
+        self.bool(*shares_edges);
+        self.tag(filter_quality);
         self.tag(shader);
         if let Some(shader) = shader {
             self.shader(shader);
+        }
+        self.tag(mask_filter);
+        if let Some(mask_filter) = mask_filter {
+            self.tag(&mask_filter.style());
+            self.f64(mask_filter.sigma());
         }
         self.tag(dash_pattern);
         if let Some(DashPattern { intervals, phase }) = dash_pattern {
@@ -335,12 +411,14 @@ impl<S: Sink> Fingerprint<S> {
         }
     }
 
-    fn gradient(&mut self, colors: &[Color], stops: Option<&[f64]>) {
-        self.colors(Some(colors));
-        self.tag(&stops);
-        if let Some(stops) = stops {
-            self.f64s(stops);
+    fn ramp(&mut self, ramp: &ColorRamp) {
+        self.len(ramp.stops().len());
+        for stop in ramp.stops() {
+            self.f64(stop.at);
+            self.color(stop.color);
         }
+        self.tag(&ramp.color_space());
+        self.tag(&ramp.alpha());
     }
 
     fn shader(&mut self, shader: &Shader) {
@@ -349,27 +427,25 @@ impl<S: Sink> Fingerprint<S> {
             Shader::LinearGradient {
                 from,
                 to,
-                colors,
-                stops,
+                ramp,
                 tile_mode,
             } => {
                 self.offset(*from);
                 self.offset(*to);
-                self.gradient(colors, stops.as_deref());
+                self.ramp(ramp);
                 self.tag(tile_mode);
             }
             Shader::RadialGradient {
                 center,
                 radius,
-                colors,
-                stops,
+                ramp,
                 tile_mode,
                 focal,
                 focal_radius,
             } => {
                 self.offset(*center);
                 self.f64(*radius);
-                self.gradient(colors, stops.as_deref());
+                self.ramp(ramp);
                 self.tag(tile_mode);
                 self.tag(focal);
                 if let Some(focal) = focal {
@@ -382,55 +458,58 @@ impl<S: Sink> Fingerprint<S> {
             }
             Shader::SweepGradient {
                 center,
-                colors,
-                stops,
+                ramp,
                 tile_mode,
                 start_angle,
                 end_angle,
             } => {
                 self.offset(*center);
-                self.gradient(colors, stops.as_deref());
+                self.ramp(ramp);
                 self.tag(tile_mode);
                 self.f64(*start_angle);
                 self.f64(*end_angle);
             }
             Shader::Solid { color } => self.color(*color),
-            Shader::Image(ImageShader {
-                image,
-                tile_mode_x,
-                tile_mode_y,
-                transform,
-                filter_quality,
-            }) => {
-                self.tag(image);
-                if let Some(image) = image {
-                    self.image(image);
-                }
-                self.tag(tile_mode_x);
-                self.tag(tile_mode_y);
-                self.tag(transform);
-                if let Some(transform) = transform {
-                    for value in transform.iter().flatten() {
-                        self.f64(*value);
-                    }
-                }
-                self.tag(filter_quality);
-                if let Some(filter_quality) = filter_quality {
-                    self.tag(filter_quality);
-                }
-            }
-            Shader::InColorSpace {
-                shader,
-                color_space,
-            } => {
-                self.tag(color_space);
-                self.shader(shader);
+            Shader::Image(img) => {
+                self.image_shader(img);
             }
             Shader::Fragment(fragment) => {
                 self.bytes(fragment.program().wgsl_source().as_bytes());
                 self.len(fragment.program().uniform_bytes());
                 self.bytes(fragment.uniform_bytes());
+                for slot in fragment.images() {
+                    self.tag(slot);
+                    if let Some(img) = slot {
+                        self.image_shader(img);
+                    }
+                }
             }
+        }
+    }
+
+    fn image_shader(&mut self, img: &ImageShader) {
+        let ImageShader {
+            image,
+            tile_mode_x,
+            tile_mode_y,
+            transform,
+            filter_quality,
+        } = img;
+        self.tag(image);
+        if let Some(image) = image {
+            self.image(image);
+        }
+        self.tag(tile_mode_x);
+        self.tag(tile_mode_y);
+        self.tag(transform);
+        if let Some(transform) = transform {
+            for value in transform.iter().flatten() {
+                self.f64(*value);
+            }
+        }
+        self.tag(filter_quality);
+        if let Some(filter_quality) = filter_quality {
+            self.tag(filter_quality);
         }
     }
 
@@ -438,22 +517,56 @@ impl<S: Sink> Fingerprint<S> {
         self.0.write_u32(image.width());
         self.0.write_u32(image.height());
         if S::COMPARES {
-            // The allocation holds the pixels, the mipmap policy and the KTX2
-            // payload, none of which change once the image is built.
+            // The allocation holds the pixels and their range, or the KTX2
+            // blocks, none of which changes once the image is built.
             self.0.write_usize(image.data_ptr());
             return;
         }
-        self.bool(image.wants_mipmaps());
-        self.bytes(image.data());
-        self.tag(&image.ktx2());
-        if let Some(ktx2) = image.ktx2() {
-            ktx2.format().hash(&mut self.0);
-            self.len(ktx2.levels().len());
-            for level in ktx2.levels() {
-                self.0.write_u32(level.width());
-                self.0.write_u32(level.height());
-                self.bytes(level.bytes());
+        let content = image.content();
+        self.tag(&content);
+        match content {
+            // The size and the byte count `bytes` writes fix the depth: an
+            // `Rgba16Float` image takes twice the bytes of an RGBA8 one of its size.
+            ImageContent::Pixels { bytes, .. } => {
+                self.bytes(bytes);
+                self.image_range(image.range());
             }
+            ImageContent::Ktx2(ktx2) => {
+                ktx2.format().hash(&mut self.0);
+                self.len(ktx2.levels().len());
+                for level in ktx2.levels() {
+                    self.0.write_u32(level.width());
+                    self.0.write_u32(level.height());
+                    self.bytes(level.bytes());
+                }
+            }
+        }
+    }
+
+    /// What an image's pixels mean above SDR white: its range, and a gain map's
+    /// samples and metadata.
+    fn image_range(&mut self, range: &ImageRange) {
+        self.tag(range);
+        if let ImageRange::GainMapped(gain_map) = range {
+            let pixels = gain_map.pixels();
+            self.0.write_u32(pixels.width());
+            self.0.write_u32(pixels.height());
+            self.tag(&pixels.channels());
+            self.bytes(pixels.data());
+            let metadata = gain_map.metadata();
+            for values in [
+                metadata.gain_min,
+                metadata.gain_max,
+                metadata.gamma,
+                metadata.offset_base,
+                metadata.offset_alternate,
+            ] {
+                for value in values {
+                    self.f32(value);
+                }
+            }
+            self.f32(metadata.headroom_base);
+            self.f32(metadata.headroom_alternate);
         }
     }
 
@@ -465,7 +578,7 @@ impl<S: Sink> Fingerprint<S> {
                 self.tag(blend_mode);
             }
             ColorFilter::Matrix(matrix) => {
-                for &value in &matrix.values {
+                for &value in matrix.values() {
                     self.f32(value);
                 }
             }
@@ -473,13 +586,24 @@ impl<S: Sink> Fingerprint<S> {
         }
     }
 
+    fn glyph_fill(&mut self, fill: &GlyphFill) {
+        self.tag(fill);
+        match fill {
+            GlyphFill::Color(color) => self.color(*color),
+            GlyphFill::Gradient(placed) => {
+                self.shader(placed.shader());
+                self.rect(&placed.bounds());
+            }
+        }
+    }
+
     fn paragraph(&mut self, paragraph: &ShapedParagraph) {
+        if self.0.shares(paragraph) {
+            return;
+        }
         self.bytes(paragraph.text.as_bytes());
         self.size(paragraph.size);
-        self.len(paragraph.baselines.len());
-        for &baseline in &paragraph.baselines {
-            self.f32(baseline);
-        }
+        self.len(paragraph.lines);
         self.len(paragraph.faces.len());
         for face in &paragraph.faces {
             // By key, as the glyph caches read a face: hashing its bytes would
@@ -497,7 +621,11 @@ impl<S: Sink> Fingerprint<S> {
             self.0.write_u32(run.coords.start);
             self.0.write_u32(run.coords.end);
             run.synthesis.hash(&mut self.0);
-            self.colors(run.color.as_ref().map(std::slice::from_ref));
+            let fill = run.fill.and_then(|own| paragraph.fills.get(own));
+            self.tag(&fill);
+            if let Some(fill) = fill {
+                self.glyph_fill(fill);
+            }
             self.f32(run.baseline);
             self.0.write_u32(run.glyphs.start);
             self.0.write_u32(run.glyphs.end);
@@ -549,6 +677,7 @@ impl<S: Sink> Fingerprint<S> {
                 self.f64(placement.opacity);
             }
             StoredPayload::Vertices(mesh) => {
+                self.tag(&mesh.mode);
                 self.points(&mesh.vertices);
                 self.colors(mesh.colors.as_deref());
                 self.tag(&mesh.tex_coords);
@@ -557,7 +686,7 @@ impl<S: Sink> Fingerprint<S> {
                 }
                 self.len(mesh.indices.len());
                 for &index in &mesh.indices {
-                    self.0.write_u16(index);
+                    self.0.write_u32(index);
                 }
             }
             StoredPayload::Atlas(atlas) => {
@@ -828,11 +957,11 @@ impl<S: Sink> Fingerprint<S> {
             DrawOp::Paragraph {
                 paragraph,
                 offset,
-                color,
+                fill,
             } => {
                 self.paragraph(paragraph);
                 self.offset(*offset);
-                self.color(*color);
+                self.glyph_fill(fill);
             }
             DrawOp::ParagraphShadow {
                 paragraph,
@@ -901,16 +1030,22 @@ impl<S: Sink> Fingerprint<S> {
                 self.color(*color);
                 self.f64(*elevation);
             }
-            DrawOp::InsetShadow {
+            DrawOp::BoxShadow {
                 silhouette: _,
+                side,
                 offset,
                 sigma,
-                spread,
                 color,
             } => {
+                match side {
+                    BoxShadowSide::Outer => self.bool(false),
+                    BoxShadowSide::Inset { spread } => {
+                        self.bool(true);
+                        self.f64(*spread);
+                    }
+                }
                 self.offset(*offset);
                 self.f32(sigma.get());
-                self.f64(*spread);
                 self.color(*color);
             }
             DrawOp::Arc {
@@ -935,7 +1070,12 @@ impl<S: Sink> Fingerprint<S> {
                 self.points(points);
                 self.paint(paint);
             }
-            DrawOp::Vertices { mesh: _, paint } => {
+            DrawOp::Vertices {
+                mesh: _,
+                blend_mode,
+                paint,
+            } => {
+                self.tag(blend_mode);
                 self.paint(paint);
             }
             DrawOp::Color { color, blend_mode } => {

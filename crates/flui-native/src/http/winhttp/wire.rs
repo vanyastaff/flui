@@ -3,40 +3,27 @@
 //! host's tests.
 //!
 //! WinHTTP takes and gives header text as UTF-16 that stands for the bytes
-//! on the wire one to one (ISO-8859-1), so a byte goes over as the code unit
-//! of the same value and comes back the same way; a code unit past `0xFF`,
-//! which WinHTTP never decodes from the wire, comes back as its UTF-8.
+//! on the wire one to one, as `header_text` reads and writes it.
 
 #![forbid(unsafe_code)]
 
-use flui_platform::http::{HeaderName, HeaderValue, Headers, HttpError};
+use flui_platform::http::{Headers, HttpError};
 
-/// Where in the exchange WinHTTP failed: what an error code means when it
-/// says nothing more.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Stage {
-    /// Before the request goes out: the URL, the session, the handles.
-    Open,
-    /// Sending it and reading the response's head.
-    Send,
-    /// Reading the body.
-    Read,
-}
+use crate::http::header_text;
 
 // WinHTTP's error codes (`winhttp.h`), here so this module builds on every
 // host.
 const TIMEOUT: u32 = 12002;
-const INVALID_URL: u32 = 12005;
-const UNRECOGNIZED_SCHEME: u32 = 12006;
-const NAME_NOT_RESOLVED: u32 = 12007;
+const INTERNAL_ERROR: u32 = 12004;
 const OPERATION_CANCELLED: u32 = 12017;
-const CANNOT_CONNECT: u32 = 12029;
-const CONNECTION_ERROR: u32 = 12030;
-const INVALID_SERVER_RESPONSE: u32 = 12152;
+/// What breaks a response: an answer that is not HTTP, a header that is not
+/// one, too many of them or too long, and a chunk's head past its bound.
+const BROKEN_RESPONSE: [u32; 6] = [12152, 12153, 12181, 12182, 12183, 12184];
 /// The secure channel and certificate failures, `ERROR_WINHTTP_SECURE_*`
 /// and `CLIENT_AUTH_CERT_NEEDED`.
-const SECURE: [u32; 13] = [
-    12037, 12038, 12044, 12045, 12057, 12157, 12169, 12170, 12175, 12179, 12186, 12187, 12188,
+const SECURE: [u32; 14] = [
+    12037, 12038, 12044, 12045, 12057, 12157, 12169, 12170, 12175, 12179, 12185, 12186, 12187,
+    12188,
 ];
 
 /// What a `SECURE_FAILURE` notification's flags name, in its words.
@@ -51,17 +38,23 @@ const SECURE_FLAGS: [(u32, &str); 8] = [
     (0x8000_0000, "the secure channel failed"),
 ];
 
-/// The [`HttpError`] WinHTTP's `code` stands for at `stage`, with the flags
-/// of a failed secure check (0 for none) and the request's `url`.
-pub(super) fn failure(code: u32, stage: Stage, secure_failure: u32, url: &str) -> HttpError {
-    let detail = || format!("WinHTTP error {code}");
+/// The [`HttpError`] of a `code` WinHTTP answers before a request goes out,
+/// from its session and its handles.
+pub(super) fn refused(code: u32) -> HttpError {
+    HttpError::Host {
+        detail: format!("WinHTTP error {code}"),
+    }
+}
+
+/// The [`HttpError`] WinHTTP's `code` stands for inside an exchange, with the
+/// flags of a failed secure check (0 for none).
+pub(super) fn failure(code: u32, secure_failure: u32) -> HttpError {
+    let detail = format!("WinHTTP error {code}");
     match code {
         TIMEOUT => HttpError::Timeout,
         OPERATION_CANCELLED => HttpError::Cancelled,
-        INVALID_URL | UNRECOGNIZED_SCHEME => HttpError::InvalidUrl {
-            url: url.to_owned(),
-        },
-        NAME_NOT_RESOLVED | CANNOT_CONNECT => HttpError::Connect { detail: detail() },
+        INTERNAL_ERROR => HttpError::Host { detail },
+        broken if BROKEN_RESPONSE.contains(&broken) => HttpError::Protocol { detail },
         secure if SECURE.contains(&secure) => {
             let named: Vec<&str> = SECURE_FLAGS
                 .iter()
@@ -70,35 +63,29 @@ pub(super) fn failure(code: u32, stage: Stage, secure_failure: u32, url: &str) -
                 .collect();
             HttpError::Tls {
                 detail: if named.is_empty() {
-                    detail()
+                    detail
                 } else {
-                    format!("{}: {}", detail(), named.join(", "))
+                    format!("{detail}: {}", named.join(", "))
                 },
             }
         }
-        INVALID_SERVER_RESPONSE => HttpError::Protocol { detail: detail() },
-        // A connection dropped before the head is one that failed; inside
-        // the body it cut the response short.
-        CONNECTION_ERROR if stage != Stage::Read => HttpError::Connect { detail: detail() },
-        _ => match stage {
-            Stage::Open => HttpError::Host { detail: detail() },
-            Stage::Send => HttpError::Connect { detail: detail() },
-            Stage::Read => HttpError::Protocol { detail: detail() },
-        },
+        // A name not found, a connect refused, a connection dropped, and what
+        // names nothing more.
+        _ => HttpError::Connect { detail },
     }
 }
 
 /// The request's headers as WinHTTP takes them, `Name: value` lines each
 /// ended by CRLF, or `None` for none.
 pub(super) fn request_headers(headers: &Headers) -> Option<Vec<u16>> {
-    let mut block = Vec::new();
+    let mut block = String::new();
     for (name, value) in headers.iter() {
-        block.extend(name.as_str().bytes().map(u16::from));
-        block.extend([u16::from(b':'), u16::from(b' ')]);
-        block.extend(value.as_bytes().iter().copied().map(u16::from));
-        block.extend([u16::from(b'\r'), u16::from(b'\n')]);
+        let value = header_text::of_value(value);
+        for part in [name.as_str(), ": ", &value, "\r\n"] {
+            block.push_str(part);
+        }
     }
-    (!block.is_empty()).then_some(block)
+    (!block.is_empty()).then(|| block.encode_utf16().collect())
 }
 
 /// The headers of a response's raw head (`WINHTTP_QUERY_RAW_HEADERS_CRLF`:
@@ -108,141 +95,66 @@ pub(super) fn request_headers(headers: &Headers) -> Option<Vec<u16>> {
 ///
 /// [`HttpError::Protocol`] for a line that is not a header.
 pub(super) fn response_headers(raw: &[u16]) -> Result<Headers, HttpError> {
-    let mut bytes = Vec::with_capacity(raw.len());
-    for unit in char::decode_utf16(raw.iter().copied()) {
-        let unit = unit.unwrap_or(char::REPLACEMENT_CHARACTER);
-        match u8::try_from(u32::from(unit)) {
-            Ok(byte) => bytes.push(byte),
-            Err(_) => bytes.extend_from_slice(unit.encode_utf8(&mut [0; 4]).as_bytes()),
-        }
-    }
-    let broken = |line: &[u8]| HttpError::Protocol {
-        detail: format!("not a header line: {:?}", String::from_utf8_lossy(line)),
-    };
     let mut headers = Headers::new();
     // The status line comes first.
-    for line in bytes.split(|&byte| byte == b'\n').skip(1) {
-        let line = line.trim_suffix(b"\r");
+    for line in String::from_utf16_lossy(raw).split('\n').skip(1) {
+        let line = line.trim_suffix('\r');
         if line.is_empty() {
             continue;
         }
-        let colon = line
-            .iter()
-            .position(|&byte| byte == b':')
-            .ok_or_else(|| broken(line))?;
-        let name = std::str::from_utf8(&line[..colon]).map_err(|_| broken(line))?;
-        let value = line[colon + 1..].trim_ascii();
-        let name = HeaderName::try_new(name.trim_ascii()).map_err(|_| broken(line))?;
-        let value = HeaderValue::try_new(value).map_err(|_| broken(line))?;
-        headers.append(name, value);
+        let (name, value) = line.split_once(':').ok_or_else(|| HttpError::Protocol {
+            detail: format!("not a header line: {line:?}"),
+        })?;
+        header_text::append(&mut headers, name.trim_ascii(), value.trim_ascii())?;
     }
     Ok(headers)
 }
 
-/// The object a request names on its server: the URL's path and query
-/// (WinHTTP's "extra info"), without the fragment, which stays with the
-/// client, NUL-ended.
-pub(super) fn object_name(path: &[u16], extra: &[u16]) -> Vec<u16> {
-    let hash = u16::from(b'#');
-    let extra = extra
-        .iter()
-        .position(|&unit| unit == hash)
-        .map_or(extra, |at| &extra[..at]);
-    let mut object = Vec::with_capacity(path.len() + extra.len() + 2);
-    if path.is_empty() {
-        object.push(u16::from(b'/'));
-    }
-    object.extend_from_slice(path);
-    object.extend_from_slice(extra);
-    object.push(0);
-    object
-}
-
 #[cfg(test)]
 mod tests {
+    use flui_platform::http::{HeaderName, HeaderValue};
+
     use super::*;
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().collect()
     }
 
-    /// Each error code at each stage maps to the error the caller can act
-    /// on; a failed secure check names what it failed.
+    /// Each error code maps to the error the caller can act on; a failed
+    /// secure check names what it failed.
     ///
-    /// Red-check: map every code by its stage alone (a timeout reads as a
-    /// failed connection, a certificate error as one too).
+    /// Red-check: map every code to a failed connection (a timeout reads as
+    /// one, a certificate error as one too).
     #[test]
     fn winhttp_errors_map_to_what_the_caller_can_act_on() {
-        let url = "https://example.test/";
-        let cases: [(u32, Stage, u32, HttpError); 9] = [
-            (TIMEOUT, Stage::Read, 0, HttpError::Timeout),
-            (OPERATION_CANCELLED, Stage::Send, 0, HttpError::Cancelled),
-            (
-                UNRECOGNIZED_SCHEME,
-                Stage::Open,
-                0,
-                HttpError::InvalidUrl {
-                    url: url.to_owned(),
-                },
-            ),
-            (
-                NAME_NOT_RESOLVED,
-                Stage::Send,
-                0,
-                HttpError::Connect {
-                    detail: "WinHTTP error 12007".to_owned(),
-                },
-            ),
-            (
-                12175,
-                Stage::Send,
-                0x8 | 0x20,
-                HttpError::Tls {
-                    detail: "WinHTTP error 12175: the certificate's authority is not trusted, \
-                             the certificate has expired or is not yet valid"
-                        .to_owned(),
-                },
-            ),
-            (
-                CONNECTION_ERROR,
-                Stage::Send,
-                0,
-                HttpError::Connect {
-                    detail: "WinHTTP error 12030".to_owned(),
-                },
-            ),
-            (
-                CONNECTION_ERROR,
-                Stage::Read,
-                0,
-                HttpError::Protocol {
-                    detail: "WinHTTP error 12030".to_owned(),
-                },
-            ),
-            (
-                12019,
-                Stage::Open,
-                0,
-                HttpError::Host {
-                    detail: "WinHTTP error 12019".to_owned(),
-                },
-            ),
-            (
-                INVALID_SERVER_RESPONSE,
-                Stage::Send,
-                0,
-                HttpError::Protocol {
-                    detail: "WinHTTP error 12152".to_owned(),
-                },
-            ),
-        ];
-        for (code, stage, flags, expected) in cases {
-            assert_eq!(
-                failure(code, stage, flags, url),
-                expected,
-                "{code} at {stage:?}"
-            );
+        let detail = |code: u32| format!("WinHTTP error {code}");
+        for code in [12007, 12029, 12030, 12032, 12999] {
+            let detail = detail(code);
+            assert_eq!(failure(code, 0), HttpError::Connect { detail });
         }
+        for code in [12152, 12153, 12181, 12182, 12183, 12184] {
+            let detail = detail(code);
+            assert_eq!(failure(code, 0), HttpError::Protocol { detail });
+        }
+        for code in [12037, 12157, 12175] {
+            let detail = detail(code);
+            assert_eq!(failure(code, 0), HttpError::Tls { detail });
+        }
+        assert_eq!(
+            failure(12175, 0x8 | 0x20),
+            HttpError::Tls {
+                detail: "WinHTTP error 12175: the certificate's authority is not trusted, \
+                         the certificate has expired or is not yet valid"
+                    .to_owned(),
+            }
+        );
+        assert_eq!(failure(TIMEOUT, 0), HttpError::Timeout);
+        assert_eq!(failure(OPERATION_CANCELLED, 0), HttpError::Cancelled);
+        let host = |code| HttpError::Host {
+            detail: detail(code),
+        };
+        assert_eq!(failure(INTERNAL_ERROR, 0), host(INTERNAL_ERROR));
+        assert_eq!(refused(12007), host(12007));
     }
 
     /// Headers go out as `Name: value` lines whose bytes keep their values,
@@ -295,22 +207,5 @@ mod tests {
             response_headers(&wide("HTTP/1.1 200 OK\r\nno colon here\r\n")),
             Err(HttpError::Protocol { .. })
         ));
-    }
-
-    /// The object keeps the path and the query and drops the fragment; an
-    /// empty path asks for the root.
-    ///
-    /// Red-check: send the fragment (it reaches the server).
-    #[test]
-    fn the_object_name_drops_the_fragment() {
-        let name = |path: &str, extra: &str| {
-            let mut object = object_name(&wide(path), &wide(extra));
-            assert_eq!(object.pop(), Some(0), "NUL-ended");
-            String::from_utf16(&object).expect("UTF-16")
-        };
-        assert_eq!(name("/a/b", "?q=1#top"), "/a/b?q=1");
-        assert_eq!(name("/a", "#top"), "/a");
-        assert_eq!(name("", ""), "/");
-        assert_eq!(name("", "?q"), "/?q");
     }
 }

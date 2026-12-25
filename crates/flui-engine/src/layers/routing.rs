@@ -55,9 +55,9 @@ fn dispatch_command(command: DrawCommand<'_>, dispatcher: &mut LayerDispatcher<'
         DrawOp::Paragraph {
             paragraph,
             offset,
-            color,
+            fill,
         } => {
-            dispatcher.render_paragraph(paragraph, *offset, *color, transform);
+            dispatcher.render_paragraph(paragraph, *offset, fill, transform);
         }
         DrawOp::ParagraphShadow {
             paragraph,
@@ -108,18 +108,18 @@ fn dispatch_command(command: DrawCommand<'_>, dispatcher: &mut LayerDispatcher<'
         } => {
             dispatcher.render_shadow(command.payload(*path), *color, *elevation as f32, transform);
         }
-        DrawOp::InsetShadow {
+        DrawOp::BoxShadow {
             silhouette,
+            side,
             offset,
             sigma,
-            spread,
             color,
         } => {
-            dispatcher.render_inset_shadow(
+            dispatcher.render_box_shadow(
                 *command.payload(*silhouette),
+                *side,
                 *offset,
                 *sigma,
-                *spread,
                 *color,
                 transform,
             );
@@ -151,16 +151,12 @@ fn dispatch_command(command: DrawCommand<'_>, dispatcher: &mut LayerDispatcher<'
         } => {
             dispatcher.render_points(*mode, points, paint, transform);
         }
-        DrawOp::Vertices { mesh, paint } => {
-            let mesh = command.payload(*mesh);
-            dispatcher.render_vertices(
-                &mesh.vertices,
-                mesh.colors.as_deref(),
-                mesh.tex_coords.as_deref(),
-                &mesh.indices,
-                paint,
-                transform,
-            );
+        DrawOp::Vertices {
+            mesh,
+            blend_mode,
+            paint,
+        } => {
+            dispatcher.render_vertices(command.payload(*mesh), *blend_mode, paint, transform);
         }
         DrawOp::Color { color, blend_mode } => {
             dispatcher.render_color(*color, *blend_mode, transform);
@@ -290,6 +286,9 @@ fn dispatch_command(command: DrawCommand<'_>, dispatcher: &mut LayerDispatcher<'
 /// (ADR-0306 §5). A layer that calls a `render_*` method itself passes a
 /// matrix it owns for the call alone; the scene walk flushes the transform at
 /// each node's enter and exit, which bounds that address to the node.
+///
+/// A list whose scope has faulted stops there: its recording is taken back
+/// whole when the scope finishes (ADR-0463 §1).
 #[inline]
 pub(crate) fn dispatch_commands<'a, I>(commands: I, dispatcher: &mut LayerDispatcher<'_>)
 where
@@ -297,6 +296,9 @@ where
 {
     dispatcher.save_state();
     for command in commands {
+        if dispatcher.painter().scope_faulted() {
+            break;
+        }
         dispatch_command(command, dispatcher);
     }
     dispatcher.restore_state();

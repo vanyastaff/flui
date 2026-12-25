@@ -63,8 +63,8 @@ impl Center {
 }
 
 impl Default for Center {
+    #[track_caller]
     fn default() -> Self {
-        // A trait fn cannot be `#[track_caller]`: the site is this line.
         Self::new()
     }
 }

@@ -6,16 +6,20 @@
 //!   the user-activity rule runs without a desktop.
 //! - [`ScriptedAgent`]: a stand-in for an app's agent on a real local socket, answering each
 //!   request by a script, so the socket transport's cases (an app that closes mid-call or answers
-//!   slowly, a driver that leaves) run without a FLUI app.
+//!   slowly, a driver that leaves) run without a FLUI app. It refuses an observer the calls an app
+//!   refuses one, before the script sees them.
 //! - [`ScriptedAdb`]: a device scripted for the Android lane.
 //! - [`ScriptedXcrun`]: a Simulator scripted for the iOS Simulator lane; [`host_xcrun_with`], the
 //!   host's `xcrun` door in an environment a test names, and [`simulator_lock_in`], a hold on a
 //!   simulator whose lock file is in a test's own directory; [`ScriptedSimulatorScreen`], the
-//!   Simulator's window as the Mac's accessibility API shows it, for the lane's tree read.
-//! - `ScriptedBrowser` (with the `chrome` feature): a stand-in for a ChromeDriver's WebDriver BiDi session on
-//!   a loopback WebSocket, playing a page whose agent a [`Script`] answers, so the Chrome lane and
-//!   the page's connection run without a browser, and `chrome`, the lane's host side (the page's
-//!   server, the ChromeDriver kept or fetched from stand-in hosts on the loopback).
+//!   Simulator's window as the Mac's accessibility API shows it, for the lane's tree read;
+//!   [`SimulatorRecording`], the Simulator's windows as a Mac served them, recorded, and
+//!   [`RecordedWindows`], a recording served again to the lane's screen search and walk; and
+//!   [`wait_for_committed_window`], the wait for an app's first window and semantics tree.
+//! - `ScriptedBrowser` (with the `chrome` feature): a stand-in for Chrome behind a pair of
+//!   pipes, playing a page whose agent a [`Script`] answers, so the Chrome lane and
+//!   the page's connection run without a browser, and `chrome`, the page's
+//!   server.
 
 #[cfg(feature = "chrome")]
 mod browser;
@@ -26,14 +30,23 @@ pub mod chrome;
 pub use browser::{BrowserLog, BrowserReply, BrowserScript, ScriptedBrowser};
 
 mod adb;
+mod simulator_recording;
 mod simulator_screen;
 mod xcrun;
 
 pub use adb::{Responder, ScriptedAdb};
+#[cfg(target_os = "macos")]
+pub use simulator_recording::record_simulator_windows;
+pub use simulator_recording::{
+    RECORD_MAX_DEPTH, RECORD_MAX_NODES, RecordSource, RecordedDevice, RecordedElement,
+    RecordedWindows, SimulatorRecording, record_tree, wait_for_committed_window,
+    wait_for_committed_window_on,
+};
 pub use simulator_screen::ScriptedSimulatorScreen;
 pub use xcrun::{ScriptedXcrun, host_xcrun_with, simulator_lock_in};
 
 use flui_foundation::sync::CrossThreadMutex;
+use std::convert::Infallible;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,13 +54,17 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use flui_protocol::act::{Effect, EffectKind};
-use flui_protocol::envelope::{Greeting, Request, ServerLine};
-use flui_protocol::error::{ErrorObject, Retry};
-use flui_protocol::framing::LineReader;
+use flui_protocol::envelope::{ClientLine, Greeting, Request, RequestId, ServerLine};
+use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
+use flui_protocol::framing::{BlobId, Frame, LineReader};
 use flui_protocol::input::PointerDevice;
-use flui_protocol::session::{AppDescription, Capabilities, HelloReply, Isolation, Placement};
+use flui_protocol::method;
+use flui_protocol::session::{
+    AppDescription, Capabilities, ClientRole, Epoch, HelloReply, Isolation, Placement,
+};
 use flui_protocol::tree::Tree;
 use flui_protocol::version::PROTOCOL_VERSION;
+use flui_protocol::window::Screenshot;
 use serde_json::Value;
 
 use crate::coordinates::WindowGeometry;
@@ -138,6 +155,8 @@ pub struct ScriptedLane {
     /// How many keystrokes of text it types before the window loses the focus, typing text one
     /// keystroke per character; it types text as one input without one.
     keystrokes_before_focus_lost: Option<usize>,
+    /// The person's input that takes the focus then, for its guard to report.
+    focus_taken_by: Option<String>,
     /// Whether its releases panic, as a lane's code or a log subscriber can.
     panicking_releases: bool,
     /// Whether it panics as it is dropped, with a payload whose own destructor panics too.
@@ -147,6 +166,8 @@ pub struct ScriptedLane {
     /// The API it reads the OS tree through, and how it answers each read; it reads none
     /// without one.
     tree: Option<(AccessibilityApi, TreeRead)>,
+    /// How often it still finds no window when it looks for one.
+    misses: usize,
 }
 
 /// How a [`ScriptedLane`] answers a read of the OS tree, from the app's tree it is handed.
@@ -200,8 +221,10 @@ impl ScriptedLane {
                 panicking_drop: false,
                 hanging_sends: false,
                 keystrokes_before_focus_lost: None,
+                focus_taken_by: None,
                 screen: None,
                 tree: None,
+                misses: 0,
             },
             log,
         )
@@ -257,6 +280,14 @@ impl ScriptedLane {
         self
     }
 
+    /// With a guard that reports `description`, a person's input, once the focus is lost
+    /// ([`Self::losing_focus_after_keystrokes`]): the person took it while the text was typed.
+    #[must_use]
+    pub fn focus_taken_by(mut self, description: impl Into<String>) -> Self {
+        self.focus_taken_by = Some(description.into());
+        self.guarded()
+    }
+
     /// Whose check refuses every sequence as not supported, naming `capability`, as a lane
     /// refuses a key it has no code for.
     #[must_use]
@@ -270,6 +301,15 @@ impl ScriptedLane {
     #[must_use]
     pub fn reading_tree(mut self, api: AccessibilityApi, read: TreeRead) -> Self {
         self.tree = Some((api, read));
+        self
+    }
+
+    /// Which finds no window the first `looks` times it is asked where the window is
+    /// ([`Lane::locate_window`]), nor reads or captures one until then: an app that answers before
+    /// its first frame puts the window on the screen.
+    #[must_use]
+    pub fn finding_no_window_for(mut self, looks: usize) -> Self {
+        self.misses = looks;
         self
     }
 
@@ -302,6 +342,19 @@ impl ScriptedLane {
             });
         }
         Ok(())
+    }
+
+    /// Refuses while the window is not on the scripted screen.
+    fn shows_window(&self) -> Result<()> {
+        if self.misses == 0 {
+            return Ok(());
+        }
+        Err(Error::NotFound {
+            message: "the scripted screen shows no window".into(),
+            candidates: Vec::new(),
+            effect: None,
+            retry: Retry::WhenAppears,
+        })
     }
 
     /// Log `event` as sent whole.
@@ -340,6 +393,7 @@ impl Lane for ScriptedLane {
 
     fn read_tree(&mut self, placement: &Placement, app: &Tree) -> Result<Tree> {
         let _ = placement;
+        self.shows_window()?;
         match self.tree.as_mut() {
             Some((_, read)) => read(app),
             None => Err(Error::not_supported(
@@ -357,6 +411,9 @@ impl Lane for ScriptedLane {
 
     /// The window at the screen's origin: the scripted screen is the window.
     fn locate_window(&mut self, placement: &Placement) -> Result<WindowGeometry> {
+        let shown = self.shows_window();
+        self.misses = self.misses.saturating_sub(1);
+        shown?;
         Ok(WindowGeometry::new(
             flui_protocol::geometry::LogicalPoint::new(0.0, 0.0),
             placement.size,
@@ -390,7 +447,7 @@ impl Lane for ScriptedLane {
             (event, self.keystrokes_before_focus_lost.as_mut())
         {
             for _ in text.chars() {
-                delivered.send(&ActingInput, || {
+                let typed = delivered.send(&ActingInput, || {
                     if *left == 0 {
                         return Err(Error::NotForeground {
                             message: "the scripted window lost the focus: the input is not sent \
@@ -401,7 +458,14 @@ impl Lane for ScriptedLane {
                     }
                     *left -= 1;
                     Ok(())
-                })?;
+                });
+                if typed.is_err()
+                    && let Some(who) = self.focus_taken_by.take()
+                    && let Some(guard) = self.guard.as_mut()
+                {
+                    guard.after = Some((0, who));
+                }
+                typed?;
             }
             self.log_sent(event);
             return Ok(());
@@ -412,6 +476,7 @@ impl Lane for ScriptedLane {
     }
 
     fn capture_window(&mut self, placement: &Placement) -> Result<Image> {
+        self.shows_window()?;
         match self.screen.as_mut() {
             Some(screen) => screen(placement),
             None => Err(Error::not_supported(
@@ -475,6 +540,9 @@ pub enum Reply {
         /// What is written after it, with no newline added.
         bytes: Vec<u8>,
     },
+    /// With this capture, as an app's agent answers one: its pixels follow, numbered on the
+    /// connection.
+    Screenshot(Screenshot),
     /// By sending each of `lines` (event lines, say), then `result`: the driver reads every one
     /// of them while it waits for its answer.
     LinesThenResult {
@@ -483,6 +551,9 @@ pub enum Reply {
         /// The answer.
         result: Value,
     },
+    /// With this error once its client withdraws it, and not before (ADR-0421 §4): a wait that
+    /// never holds, say.
+    ErrorOnceWithdrawn(ErrorObject),
     /// By closing the connection, unanswered.
     Close,
 }
@@ -509,6 +580,8 @@ pub struct ScriptedAgent {
     thread: Option<JoinHandle<io::Result<()>>>,
     /// Lines written whole, shared with the serving thread.
     written: Arc<AtomicUsize>,
+    /// The role its client said hello in, shared with the serving thread.
+    role: Arc<CrossThreadMutex<Option<ClientRole>>>,
 }
 
 impl ScriptedAgent {
@@ -531,6 +604,46 @@ impl ScriptedAgent {
     ///
     /// When the endpoint cannot be bound.
     pub fn start_with(capabilities: Capabilities, script: Script) -> Result<Self> {
+        Self::start_run(only_run(), 1, capabilities, script)
+    }
+
+    /// Serve one connection whose hello is answered with `refusal`: an app whose driver's seat
+    /// another client has, say.
+    ///
+    /// # Errors
+    ///
+    /// When the endpoint cannot be bound.
+    pub fn start_refusing(refusal: ErrorObject) -> Result<Self> {
+        Self::start_greeting(
+            1,
+            ServerLine::refusal(refusal),
+            Box::new(|_, _| Reply::Close),
+        )
+    }
+
+    /// As [`Self::start_with`], introducing itself as run `epoch` of the app and serving this many
+    /// connections beside one another, as an app does
+    /// for a client that reads on one and acts on another. One script answers them all.
+    ///
+    /// # Errors
+    ///
+    /// When the endpoint cannot be bound.
+    pub fn start_run(
+        epoch: Epoch,
+        connections: usize,
+        capabilities: Capabilities,
+        script: Script,
+    ) -> Result<Self> {
+        let hello = scripted_hello(epoch, capabilities);
+        Self::start_greeting(connections, hello, script)
+    }
+
+    /// Answers the hello of each connection with `hello`.
+    fn start_greeting(
+        connections: usize,
+        hello: ServerLine<Value>,
+        script: Script,
+    ) -> Result<Self> {
         let place = crate::launch::EndpointPlace::new()?;
         let token = crate::launch::launch_token()?;
         let listener = listen(&place.address)?;
@@ -538,11 +651,26 @@ impl ScriptedAgent {
         let served_token = token.clone();
         let written = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&written);
+        let role = Arc::new(CrossThreadMutex::new(None));
+        let admitted = Arc::clone(&role);
         let thread = thread::Builder::new()
             .name("flui-driver-scripted-agent".into())
             .spawn(move || {
-                let served = serve_one(&listener, &served_token, capabilities, script, &counted);
-                // The socket's directory (Unix) is removed once the connection was served.
+                let script = CrossThreadMutex::new(script);
+                let served = thread::scope(|scope| {
+                    let mut serving = Vec::new();
+                    for _ in 0..connections {
+                        let stream = accept(&listener)?;
+                        serving.push(scope.spawn(|| {
+                            serve(stream, &served_token, &hello, &script, &counted, &admitted)
+                        }));
+                    }
+                    serving.into_iter().try_for_each(|one| {
+                        one.join()
+                            .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+                    })
+                });
+                // The socket's directory (Unix) is removed once the connections were served.
                 drop(place);
                 served
             })?;
@@ -551,6 +679,7 @@ impl ScriptedAgent {
             token,
             thread: Some(thread),
             written,
+            role,
         })
     }
 
@@ -558,6 +687,12 @@ impl ScriptedAgent {
     #[must_use]
     pub fn lines_written(&self) -> usize {
         self.written.load(Ordering::SeqCst)
+    }
+
+    /// The role its client said hello in, `None` while none has.
+    #[must_use]
+    pub fn role(&self) -> Option<ClientRole> {
+        *self.role.lock()
     }
 
     /// The endpoint, as a driver attaches to it.
@@ -621,24 +756,41 @@ fn listen(address: &str) -> io::Result<interprocess::local_socket::Listener> {
         .create_sync()
 }
 
-/// Accept one connection and serve it until it closes or the script closes it.
-fn serve_one(
+/// The next connection to `listener`.
+fn accept(
     listener: &interprocess::local_socket::Listener,
-    token: &str,
-    capabilities: Capabilities,
-    mut script: Script,
-    written: &AtomicUsize,
-) -> io::Result<()> {
+) -> io::Result<interprocess::local_socket::Stream> {
     use interprocess::local_socket::traits::ListenerExt as _;
-    let stream = listener
+    listener
         .incoming()
         .next()
-        .ok_or_else(|| io::Error::other("the listener ended"))??;
+        .ok_or_else(|| io::Error::other("the listener ended"))?
+}
+
+/// Serves `stream` until it closes or the script closes it.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the connection closes when it was served"
+)]
+fn serve(
+    stream: interprocess::local_socket::Stream,
+    token: &str,
+    hello: &ServerLine<Value>,
+    script: &CrossThreadMutex<Script>,
+    written: &AtomicUsize,
+    presented_role: &CrossThreadMutex<Option<ClientRole>>,
+) -> io::Result<()> {
     // `&Stream` reads and writes, so the loop reads and writes through two shared borrows.
     let (mut reading, mut writing) = (&stream, &stream);
     let mut lines = LineReader::new(crate::connection::MAX_REPLY);
     let mut chunk = vec![0_u8; 8192];
-    let mut greeted = false;
+    let mut admitted: Option<ClientRole> = None;
+    let mut held = Held::default();
+    let greeted = match hello {
+        ServerLine::Hello { hello } => Some(hello.epoch),
+        _ => None,
+    };
+    let mut payloads = 0;
     loop {
         let line = loop {
             match lines.next_line() {
@@ -670,11 +822,29 @@ fn serve_one(
         let mut before: Vec<Value> = Vec::new();
         let mut then: Vec<Value> = Vec::new();
         let mut raw: Vec<u8> = Vec::new();
-        let answer = if greeted {
-            let Ok(request) = serde_json::from_slice::<Request<Value>>(&line) else {
-                return Ok(());
+        let answer = if let Some(role) = admitted {
+            let request = match serde_json::from_slice::<ClientLine<Value>>(&line) {
+                Ok(ClientLine::Request(request)) => request,
+                Ok(ClientLine::Cancel(withdrawn)) => {
+                    if let Some(answer) = held.withdrawn(&withdrawn.cancel) {
+                        write_line(writing, &answer, written)?;
+                    }
+                    continue;
+                }
+                Ok(_) | Err(_) => return Ok(()),
             };
-            match script(&request.method, &request.params) {
+            let refused = greeted
+                .and_then(|epoch| not_meant_for(epoch, &request))
+                .or_else(|| {
+                    method::find(&request.method)
+                        .is_some_and(|row| !role.may_call(row.effect))
+                        .then(|| ErrorObject::new(ErrorCode::NotDriver, "an observer only reads"))
+                });
+            let reply = match refused {
+                Some(refused) => Reply::Error(refused),
+                None => script.lock()(&request.method, &request.params),
+            };
+            match reply {
                 Reply::Result(result) => ServerLine::answer(request.id, Ok(result)),
                 Reply::Error(error) => ServerLine::answer(request.id, Err(error)),
                 Reply::ResultThenClose(result) => {
@@ -695,20 +865,31 @@ fn serve_one(
                     raw = bytes;
                     ServerLine::answer(request.id, Ok(result))
                 }
+                Reply::Screenshot(shot) => {
+                    let (result, payload) = announced(shot, &mut payloads)?;
+                    raw = payload.into_runs().concat();
+                    ServerLine::answer(request.id, Ok(result))
+                }
                 Reply::LinesThenResult { lines, result } => {
                     before = lines;
                     ServerLine::answer(request.id, Ok(result))
+                }
+                Reply::ErrorOnceWithdrawn(error) => {
+                    held.hold(request.id, error);
+                    continue;
                 }
                 Reply::Close => return Ok(()),
             }
         } else {
             let presented = serde_json::from_slice::<Greeting>(&line)
-                .is_ok_and(|greeting| greeting.hello.token == token);
-            if !presented {
+                .ok()
+                .filter(|greeting| greeting.hello.token == token);
+            let Some(greeting) = presented else {
                 return Ok(());
-            }
-            greeted = true;
-            scripted_hello(capabilities.clone())
+            };
+            admitted = Some(greeting.hello.role);
+            *presented_role.lock() = admitted;
+            hello.clone()
         };
         let answer = serde_json::to_value(&answer).map_err(io::Error::other)?;
         // Handed to the OS, never flushed: flushing a Windows pipe waits until the driver has read
@@ -718,10 +899,7 @@ fn serve_one(
             .chain(std::iter::once(answer))
             .chain(then)
         {
-            let mut bytes = serde_json::to_vec(&line).map_err(io::Error::other)?;
-            bytes.push(b'\n');
-            writing.write_all(&bytes)?;
-            written.fetch_add(1, Ordering::SeqCst);
+            write_line(writing, &line, written)?;
         }
         writing.write_all(&raw)?;
         match after {
@@ -735,11 +913,67 @@ fn serve_one(
     }
 }
 
-/// The hello a stand-in agent answers with, introducing itself with `capabilities`.
-fn scripted_hello(capabilities: Capabilities) -> ServerLine<Value> {
+/// The request a stand-in holds until its client withdraws it, and the error it then answers.
+#[derive(Default)]
+struct Held(Option<(RequestId, ErrorObject)>);
+
+impl Held {
+    fn hold(&mut self, id: RequestId, error: ErrorObject) {
+        self.0 = Some((id, error));
+    }
+
+    /// The answer to request `id`, which its client withdrew, when it is the one held.
+    fn withdrawn(&mut self, id: &RequestId) -> Option<ServerLine<Value>> {
+        self.0
+            .take_if(|(held, _)| held == id)
+            .map(|(id, error)| ServerLine::answer(id, Err(error)))
+    }
+}
+
+/// Writes `line` whole, one more of those `written`.
+fn write_line(
+    mut writing: impl io::Write,
+    line: &impl serde::Serialize,
+    written: &AtomicUsize,
+) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(line).map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    writing.write_all(&bytes)?;
+    written.fetch_add(1, Ordering::SeqCst);
+    Ok(())
+}
+
+/// The answer to a capture of `shot` and the payload behind it, one more than the `sent` before.
+fn announced(shot: Screenshot, sent: &mut u64) -> io::Result<(Value, Frame)> {
+    *sent += 1;
+    let id = BlobId::new(*sent);
+    let (shot, bytes) = shot.announced(id);
+    let answer = serde_json::to_value(shot).map_err(io::Error::other)?;
+    Ok((answer, Frame::Payload { id, bytes }))
+}
+
+/// The hello a stand-in agent answers with, introducing itself as run `epoch` of the app this
+/// process is, with `capabilities`.
+fn scripted_hello(epoch: Epoch, capabilities: Capabilities) -> ServerLine<Value> {
+    let app = AppDescription::new("scripted", "scripted").with_pid(std::process::id());
     ServerLine::hello(
-        HelloReply::new(PROTOCOL_VERSION)
-            .app(AppDescription::new("scripted", "scripted").with_pid(std::process::id()))
+        HelloReply::new(PROTOCOL_VERSION, epoch)
+            .app(app)
             .capabilities(capabilities),
     )
+}
+
+/// The run of a stand-in that nothing replaces.
+fn only_run() -> Epoch {
+    Epoch::try_new(|| Ok::<_, Infallible>(1)).expect("BUG: one is not zero")
+}
+
+/// Why a stand-in that is run `epoch` does not answer `request`: the driver means each of its
+/// requests for the run it greeted.
+fn not_meant_for(epoch: Epoch, request: &Request<Value>) -> Option<ErrorObject> {
+    let unmeant = || ErrorObject::new(ErrorCode::Stale, "the request names no run");
+    request
+        .check_run(epoch)
+        .err()
+        .or_else(|| request.epoch.is_none().then(unmeant))
 }

@@ -84,14 +84,15 @@ A drop moves through seven stages:
 | 3. Request | `DragTransport::request(id, index, limits)` | target |
 | 4. Async delivery | `TransferRequest` (consumer half) and `TransferCompleter` (producer half) | backend thread → frame thread |
 | 5. Decoding | `TransferPayload`, or `TransferError::Decode` | transport |
-| 6. Drop action | resolved at the OS drop from the cached feedback; `conclude_drop(id)` releases protocol resources | backend and UI runtime |
+| 6. Drop action | resolved at the OS drop from the cached feedback; `conclude_drop(id, conclusion)` tells the source what became of it and releases protocol resources | UI runtime → backend |
 | 7. Completion or cancel | per delivery: drop the request; per offer: retirement and a generation bump | either side |
 
 The payload is lazy: a drop of ten thousand files or a 200 MB image costs nothing until a target
 requests one representation. Accepting, refusing and choosing copy or move are hover-time
 answers: the target keeps answering "what would you do if dropped now", the backend replies to
-the OS from the cached answer and resolves the final action from the same cache, never waiting
-on the application. The cache starts at *reject*.
+the OS from the cached answer and resolves the final action from the same cache, so neither waits
+on the application. The cache starts at *reject*. What became of a drop is known only once the
+target has read its data (§4).
 
 The clipboard is not on this transport (§6).
 
@@ -142,7 +143,15 @@ pub trait DragTransport: Send + Sync {
         limits: TransferLimits,
     ) -> TransferRequest;
     fn update_drop_feedback(&self, id: DataTransferId, feedback: DropFeedback);
-    fn conclude_drop(&self, id: DataTransferId);
+    fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion);
+}
+
+/// What became of a drop, closed: a source is told one of the two.
+pub enum DropConclusion {
+    /// The target has what it asked for.
+    Taken,
+    /// It went without it, or nobody took the drop.
+    Failed,
 }
 
 /// For a host with no drag transport: every request answers `StaleOffer`.
@@ -160,6 +169,59 @@ impl OwnerPlatform {
     /* … */
 }
 ```
+
+A source told of a move deletes its own copy, so a drop is told as done only where its target has
+the data. The UI runtime decides which it was, since it alone sees how each request ended, from one
+record of the requests of a drag (`drag::requests` in `flui-interaction`): an offer of the OS, a
+drag released in its own window and a paste of a held cut are judged alike.
+
+- The receiver that took the drop answers for it, by its own requests: what another receiver under
+  the pointer asked for is not held against it.
+- `Failed` where a request it made as it took the drop ended without its payload (refused, timed out,
+  past its limit, let go of unresolved) or one it made before was refused after the drop; where it let
+  go after the drop of one it made before and was given nothing it asked for at the drop; where it has
+  nothing to show for all it asked for, a Rust value or a format the drag lacks included; where it
+  panicked; and where no receiver took the drop, its window took no input or the runtime stopped first.
+- `Taken` otherwise. A receiver that took the drag's Rust value as it took the drop has its data, and
+  one that asked for nothing needed none. A payload in memory as it is asked for at the drop is given
+  then, polled or not; one of the hover is given once it is read, or while the receiver holds it.
+- A look while the drag hovers, at its formats or its Rust value, says nothing of the drop.
+- A receiver that replaced another under its ticket mid-drag does not answer for how that one's
+  requests ended before the drop. One still unanswered at the drop may be shared with it, which the
+  record cannot see: where it ends without its data, the drop is `Failed` unless the new receiver was
+  given something it asked for at the drop.
+- The drop is concluded once no request of the drag is awaited, whichever receiver made it, because
+  the OS closes the offer with its drop.
+
+A target that got its payload and then could not use it (a full disk, a file it cannot parse) has no
+way to say so: its drop is `Taken`.
+
+Each host puts the answer in its source's own terms:
+
+| Host | `Taken` | `Failed` |
+|---|---|---|
+| Windows | `Drop` answers the action, or `EndOperation(S_OK, action)` where the source serves past its drag | `DROPEFFECT_NONE`, or `EndOperation(E_ABORT, DROPEFFECT_NONE)` |
+| X11, XDND 5 | `XdndFinished` accepted, with the action | `XdndFinished` unaccepted, with none |
+| Wayland, `wl_data_offer` version 3 | `finish`, then `destroy` | `destroy` alone, which cancels the source |
+| Wayland before it, which drops only copies | `destroy` | `destroy` |
+| Headless, and FLUI's own drag on Android | `OsDragEnd::Dropped(action)` | `OsDragEnd::Cancelled` |
+| X11, a source older than XDND 5 | `XdndFinished` | the same: no word of a failure crosses, so its move is permitted as a copy |
+| Web, concluded before the drop event returns | the event's `dropEffect` is the action | the `dropEffect` is `none` |
+| Another application's drag on Android | nothing: the system told the source as `ACTION_DROP` returned | nothing |
+
+The Web's source hears the `dropEffect` the drop event returns with and nothing after. A text or a
+link is in memory by then. A file is read after it, so a drag that carries files permits no move there:
+its target may copy or link them. A drop not concluded by the event's return says `copy` for a copy,
+since no source deletes anything for one, and `none` for a move. Chromium tells the source the answer of
+the last `dragover` instead of the drop event's. A drag that FLUI started on the page and that drops on
+one of its canvases hears how it went from the drop itself; for a drag of another page or application,
+a move of a text whose target then refuses it (past its limit) is told as done there, and the page has
+no other way to say so.
+
+OLE takes its answer as `Drop` returns, so that call waits for the conclusion, with the thread's
+messages running and the user's input left queued, for as long as one request may take. A target
+not done by then is told as one that did nothing; its data may still come, and the item is then in
+both places rather than in none.
 
 No method blocks and none is `async fn`. `TransferRequest::pending` makes the pair over one
 claim slot, so nothing claims a delivery before the request exists. The request is a `Send`
@@ -179,7 +241,8 @@ OS owns the cursor, and gesture arenas and velocity trackers must not run on it.
 
 A backend dispatches with its table lock released, and no method of `DragTransport` dispatches,
 so a target that calls `update_drop_feedback` or `conclude_drop` from its event callback cannot
-deadlock (ADR-0287). The Web takes and starts HTML drags (ADR-0211 item 11).
+deadlock (ADR-0287). `conclude_drop` runs the source's end hook on the headless host, with nothing
+borrowed. The Web takes and starts HTML drags (ADR-0211 item 11).
 
 ### §6. The clipboard is plain text
 
@@ -272,7 +335,7 @@ impl ClipboardWrite {
 - The compiler: `DragTransport` has no clipboard method. `flui-platform`'s
   `tests/compile_fail/drag_transport_has_no_clipboard.rs` calls `clipboard_offer` on a `&dyn DragTransport` and must not compile;
   every host table names its `Host::Drag` and `Host::Clipboard`, so a host cannot omit
-  either. `a_clipboard_handle_stays_on_its_thread` (`flui-interaction`, E0277) keeps the handle
+  either. `assert_not_impl_any!(ClipboardHandle: Send, Sync)` (`flui-interaction`) keeps the handle
   owner-local.
 - `cargo xtask send-positions` lists `DragTransport`'s `Send` and `Sync` supertraits and fails
   when another appears.
@@ -281,8 +344,17 @@ impl ClipboardWrite {
   table, §2), `a_drop_takes_one_action_the_source_permits` and `headless_drag_contracts`
   (`flui-native`, the headless host's transport), `drop_reaches_only_last_accepting_target` and
   `concurrent_sessions_are_independent` (`flui-interaction`), and
-  `drag_and_drop_reaches_the_runtime` (`flui-runtime`, §5), with each host's drag tests
-  (`drag::linux::x11::tests`, `wayland_drag`, `ole_drag_and_drop_on_real_windows`).
+  `drag_and_drop_reaches_the_runtime` (`flui-runtime`, §5),
+  `a_drop_is_taken_with_all_its_target_asked_for`,
+  `a_drop_is_judged_by_the_receiver_that_took_it`,
+  `a_receiver_is_told_apart_from_the_one_it_replaced` and
+  `a_drag_of_the_runtime_ends_as_its_target_took_the_data` (`flui-interaction`, §4),
+  `a_drop_still_being_taken_ends_with_the_last_window` and
+  `a_drag_over_a_suspended_window_ends_when_it_leaves_or_drops` (`flui-runtime`, §4), with each host's drag tests
+  (`drag::linux::x11::tests`, `wayland_drag`, `ole_drag_and_drop_on_real_windows`,
+  `our_own_drag_ends_as_its_target_took_the_data` for Android,
+  `a_drop_event_returns_with_what_its_target_concluded` and
+  `a_drag_of_the_page_hears_its_drop_on_a_canvas_from_the_drop` in Chrome).
 - The clipboard's tests (§6): `copy_and_paste_round_trip_through_the_headless_clipboard`,
   `reads_asked_while_one_is_in_flight_share_its_answer` and
   `a_concealed_write_reaches_the_host_marked`, in the `capability_seam` table of `flui-testing`.

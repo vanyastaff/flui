@@ -1,0 +1,274 @@
+name: Store packages
+
+# The packages `flui build` makes for a store, installed with the platform's
+# own tools and started, on GitHub's hosted runners. The CLI's tests hold what
+# the build writes; this workflow holds that a device takes it. It runs weekly on
+# main and by hand on a branch, once before a change to this file, the scenario or the
+# code that writes a package merges. No pull request starts it: its runs took the
+# slots every other pull request waits for.
+#
+#   app-bundle: `flui build android --release --aab` of a `flui create`
+#               counter, signed with an upload key. Google's `bundletool`
+#               validates the bundle, makes the APKs Google Play would serve
+#               the emulator, which runs a kernel with 16 KB pages, and
+#               installs them; the scenario presses Increment and reads the
+#               new count. From 2027-02-01 Google Play refuses an update that
+#               does not support such a device.
+#   ios-archive: `flui build ios --release --ipa` of the same counter with an
+#               icon. The archive holds what App Store Connect reads before
+#               anything else: a device build, its icon in an asset catalog,
+#               the SDK that made it. It is unsigned, so nothing installs it.
+#   linux-packages: `flui build linux --release --appimage --flatpak` of the
+#               same counter. The AppImage is started as a file, the Flatpak
+#               installed with the runtime it names, and the scenario presses
+#               Increment in both and closes them, on an Xvfb with openbox.
+#   msix:       `flui build windows --release --msix` of the same counter,
+#               signed by a certificate the runner makes and trusts. Windows
+#               installs it as it does a user's, and the scenario starts it
+#               from its Start entry and presses Increment by UI Automation.
+#
+# The scenarios are crates/flui-cli/tests/cli_live_package.rs. What needs a
+# store account (a distribution certificate, an upload, a review) is not here:
+# no runner holds one.
+#
+# No build cache, for the reason nightly-platforms.yml gives. A red run on main
+# keeps the "Store packages are red on main" issue open, and a green one closes it.
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  RUST_BACKTRACE: 1
+  RUSTUP_HOME: ${{ github.workspace }}/../flui-store-rustup
+
+jobs:
+  app-bundle:
+    name: Android app bundle on 16 KB pages
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    env:
+      # The version `BUNDLETOOL_VERSION` in crates/flui-cli/src/build/android_bundle.rs
+      # states in every bundle: move the two together.
+      BUNDLETOOL_VERSION: 1.18.3
+      BUNDLETOOL_SHA256: a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Let the runner's user open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # Two ABIs, so the APKs served to the emulator show that the bundle
+      # splits its libraries by ABI.
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+        with:
+          targets: x86_64-linux-android,aarch64-linux-android
+
+      - name: Install cargo-nextest and cargo-ndk
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9,cargo-ndk
+
+      # The image carries the SDK (`ANDROID_HOME`), a JDK and several NDK versions.
+      - name: Point flui at the newest NDK
+        run: echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+
+      - name: Install bundletool
+        run: |
+          set -euo pipefail
+          jar="$RUNNER_TEMP/bundletool.jar"
+          curl -fsSL -o "$jar" \
+            "https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar"
+          echo "${BUNDLETOOL_SHA256}  ${jar}" | sha256sum --check
+          echo "BUNDLETOOL_JAR=$jar" >> "$GITHUB_ENV"
+
+      # The scenario's own binary is built before the emulator boots, so the
+      # emulator's time goes to the app.
+      - name: Build the scenario
+        run: |
+          cargo fetch --locked
+          cargo nextest run -p flui-cli --locked --test cli_it --no-run
+
+      - name: The app bundle on an emulator with 16 KB pages
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          FLUI_CLI_LIVE_BUNDLE: emulator-5554
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis_ps16k
+          # No Vulkan in the guest, for the reason the Android leg of
+          # nightly-platforms.yml gives.
+          emulator-options: -no-window -gpu swiftshader_indirect -feature -Vulkan -noaudio -no-boot-anim -no-snapshot
+          disable-animations: true
+          script: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=cli_live_package::a_release_bundle_runs_on_a_device_with_16_kb_pages)" || { timeout 60 adb logcat -d -b crash; exit 1; }
+
+  ios-archive:
+    name: iOS archive
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9
+
+      - name: cargo fetch (the scenario's app builds offline)
+        run: cargo fetch --locked
+
+      - name: The archive of a release
+        env:
+          FLUI_CLI_LIVE_IPA: "1"
+        run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=cli_live_package::an_ios_release_is_archived_with_what_app_store_connect_reads)"
+
+  linux-packages:
+    name: AppImage and Flatpak
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      # `appimagetool` downloads the newest runtime unless it is given one.
+      APPIMAGETOOL_VERSION: 1.9.1
+      APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+      APPIMAGE_RUNTIME_VERSION: "20251108"
+      APPIMAGE_RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9
+
+      # The X server and the libraries the AppImage loads from the host, as in
+      # nightly-platforms.yml; the Flatpak brings its own. FUSE mounts the
+      # AppImage, as it does for a user.
+      - name: Install Flatpak, an X11 desktop and what drives it
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            flatpak dbus fuse3 desktop-file-utils openbox xdotool imagemagick
+            xvfb libxcb1 libxkbcommon-x11-0 libxkbcommon0 mesa-vulkan-drivers libegl-mesa0
+            libgl1-mesa-dri
+
+      - name: Install appimagetool
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/appimage"
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+          curl -fsSL -o "$tools/runtime" \
+            "https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME_VERSION}/runtime-x86_64"
+          sha256sum --check <<EOF
+          ${APPIMAGETOOL_SHA256}  $tools/appimagetool
+          ${APPIMAGE_RUNTIME_SHA256}  $tools/runtime
+          EOF
+          chmod +x "$tools/appimagetool"
+          echo "$tools" >> "$GITHUB_PATH"
+          echo "FLUI_APPIMAGE_RUNTIME=$tools/runtime" >> "$GITHUB_ENV"
+
+      - name: cargo fetch (the scenario's app builds offline)
+        run: cargo fetch --locked
+
+      # openbox gives a new window the keyboard and closes it on Alt+F4.
+      - name: Both packages of a release
+        env:
+          FLUI_CLI_LIVE_LINUX: "1"
+          WAYLAND_DISPLAY: ""
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
+          dbus-run-session --
+          bash -c 'openbox & exec cargo nextest run -p flui-cli --locked --no-capture --test cli_it
+          -E "test(=cli_live_package::a_linux_release_runs_as_an_appimage_and_as_a_flatpak)"'
+
+  msix:
+    name: MSIX package
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9
+
+      - name: cargo fetch (the scenario's app builds offline)
+        run: cargo fetch --locked
+
+      # Windows starts a packaged application on the user's desktop, so the
+      # scenario runs there too and not on the run's own (ADR-0355).
+      - name: The package of a release
+        shell: bash
+        env:
+          FLUI_CLI_LIVE_MSIX: "1"
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+        run: cargo nextest run -p flui-cli --locked --no-capture --test cli_it -E "test(=cli_live_package::a_windows_release_installs_from_its_package)"
+
+  report:
+    name: report
+    needs: [app-bundle, ios-archive, linux-packages, msix]
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    permissions:
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Keep the tracking issue
+        uses: ./.github/actions/tracking-issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        with:
+          title: Store packages are red on main
+          outcome: ${{ contains(needs.*.result, 'failure') && 'failure' || (contains(needs.*.result, 'cancelled') && 'cancelled' || 'success') }}
+          body: >-
+            A package `flui build` makes for a store was refused or did not start
+            on main. The run names the package and the step; fix it or file it as a gap:
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

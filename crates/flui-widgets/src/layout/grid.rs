@@ -206,14 +206,17 @@ generic_render_view_element!(Grid, site = site);
 pub struct GridCell {
     data: GridParentData,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl GridCell {
     /// Wraps `child`, placed by the grid, spanning one track on each axis.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             data: GridParentData::new(),
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -287,4 +290,4 @@ impl ParentDataView for GridCell {
     }
 }
 
-impl_parent_data_view!(GridCell);
+impl_parent_data_view!(GridCell, site = site);

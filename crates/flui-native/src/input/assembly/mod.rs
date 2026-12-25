@@ -73,26 +73,43 @@ pub type Assembled = SmallVec<[PlatformInput; 2]>;
 
 /// The inputs of the contacts a platform reported as one frame, as the frame
 /// they are: when every input is a pointer event and there are at least two,
-/// one [`PlatformInput::PointerFrame`]; otherwise the inputs in order.
+/// one [`PlatformInput::PointerFrame`]; otherwise the inputs in order. The
+/// frame's own buffer is the one allocation made.
 #[must_use]
 pub fn framed(contacts: impl IntoIterator<Item = Assembled>) -> Assembled {
-    let inputs: Assembled = contacts.into_iter().flatten().collect();
-    if inputs.len() < 2
-        || !inputs
-            .iter()
-            .all(|input| matches!(input, PlatformInput::Pointer(_)))
-    {
-        return inputs;
+    let contacts = contacts.into_iter();
+    let (fewest, most) = contacts.size_hint();
+    let mut events = Vec::with_capacity(most.unwrap_or(fewest).min(MAX_TOUCHES));
+    let mut inputs = contacts.flatten();
+    while let Some(input) = inputs.next() {
+        match input {
+            PlatformInput::Pointer(event) => events.push(event),
+            other => {
+                return events
+                    .into_iter()
+                    .map(PlatformInput::Pointer)
+                    .chain(std::iter::once(other))
+                    .chain(inputs)
+                    .collect();
+            }
+        }
     }
-    let events = inputs
-        .into_iter()
-        .filter_map(|input| match input {
-            PlatformInput::Pointer(event) => Some(event),
-            _ => None,
-        })
-        .collect();
+    if events.len() < 2 {
+        return events.into_iter().map(PlatformInput::Pointer).collect();
+    }
     PointerFrame::try_new(events)
         .map_or_default(|frame| smallvec::smallvec![PlatformInput::PointerFrame(frame)])
+}
+
+/// Whether `input` says a device came or went, which every window whose
+/// contacts share its registry hears, whichever window the reading that
+/// brought it was for.
+pub(crate) fn is_device_change(input: &PlatformInput) -> bool {
+    use flui_platform::input::pointer::PointerEvent;
+    matches!(
+        input,
+        PlatformInput::Pointer(PointerEvent::DeviceAdded(_) | PointerEvent::DeviceRemoved(_))
+    )
 }
 
 /// The input surface a contact belongs to: a backend's window, or `0` for a
@@ -106,7 +123,7 @@ impl NativeSurface {
     /// of a surface finds it among the windows it holds, so a surface whose
     /// window closed names none.
     #[cfg_attr(
-        not(any(wayland_host, x11_host)),
+        not(linux_host),
         expect(
             dead_code,
             reason = "only the Wayland and X11 registries serve several windows"

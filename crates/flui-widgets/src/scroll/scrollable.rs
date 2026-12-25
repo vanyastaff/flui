@@ -21,8 +21,8 @@
 //!
 //! # Scrolling is a layout event, not a build event
 //!
-//! `RenderViewport` subscribes to the offset and marks itself needing layout
-//! (`crates/flui-objects/src/sliver/viewport/core.rs`), so a scroll re-lays out the
+//! The viewport subscribes to the offset and marks itself needing layout
+//! (`crates/flui-objects/src/sliver/viewport/subscribed_offset.rs`), so a scroll re-lays out the
 //! viewport and rebuilds nothing. The one thing that needs the controller's
 //! notify is servicing an `animate_to`/`jump_to` command, a listener installed
 //! alongside the fling ones (`install_command_listener`).
@@ -62,14 +62,14 @@
 //! `ScrollPosition` is merged into `ScrollController` (v1 restriction: one
 //! position per controller).
 
-use flui_foundation::Subscription;
+use flui_foundation::{CreationSite, Subscription};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, AnimationStatus, DrivenController, Vsync};
 use flui_foundation::Listenable;
-use flui_foundation::geometry::{Axis, Point, Rect, Vec2};
+use flui_foundation::geometry::{Axis, DevicePixelRatio, Point, Rect, Vec2};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::pipeline::WeakPipelineCell;
@@ -90,7 +90,7 @@ use crate::scroll::drag_autoscroll::{DragAutoscroll, DragAutoscrollAnchor};
 use crate::scroll::nested::{
     NestedScrollScope, ScrollCause, ScrollDevice, presentation_device_pixel_ratio,
 };
-use crate::scroll::scroll_owner::{MoveOutcome, OwnerConfig, OwnerEnv, ScrollOwner};
+use crate::scroll::scroll_owner::{AT_TARGET, MoveOutcome, OwnerConfig, OwnerEnv, ScrollOwner};
 use crate::scroll::{
     DefaultScrollBehavior, ScrollBehavior, ScrollBehaviorDetails, ScrollConfiguration,
     ScrollController, ScrollMetrics, ScrollView, ScrollViewConfig, ScrollableDetails,
@@ -115,7 +115,7 @@ use flui_platform::{
     input::keyboard::Modifiers,
     input::pointer::{ScrollEvent, ScrollPhase, ScrollPrecision, ScrollUnit},
 };
-use flui_semantics::{Reveal, ScrollUnit as SemanticsScrollUnit};
+use flui_semantics::{ActionOutcome, Reveal, ScrollUnit as SemanticsScrollUnit};
 use flui_view::environment::GestureArenaScope;
 use flui_view::environment::VsyncScope;
 
@@ -201,8 +201,8 @@ pub(crate) type ViewportBuilder = Rc<dyn Fn(ScrollPosition) -> BoxedView>;
 /// [`ScrollView`] builders.
 ///
 /// Scrolling rebuilds nothing. A write of the controller's offset writer
-/// notifies the shared [`ScrollPosition`], and `RenderViewport` — which
-/// subscribes to it directly — marks itself needing layout; no element in
+/// notifies the shared [`ScrollPosition`], and the viewport, which
+/// subscribes to it directly, marks itself needing layout; no element in
 /// the subtree is dirtied. See this module's docs.
 ///
 /// A `flui_view::environment::VsyncScope` must be above the `Scrollable` in the
@@ -250,6 +250,11 @@ pub struct Scrollable {
     /// Set when an [`AnchoredDrag`](super::AnchoredDrag) drives this
     /// scrollable: see [`Scrollable::anchored`].
     anchored: Option<AnchoredLeaf>,
+    /// Set when a control scrolls its own content through this scrollable: see
+    /// [`Scrollable::part_of_control`].
+    part_of_control: bool,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for Scrollable {
@@ -258,6 +263,7 @@ impl std::fmt::Debug for Scrollable {
             .field("config", &self.config)
             .field("axis_direction", &self.axis_direction)
             .field("anchored", &self.anchored.is_some())
+            .field("part_of_control", &self.part_of_control)
             .finish_non_exhaustive()
     }
 }
@@ -275,18 +281,22 @@ impl Scrollable {
     /// [`ScrollView::controller`] to share the position with a
     /// [`Scrollbar`](super::Scrollbar) beside it or to read the offset programmatically;
     /// a bar over it finds the position by itself.
+    #[track_caller]
     pub fn new(viewport: impl Fn(ScrollPosition) -> BoxedView + 'static) -> Self {
         Self::with_config(ScrollViewConfig::default(), Rc::new(viewport))
     }
 
     /// The scrollable a standard scroll view composes: its own configuration
     /// over its own viewport.
+    #[track_caller]
     pub(crate) fn with_config(config: ScrollViewConfig, viewport: ViewportBuilder) -> Self {
         Self {
             config,
             axis_direction: None,
             viewport,
             anchored: None,
+            part_of_control: false,
+            site: CreationSite::here(),
         }
     }
 
@@ -310,6 +320,16 @@ impl Scrollable {
     #[must_use]
     pub(crate) fn anchored(mut self, leaf: AnchoredLeaf) -> Self {
         self.anchored = Some(leaf);
+        self
+    }
+
+    /// The scrolling part of a control that holds the focus, handles the keys
+    /// and publishes the semantics itself, as a text field of many lines
+    /// does: this scrollable takes no focus when it is dragged, handles no
+    /// key and publishes no node.
+    #[must_use]
+    pub(crate) fn part_of_control(mut self) -> Self {
+        self.part_of_control = true;
         self
     }
 }
@@ -399,8 +419,8 @@ pub struct ScrollableState {
     /// controller swap moves it, removed in `dispose`.
     ///
     /// This is the *only* thing `Scrollable` still needs a scroll notify for.
-    /// The viewport's own re-layout comes from the render side, where
-    /// `RenderViewport` subscribes to the offset directly.
+    /// The viewport's own re-layout comes from the render side: it
+    /// subscribes to the offset directly.
     ///
     /// Stored *with* the listenable it was installed on, not just its id:
     /// `did_update_view` reassigns `scroll_controller` before the installers
@@ -457,7 +477,7 @@ struct Applied {
     devices: PointerKindSet,
     axis_direction: AxisDirection,
     owner: Rc<ScrollOwner>,
-    move_to: Option<Rc<dyn Fn(f64, ScrollCause)>>,
+    move_to: Option<SemanticMove>,
     position_label: &'static str,
     /// The behavior asked, `None` for [`DefaultScrollBehavior`], and the
     /// platform convention it was asked under.
@@ -632,8 +652,8 @@ impl ScrollableState {
     }
 
     /// Installs the binding's post-frame capability on the scroll
-    /// controller's shared `ScrollPosition`, so `RenderViewport::
-    /// perform_layout`'s committed content extents (`apply_viewport_dimension`/
+    /// controller's shared `ScrollPosition`, so the content extents a viewport's
+    /// layout commits (`apply_viewport_dimension`/
     /// `apply_content_dimensions`) can flush a coalesced notification after
     /// layout instead of never notifying at all.
     ///
@@ -662,7 +682,8 @@ impl ScrollableState {
         let fling = self.fling_controller.controller().clone();
         // A jump is a programmatic step through the owner's chain, and
         // waits while a pass of that chain runs.
-        let (jump_owner, pass_owner) = (Rc::clone(&self.owner), Rc::clone(&self.owner));
+        let [jump_owner, pass_owner, heading_owner] =
+            std::array::from_fn(|_| Rc::clone(&self.owner));
         let hooks = Rc::new(ScrollableHooks {
             stop: Box::new(move || {
                 let _ = fling.stop();
@@ -671,6 +692,7 @@ impl ScrollableState {
                 let owner = jump_owner.borrow().clone();
                 owner.is_some_and(|owner| owner.jump(target))
             }),
+            heading: Box::new(move || heading_owner.borrow().as_ref()?.heading()),
             build_phase: self.build_phase.clone(),
             wheel: Rc::clone(&self.wheel_port),
             in_pass: Box::new(move || {
@@ -857,9 +879,9 @@ impl ViewState<Scrollable> for ScrollableState {
         // The hook a user callback may replace runs after this borrow ends.
         let outgoing = self.env.motion.replace(motion);
         drop(outgoing);
-        // An anchored drag publishes its own adjustable node and is no
-        // reveal scope: it is not a view onto its content.
-        let move_to = if view.anchored.is_some() {
+        // An anchored drag and a control publish their own node and are no
+        // reveal scope: neither is a view onto content of its own.
+        let move_to = if view.anchored.is_some() || view.part_of_control {
             self.reveal.configure(None, ctx);
             None
         } else {
@@ -913,10 +935,10 @@ impl ViewState<Scrollable> for ScrollableState {
         let devices = applied.devices;
         let fling_controller = self.fling_controller.controller().clone();
 
-        // The viewport re-lays itself out from the render side:
-        // `RenderViewport` subscribes to the offset and marks needs-layout
-        // (`crates/flui-objects/src/sliver/viewport/core.rs`). So this build runs when the
-        // *configuration* changes, never per scroll pixel — the
+        // The viewport re-lays itself out from the render side: it
+        // subscribes to the offset and marks needs-layout
+        // (`crates/flui-objects/src/sliver/viewport/subscribed_offset.rs`). So this build runs
+        // when the *configuration* changes, never per scroll pixel: the
         // `AnimatedBuilder` that used to wrap it rebuilt the viewport and
         // every sliver view underneath on every offset write. What genuinely
         // needed the notify — servicing an `animate_to`/`jump_to` command —
@@ -999,7 +1021,7 @@ impl ViewState<Scrollable> for ScrollableState {
         Focus::new(scope)
             .focus_node(Rc::clone(&self.focus))
             .autofocus(view.config.autofocus)
-            .can_request_focus(true)
+            .can_request_focus(!view.part_of_control)
             // No stop of traversal, and no semantics of its own: an
             // anchored drag's stop is the row of its gesture
             // alternatives, around it.
@@ -1090,8 +1112,8 @@ impl ScrollableState {
     ///
     /// The composed viewport's offset IS this controller's shared
     /// `ScrollPosition`, so a gesture write is observed directly (no push
-    /// from this rebuild) and `RenderViewport::perform_layout`'s committed
-    /// content extents flush back into the same position — see
+    /// from this rebuild) and the content extents the viewport's layout
+    /// commits flush back into the same position: see
     /// `ScrollPosition`'s docs and `Viewport::new`.
     fn viewport_content(&self, view: &Scrollable) -> BoxedView {
         let scroll_controller = &self.scroll_controller;
@@ -1133,7 +1155,7 @@ impl ScrollableState {
         let fling_stop = self.fling_controller.controller().clone();
         let wheel_drag = Rc::clone(&self.wheel_motion);
         let owner_start = Rc::clone(&applied.owner);
-        let focus_pan = Rc::clone(&self.focus);
+        let focus_pan = (!view.part_of_control).then(|| Rc::clone(&self.focus));
         let owner_update = Rc::clone(&applied.owner);
         let owner_end = Rc::clone(&applied.owner);
         let owner_lost = Rc::clone(&applied.owner);
@@ -1174,7 +1196,9 @@ impl ScrollableState {
                 .on_start(move |_ctx, details| {
                     wheel_drag.borrow_mut().take();
                     // A drag on a scrollable gives it the keys.
-                    let _ = focus_pan.request_focus();
+                    if let Some(focus) = &focus_pan {
+                        let _ = focus.request_focus();
+                    }
                     // The contact's sequence: the one a press on the moving
                     // scrollable already began, or a new one that preempts
                     // whatever motion the scrollable drives.
@@ -1234,6 +1258,7 @@ impl ScrollableState {
     /// scrollable drives, as a press does (ADR-0208 rule 4): the fling stops
     /// and the position settles through its physics from rest. A notched
     /// wheel's easing goes on, as it does under a click.
+    #[track_caller]
     fn touchpad_hold(
         &self,
         applied: &Applied,
@@ -1330,7 +1355,10 @@ impl ScrollableState {
                                     && fling_wheel.status().is_directional()
                             })
                         })
-                        .map_or(pixels, |motion| motion.target)
+                        .map_or(pixels, |motion| {
+                            // The run knows its destination in the viewport as it is now.
+                            owner_wheel.heading().unwrap_or(motion.target)
+                        })
                 } else {
                     pixels
                 };
@@ -1478,6 +1506,7 @@ impl ScrollableState {
     }
 
     /// The keyboard handler of the scrollable's focus.
+    #[track_caller]
     fn key_handler(
         &self,
         view: &Scrollable,
@@ -1547,6 +1576,22 @@ const A11Y_SCROLL_STEP: f64 = 0.8;
 /// policy for the next target: a flick, faster than any policy's tolerance.
 const SNAP_KEY_FLICK: f64 = 1000.0;
 
+/// Where a semantics action takes a scroll view.
+#[derive(Clone, Copy)]
+enum SemanticTarget {
+    /// This offset, or the end that it lies past.
+    Offset(f64),
+    /// This far on, or back where it is negative, for an element to show: at an end that still hides it there
+    /// is nothing to do.
+    Reveal(f64),
+    /// This far on, or back where it is negative. A step too short to leave the target a snapping view
+    /// stands on, or settles to, takes the next one, as a key does.
+    Step(f64),
+}
+
+/// Moves the scroll view for a semantics action, and answers whether it did or stood there.
+type SemanticMove = Rc<dyn Fn(SemanticTarget, ScrollCause) -> ActionOutcome>;
+
 /// The one movement every semantic scroll goes through: an assistive scroll
 /// action (`UserInput` from the assistive device) or a reveal
 /// (`Programmatic`) dispatched through the owner's chain, clamped to the
@@ -1555,21 +1600,46 @@ const SNAP_KEY_FLICK: f64 = 1000.0;
 fn semantic_scroll_mover(
     owner: Rc<ScrollOwner>,
     pipeline: Option<WeakPipelineCell>,
-) -> Rc<dyn Fn(f64, ScrollCause)> {
+) -> SemanticMove {
     Rc::new(move |target, cause| {
-        let _: MoveOutcome = owner.move_to(
-            target,
-            cause,
-            presentation_device_pixel_ratio(pipeline.as_ref()),
-        );
+        let device_pixel_ratio = presentation_device_pixel_ratio(pipeline.as_ref());
+        let target = match target {
+            SemanticTarget::Offset(offset) if !offset.is_finite() => {
+                return ActionOutcome::NotPerformed;
+            }
+            SemanticTarget::Offset(offset) => {
+                let position = owner.controller().position();
+                offset.clamp(position.min_scroll_extent(), position.max_scroll_extent())
+            }
+            SemanticTarget::Reveal(distance) => owner.controller().pixels() + distance,
+            SemanticTarget::Step(distance) => step_target(&owner, distance, device_pixel_ratio),
+        };
+        owner.move_to(target, cause, device_pixel_ratio)
     })
+}
+
+/// Where a step of `distance` takes the leaf of `owner`: as far as it says, or to the next target of a snap policy
+/// that would leave it on the one it stands on or settles to.
+fn step_target(owner: &ScrollOwner, distance: f64, device_pixel_ratio: DevicePixelRatio) -> f64 {
+    let there = owner.controller().pixels() + distance;
+    let Some(snap) = owner.snap() else {
+        return there;
+    };
+    let rest = owner.comes_to_rest_at(device_pixel_ratio);
+    let leaves = |to: f64| (to - rest) * distance.signum() > AT_TARGET;
+    if leaves(owner.rests_at(there, device_pixel_ratio)) {
+        return there;
+    }
+    let metrics = ScrollMetrics::from(&owner.controller().position());
+    let next = snap_target_beyond(rest, metrics, &*snap, distance > 0.0);
+    if leaves(next) { next } else { there }
 }
 
 /// How a scroll view moves to reveal: the semantic mover and the
 /// orientation it moves in, from the current configuration.
 #[derive(Clone)]
 struct RevealMove {
-    move_to: Rc<dyn Fn(f64, ScrollCause)>,
+    move_to: SemanticMove,
     controller: ScrollController,
     pipeline: Option<WeakPipelineCell>,
     axis: Axis,
@@ -1583,7 +1653,7 @@ struct RevealMove {
 ///
 /// Walks from `target` up the render tree to the `RenderViewport` whose offset
 /// is `controller`'s position:
-/// - Resets across any inner `RenderViewport` so a nested scrollable's
+/// - Resets across any inner viewport of slivers so a nested scrollable's
 ///   obstructions do not leak into an outer scrollable.
 /// - Counts a lazy list's own sticky header obstruction in front of the
 ///   revealed row (`obstruction_before_item`, which is `0.0` for the header
@@ -1591,13 +1661,17 @@ struct RevealMove {
 /// - Counts preceding siblings inside a `RenderSliverMainAxisGroup`.
 /// - Counts preceding slivers in the matching `RenderViewport` via
 ///   `max_scroll_obstruction_extent_before`.
+///
+/// The viewport of a `SingleChildScrollView` holds one box, which nothing in it covers, so the walk
+/// ends without a match there: no obstruction.
 fn obstruction_before_target(
     pipeline: Option<&WeakPipelineCell>,
     controller: &ScrollController,
     target: flui_foundation::RenderId,
 ) -> (f64, bool) {
     use flui_objects::{
-        RenderSliverList, RenderSliverMainAxisGroup, RenderSliverVariedExtentList, RenderViewport,
+        RenderShrinkWrappingViewport, RenderSliverList, RenderSliverMainAxisGroup,
+        RenderSliverVariedExtentList, RenderViewport,
     };
     use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 
@@ -1626,6 +1700,13 @@ fn obstruction_before_target(
                     // Crossed an inner viewport that belongs to a nested
                     // scrollable: discard its obstructions before continuing
                     // up to this scrollable's viewport.
+                    obstruction = 0.0;
+                } else if owner
+                    .render_object::<RenderShrinkWrappingViewport<ScrollPosition>>(parent)
+                    .is_some()
+                {
+                    // A nested scrollable's viewport too: a scroll view that takes its
+                    // content's size, as an item of a list is.
                     obstruction = 0.0;
                 } else if let Some(list) = owner.render_object::<RenderSliverList>(parent) {
                     if let Some(index) = tree
@@ -1745,8 +1826,8 @@ impl RevealTarget for ScrollReveal {
             let distance = reveal_distance(start, end, effective_start, effective_end);
             if distance != 0.0 && distance.is_finite() {
                 let before = motion.controller.pixels();
-                (motion.move_to)(
-                    before + if motion.reversed { -distance } else { distance },
+                let _ = (motion.move_to)(
+                    SemanticTarget::Reveal(if motion.reversed { -distance } else { distance }),
                     ScrollCause::Programmatic,
                 );
                 // What actually moved, clamped to the extents: the content
@@ -1834,8 +1915,19 @@ fn key_target(
 /// the offset grows (`forward`) or back: from where a release would rest, so
 /// a scrollable that came to rest a hair off its page still turns a whole one.
 fn next_snap_target(position: &ScrollPosition, snap: &dyn SnapPolicy, forward: bool) -> f64 {
-    let mut metrics = ScrollMetrics::from(position);
-    metrics.pixels = snap.target(&metrics, 0.0);
+    let metrics = ScrollMetrics::from(position);
+    let rest = snap.target(&metrics, 0.0);
+    snap_target_beyond(rest, metrics, snap, forward)
+}
+
+/// The target after `rest`, one of those `snap` rests on, the way the offset grows (`forward`) or back.
+fn snap_target_beyond(
+    rest: f64,
+    mut metrics: ScrollMetrics,
+    snap: &dyn SnapPolicy,
+    forward: bool,
+) -> f64 {
+    metrics.pixels = rest;
     let flick = if forward {
         SNAP_KEY_FLICK
     } else {
@@ -1894,7 +1986,7 @@ fn scroll_semantics(
     controller: ScrollController,
     pipeline: Option<WeakPipelineCell>,
     direction: AxisDirection,
-    move_to: Rc<dyn Fn(f64, ScrollCause)>,
+    move_to: SemanticMove,
     label: Option<String>,
     position_label: &'static str,
     item_step: f64,
@@ -1920,7 +2012,7 @@ fn scroll_semantics(
         .scroll_source(controller.position(), direction);
     let reveal_controller = controller.clone();
     let offset_controller = controller.clone();
-    let step: Rc<dyn Fn(bool, SemanticsScrollUnit)> = {
+    let step: Rc<dyn Fn(bool, SemanticsScrollUnit) -> ActionOutcome> = {
         let move_to = Rc::clone(&move_to);
         Rc::new(move |increase, unit| {
             let page = controller.position().viewport_dimension() * A11Y_SCROLL_STEP;
@@ -1929,9 +2021,9 @@ fn scroll_semantics(
                 _ => page,
             };
             move_to(
-                controller.pixels() + if increase { delta } else { -delta },
+                SemanticTarget::Step(if increase { delta } else { -delta }),
                 ScrollCause::UserInput,
-            );
+            )
         })
     };
     let reveal = Rc::clone(&move_to);
@@ -1943,12 +2035,12 @@ fn scroll_semantics(
             target_render_object,
         }) = request
         else {
-            return;
+            return ActionOutcome::NotPerformed;
         };
         let current_pixels = reveal_controller.pixels();
         let difference = current_pixels - sampled_pixels;
         if !sampled_pixels.is_finite() || !current_pixels.is_finite() || !difference.is_finite() {
-            return;
+            return ActionOutcome::NotPerformed;
         }
         let (start, end, viewport_start, viewport_end) = match axis {
             Axis::Vertical => (
@@ -1970,7 +2062,7 @@ fn scroll_semantics(
         let start = start - displacement;
         let end = end - displacement;
         if !start.is_finite() || !end.is_finite() {
-            return;
+            return ActionOutcome::NotPerformed;
         }
         let (obstruction, reverse_half) = target_render_object.map_or((0.0, false), |id| {
             obstruction_before_target(pipeline.as_ref(), &reveal_controller, id)
@@ -1985,9 +2077,9 @@ fn scroll_semantics(
         // edges stays put; otherwise move the nearest obscured edge into view.
         let delta = reveal_distance(start, end, effective_start, effective_end);
         reveal(
-            reveal_controller.pixels() + if reversed { -delta } else { delta },
+            SemanticTarget::Reveal(if reversed { -delta } else { delta }),
             ScrollCause::Programmatic,
-        );
+        )
     });
     let set = move_to;
     // A platform's offset runs from the top or left edge, the order the
@@ -2005,14 +2097,17 @@ fn scroll_semantics(
         } else {
             visual
         };
-        if pixels.is_finite() {
-            to_offset(pixels, ScrollCause::UserInput);
+        if !pixels.is_finite() {
+            return ActionOutcome::NotPerformed;
         }
+        to_offset(SemanticTarget::Offset(pixels), ScrollCause::UserInput)
     });
     let increase = Rc::clone(&step);
     let decrease = Rc::clone(&step);
     let adjustment = adjustment
-        .on_set_numeric_value(move |_ctx, value| set(value, ScrollCause::UserInput))
+        .on_set_numeric_value(move |_ctx, value| {
+            set(SemanticTarget::Offset(value), ScrollCause::UserInput)
+        })
         .on_increment(move |_ctx| increase(true, SemanticsScrollUnit::Page))
         .on_decrement(move |_ctx| decrease(false, SemanticsScrollUnit::Page));
     let forward = Rc::clone(&step);

@@ -13,9 +13,10 @@ use std::time::{Duration, Instant};
 use flui_platform::{Launch, OpenedFile};
 
 use super::{
-    Busy, CancelSignal, DocumentProvider, Documents, Job, MAX_WAITING_INTENTS, MAX_WORKERS,
-    OPEN_DEADLINE, OpenRefusal, Opener, Openings, Outcome, Ready, work,
+    Busy, CancelSignal, DocumentProvider, Documents, Job, MAX_WAITING_INTENTS, OPEN_DEADLINE,
+    OpenRefusal, Opener, Openings, Outcome, Ready, work,
 };
+use crate::host::MAX_TRANSFERS;
 use crate::owner::android::intent::{Document, Opening};
 
 /// A cancellation the test can read back through a clone.
@@ -379,7 +380,7 @@ fn job(n: u64, uri: &str) -> Job {
 /// jobs; retirement cancels the open in progress, opens nothing more, and
 /// closes what finishes after it; a refused document's job is never opened;
 /// workers are added only while every one is inside an abandoned open, and
-/// never past `MAX_WORKERS`.
+/// never past `MAX_TRANSFERS`.
 #[test]
 fn a_refused_document_is_withdrawn_and_its_open_cancelled() {
     let now = Instant::now();
@@ -464,17 +465,17 @@ fn a_refused_document_is_withdrawn_and_its_open_cancelled() {
     };
     assert!(next_job(&opener), "the first worker");
     assert!(!next_job(&opener), "one keeps up with the queue");
-    for workers in 1..=MAX_WORKERS {
+    for workers in 1..=MAX_TRANSFERS {
         let held = opener.next().expect("a job");
         assert!(opener.enter(held.ticket, Arc::new(Flag::default())));
         let withdrawn = opener.withdraw(&[held.ticket]);
         assert_eq!(withdrawn.cancel.len(), 1);
         assert_eq!(
             withdrawn.start,
-            workers < MAX_WORKERS,
+            workers < MAX_TRANSFERS,
             "a fresh worker while under the bound, with {workers} held"
         );
-        if workers < MAX_WORKERS {
+        if workers < MAX_TRANSFERS {
             assert!(!next_job(&opener), "the fresh one keeps up");
         }
     }

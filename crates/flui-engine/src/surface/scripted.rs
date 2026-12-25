@@ -1,0 +1,135 @@
+//! Scripted surface acquisition and configuration answers for tests on wgpu's
+//! no-op backend (ADR-0462 §1).
+
+use std::collections::VecDeque;
+
+/// What one acquisition of a test's window slot answers instead of its
+/// surface, which on wgpu's no-op backend hands out no texture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScriptedAcquire {
+    /// The surface hands out a texture that matches its configuration.
+    Success,
+    /// The surface hands out a texture and reports it suboptimal.
+    Suboptimal,
+    /// The surface hands out no texture in time.
+    Timeout,
+    /// The window is occluded: the surface hands out no texture, and nothing
+    /// is wrong with it.
+    Occluded,
+    /// The surface is outdated.
+    Outdated,
+    /// wgpu's validation refuses the acquisition.
+    Validation,
+    /// The surface is lost.
+    Lost,
+}
+
+/// What the acquisitions of a test's window slot answer, one answer each:
+/// the first ones in order, then one answer for every acquisition after
+/// them, a reconfigure changing none.
+#[derive(Debug, Clone)]
+pub struct AcquireScript {
+    first: VecDeque<ScriptedAcquire>,
+    rest: ScriptedAcquire,
+}
+
+impl AcquireScript {
+    /// `first`, in order, then `rest` for every later acquisition.
+    #[must_use]
+    pub fn new(first: impl IntoIterator<Item = ScriptedAcquire>, rest: ScriptedAcquire) -> Self {
+        Self {
+            first: first.into_iter().collect::<VecDeque<ScriptedAcquire>>(),
+            rest,
+        }
+    }
+
+    /// The next acquisition's answer.
+    pub(crate) fn answer(&mut self) -> ScriptedAcquire {
+        self.first.pop_front().unwrap_or(self.rest)
+    }
+}
+
+/// Every acquisition answers the same.
+impl From<ScriptedAcquire> for AcquireScript {
+    fn from(every: ScriptedAcquire) -> Self {
+        Self::new([], every)
+    }
+}
+
+/// What a test's window slot answers a configure in a mode other than `Fifo`
+/// instead of the device (ADR-0462 §1), each answer the error wgpu 31 hands
+/// the device's error sink for it: wgpu's no-op adapter offers no present
+/// mode, so its own answer is always a failure that names none.
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ScriptedConfigure {
+    /// The modes the surface refuses, with the error that names the mode.
+    pub(crate) refused_modes: Vec<wgpu::PresentMode>,
+    /// The surface is lost for every other mode: the error of a lost or
+    /// outdated surface, which names no mode.
+    pub(crate) lost: bool,
+}
+
+#[cfg(test)]
+impl ScriptedConfigure {
+    /// A surface that refuses `modes` and takes every other.
+    pub(crate) fn refusing(modes: &[wgpu::PresentMode]) -> Self {
+        Self {
+            refused_modes: modes.to_vec(),
+            lost: false,
+        }
+    }
+
+    /// A surface lost for every mode it does not refuse.
+    pub(crate) fn lost() -> Self {
+        Self {
+            refused_modes: Vec::new(),
+            lost: true,
+        }
+    }
+
+    /// What a configure in `mode` answers: `None` when the surface took it.
+    pub(crate) fn answer(&self, mode: wgpu::PresentMode) -> Option<wgpu::Error> {
+        let description = if self.refused_modes.contains(&mode) {
+            format!(
+                "Validation Error\n\nCaused by:\n  In Surface::configure\n    Requested present \
+                 mode {mode:?} is not in the list of supported present modes: [Fifo]\n"
+            )
+        } else if self.lost {
+            "Validation Error\n\nCaused by:\n  In Surface::configure\n    Invalid surface\n"
+                .to_owned()
+        } else {
+            return None;
+        };
+        Some(wgpu::Error::Validation {
+            source: Box::new(std::io::Error::other(description.clone())),
+            description,
+        })
+    }
+}
+
+/// The texture a scripted acquisition hands a window slot in place of its
+/// surface's: an offscreen one of the size, format, usage and view formats
+/// of `config`, the slot's surface configuration. No surface shows it.
+pub(crate) fn scripted_surface_texture(
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+    extra_usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("scripted surface texture"),
+        size: wgpu::Extent3d {
+            width: config.width,
+            height: config.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: config.format,
+        usage: config.usage | extra_usage,
+        view_formats: &config.view_formats,
+        texture_binding_view_dimension: None,
+    })
+}

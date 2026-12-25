@@ -9,9 +9,9 @@ use std::rc::{Rc, Weak};
 use flui_animation::{
     Animation, AnimationController, AnimationStatus, DrivenController, MotionPolicy,
 };
-use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Axis, Rect, Size};
 use flui_foundation::{ChangeNotifier, Listenable};
+use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::focus::{FocusManager, FocusNode};
 use flui_objects::{
     CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselLayout, MAX_ITEM_EXTENT,
@@ -140,6 +140,8 @@ pub struct Carousel {
     autoplay: Option<CarouselAutoplay>,
     spacing: f64,
     semantic_label: Option<String>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl fmt::Debug for Carousel {
@@ -157,6 +159,7 @@ impl fmt::Debug for Carousel {
 impl Carousel {
     /// A carousel of `count` items, item `index` built by `builder` with its scope.
     #[must_use]
+    #[track_caller]
     pub fn builder<F, V>(count: usize, builder: F) -> Self
     where
         F: Fn(&dyn BuildContext, &CarouselItemScope, usize) -> V + 'static,
@@ -173,6 +176,7 @@ impl Carousel {
             autoplay: None,
             spacing: DEFAULT_SPACING,
             semantic_label: None,
+            site: CreationSite::here(),
         }
     }
 

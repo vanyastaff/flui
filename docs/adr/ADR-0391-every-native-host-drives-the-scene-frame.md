@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-11-20)
 - **Date:** 2026-11-20
+- **Revised:** 2026-12-23 (§2: a hook says whether it draws scenes, and its application's windows are
+  then drawn inline on every host, Wayland included)
 - **Supersedes:** [ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) §4
   only for the `DevSceneHook` column of its table and the sentence that a desktop scene plugin runs
   through the package's own driver in `packages/flui-hot-reload/examples/scene_render.rs`: every
@@ -71,12 +73,13 @@ scene in each content window. The desktop and iOS runners keep driving `attach`,
 drives no hook.
 
 §2. **When the hook is not asked.** `own_frame` answers `None`, and the widget frame runs as
-without a hook, when no hook is installed (one `Option` check), when the presentation's frames are
-off (its window cannot be seen, so its slot draws nothing), when the window's executor turns on a
-raster thread (`RasterSlot::lends_scenes`: a lent scene is drawn within the call, which only an
-inline executor can do; the Wayland desktop host, logged once per hook), and when the hook drew
+without a hook, when no hook is installed (one `Option` check), when the hook draws no scenes
+(`DevReloadHook::draws_scenes`, asked once, as the application installs it), when the presentation's
+frames are off (its window cannot be seen, so its slot draws nothing), and when the hook drew
 nothing, its scene was not shown, or it panicked. A covered window's owed frame (ADR-0389) is a
-widget frame.
+widget frame. A lent scene is drawn within the call, which only an inline executor can do, so the
+desktop loop of an application whose hook draws scenes places its executor inline, on the hosts that
+have a raster thread too (`desktop_placement`, ADR-0305 §10).
 
 §3. **What a frame the plugin owned still owes.** `Some(PluginFrame)` is `#[must_use]`, and the
 runner hands it to `PluginFrame::finish(self, ui_runtime: &mut UiRuntime, raster: &RasterSlot)` in
@@ -103,10 +106,8 @@ runs (ADR-0311 §5). The render callback shows the window and lends the scene to
   effects gallery only headless (`--capture-effects`, through `HeadlessRenderer`).
 - Good, because the work a plugin-owned frame owes is decided in `hot_reload.rs` once; Android's
   frame now serves its background work as the desktop's and iOS's do.
-- Bad, because on the Wayland desktop host, whose executor turns on a raster thread, a scene
-  plugin draws nothing until a lent scene can be drawn on that thread (`docs/gaps.md`).
-- Bad, because an image hook's frame pays one lend of the hook per presentation frame for a
-  `scene_frame` that draws nothing.
+- Bad, because on Linux and Windows an application with a scene plugin draws on the owner thread,
+  so its pacing during development is not that of its release.
 - Neutral, because the hook is asked once per presentation frame, so a multi-window app's plugin
   builds one scene per window.
 
@@ -116,7 +117,8 @@ runs (ADR-0311 §5). The render callback shows the window and lends the scene to
   row of `installed_frame_driver_contract`, drives the desktop frame driver over scripted slots:
   a hook that draws is asked at the window's size, its scene is lent to the slot, no widget frame
   renders, the frame request is consumed and the window is revealed; a hook that draws nothing or
-  panics leaves the widget frame; a hidden window and a window on a raster thread do not ask.
+  panics leaves the widget frame; a hidden window does not ask, nor does any window of a hook that
+  draws no scenes. `the_host_places_the_desktop_executor` holds the placement.
 - The `#[must_use]` on `PluginFrame` makes an answer a runner discards a warning, which clippy's
   `-D warnings` refuses; the test above fails when the desktop drops the answer instead of
   finishing it (the frame request stays scheduled).
@@ -130,8 +132,8 @@ runs (ADR-0311 §5). The render callback shows the window and lends the scene to
 - Good, because the plugin draws through the slot every window draws through, with the window's
   surface, device recovery and colour state.
 - Good, because the frame's obligations are one rule at the seam, every host included.
-- Bad, because a threaded executor cannot draw a lent scene, so the Wayland host is left out
-  until it can.
+- Bad, because a threaded executor cannot draw a lent scene, so an application with a scene plugin
+  draws on the owner thread on the hosts whose windows a raster thread draws otherwise.
 
 ### 2. Android alone, with a hand-written desktop host
 

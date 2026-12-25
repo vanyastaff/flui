@@ -1,25 +1,26 @@
 //! Destination-sensitive primitive replay with independent geometric coverage.
-use super::{GpuReplay, GradientMesh, PreparedTess, scissor_texels, set_clamped_scissor};
+use super::{
+    GpuReplay, MeshBuffers,
+    ordered::{PreparedSegment, gradient_arena},
+    path_meshes::ResidentGeometry,
+    scissor_texels,
+};
 use crate::{
+    device::{
+        RenderTarget,
+        samples::{PassDepth, Samples, SingleCoverage},
+    },
     error::Result,
-    frame::RenderTarget,
     pipelines::effects::GradientKind,
-    pipelines::set::PipelineSet,
-    pipelines::variants::needs_portable,
+    pipelines::variants::{ShapeGeometry, needs_portable},
     pixel_space::{AttachmentOrigin, TexelRect},
-    record::command_ir::{DrawRun, DrawSegment, RecordedRun, ScissorRect},
-    replay::portable_coverage::PreparedCoverage,
+    record::command_ir::{DrawRun, DrawSegment, FillPass, RecordedRun, ScissorRect},
+    replay::{ReplayContext, portable_coverage::PreparedCoverage, quad},
     resources::GpuResources,
 };
-use flui_painting::paint::BlendMode;
-use std::sync::Arc;
 
-// Decoded image pipelines have one color output. Even on dual-source devices,
-// destination-sensitive image coverage uses the shared portable compositor.
-pub(super) fn image_needs_portable(mode: BlendMode) -> bool {
-    crate::pipelines::variants::coverage_must_not_fold(mode)
-}
-
+/// Whether `run` is drawn in passes of its own ([`GpuReplay::flush_coverage_run`]): a draw of it
+/// keeps its coverage apart from its colour, or a fill of it asks for them.
 pub(super) fn run_needs_portable(
     device: &wgpu::Device,
     segment: &DrawSegment,
@@ -27,50 +28,45 @@ pub(super) fn run_needs_portable(
 ) -> bool {
     match &run.kind {
         DrawRun::CachedImage(range) => {
-            run.clip.has_antialias()
+            run.is_cut_smoothly()
                 && segment.cached_images[range.clone()]
                     .iter()
-                    .any(|draw| image_needs_portable(draw.mode))
+                    .any(|draw| needs_portable(device, draw.mode))
         }
         DrawRun::Tess(range) => {
-            run.clip.has_antialias()
+            run.is_cut_smoothly()
                 && segment.tess_batches[range.clone()]
                     .iter()
                     .any(|batch| needs_portable(device, batch.pipeline_key.blend_mode()))
         }
-        DrawRun::LinearGradient(range) => {
-            gradient_needs_portable(device, range, &segment.linear_gradient_runs)
+        DrawRun::ResidentMesh(range) => {
+            run.is_cut_smoothly()
+                && segment.resident_mesh_batches[range.clone()]
+                    .iter()
+                    .any(|batch| needs_portable(device, batch.pipeline_key.blend_mode()))
         }
-        DrawRun::RadialGradient(range) => {
-            gradient_needs_portable(device, range, &segment.radial_gradient_runs)
-        }
-        DrawRun::SweepGradient(range) => {
-            gradient_needs_portable(device, range, &segment.sweep_gradient_runs)
-        }
-        _ => false,
+        // A fill is recorded as tiles only under a mode their coverage is exact under
+        // (`PipelineKey::for_tiles`).
+        DrawRun::PathTiles(_) => false,
+        DrawRun::ShaderFill(_) => segment.fill_pass(&run.kind) == Some(FillPass::Own),
+        // All gradient shaders apply SDF edge AA, including zero-radius
+        // rectangles. Neither corner radii nor the clip chain can rule out
+        // partial coverage; Paint::anti_alias is not carried by gradient
+        // instances.
+        gradient => segment
+            .gradient_spans(gradient)
+            .any(|(_, span)| needs_portable(device, span.blend)),
     }
-}
-
-fn gradient_needs_portable(
-    device: &wgpu::Device,
-    range: &std::ops::Range<usize>,
-    runs: &[crate::record::command_ir::GradientRun],
-) -> bool {
-    // All gradient shaders apply SDF edge AA, including zero-radius rectangles.
-    // Neither corner radii nor the clip chain can rule out partial coverage;
-    // Paint::anti_alias is not carried by gradient instances.
-    crate::record::command_ir::spans_within(runs, range.clone())
-        .any(|(_, run)| needs_portable(device, run.blend))
 }
 
 // Bounds come from the geometry sent to the vertex stage, scaled by the same
 // requested viewport. Scissor is a conservative intersection, never coverage.
-struct CoverageCrop {
-    region: TexelRect,
-    scissor: TexelRect,
+pub(super) struct CoverageCrop {
+    pub(super) region: TexelRect,
+    pub(super) scissor: TexelRect,
 }
 
-fn crop(
+pub(super) fn crop(
     points: impl Iterator<Item = [f32; 2]>,
     uniform: (u32, u32),
     viewport: (u32, u32),
@@ -117,14 +113,10 @@ fn crop(
     })
 }
 
-fn mapping_binding(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    region: TexelRect,
-    viewport: (u32, u32),
-    resources: &mut GpuResources,
-) -> wgpu::BindGroup {
-    let data = [
+/// The uniform an isolation pipeline maps `region` of a `viewport` onto its
+/// whole attachment with.
+fn crop_mapping(region: TexelRect, viewport: (u32, u32)) -> [f32; 8] {
+    [
         region.x() as f32,
         region.y() as f32,
         region.width() as f32,
@@ -133,10 +125,21 @@ fn mapping_binding(
         viewport.1 as f32,
         0.0,
         0.0,
-    ];
+    ]
+}
+
+fn mapping_binding(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    region: TexelRect,
+    viewport: (u32, u32),
+    resources: &mut GpuResources,
+) -> wgpu::BindGroup {
+    let data = crop_mapping(region, viewport);
     let slice = resources
         .uniform_pool_mut()
         .alloc(bytemuck::cast_slice(&data));
+    resources.count_bind_group_creation();
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Primitive crop mapping"),
         layout,
@@ -147,114 +150,107 @@ fn mapping_binding(
     })
 }
 
-fn image_isolation_binding(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    clip_table: &crate::record::clip_table::ClipTable,
-    region: TexelRect,
-    viewport: (u32, u32),
+pub(super) fn isolation_pass<'a>(
+    encoder: &'a mut crate::device::encoder::FrameEncoder,
     resources: &mut GpuResources,
-) -> wgpu::BindGroup {
-    let data = [
-        region.x() as f32,
-        region.y() as f32,
-        region.width() as f32,
-        region.height() as f32,
-        viewport.0 as f32,
-        viewport.1 as f32,
-        0.0,
-        0.0,
-    ];
-    let none_entry = crate::record::clip_table::GpuClipEntry::NONE;
-    let clip_bytes = if clip_table.is_unclipped_only() {
-        bytemuck::bytes_of(&none_entry)
-    } else {
-        clip_table.as_bytes()
-    };
-    let clip_slice = resources.uniform_pool_mut().alloc_padded(
-        clip_bytes,
-        crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
-    );
-    let mapping_slice = resources
-        .uniform_pool_mut()
-        .alloc_padded(bytemuck::cast_slice(&data), 32);
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Image isolation clip and crop mapping"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: clip_slice.as_binding_resource(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: mapping_slice.as_binding_resource(),
-            },
-        ],
-    })
-}
-
-fn isolation_pass<'a>(
-    encoder: &'a mut crate::frame::encoder::FrameEncoder,
-    scratch: &'a PreparedCoverage,
+    scratch: &'a PreparedCoverage<'a>,
     crop: &CoverageCrop,
-) -> crate::frame::encoder::CountedPass<'a> {
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Isolate paint and geometric coverage"),
-        color_attachments: &[
-            Some(wgpu::RenderPassColorAttachment {
-                view: scratch.source_view(),
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
+    single_coverage: SingleCoverage,
+) -> crate::device::encoder::CountedPass<'a> {
+    let depth_view = if single_coverage == SingleCoverage::Required {
+        match resources.take_sample_attachment(
+            crop.region.width(),
+            crop.region.height(),
+            wgpu::TextureFormat::Depth16Unorm,
+            Samples::One,
+        ) {
+            Ok(view) => Some(view),
+            Err(refused) => {
+                tracing::debug!(
+                    requested = refused.requested,
+                    limit = refused.limit,
+                    "the memory ledger's hard limit refused an isolation stroke depth attachment"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let color_attachments = [
+        Some(wgpu::RenderPassColorAttachment {
+            view: scratch.source_view(),
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        }),
+        Some(wgpu::RenderPassColorAttachment {
+            view: scratch.coverage_view(),
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        }),
+    ];
+    let mut pass = if let Some(view) = &depth_view {
+        encoder.begin_stroke_depth_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Isolate paint and geometric coverage"),
+            color_attachments: &color_attachments,
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
             }),
-            Some(wgpu::RenderPassColorAttachment {
-                view: scratch.coverage_view(),
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            }),
-        ],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
+    } else {
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Isolate paint and geometric coverage"),
+            color_attachments: &color_attachments,
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
+    };
+    pass.step_single_coverage(
+        PassDepth::single_coverage(pass.stroke_depth()),
+        (crop.region.width(), crop.region.height()),
+    );
     pass.set_scissor(crop.scissor.addressed_from(crop.region));
     pass
 }
 
 impl GpuReplay {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Shares frame-owned buffers and mutable GPU resources with the ordered replay visitor"
-    )]
+    /// Draws `segment.runs[index]`, whose draws keep their coverage apart from their colour, each
+    /// into a scratch of its own. A run holds no draw beside them that asks for none
+    /// (`DrawSegment::record_run`).
     pub(super) fn flush_coverage_run(
-        &self,
-        segment: &DrawSegment,
-        run: &DrawRun,
-        tess: Option<&PreparedTess>,
-        buffers: &[Option<wgpu::Buffer>; 8],
-        gradient_mesh: Option<&GradientMesh>,
-        stops: Option<&wgpu::BindGroup>,
-        clip_table_binding: &wgpu::BindGroup,
-        viewport: (u32, u32),
-        device: &Arc<wgpu::Device>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        &mut self,
+        inputs: &PreparedSegment<'_>,
+        index: usize,
+        ctx: &mut ReplayContext<'_>,
         target: RenderTarget<'_>,
     ) -> Result<()> {
+        let segment = inputs.segment;
+        let recorded = &segment.runs[index];
+        let run = &recorded.kind;
         if let DrawRun::CachedImage(range) = run {
             for draw in &segment.cached_images[range.clone()] {
                 let crate::record::command_ir::CachedImageDraw {
                     key,
+                    generation,
+                    route,
                     instance,
                     scissor,
                     mode,
@@ -263,77 +259,82 @@ impl GpuReplay {
                 let Some(crop) = crop(
                     instance.corners().into_iter(),
                     self.uniform_size,
-                    viewport,
+                    ctx.viewport_size,
                     *scissor,
                     self.attachment_origin,
                 ) else {
                     continue;
                 };
-                let Some(texture) = resources
+                // The draw's own tile: a tiled image's entry holds one view per
+                // tile, and its `view` is the first tile's.
+                let Some((texture, range)) = ctx
+                    .resources
                     .texture_cache_mut()
-                    .get(key)
-                    .map(|cached| cached.view.clone())
+                    .get_at(key, *generation)
+                    .and_then(|cached| {
+                        let view = cached.tile_view(key.tile())?.clone();
+                        Some((view, cached.range.clone()))
+                    })
                 else {
                     continue;
                 };
-                let scratch =
-                    PreparedCoverage::prepare(device, resources, target, crop.region, encoder)?;
+                let scratch = PreparedCoverage::prepare(
+                    ctx.device,
+                    ctx.resources,
+                    target,
+                    crop.region,
+                    ctx.encoder,
+                )?;
                 let bytes = bytemuck::bytes_of(instance);
-                if let Err(err) = resources.reserve_prepared(crate::device::domain::PreparedCost {
-                    gpu_bytes: bytes.len(),
-                    cpu_bytes: bytes.len(),
-                    objects: 2,
-                }) {
-                    scratch.release(resources.layer_texture_pool_mut());
-                    return Err(err);
-                }
-                let buffer = resources
+                ctx.resources
+                    .reserve_prepared(crate::device::domain::PreparedCost::objects(2))?;
+                let buffer = ctx
+                    .resources
                     .buffer_pool_mut()
                     .acquire_vertex_buffer_with_belt(
-                        device,
-                        encoder.untallied(),
+                        ctx.device,
+                        ctx.encoder.untallied(),
                         "Isolated image quad",
                         bytes,
                     )
                     .clone();
-                let texture_binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Isolated image source"),
-                    layout: &pipelines.texture_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::Sampler(&self.default_sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&texture),
-                        },
-                    ],
-                });
-                let filter_binding = match filter
+                ctx.resources.count_bind_group_creation();
+                let texture_binding = crate::pipelines::textures::texture_bind_group(
+                    ctx.device,
+                    &ctx.pipelines.texture_bind_group_layout,
+                    "Isolated image source",
+                    (&self.linear_sampler, &texture),
+                    range
+                        .as_ref()
+                        .unwrap_or_else(|| ctx.resources.texture_cache().sdr_range()),
+                );
+                let filter_binding = filter
                     .map(|filter| {
-                        filter.prepare_bind_group(device, &pipelines.image_filter_layout, resources)
+                        filter.prepare_bind_group(
+                            ctx.device,
+                            &ctx.pipelines.image_filter_layout,
+                            ctx.resources,
+                        )
                     })
-                    .transpose()
-                {
-                    Ok(binding) => binding,
-                    Err(err) => {
-                        scratch.release(resources.layer_texture_pool_mut());
-                        return Err(err);
-                    }
-                };
+                    .transpose()?;
                 let (mapping_layout, pipeline) =
-                    pipelines.image_isolation(device, filter_binding.is_some());
-                let mapping = image_isolation_binding(
-                    device,
+                    ctx.pipelines
+                        .image_isolation(ctx.device, *route, filter_binding.is_some());
+                let mapping = mapping_binding(
+                    ctx.device,
                     mapping_layout,
-                    &segment.clip_table,
                     crop.region,
-                    viewport,
-                    resources,
+                    ctx.viewport_size,
+                    ctx.resources,
                 );
                 {
-                    let mut pass = isolation_pass(encoder, &scratch, &crop);
+                    let mut pass = isolation_pass(
+                        ctx.encoder,
+                        ctx.resources,
+                        &scratch,
+                        &crop,
+                        SingleCoverage::NotNeeded,
+                    );
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     pass.set_bind_group(1, &texture_binding, &[]);
@@ -341,47 +342,31 @@ impl GpuReplay {
                     if let Some(binding) = &filter_binding {
                         pass.set_bind_group(3, binding, &[]);
                     }
-                    pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
+                    self.quads.bind(&mut pass);
                     pass.set_vertex_buffer(1, buffer.slice(..));
-                    pass.set_index_buffer(
-                        self.unit_quad_index_buffer.slice(..),
-                        wgpu::IndexFormat::Uint16,
-                    );
-                    pass.draw_indexed(0..6, 0, 0..1);
+                    pass.draw_indexed(quad::QUAD, 0, 0..1);
                 }
                 scratch.composite(
-                    pipelines.portable_coverage(device),
-                    device,
-                    resources,
-                    encoder,
-                    target,
+                    ctx.pipelines.portable_coverage(ctx.device),
+                    ctx.device,
+                    ctx.resources,
+                    ctx.encoder,
                     *mode,
-                    Some(crop.scissor),
+                    crop.scissor,
                 )?;
             }
             return Ok(());
         }
+        if let DrawRun::ShaderFill(range) = run {
+            return self.flush_fills_apart(inputs, range.clone(), recorded, ctx, target);
+        }
         if let DrawRun::Tess(range) = run {
-            let Some(tess) = tess else {
+            let Some(tess) = inputs.tess else {
                 return Ok(());
             };
             for index in range.clone() {
                 let batch = &segment.tess_batches[index];
                 let mode = batch.pipeline_key.blend_mode();
-                if !needs_portable(device, mode) {
-                    self.flush_tessellated_geometry(
-                        segment,
-                        index..index + 1,
-                        Some(tess),
-                        viewport,
-                        device,
-                        pipelines,
-                        encoder,
-                        target.view,
-                        wgpu::LoadOp::Load,
-                    );
-                    continue;
-                }
                 let points = segment.indices
                     [batch.index_start as usize..(batch.index_start + batch.index_count) as usize]
                     .iter()
@@ -389,30 +374,43 @@ impl GpuReplay {
                 let Some(crop) = crop(
                     points,
                     self.uniform_size,
-                    viewport,
+                    ctx.viewport_size,
                     batch.scissor,
                     self.attachment_origin,
                 ) else {
                     continue;
                 };
                 let region = crop.region;
-                let scratch =
-                    PreparedCoverage::prepare(device, resources, target, region, encoder)?;
-                pipelines.ensure_shape_isolation(device, batch.pipeline_key);
-                let cache = pipelines.shape_cache_mut();
-                let mapping = mapping_binding(
-                    device,
-                    cache.isolation_bind_group_layout(),
+                let scratch = PreparedCoverage::prepare(
+                    ctx.device,
+                    ctx.resources,
+                    target,
                     region,
-                    viewport,
-                    resources,
+                    ctx.encoder,
+                )?;
+                let mapping = mapping_binding(
+                    ctx.device,
+                    ctx.pipelines.shape_isolation_bind_group_layout(),
+                    region,
+                    ctx.viewport_size,
+                    ctx.resources,
                 );
                 {
-                    let mut pass = isolation_pass(encoder, &scratch, &crop);
-                    pass.set_pipeline(cache.isolation(batch.pipeline_key));
+                    let mut pass = isolation_pass(
+                        ctx.encoder,
+                        ctx.resources,
+                        &scratch,
+                        &crop,
+                        batch.single_coverage,
+                    );
+                    let stroke_depth = pass.stroke_depth();
+                    pass.set_pipeline(ctx.pipelines.shape_isolation(
+                        ctx.device,
+                        ShapeGeometry::Baked,
+                        stroke_depth,
+                    ));
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-                    let clip_slot = tess.batch_clip_slots[index] as usize;
-                    pass.set_bind_group(1, &tess.clip_bind_groups[clip_slot], &[]);
+                    tess.clips.bind(index, &mut pass);
                     pass.set_bind_group(2, &mapping, &[]);
                     pass.set_vertex_buffer(0, tess.vertex_buffer.slice(..));
                     pass.set_index_buffer(tess.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -423,75 +421,123 @@ impl GpuReplay {
                     );
                 }
                 scratch.composite(
-                    pipelines.portable_coverage(device),
-                    device,
-                    resources,
-                    encoder,
-                    target,
+                    ctx.pipelines.portable_coverage(ctx.device),
+                    ctx.device,
+                    ctx.resources,
+                    ctx.encoder,
                     mode,
-                    Some(crop.scissor),
+                    crop.scissor,
                 )?;
             }
             return Ok(());
         }
-        let (kind, range, runs, buffer) = match run {
-            DrawRun::LinearGradient(range) => (
-                GradientKind::Linear,
-                range,
-                &segment.linear_gradient_runs,
-                &buffers[4],
-            ),
-            DrawRun::RadialGradient(range) => (
-                GradientKind::Radial,
-                range,
-                &segment.radial_gradient_runs,
-                &buffers[5],
-            ),
-            DrawRun::SweepGradient(range) => (
-                GradientKind::Sweep,
-                range,
-                &segment.sweep_gradient_runs,
-                &buffers[6],
-            ),
-            _ => return Ok(()),
-        };
-        let (Some(buffer), Some(stops)) = (buffer, stops) else {
+        if let DrawRun::ResidentMesh(range) = run {
+            let Some(resident) = inputs.resident_meshes else {
+                return Ok(());
+            };
+            for index in range.clone() {
+                let batch = &segment.resident_mesh_batches[index];
+                let mode = batch.pipeline_key.blend_mode();
+                let Some(positions) = resident.positions(batch) else {
+                    continue;
+                };
+                let points = segment
+                    .mesh_instances(batch)
+                    .iter()
+                    .flat_map(|draw| positions.iter().map(|&position| draw.place(position)));
+                let Some(crop) = crop(
+                    points,
+                    self.uniform_size,
+                    ctx.viewport_size,
+                    batch.scissor,
+                    self.attachment_origin,
+                ) else {
+                    continue;
+                };
+                let Some(geometry) = resident.geometry(index, batch) else {
+                    continue;
+                };
+                let region = crop.region;
+                let scratch = PreparedCoverage::prepare(
+                    ctx.device,
+                    ctx.resources,
+                    target,
+                    region,
+                    ctx.encoder,
+                )?;
+                let mapping = mapping_binding(
+                    ctx.device,
+                    ctx.pipelines.shape_isolation_bind_group_layout(),
+                    region,
+                    ctx.viewport_size,
+                    ctx.resources,
+                );
+                {
+                    let mut pass = isolation_pass(
+                        ctx.encoder,
+                        ctx.resources,
+                        &scratch,
+                        &crop,
+                        batch.single_coverage,
+                    );
+                    let stroke_depth = pass.stroke_depth();
+                    let drawn = match geometry {
+                        ResidentGeometry::Mesh { .. } => ShapeGeometry::Resident,
+                        ResidentGeometry::Baked { .. } => ShapeGeometry::Baked,
+                    };
+                    pass.set_pipeline(ctx.pipelines.shape_isolation(
+                        ctx.device,
+                        drawn,
+                        stroke_depth,
+                    ));
+                    pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+                    resident.clips.bind(index, &mut pass);
+                    pass.set_bind_group(2, &mapping, &[]);
+                    match geometry {
+                        ResidentGeometry::Mesh { mesh, instances } => {
+                            pass.set_vertex_buffer(0, mesh.positions.slice(..));
+                            pass.set_vertex_buffer(1, instances.slice(..));
+                            pass.set_index_buffer(
+                                mesh.indices.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                            pass.draw_indexed(mesh.drawn, 0, batch.instances());
+                        }
+                        ResidentGeometry::Baked {
+                            vertex_buffer,
+                            index_buffer,
+                            indices,
+                        } => {
+                            pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+                            pass.set_index_buffer(
+                                index_buffer.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                            pass.draw_indexed(indices, 0, 0..1);
+                        }
+                    }
+                }
+                scratch.composite(
+                    ctx.pipelines.portable_coverage(ctx.device),
+                    ctx.device,
+                    ctx.resources,
+                    ctx.encoder,
+                    mode,
+                    crop.scissor,
+                )?;
+            }
+            return Ok(());
+        }
+        let Some((kind, slot)) = gradient_arena(run) else {
             return Ok(());
         };
-        for (piece, run) in crate::record::command_ir::spans_within(runs, range.clone()) {
-            let (start, end) = (piece.start, piece.end);
+        let (Some(buffer), Some(stops)) = (&inputs.buffers[slot], inputs.stop_binding) else {
+            return Ok(());
+        };
+        for (piece, run) in segment.gradient_spans(run) {
             // Isolation is per instance: a shared mode does not make overlapping
-            // operations one operator. Native runs retain their instancing.
-            if !needs_portable(device, run.blend) {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Native gradient between coverage operations"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target.view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(pipelines.gradients.get(kind, run.blend));
-                pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-                pass.set_bind_group(1, stops, &[]);
-                pass.set_bind_group(2, clip_table_binding, &[]);
-                pass.set_vertex_buffer(1, buffer.slice(..));
-                let indices = self.bind_gradient_geometry(&mut pass, run, gradient_mesh);
-                pass.set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, 0.0, 1.0);
-                if set_clamped_scissor(&mut pass, run.scissor, viewport, self.attachment_origin) {
-                    pass.draw_indexed(indices, 0, start as u32..end as u32);
-                }
-                continue;
-            }
-            for index in start..end {
+            // operations one operator.
+            for index in piece {
                 let corners = match kind {
                     GradientKind::Linear => {
                         segment.linear_gradient_batch.instances[index].device_corners()
@@ -506,66 +552,75 @@ impl GpuReplay {
                 let Some(crop) = crop(
                     corners.into_iter(),
                     self.uniform_size,
-                    viewport,
+                    ctx.viewport_size,
                     run.scissor,
                     self.attachment_origin,
                 ) else {
                     continue;
                 };
                 let region = crop.region;
-                let scratch =
-                    PreparedCoverage::prepare(device, resources, target, region, encoder)?;
-                pipelines.ensure_gradient_isolation(device, kind);
-                let mapping = image_isolation_binding(
-                    device,
-                    pipelines.gradients.isolation_bind_group_layout(),
-                    &segment.clip_table,
+                let scratch = PreparedCoverage::prepare(
+                    ctx.device,
+                    ctx.resources,
+                    target,
                     region,
-                    viewport,
-                    resources,
+                    ctx.encoder,
+                )?;
+                let mapping = mapping_binding(
+                    ctx.device,
+                    ctx.pipelines.gradient_isolation_bind_group_layout(),
+                    region,
+                    ctx.viewport_size,
+                    ctx.resources,
                 );
                 {
-                    let mut pass = isolation_pass(encoder, &scratch, &crop);
-                    pass.set_pipeline(pipelines.gradients.isolation(kind));
+                    let mut pass = isolation_pass(
+                        ctx.encoder,
+                        ctx.resources,
+                        &scratch,
+                        &crop,
+                        run.single_coverage,
+                    );
+                    let stroke_depth = pass.stroke_depth();
+                    pass.set_pipeline(ctx.pipelines.gradient_isolation(
+                        ctx.device,
+                        kind,
+                        stroke_depth,
+                    ));
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     pass.set_bind_group(1, stops, &[]);
                     pass.set_bind_group(2, &mapping, &[]);
                     pass.set_vertex_buffer(1, buffer.slice(..));
-                    let indices = self.bind_gradient_geometry(&mut pass, run, gradient_mesh);
+                    let indices = self.bind_gradient_geometry(&mut pass, run, inputs.gradient_mesh);
                     pass.draw_indexed(indices, 0, index as u32..index as u32 + 1);
                 }
                 scratch.composite(
-                    pipelines.portable_coverage(device),
-                    device,
-                    resources,
-                    encoder,
-                    target,
+                    ctx.pipelines.portable_coverage(ctx.device),
+                    ctx.device,
+                    ctx.resources,
+                    ctx.encoder,
                     run.blend,
-                    Some(crop.scissor),
+                    crop.scissor,
                 )?;
             }
         }
         Ok(())
     }
 
-    /// Bind the geometry `run`'s instances are drawn over in a fresh pass —
-    /// its mesh, or the unit quad — and return the index range to draw.
+    /// Binds the geometry the instances of `run` are drawn over in a fresh pass,
+    /// its mesh or a box, and returns the range of indices to draw.
     fn bind_gradient_geometry(
         &self,
-        pass: &mut crate::frame::encoder::CountedPass<'_>,
+        pass: &mut crate::device::encoder::CountedPass<'_>,
         run: &crate::record::command_ir::GradientRun,
-        mesh: Option<&GradientMesh>,
+        mesh: Option<&MeshBuffers>,
     ) -> std::ops::Range<u32> {
         if let Some(range) = &run.mesh {
             mesh.expect("BUG: a segment with a mesh run uploads its gradient mesh")
                 .bind(pass);
             return range.clone();
         }
-        pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
-        pass.set_index_buffer(
-            self.unit_quad_index_buffer.slice(..),
-            wgpu::IndexFormat::Uint16,
-        );
-        0..6
+        self.quads.bind(pass);
+        self.quads.of_box()
     }
 }

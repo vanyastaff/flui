@@ -12,7 +12,7 @@
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::TextDirection;
+use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::SubtreeAnchor;
 use flui_rendering::pipeline::PipelineCell;
@@ -21,7 +21,8 @@ use flui_view::prelude::*;
 
 use crate::anchored_box::AnchoredBox;
 use crate::interaction::{
-    Alternative, GestureAlternatives, GestureAlternativesError, GestureCommand, Listener, MenuSpec,
+    Alternative, GestureAlternatives, GestureAlternativesError, GestureCommand, Listener,
+    MenuPresenter, MenuSpec,
 };
 use crate::localization::Directionality;
 use crate::navigator::NavigatorHandle;
@@ -64,6 +65,8 @@ pub struct ContextMenuArea {
     /// The checked commands as a menu; the mounted area presents it.
     alternatives: GestureAlternatives,
     child: Option<BoxedView>,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl ContextMenuArea {
@@ -74,6 +77,7 @@ impl ContextMenuArea {
     /// [`GestureAlternativesError::EmptyLabel`] for a command without a
     /// label, [`GestureAlternativesError::DuplicateLabel`] for two commands
     /// with one.
+    #[track_caller]
     pub fn try_new(
         first: GestureCommand,
         more: impl IntoIterator<Item = GestureCommand>,
@@ -84,6 +88,7 @@ impl ContextMenuArea {
         Ok(Self {
             alternatives: GestureAlternatives::try_new(Alternative::ContextMenu(menu))?,
             child: None,
+            site: CreationSite::here(),
         })
     }
 
@@ -190,7 +195,7 @@ impl ViewState<ContextMenuArea> for ContextMenuAreaState {
         view.alternatives
             .clone()
             .present_menu_with(
-                Rc::new(move |_ctx, request| presenter.present(request)),
+                MenuPresenter::new(move |_ctx, request| presenter.present(request)),
                 move |_ctx| session.close_current(),
             )
             .child(content)

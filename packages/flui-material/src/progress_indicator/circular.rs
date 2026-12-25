@@ -3,6 +3,7 @@
 use std::any::Any;
 use std::f64::consts::{FRAC_PI_2, TAU};
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::{Rect, Size};
 use flui_sdk::painting::paint::{Paint, StrokeCap};
 use flui_sdk::painting::styling::Color;
@@ -39,9 +40,12 @@ const SIDE: f64 = 40.0;
 pub struct CircularProgressIndicator {
     value: Option<f64>,
     label: String,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Default for CircularProgressIndicator {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -50,10 +54,12 @@ impl Default for CircularProgressIndicator {
 impl CircularProgressIndicator {
     /// An indeterminate indicator labelled "Loading".
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             value: None,
             label: "Loading".to_owned(),
+            site: CreationSite::here(),
         }
     }
 

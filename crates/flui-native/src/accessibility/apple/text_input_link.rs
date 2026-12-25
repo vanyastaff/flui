@@ -37,7 +37,7 @@ pub(crate) struct TextInputLink<V> {
     /// generational and a removed node is never published again, so a field
     /// that left the tree stays here until the next self-contained update
     /// (each activation publishes one) or until the set reaches
-    /// [`MAX_FIELDS`] and starts over, whichever comes first.
+    /// [`MAX_FIELDS`] and starts over from the focus, whichever comes first.
     fields: FxHashSet<NodeId>,
     focus: Option<NodeId>,
     named: Option<NodeId>,
@@ -75,8 +75,11 @@ impl<V: Clone> TextInputLink<V> {
         if update.tree_id != TreeId::ROOT {
             return None;
         }
-        if update.tree.is_some() || self.fields.len() >= MAX_FIELDS {
+        if update.tree.is_some() {
             self.fields.clear();
+        } else if self.fields.len() >= MAX_FIELDS {
+            // The field in focus may have been published long ago.
+            self.fields.retain(|id| *id == update.focus);
         }
         for (id, node) in &update.nodes {
             if is_nameable_field(node) {
@@ -138,7 +141,7 @@ fn is_nameable_field(node: &Node) -> bool {
 mod tests {
     use accesskit::{Node, NodeId, Role, TreeId, TreeUpdate};
 
-    use super::{LinkChange, TextInputLink};
+    use super::{LinkChange, MAX_FIELDS, TextInputLink};
 
     type Link = TextInputLink<&'static str>;
 
@@ -289,6 +292,26 @@ mod tests {
             "a field the whole tree no longer holds is not named"
         );
     }
+
+    /// A long session publishes more fields than the link keeps, and few
+    /// updates stand alone: the field being typed in stays named through the
+    /// start over. Red-check: clear every field at the limit.
+    #[test]
+    fn the_field_in_focus_outlives_the_start_over() {
+        let mut link = Link::default();
+        link.applied(&update(FIELD));
+        assert_eq!(link.began("view"), Some(LinkChange::Name("view", FIELD)));
+        let scrolled_by = 100..100 + 2 * u64::try_from(MAX_FIELDS).expect("a small number");
+        for id in scrolled_by {
+            let row = TreeUpdate {
+                nodes: vec![(NodeId(id), Node::new(Role::TextInput))],
+                ..focus_only(FIELD)
+            };
+            assert_eq!(link.applied(&row), None, "still named, at node {id}");
+            assert!(link.fields.len() <= MAX_FIELDS + 1);
+        }
+    }
+
     #[test]
     fn ending_clears_once_and_a_new_session_names_again() {
         let mut link = Link::default();

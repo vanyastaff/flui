@@ -4,6 +4,7 @@
 //! selection by a layer link the paragraph holding that end publishes.
 
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::{Rc, Weak};
 
 use flui_foundation::Listenable;
@@ -16,14 +17,16 @@ use flui_layer::{LayerLink, LeaderClip};
 use flui_objects::RenderFollowerLayer;
 use flui_painting::Alignment;
 use flui_painting::styling::{BoxDecoration, Color};
-use flui_painting::typography::{TextAffinity, TextPosition};
-use flui_painting::{BoxShape, TextPainter, text_boundaries};
+use flui_painting::typography::{TextAffinity, TextBox, TextPosition};
+use flui_painting::{BoxShape, text_boundaries};
 use flui_platform::HapticFeedback;
 use flui_platform::haptics::{HapticRequest, HapticTiming};
 use flui_rendering::pipeline::LeaderWatch;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, Child, RenderView, View, ViewExt, impl_render_view};
+use flui_view::{
+    BoxedView, Child, ConfiguredView, RenderObjectContext, View, ViewExt, impl_render_view,
+};
 
 use super::SelectionModel;
 use crate::interaction::{DragSlot, GestureDetector};
@@ -58,19 +61,21 @@ pub struct HandleInfo {
     /// no box (a hard line break) takes its paragraph's direction. At a
     /// caret, the direction its text reads in, the area's or the field's.
     pub direction: TextDirection,
-    /// The height of the line the end sits on, in logical pixels.
+    /// The height of the line the end sits on, in logical pixels: of as much of it as the box of a
+    /// text that clips it shows.
     pub line_height: f64,
 }
 
-/// The direction of the run an end at `position` of `text`, laid out by
-/// `painter`, sits in: the grapheme after it for a downstream end (a
-/// selection's start, a caret), the one before it for an upstream end (a
-/// selection's end). Where that grapheme paints no box, a hard break or
-/// text past the kept lines, the paragraph's own direction, if it has one.
+/// The direction of the run an end at `position` of `text` sits in, where `boxes`
+/// answers with the boxes a range of it is painted in: the grapheme after it for a
+/// downstream end (a selection's start, a caret), the one before it for an upstream
+/// end (a selection's end). Where that grapheme paints no box, a hard break or
+/// text past the kept lines, the paragraph's own direction, `base`, if it has one.
 pub(crate) fn run_direction_at(
-    painter: &TextPainter,
     text: &str,
     position: TextPosition,
+    boxes: impl FnOnce(Range<usize>) -> Vec<TextBox>,
+    base: Option<TextDirection>,
 ) -> Option<TextDirection> {
     let byte = position.offset.min(text.len());
     let (start, end) = match position.affinity {
@@ -80,11 +85,10 @@ pub(crate) fn run_direction_at(
         ),
         TextAffinity::Downstream => (byte, text_boundaries::next_grapheme_boundary(text, byte)),
     };
-    painter
-        .boxes_for_selection(start, end)
+    boxes(start..end)
         .first()
         .map(|text_box| text_box.direction)
-        .or_else(|| painter.text_direction())
+        .or(base)
 }
 
 /// Builds the touch handles of a [`SelectionArea`](super::SelectionArea).
@@ -184,7 +188,7 @@ pub(super) struct HandleState {
     entry: RefCell<Option<OverlayEntry>>,
     /// What the handles look like, resolved at the area's last build.
     look: RefCell<Option<Look>>,
-    /// Watches on the two ends' leaders: a leader's size is its end's line,
+    /// Watches on the two ends' leaders: a leader is as high as what is shown of its end's line,
     /// so a change rebuilds shown handles, a relayout without a build too.
     watches: RefCell<Vec<(LeaderWatch, flui_foundation::Subscription)>>,
     /// Where a handle drag holds the end, relative to the contact.
@@ -360,7 +364,7 @@ impl StatelessView for HandlesView {
 }
 
 impl SelectionModel {
-    /// The heights of the lines the start and the end sit on, each `None`
+    /// How high the lines the start and the end sit on are shown, each `None`
     /// while its end is nowhere laid out.
     fn end_line_heights(&self) -> [Option<f64>; 2] {
         [
@@ -369,7 +373,7 @@ impl SelectionModel {
         ]
     }
 
-    /// Watches the two ends' leaders, once: a leader's size is its end's
+    /// Watches the two ends' leaders, once: a leader is as high as what is shown of its end's
     /// line, so shown handles rebuild when a line changes, a relayout no
     /// build caused too, and when the end moved into a run of the other
     /// direction. A change is heard after the frame that painted it, and the
@@ -394,15 +398,19 @@ impl SelectionModel {
             let model = Rc::downgrade(self);
             // The handles follow a move by themselves; only a new line
             // height or run direction changes how they look. The toolbar is
-            // placed against the overlay, so a move of the end (its
-            // transform) places it again; a change of the clips alone, a
-            // window resize among them, does not.
+            // placed against the overlay and what the text shows of the
+            // selection, so a move of the end (its transform) and one of
+            // that part place it again; a change of the clips around the
+            // text alone, a window resize among them, does not.
             let geometry = watch.geometry();
             let built = Cell::new((
                 geometry.map(|geometry| geometry.size),
                 self.end_run_direction(side),
             ));
-            let stands = Cell::new(geometry.and_then(|geometry| geometry.transform));
+            let stands = Cell::new((
+                geometry.and_then(|geometry| geometry.transform),
+                self.shown_end_line(side),
+            ));
             let listening = watch.listen(Rc::new(move || {
                 let Some(model) = Weak::upgrade(&model) else {
                     return;
@@ -418,7 +426,10 @@ impl SelectionModel {
                     model.end_run_direction(side),
                 );
                 let changed = built.replace(now) != now;
-                let at = geometry.and_then(|geometry| geometry.transform);
+                let at = (
+                    geometry.and_then(|geometry| geometry.transform),
+                    model.shown_end_line(side),
+                );
                 let moved = stands.replace(at) != at;
                 if model.handles.shown.get()
                     && (changed || (moved && model.handles.menu.toolbar_shown()))
@@ -578,31 +589,21 @@ impl LinkFollower {
     }
 }
 
-impl RenderView for LinkFollower {
+impl ConfiguredView for LinkFollower {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderFollowerLayer;
+    type Render = RenderFollowerLayer;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderFollowerLayer>,
+    ) -> RenderFollowerLayer {
         RenderFollowerLayer::new(self.link)
             .with_show_when_unlinked(false)
             .with_leader_anchor(self.anchors.0)
             .with_follower_anchor(self.anchors.1)
             .with_offset(self.offset)
             .with_leader_clip(LeaderClip::Hide)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_link(self.link)
-            | render_object.set_leader_anchor(self.anchors.0)
-            | render_object.set_follower_anchor(self.anchors.1)
-            | render_object.set_offset(self.offset)
     }
 
     flui_view::single_child_view_children!();

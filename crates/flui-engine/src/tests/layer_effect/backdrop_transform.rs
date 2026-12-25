@@ -48,7 +48,10 @@ const WHITE: [u8; 4] = [255, 255, 255, 255];
 
 pub(super) fn magnified_backdrop_doubles_the_stripes_it_covers(renderer: &HeadlessRenderer) {
     let magnify = ImageFilter::try_magnify(Point::new(32.0, 32.0), 2.0).expect("a valid scale");
-    let plain = capture(renderer, &scene(Matrix4::IDENTITY, ImageFilter::blur(0.0)));
+    let plain = capture(
+        renderer,
+        &scene(Matrix4::IDENTITY, ImageFilter::blur(FilterLength::new(0.0))),
+    );
     let magnified = capture(renderer, &scene(Matrix4::IDENTITY, magnify.clone()));
     dump_named("backdrop-transform-magnified", &magnified);
     // Inside the loupe pixel x shows the backdrop at (x + 32) / 2, so the
@@ -145,7 +148,7 @@ pub(super) fn magnified_backdrop_doubles_the_stripes_it_covers(renderer: &Headle
         grouped.root(),
         Layer::from(
             BackdropFilterLayer::new(
-                ImageFilter::blur(0.0),
+                ImageFilter::blur(FilterLength::new(0.0)),
                 BlendMode::Src,
                 Rect::from_xywh(24.0, 8.0, 32.0, 48.0),
             )
@@ -192,7 +195,10 @@ pub(super) fn magnified_backdrop_doubles_the_stripes_it_covers(renderer: &Headle
         )),
     );
     let [.., alpha] = pixel(&capture(renderer, &fringe), 16, 32);
-    assert!((40..=90).contains(&alpha), "pixel 16 has alpha {alpha}");
+    // Under 4x MSAA, the shifted output edge at x = 16.25 leaves 1 of 4
+    // sub-pixel samples (x = 16.125) on the white backdrop (255) and 3 samples
+    // on the filtered fringe (~64), averaging ~112 (still well below 255).
+    assert!((40..=125).contains(&alpha), "pixel 16 has alpha {alpha}");
 
     // On a target as wide as the device allows, the halo takes the copy past
     // the texture limit: the frame fails with a typed limit, not a wgpu
@@ -224,8 +230,10 @@ pub(super) fn magnified_backdrop_doubles_the_stripes_it_covers(renderer: &Headle
 
     // A magnifier costs its output, not the texels it copies: a pane of
     // 4096 x 4096 magnified 1024 times copies a few texels but resamples
-    // them into a 64 MiB texture over its output. Three such panes fit the
-    // 256 MiB the frame may prepare; five take 320 MiB, past it.
+    // them into a 64 MiB texture over its output. Its textures are loans of
+    // the layer pool, which the memory ledger counts and no byte cap
+    // refuses (ADR-0461): five panes, 320 MiB, render, as do three under a
+    // blend that also copies the destination, 384 MiB.
     let side = 4096.0;
     let zoomed = |panes: usize, blend: BlendMode| {
         let mut tree = LayerTree::new(picture(Rect::from_xywh(0.0, 0.0, side, side), Color::WHITE));
@@ -242,34 +250,14 @@ pub(super) fn magnified_backdrop_doubles_the_stripes_it_covers(renderer: &Headle
         }
         renderer.render_layer_tree(&tree, (4096, 4096))
     };
-    let fits = zoomed(3, BlendMode::SrcOver);
-    assert!(fits.is_ok(), "{:?}", fits.map(|bytes| bytes.len()));
-    let outcome = zoomed(5, BlendMode::SrcOver);
-    assert!(
-        matches!(
-            outcome,
-            Err(crate::Error::PreparedResourceLimit {
-                resource: "GPU payload bytes",
-                ..
-            })
-        ),
-        "{:?}",
-        outcome.map(|bytes| bytes.len())
-    );
-    // Under a blend that reads the destination, each pane also copies the
-    // destination under its output: three panes then take 384 MiB.
-    let outcome = zoomed(3, BlendMode::Multiply);
-    assert!(
-        matches!(
-            outcome,
-            Err(crate::Error::PreparedResourceLimit {
-                resource: "GPU payload bytes",
-                ..
-            })
-        ),
-        "{:?}",
-        outcome.map(|bytes| bytes.len())
-    );
+    for (panes, blend) in [(5, BlendMode::SrcOver), (3, BlendMode::Multiply)] {
+        let outcome = zoomed(panes, blend);
+        assert!(
+            outcome.is_ok(),
+            "{panes} panes under {blend:?}: {:?}",
+            outcome.map(|bytes| bytes.len())
+        );
+    }
 }
 
 /// A transform turning by `angle` about the middle of the pane.
@@ -326,7 +314,10 @@ pub(super) fn turned_backdrop_turns_the_stripes_it_covers(renderer: &HeadlessRen
         &scene(Matrix4::IDENTITY, turn(angle, ImageSampling::Linear)),
     );
     dump_named("backdrop-transform-turned", &turned);
-    let plain = capture(renderer, &scene(Matrix4::IDENTITY, ImageFilter::blur(0.0)));
+    let plain = capture(
+        renderer,
+        &scene(Matrix4::IDENTITY, ImageFilter::blur(FilterLength::new(0.0))),
+    );
     let (mut checked, mut moved) = (0, 0);
     for y in 17..47 {
         for x in 17..47 {

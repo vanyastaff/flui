@@ -10,9 +10,6 @@ mod trybuild_ui {
         cases.compile_fail("tests/ui/android_sdk_member_is_misspelt.rs");
         cases.compile_fail("tests/ui/host_table_names_every_position.rs");
         cases.compile_fail("tests/ui/platform_and_host_window_are_sealed.rs");
-        cases.compile_fail("tests/ui/owner_platform_is_not_send.rs");
-        cases.compile_fail("tests/ui/platform_is_not_send.rs");
-        cases.compile_fail("tests/ui/window_is_not_send.rs");
         cases.compile_fail("tests/ui/owner_thread_token_is_private.rs");
         cases.compile_fail("tests/ui/owner_thread_token_has_no_default.rs");
         cases.compile_fail("tests/ui/platform_data_transfer_takes_a_private_token.rs");

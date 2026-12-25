@@ -13,6 +13,8 @@ use flui_runtime::ui_runtime::UiRuntime;
 use super::display_host::DisplayHost;
 use super::host::APP_RUNTIME;
 use super::native_bindings::{NativeBindings, NativeInstallError, PreparedNativeWindow};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use super::way_back::OutOfReach;
 use super::window_install::InstallationWindow;
 use crate::app::window_registry::{OpenDestination, WindowRegistry};
 
@@ -103,6 +105,8 @@ struct HostState {
     logical: OwnerHost,
     native: NativeBindings,
     displays: DisplayHost,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    out_of_reach: OutOfReach,
     pending: RefCell<Vec<PendingInstall>>,
     initializing: RefCell<Vec<InitializingInstall>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -115,6 +119,8 @@ impl InstalledHost {
             logical: OwnerHost::new(),
             native: NativeBindings::new(),
             displays: DisplayHost::default(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            out_of_reach: OutOfReach::default(),
             pending: RefCell::new(Vec::new()),
             initializing: RefCell::new(Vec::new()),
             #[cfg(not(target_arch = "wasm32"))]
@@ -129,6 +135,12 @@ impl InstalledHost {
     /// The accepted display snapshot and the windows that follow it.
     pub(super) fn displays(&self) -> &DisplayHost {
         &self.0.displays
+    }
+
+    /// Whether anything still reaches the application whose windows are hidden.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(in crate::app) fn out_of_reach(&self) -> &OutOfReach {
+        &self.0.out_of_reach
     }
 
     pub(super) fn same_host(&self, other: &Self) -> bool {
@@ -471,6 +483,10 @@ impl OwnerEffects for HostState {
 
     fn frame(&self, address: PresentationAddress, runtime: &mut UiRuntime) {
         self.native.frame_address(address, runtime);
+    }
+
+    fn background(&self, id: flui_foundation::UiRuntimeId, runtime: &mut UiRuntime) {
+        self.native.background(id, runtime);
     }
 
     fn retire_presentation(&self, address: PresentationAddress, _: Option<PresentationAddress>) {

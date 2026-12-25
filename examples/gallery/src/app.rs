@@ -3,11 +3,14 @@
 
 use std::rc::Rc;
 
-use flui::painting::typography::TextStyle;
+use flui::painting::typography::{TextOverflow, TextStyle};
 use flui::prelude::*;
 
 use crate::page::{Catalog, Page};
 use crate::pages::SECTIONS;
+
+/// FLUI's icon, 96 pixels a side (`assets/brand/flui-icon.svg`), shown at 32.
+const FLUI_ICON: &[u8] = include_bytes!("../assets/flui-icon.png");
 
 /// Where the gallery is: its home, or one widget's page.
 #[derive(Routable, Clone, Debug, PartialEq)]
@@ -107,7 +110,11 @@ impl StatelessView for Home {
         let rows: Rc<[HomeRow]> = home_rows().into();
         let count = rows.len();
         Scaffold::new()
-            .app_bar(AppBar::new().title(Text::new("FLUI Gallery")))
+            .app_bar(
+                AppBar::new()
+                    .leading(Center::new().child(Image::memory(FLUI_ICON).width(32.0).height(32.0)))
+                    .title(Text::new("FLUI Gallery")),
+            )
             .body(
                 ListView::builder(count, ROW_EXTENT_ESTIMATE, move |index| {
                     let row = match *rows.get(index)? {
@@ -119,7 +126,7 @@ impl StatelessView for Home {
                             let router = router.clone();
                             ListTile::new()
                                 .title(Text::new(page.title))
-                                .subtitle(Text::new(page.summary).max_lines(1))
+                                .subtitle(summary(page.summary))
                                 .on_tap(move |_ctx| {
                                     // Refused only once the home has left its navigator.
                                     let _ = router.push(GalleryRoute::Page {
@@ -134,6 +141,13 @@ impl StatelessView for Home {
                 .semantics_label("Pages"),
             )
     }
+}
+
+/// What a page shows, on the one line its row has: a phone cuts the long ones.
+fn summary(text: &str) -> Text {
+    Text::new(text)
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis)
 }
 
 /// A heading row of the home or of a page, in `style` where the theme has it.

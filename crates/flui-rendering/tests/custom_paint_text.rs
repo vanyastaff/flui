@@ -11,7 +11,7 @@ use flui_objects::{RenderCustomPaint, RenderFlex};
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
 use flui_painting::typography::TextSpan;
-use flui_painting::{Canvas, TextPainter};
+use flui_painting::{Canvas, TextConstraints, TextPainter};
 use flui_rendering::{
     PipelineOwner, TextContextHandle,
     constraints::BoxConstraints,
@@ -35,7 +35,7 @@ impl CustomPainter for LabelPainter {
         ctx.text()
             .expect("the paint pass lends the text context")
             .measurement()
-            .layout(&mut label, 0.0, width)
+            .layout(&mut label, TextConstraints::of_width(0.0, width))
             .expect("the label lays out");
         label.paint(ctx.canvas(), Offset::ZERO);
     }

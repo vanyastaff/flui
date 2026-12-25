@@ -13,15 +13,16 @@
 //!
 //!   Its passwords come from the environment, [`STORE_PASSWORD_ENV`] and,
 //!   when the key's differs, [`KEY_PASSWORD_ENV`]; no file and no command
-//!   line carries them: `apksigner` reads them with `env:` and Gradle with
+//!   line carries them: `apksigner` and `jarsigner` read them with `env:` and Gradle with
 //!   `providers.environmentVariable`.
 //! - A release build of an application that names no key is signed with the
 //!   debug key, as Flutter's template does, so `flui run --release` still
 //!   installs; [`SigningKey::is_debug_for_release`] tells the build to say so,
 //!   since a store refuses such a package.
 //!
-//! The packager without Gradle passes the key to `apksigner`
-//! ([`SigningKey::apksigner_args`]); a Gradle project receives it in
+//! The packager without Gradle passes the key to `apksigner` for an APK
+//! ([`SigningKey::apksigner_args`]) and to `jarsigner` for an app bundle
+//! ([`SigningKey::jarsigner_args`]); a Gradle project receives it in
 //! `gradle.properties` (`flui.signing.storeFile`, `flui.signing.keyAlias`),
 //! which the scaffolded `app/build.gradle.kts` reads into its release
 //! signing config.
@@ -269,6 +270,41 @@ impl SigningKey {
             "--key-pass".into(),
             key_password.into(),
         ]
+    }
+
+    /// The `jarsigner` arguments that sign the app bundle `bundle` into
+    /// `signed` with this key, its passwords named as
+    /// [`apksigner_args`](Self::apksigner_args) names them.
+    pub(crate) fn jarsigner_args(&self, bundle: &Path, signed: &Path) -> Vec<OsString> {
+        let (passwords, alias) = match self {
+            Self::Debug { .. } => (
+                ["-storepass", DEBUG_PASSWORD, "-keypass", DEBUG_PASSWORD],
+                DEBUG_ALIAS,
+            ),
+            Self::Release {
+                alias,
+                key_password_env,
+                ..
+            } => (
+                [
+                    "-storepass:env",
+                    STORE_PASSWORD_ENV,
+                    "-keypass:env",
+                    *key_password_env,
+                ],
+                alias.as_str(),
+            ),
+        };
+        let mut args: Vec<OsString> =
+            vec!["-keystore".into(), self.keystore().as_os_str().to_owned()];
+        args.extend(passwords.map(OsString::from));
+        args.extend([
+            "-signedjar".into(),
+            signed.as_os_str().to_owned(),
+            bundle.as_os_str().to_owned(),
+            alias.into(),
+        ]);
+        args
     }
 }
 
@@ -631,5 +667,56 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// An app bundle is signed with the key the APK is, its passwords named
+    /// by their variables and its alias last, after the bundle.
+    #[test]
+    fn a_bundle_is_signed_with_the_key_of_the_apk() {
+        let args = |key: &SigningKey| {
+            key.jarsigner_args(Path::new("unsigned.aab"), Path::new("signed.aab"))
+                .into_iter()
+                .map(|arg| arg.into_string().expect("UTF-8"))
+                .collect::<Vec<_>>()
+        };
+        let release = SigningKey::Release {
+            keystore: PathBuf::from("upload.jks"),
+            alias: "upload".to_owned(),
+            key_password_env: KEY_PASSWORD_ENV,
+        };
+        assert_eq!(
+            args(&release),
+            [
+                "-keystore",
+                "upload.jks",
+                "-storepass:env",
+                "FLUI_ANDROID_KEYSTORE_PASSWORD",
+                "-keypass:env",
+                "FLUI_ANDROID_KEY_PASSWORD",
+                "-signedjar",
+                "signed.aab",
+                "unsigned.aab",
+                "upload",
+            ]
+        );
+        let debug = SigningKey::Debug {
+            keystore: PathBuf::from("debug.keystore"),
+            for_release: true,
+        };
+        assert_eq!(
+            args(&debug),
+            [
+                "-keystore",
+                "debug.keystore",
+                "-storepass",
+                "android",
+                "-keypass",
+                "android",
+                "-signedjar",
+                "signed.aab",
+                "unsigned.aab",
+                "androiddebugkey",
+            ]
+        );
     }
 }

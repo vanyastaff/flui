@@ -29,8 +29,8 @@ impl BuildOwner {
     ///
     /// Acquire the manager from `ViewState::init_state` or
     /// `did_change_dependencies` and retain the returned `Rc` for later focus
-    /// transitions. Imperative focus changes do not belong in `build`, layout,
-    /// paint, or compositing, which is why `LifecycleContext`, not
+    /// transitions. Imperative focus changes do not belong in `build`, layout
+    /// or paint, which is why `LifecycleContext`, not
     /// `BuildContext`, hands it out.
     #[must_use]
     pub fn focus_manager(&self) -> Rc<FocusManager> {
@@ -196,6 +196,12 @@ impl BuildOwner {
     /// written signal.
     pub(crate) fn reactive(&self) -> &crate::reactive::Reactive {
         &self.reactive
+    }
+
+    /// Journal what runs in this owner's window in `trail` from now on: the handlers
+    /// its widgets call, the signals written and the views built again (ADR-0496 §1).
+    pub fn set_trail(&self, trail: flui_foundation::trail::WindowTrail) {
+        self.reactive.set_trail(trail);
     }
 
     /// The write capability of this owner's graph, for host code that writes

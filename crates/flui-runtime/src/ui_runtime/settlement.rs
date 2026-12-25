@@ -13,7 +13,9 @@ use flui_platform::input::regions::InputRegion;
 use flui_scheduler::{FramePhaseDurations, FrameTelemetryCut, Instant, PresentOutcome};
 use std::panic::resume_unwind;
 
-use super::{EpochDisposition, MAX_NOT_SHOWN_RETRIES, StagedLayerRead, UiRuntime};
+use super::{
+    EpochDisposition, FrameCut, MAX_NOT_SHOWN_RETRIES, SettledFrame, StagedLayerRead, UiRuntime,
+};
 use crate::epoch::{FrameCommitState, TreeRevision};
 use crate::frame_failure::FrameFailureKind;
 use crate::presentation::PresentationState;
@@ -49,6 +51,9 @@ pub(crate) struct PendingFrame {
     tree_revision: TreeRevision,
     /// The input regions of the frame, which the window gets once the frame is shown.
     input_regions: Rc<[InputRegion]>,
+    /// How far the window's input and the application's code had come, for the agents that are told
+    /// of the frame.
+    cut: FrameCut,
     /// The layer reads parked for the frame's scene, read from it.
     layer_reads: Vec<StagedLayerRead>,
     /// The frame-aligned haptic requests the frame confirms.
@@ -151,10 +156,9 @@ impl UiRuntime {
         frame_time: Instant,
         scene: &flui_layer::SceneVersion,
     ) -> PendingFrame {
-        let layer_reads = producer
-            .agent_side
-            .get()
-            .map_or_default(|agent| agent.stage_layer_reads(producer, scene));
+        let agent = producer.agent_side.get();
+        let cut = agent.map_or_default(|agent| agent.frame_cut(producer));
+        let layer_reads = agent.map_or_default(|agent| agent.stage_layer_reads(producer, scene));
         PendingFrame {
             epoch: FrameEpoch::ZERO,
             submitted_at: producer.clock().now(),
@@ -167,6 +171,7 @@ impl UiRuntime {
             shown: scene.id(),
             tree_revision: producer.tree_revision(),
             input_regions: producer.staged_input_regions(),
+            cut,
             layer_reads,
             haptics: producer.haptics().frame_cut(),
             overlay_style: producer.overlay_style.take_staged(),
@@ -273,16 +278,17 @@ impl UiRuntime {
     /// haptic actuator, a `tracing` subscriber). The first panic of that code resumes after the
     /// settlement's own obligations (the retry, the hover refresh) have run.
     pub fn settle_frame(&mut self, settlement: FrameSettlement) -> Settled {
-        self.enter(|ui_runtime| ui_runtime.settle_frame_entered(settlement))
+        self.enter(|ui_runtime| ui_runtime.settle_frame_entered(&settlement))
     }
 
-    fn settle_frame_entered(&self, settlement: FrameSettlement) -> Settled {
+    fn settle_frame_entered(&self, settlement: &FrameSettlement) -> Settled {
         let FrameSettlement {
             address,
             epoch,
             verdict,
-            counters,
-        } = settlement;
+            ref counters,
+            fault,
+        } = *settlement;
         let stale = |why: &'static str| {
             tracing::trace!(
                 target: "flui.frame",
@@ -327,15 +333,26 @@ impl UiRuntime {
         for superseded in superseded {
             held.contain(|| Self::abandon_pending_frame(producer, superseded));
         }
-        let tail = self.settle_pending_frame(producer, frame, verdict, counters, held);
+        let tail =
+            self.settle_pending_frame(producer, frame, verdict, counters.as_ref(), fault, held);
         // The settlement discharged the frame in flight, and no owner turn follows it: a wait
-        // that reads settledness is answered here on a host that composes no half of its own,
-        // behind the settlement's own tail and its failure.
+        // for its event is answered here, and one that reads settledness is too on a host that
+        // composes no half of its own, behind the settlement's own tail and its failure.
         let mut first = FirstPanic::new();
         first.contain(|| self.finish_settlement(producer, tail));
-        first.contain(|| self.answer_settled_from_own_half());
+        first.contain(|| self.answer_waits_after_settlement());
         first.resume();
         Settled::Applied
+    }
+
+    /// Answers the waits agents parked that what a settlement did lets hold.
+    pub(super) fn answer_waits_after_settlement(&self) {
+        let mut first = FirstPanic::new();
+        if let Some(agent) = self.agent_side.get() {
+            first.contain(|| agent.after_settlement(self));
+        }
+        first.contain(|| self.answer_settled_from_own_half());
+        first.resume();
     }
 
     /// The tail of a frame settled after its pump: the retry its verdict arms, the hover refresh
@@ -399,7 +416,8 @@ impl UiRuntime {
         producer: &PresentationState,
         frame: PendingFrame,
         render_verdict: SubmitVerdict,
-        raster_counters: Option<flui_foundation::RasterCounters>,
+        raster_counters: Option<&flui_foundation::RasterCounters>,
+        gpu_fault: Option<flui_foundation::GpuFault>,
         mut held: FirstPanic,
     ) -> VerdictTail {
         let PendingFrame {
@@ -409,6 +427,7 @@ impl UiRuntime {
             shown,
             tree_revision,
             input_regions,
+            cut,
             layer_reads,
             haptics,
             overlay_style,
@@ -432,6 +451,9 @@ impl UiRuntime {
         // one that was not shown leaves the next publication drawing the whole window.
         if shown_on_screen {
             producer.lost_content_shown(epoch);
+            producer.debug_overlays_shown(epoch);
+        } else {
+            producer.debug_overlays_unshown(epoch);
         }
         // A shown version is the raster side's new base: the log before it is let go.
         // What the log held drops at the end of this function, after the replies and the
@@ -443,20 +465,26 @@ impl UiRuntime {
         // Before anything else that can panic: the frame's layer reads are answered if the
         // window showed the scene, and parked again if it did not.
         if let Some(agent) = producer.agent_side.get() {
-            held.absorb(agent.settle_layer_reads(producer, layer_reads, shown_on_screen));
+            // A presented frame is counted below; one that changed nothing shows the last one's
+            // scene and is not.
+            let is_counted = matches!(render_verdict, SubmitVerdict::Presented);
+            let shown =
+                shown_on_screen.then(|| producer.last_frame_number() + u64::from(is_counted));
+            held.absorb(agent.settle_layer_reads(producer, layer_reads, shown));
         }
         let mut tail = VerdictTail::new(FirstPanic::new());
         // The first panic of the work that follows the submit is kept beside a layer read's
         // reply panic (`held`), so neither replaces the other.
         let mut post_submit = FirstPanic::new();
+        let streak_before = producer.frame_failure_streak();
         post_submit.contain(|| {
             // Telemetry: sampled AFTER the submit returns, never before
             // it -- a `Presented` verdict means the backend called
             // `output.present()`, and whatever pacing block that call carries
-            // happens inside it rather than after it (under the default
-            // `Fifo` mode the block is a wait for the next vsync on the
-            // Vulkan/Wayland path; the native AppKit backend returns from the
-            // present in ~42 µs — ADR-0353's per-backend facts. On the inline
+            // happens inside it rather than after it (a `Fifo` present waits for
+            // the next vsync while its swap chain is full, which a host that
+            // waits for room before the frame spares it, ADR-0495; the native
+            // AppKit backend returns from the present in ~42 µs, ADR-0353. On the inline
             // executor its turn runs synchronously inside `submit`, so the
             // call's own duration lands here either way). Sampling before the
             // call (as an
@@ -478,9 +506,19 @@ impl UiRuntime {
             // epochs stay buffered on the clock for whichever later pump
             // does submit, per `FrameClock::record_frame`'s own doc.
             let submit_at = producer.clock().now();
+            let settled = SettledFrame {
+                segment: telemetry.segment,
+                submit_at,
+                cut,
+            };
             // A frame that commits the current tree is through: the next dropped frame starts a
             // fresh streak. An older frame's commit leaves the streak and the paced retry a newer
             // failed frame armed, which still owes the current tree.
+            if shown_on_screen {
+                let is_counted = matches!(render_verdict, SubmitVerdict::Presented);
+                let number = is_counted.then(|| producer.last_frame_number() + 1);
+                producer.record_shown_frame(epoch, number, streak_before);
+            }
             if shows_current_tree
                 && matches!(
                     render_verdict,
@@ -497,7 +535,7 @@ impl UiRuntime {
                     tail.overlay_style = overlay_style;
                     tail.presented = true;
                     Self::owe_current_tree(producer, shows_current_tree, &mut tail);
-                    producer.record_frame_rendered();
+                    producer.record_frame_rendered(&settled);
                     // The surface is demonstrably available: any withheld
                     // streak ends here, so a later withdrawal gets the full
                     // retry budget again.
@@ -562,7 +600,7 @@ impl UiRuntime {
                     // The frame never reached the screen, so frame-aligned
                     // haptics wait: a retry that presents before their
                     // deadline plays them, otherwise they resolve `Suppressed`.
-                    producer.record_frame_dropped();
+                    producer.record_frame_dropped(&settled);
                     let streak = producer.record_frame_withheld();
                     if streak <= MAX_NOT_SHOWN_RETRIES {
                         // Armed before the trace: a subscriber's panic there keeps the retry.
@@ -646,7 +684,7 @@ impl UiRuntime {
                     }
                 }
                 SubmitVerdict::Retry | SubmitVerdict::SurfaceStale => {
-                    producer.record_frame_dropped();
+                    producer.record_frame_dropped(&settled);
                     // The failed submit consumed painting work. A wake alone
                     // cannot repaint a clean static tree, so retain its epochs
                     // and dirty the producer for the ordinary paced retry,
@@ -667,7 +705,7 @@ impl UiRuntime {
                     );
                 }
                 SubmitVerdict::DeviceLost => {
-                    producer.record_frame_dropped();
+                    producer.record_frame_dropped(&settled);
                     // Paced like any dropped frame (ADR-0267): a frame asked
                     // for at once would run again before the renderer's owner
                     // next rebuilds the device, and fail the same way. A
@@ -715,7 +753,7 @@ impl UiRuntime {
                     }
                 }
                 SubmitVerdict::Failed | SubmitVerdict::Refused => {
-                    producer.record_frame_dropped();
+                    producer.record_frame_dropped(&settled);
                     // No retry fixes this frame, but its tree is still not shown and nothing else
                     // may ask for a frame: unless a pending frame painted from this tree or a
                     // later one will settle, the frame is tried again after the dropped-frame
@@ -777,6 +815,16 @@ impl UiRuntime {
                 }
             }
         });
+        // The GPU refused the frame's work (ADR-0460 §2): reported for every settlement that
+        // carries a fault, after the verdict's retry is armed, since the handler is user code.
+        // A dropped frame its verdict did not count (a retry, a frame a later one shows) is
+        // counted by the report, so the report carries it.
+        if let Some(fault) = gpu_fault {
+            let uncounted = !shown_on_screen && producer.frame_failure_streak() == streak_before;
+            post_submit.contain(|| {
+                self.deliver_failure_report(self.gpu_fault_report(producer, fault, uncounted));
+            });
+        }
         // What the log held drops here, after the replies and the commit, with no borrow
         // held, beside the first panic of the work above; what nobody else holds goes back
         // to the scene's owner.

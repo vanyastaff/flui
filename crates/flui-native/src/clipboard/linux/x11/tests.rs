@@ -15,7 +15,11 @@ use flui_platform::capability::{
     Completion, CompletionSource, OwnerJob, OwnerPoster, OwnerRetired, OwnerScope,
     PendingCompletions, Resolver,
 };
-use flui_platform::{ClipboardError, ClipboardExpiry, ClipboardRead, ClipboardWrite};
+use flui_platform::transfer::data::{TransferLimits, TransferPayload};
+use flui_platform::{
+    ClipboardAsk, ClipboardError, ClipboardExpiry, ClipboardFormat, ClipboardPayloadRead,
+    ClipboardRead, ClipboardWrite,
+};
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{self, ConnectionExt as _};
 use x11rb::rust_connection::RustConnection;
@@ -25,6 +29,9 @@ use crate::clipboard::text::{CONCEALED_HINT, CONCEALED_HINT_VALUE};
 use crate::host::{ExpiredClear, ExpiredEntry, NativeClipboard, NativePrimarySelection};
 use crate::owner::linux::x11::LoopClipboard as _;
 use crate::testing::clipboard::{a_concealed_write_stays_out_of_history, write_unobserved};
+
+mod hand_over;
+mod multiple;
 
 /// How long a read may take before the case fails.
 const STEP: Duration = Duration::from_secs(10);
@@ -144,15 +151,33 @@ impl Answers {
         )
     }
 
-    /// Start a read with `start` and wait for its answer, calling `turn`
-    /// for the owners' loops meanwhile.
+    /// Start a read with `start` and wait for its text, calling `turn` for
+    /// the owners' loops meanwhile.
     fn read_with(
         &self,
         start: impl FnOnce(Resolver<ClipboardRead>),
-        mut turn: impl FnMut(),
+        turn: impl FnMut(),
     ) -> Option<Arc<str>> {
-        let (mut completion, resolver): (Completion<ClipboardRead>, _) =
-            self.source.pending::<ClipboardRead>();
+        self.answered(start, turn).expect("the X11 read succeeds")
+    }
+
+    /// Read `clipboard` by format, waiting for its answer.
+    fn read_formats(
+        &self,
+        clipboard: &dyn NativeClipboard,
+        ask: ClipboardAsk,
+    ) -> ClipboardPayloadRead {
+        self.answered(|answer| clipboard.read(ask, answer), || {})
+    }
+
+    /// Start a request with `start` and wait for its answer, calling `turn`
+    /// for the owners' loops meanwhile.
+    fn answered<T: Send + 'static>(
+        &self,
+        start: impl FnOnce(Resolver<T>),
+        mut turn: impl FnMut(),
+    ) -> T {
+        let (mut completion, resolver): (Completion<T>, _) = self.source.pending::<T>();
         start(resolver);
         let deadline = Instant::now() + STEP;
         loop {
@@ -163,13 +188,48 @@ impl Answers {
                 job.run(&scope);
             }
             if let Some(outcome) = completion.poll() {
-                return outcome
-                    .expect("the read is answered, not abandoned")
-                    .expect("the X11 read succeeds");
+                return outcome.expect("the read is answered, not abandoned");
             }
             assert!(Instant::now() < deadline, "timed out waiting for the read");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+/// A read by format takes the text another connection offers, whatever else
+/// it asked for first; one over its byte limit is refused, and one that asks
+/// for no text answers nothing.
+#[test]
+fn a_read_by_format_answers_the_text_within_its_limit() {
+    let Some(_server) = server() else {
+        return;
+    };
+    let answers = Answers::new();
+    let owner = clipboard();
+    let reader = clipboard();
+    write_unobserved(&owner, ClipboardWrite::text("twelve bytes".to_owned()));
+    // The owner's own read is served after its write, so the selection is
+    // taken once it answers.
+    assert_eq!(answers.read(&owner).as_deref(), Some("twelve bytes"));
+
+    let rich = || ClipboardAsk::formats_only(vec![ClipboardFormat::Html, ClipboardFormat::Text]);
+    for clipboard in [&owner, &reader] {
+        for limit in [u64::MAX, 12] {
+            let limits = TransferLimits::default().with_max_bytes(limit);
+            let read = answers.read_formats(clipboard, rich().with_limits(limits));
+            assert!(
+                matches!(&read, Ok(Some(TransferPayload::Text(text))) if text == "twelve bytes"),
+                "{read:?} under a limit of {limit}"
+            );
+        }
+        let limits = TransferLimits::default().with_max_bytes(11);
+        let read = answers.read_formats(clipboard, rich().with_limits(limits));
+        assert!(matches!(read, Err(ClipboardError::TooLarge)), "{read:?}");
+        let read = answers.read_formats(
+            clipboard,
+            ClipboardAsk::formats_only(vec![ClipboardFormat::Html]),
+        );
+        assert!(matches!(read, Ok(None)), "{read:?}");
     }
 }
 
@@ -249,7 +309,7 @@ fn a_selection_nobody_owns_reads_as_nothing() {
     let started = Instant::now();
     assert_eq!(answers.read(&reader), None);
     assert!(
-        started.elapsed() < super::selection::TRANSFER_TIMEOUT,
+        started.elapsed() < crate::host::TRANSFER_TIMEOUT,
         "a refused conversion answers at once"
     );
 }
@@ -408,7 +468,7 @@ fn a_withdrawn_offer_reads_as_nothing() {
     assert!(!owner.owns());
     let started = Instant::now();
     assert_eq!(answers.read_primary(&reader, &[&owner]), None);
-    assert!(started.elapsed() < super::selection::TRANSFER_TIMEOUT);
+    assert!(started.elapsed() < crate::host::TRANSFER_TIMEOUT);
     assert_eq!(asked.get(), 1, "a withdrawn offer is not asked");
 }
 
@@ -483,7 +543,7 @@ fn a_failing_selection_answers_its_reader_with_nothing() {
     );
     assert_eq!(read, None);
     assert!(
-        started.elapsed() < super::selection::TRANSFER_TIMEOUT,
+        started.elapsed() < crate::host::TRANSFER_TIMEOUT,
         "the reader is answered as the closure fails, not at the timeout"
     );
     let failure = failure.into_inner().expect("the turn failed");
@@ -496,6 +556,11 @@ fn a_failing_selection_answers_its_reader_with_nothing() {
 /// A client that owns `CLIPBOARD` and never answers, so reads of it wait;
 /// it owns the selection while the connection lives.
 fn silent_owner() -> RustConnection {
+    owner_of("CLIPBOARD").0
+}
+
+/// A client that owns the selection `name`, and its window.
+fn owner_of(name: &str) -> (RustConnection, xproto::Window) {
     let (owner, screen) = RustConnection::connect(None).expect("the X server answers");
     let root = owner.setup().roots[screen].root;
     let window = owner.generate_id().expect("an id");
@@ -514,21 +579,16 @@ fn silent_owner() -> RustConnection {
             &x11rb::protocol::xproto::CreateWindowAux::new(),
         )
         .expect("the request is sent");
-    let clipboard_atom = owner
-        .intern_atom(false, b"CLIPBOARD")
-        .expect("the request is sent")
-        .reply()
-        .expect("the server answers")
-        .atom;
+    let selection = intern_on(&owner, name);
     owner
-        .set_selection_owner(window, clipboard_atom, x11rb::CURRENT_TIME)
+        .set_selection_owner(window, selection, x11rb::CURRENT_TIME)
         .expect("the request is sent");
     owner
-        .get_selection_owner(clipboard_atom)
+        .get_selection_owner(selection)
         .expect("the request is sent")
         .reply()
         .expect("the server answers");
-    owner
+    (owner, window)
 }
 
 /// Past [`MAX_READERS`](crate::clipboard::linux::MAX_READERS) reads waiting, a
@@ -550,7 +610,7 @@ fn a_read_past_the_waiting_limit_is_refused_at_once() {
     }
     let (mut past, resolver) = answers.source.pending::<ClipboardRead>();
     NativeClipboard::read_text(&reader, resolver);
-    let deadline = Instant::now() + super::selection::TRANSFER_TIMEOUT / 2;
+    let deadline = Instant::now() + crate::host::TRANSFER_TIMEOUT / 2;
     let outcome = loop {
         let jobs = std::mem::take(&mut *answers.queue.lock());
         let scope = OwnerScope::new(&answers.pending);
@@ -868,7 +928,7 @@ impl Requestor {
     /// Start every `INCR` transfer `owner` writes at once, and never take a
     /// chunk of them: they stay held.
     fn hold_every_writer(&self, owner: &X11Clipboard) {
-        for held in 0..super::selection::MAX_WRITERS {
+        for held in 0..crate::host::MAX_TRANSFERS {
             let property = self.atom(&format!("FLUI_HELD_{held}"));
             assert_eq!(
                 self.ask(owner, property),
@@ -902,7 +962,7 @@ fn requests_while_every_transfer_is_held_do_not_ask_the_selection() {
 
     let requestor = Requestor::new();
     requestor.hold_every_writer(&owner);
-    let writers = u32::try_from(super::selection::MAX_WRITERS).expect("a few writers");
+    let writers = u32::try_from(crate::host::MAX_TRANSFERS).expect("a few writers");
     assert_eq!(asked.get(), writers);
 
     for refused in 0..3 {
@@ -949,7 +1009,7 @@ fn a_requestor_that_goes_lets_go_of_its_transfers() {
                 // Twice the writers: one asked before the thread holds the
                 // offer is refused at once, and enough are left to hold
                 // every writer were a gone requestor's transfer started.
-                for held in 0..2 * super::selection::MAX_WRITERS {
+                for held in 0..2 * crate::host::MAX_TRANSFERS {
                     gone.send_request(atom(&format!("FLUI_HELD_{held}")));
                 }
                 // Each heard while its window lived: the thread hears the
@@ -986,7 +1046,7 @@ fn a_requestor_that_goes_lets_go_of_its_transfers() {
             "{goes:?}: the next is served"
         );
         assert!(
-            started.elapsed() < super::selection::TRANSFER_TIMEOUT,
+            started.elapsed() < crate::host::TRANSFER_TIMEOUT,
             "{goes:?}: served at once, not at a transfer's timeout"
         );
     }
@@ -1074,7 +1134,7 @@ fn a_window_that_takes_a_gone_requestors_id_hears_only_its_own_answer() {
 fn hold_in_a_command(
     owner: &X11Clipboard,
 ) -> (std::sync::mpsc::Sender<()>, Completion<ClipboardRead>) {
-    use super::selection::{Command, Name, Owed};
+    use super::command::{Command, Name, Owed, Reader};
 
     let (entered, held) = std::sync::mpsc::channel::<()>();
     let (release, released) = std::sync::mpsc::channel::<()>();
@@ -1087,7 +1147,10 @@ fn hold_in_a_command(
     });
     let source = CompletionSource::new(poster, PendingCompletions::new());
     let (read, answer) = source.pending::<ClipboardRead>();
-    owner.send(Command::Read(Name::Primary, Owed::new(answer)));
+    owner.send(Command::Read(
+        Name::Primary,
+        Reader::Text(Owed::new(answer)),
+    ));
     held.recv_timeout(STEP)
         .expect("the thread answers the read");
     (release, read)
@@ -1170,7 +1233,7 @@ fn a_requestor_that_goes_before_its_answer_is_written_hears_nothing() {
 /// since the owner is going.
 #[test]
 fn every_requestor_owed_an_answer_as_the_thread_stops_is_told() {
-    use super::selection::Command;
+    use super::command::Command;
 
     let Some(_server) = server() else {
         return;
@@ -1240,7 +1303,7 @@ fn every_requestor_owed_an_answer_as_the_thread_stops_is_told() {
 /// behind the owner thread's text, and the requestor still hears it.
 #[test]
 fn a_panic_in_the_thread_still_answers_what_it_decided() {
-    use super::selection::{Command, Name, Owed};
+    use super::command::{Command, Name, Owed, Reader};
 
     let Some(_server) = server() else {
         return;
@@ -1264,7 +1327,10 @@ fn a_panic_in_the_thread_still_answers_what_it_decided() {
         PendingCompletions::new(),
     );
     let (_failed, answer) = failing.pending::<ClipboardRead>();
-    owner.send(Command::Read(Name::Primary, Owed::new(answer)));
+    owner.send(Command::Read(
+        Name::Primary,
+        Reader::Text(Owed::new(answer)),
+    ));
     drop(release);
     owner
         .thread
@@ -1284,7 +1350,8 @@ fn a_panic_in_the_thread_still_answers_what_it_decided() {
 /// server, which then reads none of its requests, and sends the clipboard's
 /// window an event every half second meanwhile: dropping the clipboard, as
 /// an application exits, waits on the server no longer than the close's
-/// bound when the thread was idle, and one wait's bound more when it waited
+/// bound when the thread was idle (twice that when the clipboard holds a
+/// text, which the margin covers), and one wait's bound more when it waited
 /// on a reply (a request heard before the grab, whose requestor it checks)
 /// or on room to write (text larger than a socket's buffer, written whole).
 /// The events arriving meanwhile do not move a wait's deadline. The server
@@ -1533,8 +1600,8 @@ fn a_write_breaks_the_connection_only_when_it_sends_nothing() {
 /// close's bound. The server is the case's own.
 #[test]
 fn commands_queued_behind_a_held_server_wait_once_at_most() {
+    use super::command::{Command, Name, Owed, Reader};
     use super::connection::REPLY_TIMEOUT;
-    use super::selection::{Command, Name, Owed};
 
     let Some(private) = PrivateServer::start() else {
         return;
@@ -1568,7 +1635,10 @@ fn commands_queued_behind_a_held_server_wait_once_at_most() {
         let mut reads: Vec<Completion<ClipboardRead>> = (0..3)
             .map(|_| {
                 let (read, answer) = settling.pending::<ClipboardRead>();
-                owner.send(Command::Read(Name::Primary, Owed::new(answer)));
+                owner.send(Command::Read(
+                    Name::Primary,
+                    Reader::Text(Owed::new(answer)),
+                ));
                 read
             })
             .collect();
@@ -2077,7 +2147,7 @@ fn a_clipboard_whose_thread_ended_answers_gone() {
         return;
     };
     let mut clipboard = clipboard();
-    clipboard.send(super::selection::Command::Stop);
+    clipboard.send(super::command::Command::Stop);
     clipboard
         .thread
         .take()
@@ -2109,7 +2179,7 @@ fn a_clipboard_whose_thread_ended_answers_gone() {
 /// as the thread ends, after its last drain) answers `Gone`.
 #[test]
 fn a_command_dropped_untaken_answers_gone() {
-    use super::selection::{Command, Owed};
+    use super::command::{Command, Owed, Reader};
     let owner = crate::testing::clipboard::SettlingOwner::new();
     let (mut written, answer) = owner.pending::<flui_platform::ClipboardWritten>();
     drop(Command::Write(
@@ -2118,8 +2188,8 @@ fn a_command_dropped_untaken_answers_gone() {
     ));
     let (mut read, answer) = owner.pending::<ClipboardRead>();
     drop(Command::Read(
-        super::selection::Name::Clipboard,
-        Owed::new(answer),
+        super::command::Name::Clipboard,
+        Reader::Text(Owed::new(answer)),
     ));
     for (what, answer) in [
         (
@@ -2144,7 +2214,7 @@ fn a_command_dropped_untaken_answers_gone() {
     let (mut cleared, answer) = owner.pending::<ExpiredClear>();
     drop(Command::ClearExpired(
         ExpiredEntry::Any,
-        super::selection::OwedClear::new(answer),
+        super::command::OwedClear::new(answer),
     ));
     assert_eq!(
         owner
@@ -2248,10 +2318,10 @@ fn own_text_and_offer(owner: &X11Clipboard, text: String) {
 /// A requestor whose window went before its `INCR` transfer started holds
 /// no writer: the thread checks that the server lets it hear the window's
 /// property deletions before the transfer is decided, and a window that is
-/// gone is never answered, so every one of [`MAX_WRITERS`] transfers starts
+/// gone is never answered, so every one of [`MAX_TRANSFERS`] transfers starts
 /// for the next requestor at once.
 ///
-/// [`MAX_WRITERS`]: super::selection::MAX_WRITERS
+/// [`MAX_TRANSFERS`]: crate::host::MAX_TRANSFERS
 #[test]
 fn a_requestor_gone_before_its_transfer_starts_holds_no_writer() {
     let Some(_server) = server() else {
@@ -2319,20 +2389,21 @@ fn a_request_into_the_clipboard_threads_own_window_is_refused() {
     assert_eq!(written, x11rb::NONE, "nothing is written into its window");
 }
 
-/// A write in the batch of commands that stops the clipboard's thread owns
-/// no selection: the clipboard is ending, its connection closes a moment
-/// later, and the write answers `Gone` instead of taking the selection for
-/// that moment.
+/// With no clipboard manager to keep it, a write in the batch of commands
+/// that stops the clipboard's thread owns no selection: the clipboard is
+/// ending, its connection closes a moment later, and the write answers `Gone`
+/// instead of taking the selection for that moment. The case's own server,
+/// where no manager runs.
 #[test]
 fn a_write_in_the_batch_that_stops_the_thread_owns_nothing() {
-    use super::selection::Command;
+    use super::command::Command;
 
-    let Some(_server) = server() else {
+    let Some(private) = PrivateServer::start() else {
         return;
     };
-    let mut owner = clipboard();
+    let mut owner = clipboard_on(&private.display);
     let asked = Rc::new(Cell::new(0));
-    offer_primary(&owner, counted("selected", &asked));
+    offer_primary_on(Some(&private.display), &owner, counted("selected", &asked));
     let settling = crate::testing::clipboard::SettlingOwner::new();
 
     let (release, _read) = hold_in_a_command(&owner);

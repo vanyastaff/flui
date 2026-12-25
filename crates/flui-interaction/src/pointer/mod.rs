@@ -25,8 +25,8 @@ mod wheel_preferences;
 
 pub use hit_revision::HitRevision;
 pub use hit_test::{
-    CursorRequest, EventPropagation, FirstClickTarget, HitMetadata, HitTestBehavior, HitTestEntry,
-    HitTestResult, RenderId, TransformGuard,
+    CursorRequest, EventPropagation, FirstClickTarget, HitMetadata, HitPaths, HitTestBehavior,
+    HitTestEntry, HitTestResult, RenderId, TransformGuard,
 };
 pub(crate) use hit_test::{PanZoomRoute, ScrollRoute, localize_point};
 pub(crate) use interaction_lane::OwnerLatch;
@@ -36,10 +36,11 @@ pub use interaction_lane::{
     MouseExitCallback, MouseHoverCallback, MouseRegionCallbacks, MouseRegionTarget,
     PanZoomDispatch, PanZoomTarget, PathClipTarget, PointerDispatch, PointerTarget,
     PointerTargetHandler, PressProbe, ResolvedRouteToken, RouteResolution, RouteResolutionMiss,
-    ScrollTarget, ShaderMaskTarget, SmartZoomDispatch, SmartZoomTarget, resolve_local_payload,
-    resolve_path_clip_target, resolve_shader_mask_target,
+    ScrollTarget, ShaderMaskTarget, SmartZoomDispatch, SmartZoomTarget, TargetMark,
+    read_path_clip_target, resolve_local_payload, resolve_path_clip_target,
+    resolve_shader_mask_target,
 };
-pub(crate) use interaction_lane::{PanZoomAdmissionAuthority, PanZoomRetirement};
+pub(crate) use interaction_lane::{LocalPayloadId, PanZoomAdmissionAuthority, PanZoomRetirement};
 pub use mouse_tracker::{
     CursorChange, CursorChangeCallback, MouseTracker, MouseTrackerAnnotation, PointerMotionKind,
 };

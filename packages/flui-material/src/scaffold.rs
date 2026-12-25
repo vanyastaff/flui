@@ -4,13 +4,14 @@
 
 use std::any::Any;
 
-use flui_sdk::foundation::ElementId;
 use flui_sdk::foundation::TextDirection;
+use flui_sdk::foundation::{CreationSite, ElementId};
 use flui_sdk::geometry::{EdgeInsets, Offset, Size};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::rendering::{MultiChildLayoutContext, MultiChildLayoutDelegate};
 use flui_sdk::view::environment::MediaQuery;
+use flui_sdk::view::handler::{ValueCallback, value_callback};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{GlobalKey, RebuildHandle, impl_inherited_view};
 use flui_sdk::widgets::{
@@ -213,11 +214,13 @@ pub struct Scaffold {
     background_color: Option<Color>,
     drawer: Option<Drawer>,
     end_drawer: Option<Drawer>,
-    on_drawer_changed: Option<crate::event_callback::ValueCallback<bool>>,
-    on_end_drawer_changed: Option<crate::event_callback::ValueCallback<bool>>,
+    on_drawer_changed: Option<ValueCallback<bool>>,
+    on_end_drawer_changed: Option<ValueCallback<bool>>,
     drawer_scrim_color: Option<Color>,
     drawer_edge_drag_width: Option<f64>,
     enable_open_drag_gesture: bool,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl Scaffold {
@@ -226,6 +229,7 @@ impl Scaffold {
     /// `enable_open_drag_gesture: true`, and a `background_color` falling
     /// back to `ColorScheme.surface`.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             body: None,
@@ -242,6 +246,7 @@ impl Scaffold {
             drawer_scrim_color: None,
             drawer_edge_drag_width: None,
             enable_open_drag_gesture: true,
+            site: CreationSite::here(),
         }
     }
 
@@ -320,23 +325,25 @@ impl Scaffold {
 
     /// Called whenever the start-side drawer opens or closes.
     #[must_use]
+    #[track_caller]
     pub fn on_drawer_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, bool) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_drawer_changed = Some(crate::event_callback::value_callback(callback));
+        self.on_drawer_changed = Some(value_callback(callback));
         self
     }
 
     /// Called whenever the end-side drawer opens or closes.
     #[must_use]
+    #[track_caller]
     pub fn on_end_drawer_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, bool) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_end_drawer_changed = Some(crate::event_callback::value_callback(callback));
+        self.on_end_drawer_changed = Some(value_callback(callback));
         self
     }
 
@@ -366,6 +373,7 @@ impl Scaffold {
 }
 
 impl Default for Scaffold {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -402,6 +410,7 @@ impl std::fmt::Debug for Scaffold {
 pub struct ScaffoldScope {
     handle: DrawerHandle,
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl ScaffoldScope {
@@ -451,7 +460,7 @@ impl InheritedView for ScaffoldScope {
     }
 }
 
-impl_inherited_view!(ScaffoldScope);
+impl_inherited_view!(ScaffoldScope, site = site);
 
 /// Persistent state behind [`Scaffold`] — see [`Scaffold`]'s "Drawer
 /// wiring" and "`ScaffoldMessenger` wiring" sections.
@@ -671,6 +680,7 @@ impl ViewState<Scaffold> for ScaffoldState {
             child: surface
                 .child(CustomMultiChildLayout::new(delegate, children))
                 .boxed(),
+            site: CreationSite::here(),
         }
     }
 }
@@ -686,7 +696,7 @@ impl ScaffoldState {
         drawer: &Drawer,
         key: GlobalKey<DrawerControllerState>,
         is_open: bool,
-        on_changed: Option<crate::event_callback::ValueCallback<bool>>,
+        on_changed: Option<ValueCallback<bool>>,
         view: &Scaffold,
     ) -> DrawerController {
         let handle = self.handle.clone();

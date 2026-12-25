@@ -2,9 +2,8 @@
 //!
 //! The pipeline coordinates the rendering phases:
 //! 1. Layout - compute sizes and positions
-//! 2. Compositing bits - determine layer requirements
-//! 3. Paint - generate display lists
-//! 4. Semantics - build accessibility tree
+//! 2. Paint - generate display lists
+//! 3. Semantics - build accessibility tree
 
 mod dirty;
 pub(crate) mod handle;
@@ -22,16 +21,17 @@ pub use handle::{RenderInvalidationHandle, SendError as DirtySendError};
 pub use local_invalidation::LocalRenderInvalidationHandle;
 pub(crate) use node_record::NodeRecord;
 pub use notifier::DeferredVisualUpdate;
+#[cfg(any(test, feature = "testing"))]
+pub use owner::SemanticsAssembly;
 pub use owner::{
     AttachRenderSubtreesError, AttachRenderSubtreesFailure, DetachRenderSubtreesError,
-    DetachedRenderSubtrees, FramePass, HitQuery, LayoutPremise, LeaderGeometry, LeaderWatch,
-    ParentDataSlot, PipelineCell, PipelineCounters, PipelineOwner, PresentedPlacement,
-    ReleaseDetachedRenderSubtreesError, ReleaseDetachedRenderSubtreesFailure, RenderChildrenEdit,
-    WeakPipelineCell,
+    DetachedRenderSubtrees, FramePass, HitQuery, InsertedRenderObject, LayoutPremise,
+    LeaderGeometry, LeaderWatch, PAINT_PANIC_REPORT_BOUND, PaintPanic, PaintPanicSite,
+    ParentDataSlot, PipelineCell, PipelineCounters, PipelineOwner, PresentedKind, PresentedNode,
+    PresentedPlacement, ReleaseDetachedRenderSubtreesError, ReleaseDetachedRenderSubtreesFailure,
+    RenderChildrenEdit, TakenPaintPanics, WeakPipelineCell,
 };
-#[cfg(any(test, feature = "testing"))]
-pub use owner::{PresentedKind, PresentedNode, SemanticsAssembly, SemanticsAssemblyKind};
-pub use phase::{Compositing, Layout, PaintPhase, PipelinePhase, Semantics};
+pub use phase::{Layout, PaintPhase, PipelinePhase, Semantics};
 pub(crate) use text_context::lend as lend_text;
 pub(crate) use text_context::{RatioLender, TextLender, read_ratio};
 pub use text_context::{TextContextHandle, TextContextMut, TextSource};

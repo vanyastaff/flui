@@ -1,12 +1,15 @@
 # ADR-0057: Coverage-correct blending is capability-gated, and the fallback is named
 
 - **Status:** Accepted (2026-09-05)
+- **Superseded-by:** [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for its example of `is_tile_safe_for_ssaa`: the SSAA tile and its predicate are deleted, and the partition lives in `BlendMode::coverage_class`
 - **Superseded-by:** [ADR-0102](ADR-0102-immutable-geometric-clip-composition.md) §5 for the
   folded fallback only (independent coverage is mandatory, and a direct draw that cannot have it
   is refused with `UnsupportedCoverageBlend` rather than published folded)
 - **Superseded-by:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md) for the
   capability gate only (a device without the feature draws a direct primitive through the
   portable path, so the same layer tree has the same edges on WebGPU and on a native backend)
+- **Superseded-by:** [ADR-0527](ADR-0527-a-blend-mode-is-a-factor-of-the-source-and-a-weight-of-what-is-under-it.md)
+  for the form of the second blend source only: it is the weight of what is under the draw
 - **Date:** 2026-09-05
 - **Related:** `crates/flui-engine/ARCHITECTURE.md` "Coverage and blending" (the implementation of this contract)
 - **Depends on:** `wgpu::Features::DUAL_SOURCE_BLENDING`, which is optional and absent on WebGPU

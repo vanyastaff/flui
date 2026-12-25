@@ -2,9 +2,13 @@
 
 - **Status:** Implemented (2026-11-16)
 - **Date:** 2026-11-03
+- **Revised:** 2026-12-24: §4 refuses no gradient for its stops: a `ColorRamp` cannot hold stops out of order
 - **Superseded-by:** [ADR-0333](ADR-0333-a-display-list-keeps-large-payloads-beside-its-commands.md) for
   how §3's large payloads are held (beside the op, not boxed, and `Path` not one pointer); §3 below
   states the current rule
+  [ADR-0465](ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md)
+  for §4's count type and accessor (`RefusedOps`, `DisplayList::refused`, with a third reason for
+  an op under a perspective row); §4 below states the current rule
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   for the `xtask panic-messages` gate only (Confirmation): the rule stands and its reader confirms
   it.
@@ -25,7 +29,8 @@
   `Matrix4`-to-glam edge, now crossed once per interned transform)
 - **Revised:** 2026-12-13: §1 holds a list's first command inline, as its first transform, and
   grows its buffer from there as a `Vec` would; §7 states how `clear` empties that buffer, since a
-  small vector drops its items one at a time.
+  small vector drops its items one at a time. 2026-12-23: §7 covers the payloads, whose 3D scenes
+  hold a caller's values too.
 
 ## Context and problem statement
 
@@ -44,7 +49,7 @@ and the readers of it in `flui-rendering` and `flui-engine`. At `e5ba8fe8f`:
 | Render objects already draw in local coordinates: the paint recorder translates each fresh canvas to the render object's origin in its layer, so the origin reaches every command through that command's own copy of the CTM | `crates/flui-rendering/src/context/paint.rs:300-308`; `crates/flui-rendering/src/pipeline/owner/paint.rs:771-772`, `:874-882` |
 | The runs of inline render objects merge into one picture per boundary, so nothing holds a render object's position once | `paint.rs:804`, `:1501-1503` |
 | The engine reinstalls the CTM unless the matrix equals the previous command's (16 comparisons per command); it composes in `f64` and narrows to `f32` after composing | `crates/flui-engine/src/layers/dispatcher.rs:134-161`; `crates/flui-engine/src/record/batches/shapes.rs:35`, `:60`, `:69`; `crates/flui-engine/src/record/batches/text.rs:67-83` |
-| A non-finite rectangle is recorded as given; the engine refuses it with `GeometryError::NonFinite`, and the layer walk returns that error, so the frame is not drawn | `drawing.rs:42-46`; `crates/flui-engine/src/record/clip_geometry.rs:257-275`; `crates/flui-engine/src/layers/walk.rs:105-108`, `:186` |
+| A non-finite rectangle is recorded as given; the engine refuses it with `GeometryError::NonFinite`, a fault of the list that holds it, which ADR-0463 leaves out of its frame while the rest of the scene draws | `drawing.rs:42-46`; `crates/flui-engine/src/record/clip_geometry.rs:257-275`; `crates/flui-engine/src/painter/chunk_scope.rs` |
 | `Canvas::draw_picture` has no production caller: one bench and one engine readback test | `drawing.rs:358-380`; `crates/flui-painting/benches/display_list_record.rs:82-95`; `crates/flui-engine/src/tests/clip_layer_readback.rs` |
 
 How is a recorded command represented so that its size is a checked bound, a render object's
@@ -99,7 +104,7 @@ pub struct DisplayList {
     bounds: Option<Rect<f64>>,
     damage: Option<DamageExtent>,
     volatile: Option<DamageExtent>,
-    non_finite: NonFiniteOps,               // §4
+    refused: RefusedOps,                    // §4
 }
 
 impl DisplayList {
@@ -148,16 +153,19 @@ intersected with the entry scissor, the entry SDF clip fills the instances that 
 chunk's own clip links are re-appended over the entry clip chain with their affines moved by the
 whole-pixel difference between the two origins (exact in `f64`), and the glyphs wholly outside
 the scissor that results are left out, by the rule recording culls them with. What the IR bakes
-from outside the chunk is then its device transform and the size of the target, and nothing of
-the clip or of the opacity it is entered at (a translucent layer is a group composited at replay): a chunk scrolled by whole pixels under a fixed clip, and a
-chunk drawn under two clips, replay one recording.
+from outside the chunk is then its device transform, the size of the target and whether text has the
+stripes of a display (ADR-0528 §2), and nothing of the opacity it is entered at (a translucent layer
+is a group composited at replay). A chunk scrolled by whole pixels under a fixed clip, and a chunk
+drawn under two clips, replay one recording. One answer comes from the clip: an opaque stroke takes
+a depth step where the clip leaves parts of pixels (ADR-0481 §1). A recording with such a stroke
+keeps the answer, and is made again under a clip that gives the other.
 
 ```rust
-struct AmbientKey { viewport: (u32, u32) }
+struct AmbientKey { viewport: (u32, u32), stripes: bool }
 
 struct SpliceAmbient<'a> {
     scissor: ScissorRect,
-    clip: ResolvedClip,
+    clip: ClipSlot,
     chain: &'a ClipChain,
     origin: PixelOrigin,
 }
@@ -189,16 +197,18 @@ The largest inline payloads are then `RRect`, `ClipRRect`, `ClipRSuperellipse`, 
 `Atlas`, 104 bytes each, and the assertions make a variant that grows past them a build failure.
 `Vertices` and `Atlas` stay inline: moving them out saves nothing while `RRect` is 104 bytes inline.
 
-§4. **Non-finite input is refused at record, by kind, and counted.**
+§4. **Non-finite geometry and perspective transforms are refused at record, by kind, and counted.**
 
 ```rust
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct NonFiniteOps {
+pub struct RefusedOps {
     pub transform: usize,                   // ops recorded under a CTM with a non-finite element
     pub geometry: usize,                    // ops holding a non-finite value
+    pub perspective: usize,                 // ops under a CTM with a perspective row (ADR-0465)
+    pub dropped_mask_filters: usize,        // draws kept whole, drawn without their mask filter (ADR-0455 §2)
 }
-impl DisplayList { pub fn non_finite(&self) -> NonFiniteOps; }
+impl DisplayList { pub fn refused(&self) -> RefusedOps; }
 impl DrawOp { fn is_finite(&self) -> bool; }    // exhaustive, no wildcard
 ```
 
@@ -208,17 +218,24 @@ path's points (through a flag `Path` keeps current in its mutators: its bounds c
 stand in, since kurbo 0.13.1, the locked version, folds a path's segment boxes with `f64::min` and
 `max` (its src/bezpath.rs lines 953-964 and src/rect.rs lines 198-205), which drop a NaN operand), and its paint's
 values (stroke width, dash intervals and
-phase, shader coordinates, radii, angles and stops), the paint's checked once when the canvas
-interns it. A refused op is handled by its kind, in a match with no wildcard:
+phase, shader coordinates, radii and angles), the paint's checked once when the canvas interns it. A
+gradient's colours need no check: a `ColorRamp` holds one or more, each at a place from 0 to 1 that is
+not before the last, however it was built or read back
+([ADR-0098](ADR-0098-owned-f64-geometry-values.md) §7). A refused op is handled by its kind, in a
+match with no wildcard:
 
-| Op | Under a non-finite CTM or holding a non-finite value |
+| Op | Replacement when refused |
 |---|---|
 | a draw (every painting variant, `Color` and `Paint` included) | omitted |
 | a clip | recorded as an intersection with an empty rectangle: what it would have clipped draws nothing |
 | `SaveLayer` | recorded with `bounds: None`, so the layer opens and its `RestoreLayer` stays paired |
 | `Save`, `Restore`, `RestoreLayer` | recorded under the identity: they hold no geometry, and every scope stays balanced |
 
-Each refusal counts in `NonFiniteOps` (saturating), `append` sums the counts, `Canvas::finish` emits
+Each refusal counts in `RefusedOps` (saturating). A draw of an image, an atlas, a vertex mesh, an
+arc or a double rounded rectangle whose paint holds a mask filter, which no engine route blurs
+(ADR-0455 §2), is no refusal: the list records it whole, it draws sharp, and it counts in
+`dropped_mask_filters` (`DrawOp::drops_mask_filter`, exhaustive like `is_finite`). `append` sums
+the counts, `Canvas::finish` emits
 one `tracing::warn!` when a count is not zero, and `Inspect` prints them. The canvas's finiteness
 `debug_assert!`s (`crates/flui-painting/src/canvas/transform.rs:12-13`, `:21-22`, `:30`, `:42-43`,
 and the NaN half of `drawing.rs:60-64`) are removed, so a release build and the dev profile CI runs
@@ -257,11 +274,12 @@ commands.
 
 §7. **Clearing commits before a destructor runs.** A list's ops reach user code through their
 destructors: a paragraph's font blob holds `FontBytes = Arc<dyn AsRef<[u8]> + Send + Sync>`
-(`crates/flui-painting/src/glyphs/registry.rs:12`), and its last owner may be a recorded paragraph.
-`Canvas::reset` takes the contents out with `std::mem::take`, resets every
-field (its transform, save stack and paint pool) and drops what it took last; `DisplayList::clear`
-resets every cached field first and then takes its command buffer out with `std::mem::take`,
-empties it and puts it back, keeping its room. A small vector's `clear` drops its ops one at a time
+(`crates/flui-painting/src/glyphs/registry.rs:12`), and its last owner may be a recorded paragraph,
+one of the list or one of a list a material of its 3D scene holds, which the list keeps beside its
+commands. `Canvas::reset` takes the contents out with `std::mem::take`, resets every field (its
+transform, save stack and paint pool) and drops what it took last; `DisplayList::clear` resets every
+cached field first and then takes its commands and its payloads out with `std::mem::take`, empties
+the two and puts them back, keeping their room. A small vector's `clear` drops its ops one at a time
 and lowers its length as it goes, so a panic in place would leave the ops not yet dropped in the
 list; taken out, the list already holds a fresh empty buffer, and the ops still standing drop as
 the taken buffer unwinds, which costs the list its room only on that path. Either way a
@@ -310,7 +328,7 @@ code, after the list is complete.
   `ptr::eq` transforms, a translation yields another, and the values are the CTMs),
   `appended_commands_keep_their_transforms`, `a_non_finite_op_is_refused_by_kind` (one row per
   variant and one for a non-finite CTM: a draw is absent, a clip is empty, a save-layer is
-  unbounded, the markers remain, `bounds()` and `damage_extent()` stay finite, and `non_finite()`
+  unbounded, the markers remain, `bounds()` and `damage_extent()` stay finite, and `refused()`
   counts the reason), `a_destructor_that_panics_during_reset_leaves_the_canvas_empty` and
   `a_destructor_that_panics_during_clear_leaves_the_list_empty`.
 - In `flui-engine`: `inline_picture_replay_owns_its_root_clips`

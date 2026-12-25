@@ -8,6 +8,12 @@
 - **Superseded-by:** [ADR-0407](ADR-0407-an-annotation-names-the-control-it-holds.md)
   for the node a control's description forms (§6, Accessibility): an annotation unless the
   control's Flutter counterpart is a container.
+- **Superseded-by:** [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md)
+  for the render object's creation and release (§4): the view creates it in the element's first build,
+  after `init_state`, and gives it everything the view and the state configure, the handle a repaint
+  goes through included, from the state it is lent, `create_render_object(&self, state, ctx)`; that
+  build runs no `update_render_object`; and an element whose state never initialized has no render
+  object, so nothing for `did_unmount_render_object` to release.
 - **Related:** [ADR-0023](ADR-0023-actions-shortcuts-seam.md) (the action chain a focused node
   records, which the node keeps writing);
   [ADR-0079](ADR-0079-keyboard-activation-and-focus-for-assistive-technology.md) (keyboard
@@ -20,6 +26,10 @@
   states before a callback or a listener runs);
   [ADR-0266](ADR-0266-one-owner-thread-ui-runtimes-isolate.md) (the node's state is owner-thread
   `Rc`/`Cell`)
+- **Superseded-by:** [ADR-0526](ADR-0526-an-agent-does-an-operation-with-some-fields-of-its-intent-set-otherwise.md)
+  for the clause of §2 that the node's own description reads no bound action only: a control that performs an intent takes its
+  switch from the action the intent finds.
+- **Revised:** 2026-12-23: §4 lets a state build no child, for a render object that takes none.
 
 ## Context and problem statement
 
@@ -115,7 +125,7 @@ single-child box of its child's size. It is made of parts, each the value of the
 that carries the behaviour alone: a `RenderListener` (always present: where the object is hit and
 its pointer targets), an optional `RenderMouseRegion`, an optional `RenderSemanticsAnnotations`
 and an optional `FocusRingStyle` painted as a foreground. The views that configure those objects
-configure the parts (`Listener` and `Semantics` through their own `RenderView` impls), and the
+configure the parts (`Listener` by its `ConfiguredView`, `Semantics` alike), and the
 object forwards each question of `RenderBox` to the part that answers it, so no rule of a wrapper
 is written twice. A part that is absent registers nothing, describes nothing and paints nothing.
 The object publishes its identity into a `SubtreeAnchor` while mounted, which is how its focus
@@ -237,7 +247,7 @@ pub trait RenderViewState<V: StatefulRenderView>: 'static {
     fn did_update_view(&mut self, old: &V, new: &V) {}
     fn update_render_object(&self, view: &V, ctx: &RenderObjectContext<'_>, object: &mut V::RenderObject) -> RenderUpdateImpact;
     fn provide(&self, view: &V, ctx: &dyn BuildContext, values: &mut Provided<'_>) {}   // §5
-    fn child(&self, view: &V, ctx: &dyn BuildContext) -> impl IntoView;
+    fn child(&self, view: &V, ctx: &dyn BuildContext) -> impl Into<Child> { Child::empty() }
     fn deactivate(&mut self) {}
     fn activate(&mut self) {}
     fn dispose(&mut self) {}
@@ -266,8 +276,8 @@ under what is published and next to an object that is already configured. A stat
 affects the render object schedules the element through its rebuild handle; the reconciler skips
 a child whose view is equal to the one it holds. A change that only repaints goes to the render
 object through a handle the state gave it in `update_render_object`, and schedules no element.
-The state builds one child: the node of §1 is a single-child box, and a second user that needs
-several brings the change with it.
+The state builds one child or none: the node of §1 is a single-child box, and a text owns a
+paragraph that has no child. A user that needs several brings the change with it.
 
 ### §5 An element publishes values to its subtree
 
@@ -298,8 +308,8 @@ provider of `T` in O(1) whichever kind of element it is. An element's own reads 
 it, so a provider never finds itself, and a state that publishes from its first build (its
 `init_state` runs there, not at mount) enters the scope before its children mount. Each
 published type owns one field of the dependent's field set, so a value that changes wakes the
-readers of that value only. Dependents are recorded in the same ledger an inherited element
-keeps, and are notified by the same path:
+readers of that value only. Dependents are recorded in the ledger that holds an inherited
+element's (`InheritedDependencies` in the build owner), and are notified by the same path:
 
 - after each run of `provide`, a value whose `update_should_notify(old)` is `true` notifies its
   dependents, exactly as `InheritedBehavior::on_view_updated` does;

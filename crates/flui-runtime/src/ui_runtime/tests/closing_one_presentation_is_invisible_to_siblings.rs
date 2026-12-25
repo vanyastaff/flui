@@ -1,5 +1,6 @@
 use super::*;
 
+use flui_foundation::trail::Trail;
 use flui_interaction::{
     focus::{FocusManager, FocusNode},
     text_input::{TextInputError, TextInputHandle},
@@ -493,7 +494,7 @@ struct OwnershipBridge {
 }
 
 impl flui_semantics::platform::PlatformAccessibility for OwnershipBridge {
-    fn publish(&self, update: flui_semantics::TreeUpdate) {
+    fn publish(&self, update: &flui_semantics::TreeUpdate) {
         self.delegate.publish(update);
     }
     fn is_active(&self) -> bool {
@@ -1039,7 +1040,7 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
         .attach_root_widget_to_for_test(b, &SizedBox::square(30.0))
         .expect("B mounts");
     let agent = ui_runtime
-        .dev_agent_window(a)
+        .dev_agent_window(a, &Trail::new())
         .expect("agent window before close");
     let arena_calls = Rc::new(Cell::new(0));
     let arena_drops = Arc::new(AtomicUsize::new(0));

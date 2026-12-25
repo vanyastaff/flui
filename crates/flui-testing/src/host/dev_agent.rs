@@ -21,12 +21,14 @@ pub struct HeadlessDevAgent {
 }
 
 impl HeadlessDevAgent {
-    /// Take `hook` and attach it, as a runner does when its loop starts.
+    /// Take `hook` and attach it, as a runner does when its loop starts: `mark!` lines are in the
+    /// trail it is handed when the calling thread's subscriber has `flui_log::marks::layer`.
     #[must_use]
     pub fn attach(hook: impl DevAgentHook) -> Self {
         let hook: Box<dyn DevAgentHook> = Box::new(hook);
+        let trail = flui_log::marks::trail().unwrap_or_default();
         Self {
-            host: DevAgentHost::attach(AgentWindowSource::dev_agent(), [hook]),
+            host: DevAgentHost::attach(AgentWindowSource::dev_agent(), trail, [hook]),
         }
     }
 

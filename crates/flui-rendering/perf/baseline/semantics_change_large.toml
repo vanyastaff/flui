@@ -5,8 +5,9 @@
 [semantics_change_large]
 allocated_bytes = 1368
 allocations = 24
+canvases_measured = 0
 frames_produced = 0
-instructions = 164653
+instructions = 211139
 layers_produced = 0
 layers_reused = 0
 layout_mark_steps = 0
@@ -14,6 +15,7 @@ layout_passes = 0
 layout_roots = 0
 nodes_acquired = 0
 nodes_laid_out = 0
+nodes_measured = 0
 nodes_painted = 0
 reallocations = 0
 scene_ops = 0

@@ -1,9 +1,10 @@
 //! [`IconThemeData`] and [`IconTheme`] — ambient defaults for [`Icon`](crate::Icon).
 
 use std::fmt;
+use std::sync::Arc;
 
+use flui_foundation::CreationSite;
 use flui_painting::styling::{Color, Shadow};
-use flui_painting::typography::SharedSlice;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, InheritedView, impl_inherited_view};
 
@@ -61,7 +62,7 @@ pub struct IconThemeData {
     pub optical_size: Option<f64>,
 
     /// Shadows painted underneath the icon.
-    pub shadows: Option<SharedSlice<Shadow>>,
+    pub shadows: Option<Arc<[Shadow]>>,
 
     /// Whether to scale `size` by the ambient `MediaQuery` text-scale
     /// factor.
@@ -147,7 +148,7 @@ impl IconThemeData {
 
     /// Sets the `shadows` field.
     #[must_use]
-    pub fn shadows(mut self, shadows: impl Into<SharedSlice<Shadow>>) -> Self {
+    pub fn shadows(mut self, shadows: impl Into<Arc<[Shadow]>>) -> Self {
         self.shadows = Some(shadows.into());
         self
     }
@@ -199,16 +200,19 @@ pub struct IconTheme {
     data: IconThemeData,
     /// The single child subtree this node wraps.
     child: BoxedView,
+    site: CreationSite,
 }
 
 impl IconTheme {
     /// Wrap `child` in an `IconTheme` that provides `data` to all
     /// descendants.
     #[must_use]
+    #[track_caller]
     pub fn new(data: IconThemeData, child: impl IntoView) -> Self {
         Self {
             data,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 
@@ -257,4 +261,4 @@ impl InheritedView for IconTheme {
     }
 }
 
-impl_inherited_view!(IconTheme);
+impl_inherited_view!(IconTheme, site = site);

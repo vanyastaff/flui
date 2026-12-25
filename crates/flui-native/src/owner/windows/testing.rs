@@ -12,8 +12,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 
 use flui_foundation::DataTransferId;
 use flui_platform::transfer::data::{
-    DragTransport, DropFeedback, NullDragTransport, RepresentationIndex, TransferLimits,
-    TransferRequest,
+    DragTransport, DropConclusion, DropFeedback, NullDragTransport, RepresentationIndex,
+    TransferLimits, TransferRequest,
 };
 use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
 use flui_platform::{DisplayId, DisplaySnapshot, SystemPreferences};
@@ -24,10 +24,11 @@ use super::control::{
     OwnerWindow,
 };
 use super::{
-    ClassWindows, CreatedWindow, HostDisplays, HostDrag, WindowChrome, WindowClass, WindowHooks,
-    WindowInputs, WindowRef, WindowTexts, WindowsHost,
+    ClassWindows, CreatedWindow, HostDisplays, HostDrag, WindowBridges, WindowChrome, WindowClass,
+    WindowHooks, WindowInputs, WindowRef, WindowTexts, WindowsHost,
 };
 use crate::error::PlatformError;
+use crate::host::{Absent, Accessibility, WindowAccessibility, position};
 use crate::owner::OpenWindows;
 use crate::owner::app_delivery::AppDelivery;
 use crate::owner::notices::testing::NoNotices;
@@ -67,7 +68,9 @@ impl<C: ClassHooks> WindowsHost for QuietHost<C> {
             input: Rc::new(NoInputs),
             text: Rc::new(NoTexts),
             chrome: Rc::new(NoChrome),
+            accessibility: Rc::new(NoBridges),
             modal_loops: Rc::default(),
+            held_paints: Rc::default(),
         }
     }
 
@@ -110,6 +113,8 @@ impl ClassWindows for NoWindows {
     fn redraw_for_deadline(&self) {}
 
     fn paint_invalid(&self) {}
+
+    fn release(&self) {}
 
     #[cfg(feature = "single-instance")]
     fn shows_any(&self) -> bool {
@@ -168,15 +173,13 @@ impl Subscriber for NoPreferences {
 }
 
 impl OwnerPreferences for NoPreferences {
-    fn pending(&self) -> bool {
-        false
-    }
-
     fn retry_deadline(&self) -> Option<web_time::Instant> {
         None
     }
 
-    fn retry_if_due(&self) {}
+    fn saves_energy(&self) -> bool {
+        false
+    }
 
     fn broadcasts(&self) -> Rc<dyn Subscriber> {
         Rc::new(Self)
@@ -260,7 +263,7 @@ impl DragTransport for NoDrag {
 
     fn update_drop_feedback(&self, _id: DataTransferId, _feedback: DropFeedback) {}
 
-    fn conclude_drop(&self, _id: DataTransferId) {}
+    fn conclude_drop(&self, _id: DataTransferId, _conclusion: DropConclusion) {}
 }
 
 impl PlatformDragSource for NoDrag {
@@ -329,5 +332,14 @@ pub(crate) fn created_window() -> CreatedWindow {
         apartment: super::com_apartment::ComApartment::enter()
             .expect("the test thread enters its COM apartment"),
         drag: Rc::new(NoDrag),
+    }
+}
+
+/// Bridges no assistive technology reaches.
+pub(crate) struct NoBridges;
+
+impl WindowBridges for NoBridges {
+    fn open(&self, window: WindowRef) -> Rc<dyn WindowAccessibility> {
+        <Absent<position::Accessibility> as Accessibility<WindowRef>>::for_window(&window)
     }
 }

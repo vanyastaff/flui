@@ -4,12 +4,12 @@
 use super::PipelineOwner;
 
 impl PipelineOwner {
-    /// Turns off, or back on, the debug check that a pass which re-placed
-    /// moved semantics publishes what a whole-tree rebuild would. A test that
-    /// counts what a pass costs turns it off; every other test keeps it.
+    /// Turns off, or back on, the debug check that a pass which kept subtrees of the last
+    /// tree publishes what a walk of the whole tree would. A test that counts what a pass
+    /// costs turns it off; every other test keeps it.
     #[cfg(any(test, feature = "testing"))]
-    pub fn set_semantics_placement_check(&mut self, checks: bool) {
-        self.semantics_regions.set_checks_placement(checks);
+    pub fn set_semantics_full_walk_check(&mut self, checks: bool) {
+        self.semantics_regions.set_checks_full_walk(checks);
     }
 
     /// Returns whether semantics are enabled.
@@ -76,6 +76,7 @@ impl PipelineOwner {
                 recovery.run(|| owner.dispose());
                 recovery.retire(owner);
             }
+            self.semantics_regions.kept.clear();
             None
         } else {
             return;
@@ -251,9 +252,8 @@ impl PipelineOwner {
             }
             owner.set_device_pixel_ratio(self.device_pixel_ratio().get());
         }
-        // A tree assembled elsewhere has no containment known here, so the
-        // next pass assembles it whole.
-        self.semantics_regions.forget_containment();
+        // What is recorded of the last pass is of the replaced owner's nodes.
+        self.semantics_regions.kept.clear();
         let retired = std::mem::replace(&mut self.semantics_owner, owner);
         if self.semantics_enabled()
             && let Some(root) = self.root_id

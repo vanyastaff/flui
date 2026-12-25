@@ -268,7 +268,10 @@ fn each_session_dumps_to_a_file_of_its_own() {
     // Only a read of the tree dumps; it fails to match the empty app tree once it has.
     let read = |adb: &ScriptedAdb| {
         let mut lane = connected(adb);
-        let empty = flui_driver::protocol::tree::Tree::new(Vec::new(), false);
+        let empty = flui_driver::protocol::tree::Tree::new(
+            flui_driver::protocol::tree::Preorder::new(),
+            false,
+        );
         let _ = lane.read_tree(&placement(), &empty);
     };
     let first = scripted(true, true);
@@ -308,7 +311,8 @@ fn each_session_dumps_to_a_file_of_its_own() {
     );
     // Each dump of a session has a path of its own: a file an earlier dump left is never read.
     let mut lane = connected(&first);
-    let empty = flui_driver::protocol::tree::Tree::new(Vec::new(), false);
+    let empty =
+        flui_driver::protocol::tree::Tree::new(flui_driver::protocol::tree::Preorder::new(), false);
     let _ = lane.read_tree(&placement(), &empty);
     let _ = lane.read_tree(&placement(), &empty);
     let paths: Vec<String> = first

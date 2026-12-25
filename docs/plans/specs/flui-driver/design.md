@@ -33,7 +33,7 @@
    │ pixels (capture, baselines, predicates) · trace writer/replayer  │
    │ ┌──────────────┐ ┌──────────────────────────────────────────────┐│
    │ │ transport    │ │ Lane: windows · macos · x11 · wayland ·      ││
-   │ │ socket|bidi  │ │       android · ios_simulator · chrome       ││
+   │ │ socket|page  │ │       android · ios_simulator · chrome       ││
    │ │              │ │ (real input, OS a11y read, OS capture,       ││
    │ └──────┬───────┘ │  launch and process ownership)               ││
    └────────┼─────────┴──────────────────────────────────────────────┘┘
@@ -79,7 +79,7 @@ built (requirements R3), and Android and web drive no hook. ADR-0239 moves the s
 | Endpoint server, transports, launch contract, presented-frame capture | `flui-app` (`app::agent`) | The composition root owns windows, the raster lane and the platform; ADR-0239 |
 | Client: `Device`, transports, lanes, pixels, trace, reports | **`flui-driver`**, new, tier H between `flui-app` and `flui-cli`, published, Evolving `0.N` | It depends on `flui-protocol`, whose `client::Connection` `Device` implements, and has no edge to `flui-testing` and no `headless` feature (ADR-0400 §1). It never depends on `flui-platform` or `flui-app` |
 | CLI `flui drive …`, `flui mcp`, `flui inspect` | `flui-cli` | The `flui` binary is the user's entry point |
-| MCP adapter | `flui-driver`, feature `mcp` (`rmcp`) | Reused by `flui mcp` and testable without the CLI |
+| MCP adapter | `flui-driver`, feature `mcp`, its JSON-RPC written by hand | Reused by `flui mcp` and testable without the CLI; `rmcp` is async over tokio, and the client here blocks on threads |
 | Inspector | `tools/flui-inspector`, an application on the facade and `flui-driver` | Dogfoods FLUI (D10) |
 | Device scenarios | `tools/xtask/src/device/` (scenarios on `flui-driver`) | `cargo xtask device <check>` stays the entry point |
 
@@ -93,21 +93,24 @@ the tools and dev-dependencies only.
 
 ### Envelope
 
-NDJSON lines of at most 1 MiB on every byte transport. Binary payloads (captures) travel as
-separate length-prefixed frames announced by the result (`"blob": {"id", "bytes", "media"}`), so a
-PNG is never base64-inflated inside a JSON line. The BiDi transport carries blobs as base64 strings,
-since BiDi has no binary frame.
+NDJSON lines of at most 1 MiB on every byte transport. A binary payload (the pixels of a capture) travels as
+one length-prefixed frame right behind the line of the result that announces it (`"blob": {"id", "bytes",
+"media"}`), so an image is never base64-inflated inside a JSON line. Its first byte is zero, which no line
+begins with, so a reader tells the two apart (`flui_protocol::framing::FrameReader`) and one that wants no
+payload passes over it. A page's script takes strings, so there the frame is its base64, since a page has
+no binary frame either.
 
 ```text
-→ {"hello":{"token":"…","protocol":"0.5","client":"flui-driver/0.1.0"}}
-← {"hello":{"protocol":"0.5","app":{…},"capabilities":{…}}}
-→ {"id":7,"method":"element.locate","params":{…}}
+→ {"hello":{"token":"…","protocol":"0.70","client":"flui-driver/0.1.0"}}
+← {"hello":{"protocol":"0.70","epoch":"3k7f2m9","app":{…},"capabilities":{…}}}
+→ {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}   (another run answers `stale`)
 ← {"id":7,"result":{…}}            | {"id":7,"error":{"code":…,"message":…,"retry":…,"effect":…}}
+→ {"cancel":7}                             (nobody waits for request 7: it does not run if it had not begun)
 ← {"event":"window.frame","params":{…}}   (only after events.subscribe)
 ```
 
-The shape is BiDi's (`id`/`method`/`params`; result or error; events by name), which the web lane
-speaks anyway. It is not JSON-RPC 2.0: MCP's JSON-RPC lives only in the `flui mcp` adapter. Errors
+The shape is WebDriver BiDi's (`id`/`method`/`params`; result or error; events by name).
+It is not JSON-RPC 2.0: MCP's JSON-RPC lives only in the `flui mcp` adapter. Errors
 keep ADR-0080's object, and ADR-0238 adds four codes:
 
 - `ambiguous`: carries `candidates`, the first 10 outlines.
@@ -121,9 +124,9 @@ An older reader still reads every new code as `platform` (ADR-0095 versioning ru
 
 ### The method table
 
-The names, groups and tiers below are ADR-0403's, built in protocol 0.43. The names of `flui mcp`'s
-seven hand-written tools and the reads of ADR-0403 §6 are not built (`docs/gaps.md`); a type or a
-test this spec cites as evidence is spelled as the code spells it.
+The names, groups and tiers below are ADR-0403's, built in protocol 0.43, and since 0.55 the tools of
+`flui mcp` are read from the table too. The reads of ADR-0403 §6 came with 0.67; a type
+or a test this spec cites as evidence is spelled as the code spells it.
 
 ```rust
 // flui-protocol::method
@@ -155,7 +158,7 @@ placed by that record's procedure.
 | session | subject | `session.attach`, `session.capabilities`, `session.close` (D) |
 | app | subject | `app.launch` (D); `app.reload` (the supervisor, ADR-0401); `app.build`, `app.config` (A) |
 | window | subject | `window.list`, `window.placement`, `window.environment`, `window.snapshot`, `window.screenshot`, `window.rendered_screenshot`, `window.announcements` (A) |
-| element | subject | `element.locate`, `element.actionability`, `element.perform_action` (A); `element.tap`, `element.double_tap`, `element.long_press`, `element.drag_to`, `element.fling`, `element.swipe`, `element.pinch`, `element.scroll_into_view`, `element.scroll_until_visible`, `element.type_text`, `element.press_keys` (A on the synthetic and semantic paths: the agent locates, checks actionability at each frame boundary and injects in the turn the check passed (ADR-0400 §2); D on the `os` path: locate → actionability → `input.perform_actions` → observe) |
+| element | subject | `element.locate`, `element.locator`, `element.actionability`, `element.perform_action` (A); `element.tap`, `element.double_tap`, `element.long_press`, `element.drag_to`, `element.fling`, `element.swipe`, `element.pinch`, `element.scroll_into_view`, `element.scroll_until_visible`, `element.type_text`, `element.press_keys` (A on the synthetic and semantic paths: the agent locates, checks actionability at each frame boundary and injects in the turn the check passed (ADR-0400 §2); D on the `os` path: locate → actionability → `input.perform_actions` → observe) |
 | input | instrument | `input.perform_actions` (D: chooses the path); `input.inject` (A, synthetic); `input.journal`, `input.release_actions` (A) |
 | events | instrument | `events.subscribe`, `events.unsubscribe` (A) |
 | clock | instrument | `clock.set` (A; ADR-0176's operation) |
@@ -168,9 +171,10 @@ placed by that record's procedure.
 | os | lane | `os.snapshot`, `os.compare_projection`, `os.perform_actions`, `os.screenshot` (L) |
 | device | lane | `device.list`, `device.create`, `device.boot`, `device.wipe`, `device.shutdown` (L) |
 | layout | reserved | `layout.facts`, `layout.snapshot` (A); `layout.expect`, `layout.expect_snapshot`, `layout.annotated_screenshot` (D) |
-| pixels, baseline, trace, report, explore | reserved | `pixels.expect_baseline`, `pixels.check`; `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write`; `explore.run`, `explore.shrink` (D) |
+| pixels, baseline, trace, report | reserved | `pixels.capture` (a capture the app answered, as a trace names it), `pixels.capture_stable`, `pixels.expect_baseline`, `pixels.check`; `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write` (D) |
 
-`window.screenshot` is the presented frame and `window.rendered_screenshot` the layer tree
+`window.screenshot` is the last presented frame's image (ADR-0472) and
+`window.rendered_screenshot` the layer tree
 rendered again; the lane's capture is `os.screenshot`. An examination group's rows share one
 output type, and one that must drive the app to judge it acts. A reserved group joins
 ADR-0403's table of groups, with its kind, in the record that lands its first row. The names
@@ -229,16 +233,22 @@ pub enum Condition {
 pub enum Expectation { Name(TextMatch), Value(TextMatch), State(StateFilter), Count(u32), Focused }
 pub struct WaitOutcome { pub end: WaitEnd, pub frames: u64, pub observation: Observation,
                          pub unsettled: Vec<UnsettledCause> }   // pending frame, transient callbacks, timers, images
-pub struct InspectNode { pub id: InspectId, pub type_name: String, pub properties: Vec<Property>,
-                         pub rect: Option<Rect>, pub links: Links, pub children: Vec<InspectNode>,
-                         pub omitted_children: u32 }
+pub struct InspectNode { pub id: InspectHandle, pub kind: String, pub fields: Vec<InspectField>,
+                         pub rect: Option<LogicalRect>, pub shown: Option<InspectShown>,
+                         pub links: Vec<InspectHandle>,
+                         pub omitted_children: u32 }   // in a `Preorder`: one list, each node with its depth
+pub struct InspectShown { pub rect: LogicalRect, pub visible: Option<LogicalRect>,
+                          pub opacity: f64, pub order: u32 }   // in the window, after its last frame
+pub struct InspectReading { pub nodes: Preorder<InspectNode>, pub truncated: bool,
+                            pub frame: Option<u64> }   // the last frame in it, as `window.frame` numbers it
 pub struct Screenshot { pub source: CaptureSource, pub width: u32, pub height: u32,
                         pub scale: f64, pub frame: Option<u64>,
-                        pub region: Option<LogicalRect>, pub blob: BlobRef }
+                        pub region: Option<LogicalRect>, pub blob: BlobRef,
+                        pub pixels: Pixels }   // RGBA8 in process; not in the JSON
 ```
 
 `Node` gains `identifier` (schema 0.5). `Tree` stays ADR-0080's. `outline` stays the agent-facing
-snapshot (`- button "Increment" [ref=e12] …`); refs are `ElementRef`s written `w3/e12` when a
+snapshot (`- button "Increment" [ref=e12] …`, `ref=e12@7f2m` where a front end shows it, ADR-0502); refs are `ElementRef`s written `w3/e12` when a
 session spans windows.
 
 ## Inside the app (ADR-0239)
@@ -291,9 +301,11 @@ or cancels them when that lease ends (the connection closes or the window does, 
 A bounded ring per window (default 4096 entries) of delivered input, written by an input tap
 (ADR-0215 `InputTap`) the agent installs. Each entry holds sequence, device class, kind, logical
 position, timestamp and whether the driver injected it. `input.journal{since}` and `input.entry_added` events
-read it. OS-path actions observe through it (R13): after `os.perform_actions`, the driver waits up to the
-action timeout for journal entries matching kind, device and position (within one device pixel
-after the mapping in "Coordinates"). Match is `ran`; no match is `may_have_run` with what was seen.
+read it, and `input.journal` counts every input of each kind the platform ever delivered to the
+window and the text it typed there, in UTF-16 code units, the text it writes into a field itself
+included. OS-path actions observe through those counts (R13): the driver reads them before the first
+event and has the app hold a `wait.until` over `Condition::Input` and `Condition::Typed` until each
+has grown by what was sent. All of it is `ran`; less is `may_have_run` with what arrived.
 Gesture-arena `Decision` rows from the same tap feed the inspector timeline.
 
 ### Trees
@@ -308,12 +320,15 @@ Gesture-arena `Decision` rows from the same tap feed the inspector timeline.
 All three trees are walked through ADR-0242's `InspectTree` and answer the owned `Inspect`
 snapshot, so every property arrives typed:
 
-- `inspect.widget_tree`: the element tree implements `InspectTree`. Each node reports its view kind,
-  key, element kind (`debug_kind`), lifecycle state, the linked render id, the creation site, and
-  the fields of `View::inspect` when the view describes itself.
+- `inspect.widget_tree`: the element tree and the lists that build their rows as they scroll into
+  view, one tree through `InspectTree`. Each node reports its view kind and the module that declares
+  it, key, element kind (`debug_kind`), lifecycle state, the linked render id, the line that made it,
+  the line its type is written on, and the fields of `View::inspect` when the view describes itself.
 - `inspect.render_tree`: the render tree's `InspectTree` replaces `PipelineOwner::debug_diagnostics_tree`.
   It reports constraints, size, offset, dirty flags and the linked semantics node, with the render
-  object's own `Inspect` fields.
+  object's own `Inspect` fields, and where the window shows the object
+  (`InspectNode::shown`): its box and the part of it no clip cuts away, its opacity, and its place
+  in the paint order, so a client finds what lies under a point of a picture without a round trip.
 - `inspect.layer_tree`: the layer tree's `InspectTree`, which `flui_layer::testing::inspect` builds on.
 
 Ids are `InspectId`s with a kind prefix (`v`, `r`, `l`) and the generational slot of the tree's
@@ -350,16 +365,14 @@ earlier bounds, and repeats until the action timeout (Playwright's actionability
 
 ### Presented-frame capture
 
-`window.screenshot{window, region?}` arms a one-shot request in the window's raster lane. The
-next present copies the surface texture into a staging buffer before `present()`. The engine
-already configures surfaces with `COPY_SRC` when the adapter allows (`renderer.rs:688`). The
-buffer is read asynchronously off the frame path and answered with the frame id. When the
-surface lacks `COPY_SRC`, the engine renders that frame's layer tree a second time into an
-offscreen target of the surface's size and format, and the answer says `source: rendered`, never
-`presented`. An occluded or minimized window that presents nothing answers `timeout` with the
-reason. `window.rendered_screenshot` re-renders the last committed layer tree offscreen on request; it is
-the headless source too (`HeadlessRenderer`). No capture blocks a frame: one pending request per
-window, and a second one gets `busy`.
+`window.screenshot{window, region?}` copies the window's retained image, the working image of the
+last presented frame, without drawing a frame, as
+[ADR-0472](../../../adr/ADR-0472-a-window-snapshot-is-a-ticketed-copy-of-its-retained-image-answered-once-on-the-owners-thread.md)
+decides. A hidden or minimised window answers the same way. Each window has four requests
+pending at most; a fifth answers `busy`. A window with no retained image draws one frame that
+keeps it and answers then; a map that does not complete answers `timeout`. The headless host
+answers `not_supported`. `window.rendered_screenshot` waits on a later record.
+The pixels cross the connection as they are, rows of RGBA8 (`image/x-rgba8`); a client that wants a PNG writes it.
 
 ### Snapshot delta
 
@@ -396,7 +409,9 @@ Between `perf.start` and `perf.stop` the agent keeps, per presented frame, its `
 - input-to-present latency: the input's routing to the platform's showing of the frame that carried it, split into
   input delay (routing to the start of that frame), processing (that frame's build, layout
   and paint) and presentation delay (submit to showing), INP's three phases;
-- the worst N frames with their phases and the `perf.tag` states active during them.
+- the worst N frames with their phases and the `perf.tag` states active during them;
+- the N views whose own builds took the longest: builds, skips, causes, place of creation and what
+  keeps each from being skipped (ADR-0448 §4).
 
 `perf.expect` on a real device runs the span `iterations` times (default 5) and judges the median
 of the per-iteration percentiles.
@@ -411,7 +426,7 @@ virtual time has no latency.
 `recording.start{layers}` installs the ADR-0215 recording tap (input layer) and, where the build
 carries `flui-native`'s `native-capture`, the native capture hook (native layer). Rows stream to
 the driver as `recording.row` events. `recording.stop` ends the recording with its `End` row. Privacy
-follows ADR-0215 §5: text is redacted unless `keep_text` is set.
+follows ADR-0215 §5: text, and the keys that spell it, are redacted unless `keep_text` is set.
 
 ### Transports and launch contract
 
@@ -421,12 +436,12 @@ follows ADR-0215 §5: text is redacted unless `keep_text` is set.
 | macOS, Linux | Unix socket in a `0700` directory (existing) | env |
 | iOS Simulator | Unix socket on the host filesystem (the simulator shares it) | `SIMCTL_CHILD_FLUI_AGENT_*` env on `simctl launch` |
 | Android | abstract Unix socket `@flui-agent-<random>` (`interprocess` namespaced name); host side `adb forward tcp:0 localabstract:…` bound to 127.0.0.1 | intent extras `flui.agent.endpoint`, `flui.agent.token` on `am start`, read by the Android runner through the Java view (ADR-0237) |
-| Chrome | BiDi: the driver adds a preload script that installs the launch object (the export's name as the endpoint, and the token) before the wasm starts. The web runner exports `__flui_agent` as `{ version, connect(onLine) }`; the driver connects with a BiDi channel as `onLine`, so each line comes back as a `script.message`, and sends each line with `send` on the connection `connect` answered (`script.callFunction`) | the preload script; no URL parameter carries the token |
+| Chrome | the driver adds a script that installs the launch object (the export's name as the endpoint, and the token) in each new document of the app's origin before the wasm starts. The web runner exports `__flui_agent` as `{ version, connect(onLine) }`; the driver connects with a function that reports each line through a DevTools binding, and sends each line with `send` on the connection `connect` answered (`Runtime.callFunctionOn`), over two pipes nobody else holds (ADR-0531) | the preload script; no URL parameter carries the token |
 | Headless | none: `flui_testing::Headless` calls the runtime's agent in-process; `flui-driver` has no headless lane (ADR-0400 §1) | — |
 
 `FLUI_AGENT_EXIT_ON_DISCONNECT=1` (env or extra) makes a launched app exit when its driver's
 connection closes. Together with OS-level ownership (a Windows job object with kill-on-close,
-Linux `PR_SET_PDEATHSIG`, a process group elsewhere, `am force-stop`, `simctl terminate`), this
+a process group ended by a keeper on Unix, `am force-stop`, `simctl terminate`), this
 ends a launched app when the driver dies (F2). An attached app never gets the flag.
 
 **Builds.** The agent compiles under `cfg(any(debug_assertions, feature = "driver"))` in
@@ -452,14 +467,14 @@ fn increments<C: Connection>(t: &mut Tester<C>) {
 flui::testing::scenarios! { root: counter, window: WindowSpec::phone(), [increments] }  // headless tests, and `each`
 
 // a crate's `device` target: the same functions against a launched app, through `each`
-let mut t = Tester::attach(Device::launch(Launch::executable(exe))?, spec)?;  // or Launch::cargo_example
+let mut t = Tester::attach(Device::launch(Launch::executable(exe))?, spec);  // or Launch::cargo_example
 increments(&mut t);
 ```
 
 The headless `#[test]` that `scenarios!` makes mounts its root with `Tester::mount_in` over
 `flui_testing::Headless`; `flui-driver` is not involved. Captures and baselines (`screenshot`,
 `expect_baseline`) join with the pixels task (FD10). The handle-chaining front end this spec first
-described (`Driver`, `Window`, `Element`, `ElementLocator`, `expect`, `expect_soft`,
+described (`Driver`, `Window`, `Element`, `ElementLocator`,
 `Launch::headless`) is replaced by this shape, and task TP18 of
 [the testing-platform spec](../testing-platform/tasks.md) deletes it.
 
@@ -480,8 +495,9 @@ described (`Driver`, `Window`, `Element`, `ElementLocator`, `expect`, `expect_so
   default and never a client-side poll loop. `Tester::checks` collects soft failures into the
   `Tester`'s report.
 - `Tester::attach(device, spec)` takes a `WindowSpec` (size, platform convention, scale, safe
-  area). A `Device` checks its window against it and refuses another with
-  `TestError::WindowMismatch`: a scenario fixes its window (F9).
+  area). It checks the window's placement against it and refuses another with
+  `TestError::WindowMismatch`: a scenario fixes its window (F9). `Tester::try_attach` returns the
+  error, and a spec that names no platform convention is met by a window of any.
 - `Launch` describes the target and artifact (exe, `.app`, `.apk`, wasm bundle). It has no headless
   view factory: a headless run is `Tester::mount`. Building is not the driver's business:
   `flui drive launch` and the xtask scenarios use `flui-cli`'s per-target build pipeline.
@@ -507,8 +523,8 @@ pub trait Connection {
 ```
 
 Below it `Device` has two transports: `SocketConnection` (NDJSON plus blob frames over
-`interprocess`, or over the `adb`-forwarded TCP loopback) and `BidiConnection`
-(`script.callFunction` and `script.message`, with the Chrome lane). A `Device` has a real clock, so
+`interprocess`, or over the `adb`-forwarded TCP loopback) and `PageConnection`
+(the page's export through the DevTools protocol, with the Chrome lane). A `Device` has a real clock, so
 it is not a `VirtualClock`. There is no `headless` feature and no in-process lane in
 `flui-driver`: `flui_testing::Headless` and `flui_app::testing::AppRun` implement the same trait
 over the agent's own conversation (`flui_runtime::agent::Session`, which `flui-runtime` admits to
@@ -545,7 +561,7 @@ session asks for it (`InputPolicy { prefer: Os, .. }`, `--via os`, or a scenario
    - Windows: `WH_MOUSE_LL` / `WH_KEYBOARD_LL` hooks on a guard thread; an event is the lane's
      only when it carries `LLMHF_INJECTED`/`LLKHF_INJECTED` and the lane's tag in its extra
      information, so another program's injected input ends a run too. Touch and pen come as raw
-     input from the digitizers, which a device sends and the lane's synthetic device does not. A
+     input that names its device: the synthetic one the lane made is its own, any other the person's, and none is injected input. A
      hook procedure posts what it saw to its own thread's queue, so no trampoline holds the state;
    - macOS: a listen-only session `CGEventTap`; an event is the lane's only with the private source
      state, the lane's tag as its user data and the driver's `kCGEventSourceUnixProcessID`, and a
@@ -560,7 +576,7 @@ session asks for it (`InputPolicy { prefer: Os, .. }`, `--via os`, or a scenario
      device is admitted only guarded, as the shared desktop is (`os_input::admit`);
    - iOS Simulator and Chrome headless: isolated, no guard needed.
 
-   The first foreign event makes the lane stop before its next event, `release_all`, and end the
+   The first foreign event makes the run stop, in the middle of a pause too, `release_all`, and end the
    run *cannot verify* with `interrupted_by_user` (F11). A lane with no guard on a shared desktop
    refuses OS input with `not_supported{capability: "user_activity_guard"}` and names the
    isolation mode to use.
@@ -610,12 +626,12 @@ event is sent.
 | Lane | Real input | OS accessibility read | OS capture | Process |
 |---|---|---|---|---|
 | windows | `SendInput` (mouse, keys, `VK_PACKET` text); `InjectSyntheticPointerInput` (touch, pen); TSF IME through the target's text store is out of the lane's reach, so IME uses `input.inject`. The safety checks are ported from desktop-mcp (`input/{mod,device}.rs`): the input desktop, foreground, window under each point, physical state, shell hotkeys and Sticky Keys, held-input recovery | UIA through the `windows` crate, the role table from `tools/xtask/src/device/uia_role_table.rs` (`lane::windows::roles`) | Windows Graphics Capture through the `windows` crate, window-scoped | `CreateProcess` in a kill-on-close job |
-| macos | `CGEventPostToPid` from a private, tagged event source (mouse, keys, scroll in points) via `objc2-core-graphics`; a pen is refused while the AppKit host reads tablet events as the mouse | AX via `objc2-application-services` (`AXUIElement`), replacing `macos-ax-client.swift` | ScreenCaptureKit window capture from macOS 14, the framework loaded by name through the Objective-C runtime since FLUI runs on releases without it, replacing `screencapture -l` | a process group of its own (`process_group(0)`, on every Unix host), killed whole with the session |
-| x11 | XTEST (`x11rb`): keys by the server's keymap, a character on no key through a spare key mapped for the text; touch and pen refused | AT-SPI (`atspi`), the role table `lane::atspi::roles` | `GetImage` on the window | process group plus `PR_SET_PDEATHSIG`, from a thread the session keeps |
-| wayland | libei (`reis`) from a compositor's EIS socket or the RemoteDesktop portal (asked over zbus); keys and text through EI's text interface; portal refusal is cannot-verify | AT-SPI | none: the ScreenCast portal's PipeWire stream needs a C library no Linux build links (`docs/gaps.md`) | same as x11 |
+| macos | `CGEventPost` into the session (mouse, scroll in points, the repeats of a held key and the release after them) and `CGEventPostToPid` (every other key event) from a private, tagged event source via `objc2-core-graphics`; a pen is refused while the AppKit host reads tablet events as the mouse | AX via `objc2-application-services` (`AXUIElement`), replacing `macos-ax-client.swift` | ScreenCaptureKit window capture from macOS 14, the framework loaded by name through the Objective-C runtime since FLUI runs on releases without it, replacing `screencapture -l` | a process group led by the driver's keeper (`launch::tree`, on every Unix host), killed whole with the session and with the driver's process |
+| x11 | XTEST (`x11rb`): keys by the server's keymap, a character on no key through a spare key mapped for the text; touch and pen refused | AT-SPI (`atspi`), the role table `lane::atspi::roles` | `GetImage` on the window | same as macos |
+| wayland | libei (`reis`) from a compositor's EIS socket or the RemoteDesktop portal (asked over zbus); keys and text through EI's text interface; portal refusal is cannot-verify | AT-SPI | none: the ScreenCast portal's PipeWire stream needs a C library no Linux build links (`docs/gaps.md`) | same as macos |
 | android | `adb shell input`: a contact held between events through `motionevent` on the touch screen or the mouse (primary button only), keys sent at their release as `keyevent` or `keycombination`, printable ASCII as `input text`, a scroll as `input mouse scroll` in detents; one pointer and no hover, so a second contact is refused. A pen goes through a `uinput` device the lane registers and syncs with (`uinput -` reading JSON lines). `uinput` without root works only on some devices, so it is a probed capability (`uinput_device`): the probe registers, syncs and removes a test device once per session, and the pen answers `not_supported` where it fails; a touchpad's gesture goes through no OS lane (`steps::os_events` refuses it). Which `input` commands exist is read from the device's usage. The app's window (the focused window's frame, by its hash, on the default display) and the display's rotation come from `dumpsys window`, which pauses no accessibility service | `uiautomator dump`, matched to the app's own tree by structure, role (the class table `lane::android::roles`), content description, toggled state where the app's read reports it, enabled state and bounds, since `accesskit_android` sets no `viewIdResourceName`; the tree is read only while no accessibility service runs, on a device or an emulator, since the dump suspends every service; no activation, since UI Automator performs no action (recorded in `docs/gaps.md`) | `exec-out screencap` raw, cut to the window; a pixel format other than RGBA or RGBX is captured again with `-p` and decoded | `adb install`, `am start -W` with extras, `adb forward tcp:0 localabstract:…`, `am force-stop` and the forward removed when the lane ends |
 | ios_simulator | none (D23): every input event is refused as `not_supported` naming `ios_simulator_hid`, with the Xcode and runtime, before anything is sent, until a supported channel exists | AX via `objc2-application-services` on the Simulator's window (Simulator.app, DeviceHub from Xcode 27), which bridges the iOS app's elements under a group that is the device's screen; the window found by its title among the windows on screen and taken by an allow-list every host goes through (the one naming the device's UDID, whatever the others name; else the one naming no UUID, only while no other listed simulator shares the title; any other UUID never; two naming the UDID, or two naming none, refused), the screen among every group within ten levels (an `iOSContentGroup` first, else the shallowest of the app's window's shape), each element's frame placed on the window by the screen's scale, and the elements matched to the app's own tree by role (the trait table `lane::ios_simulator::roles`), label, state and bounds, an ambiguity refused; activation through `AXPress`; the client shared with the macOS lane (`lane::ax`) | `simctl io <udid> screenshot`, its file length and declared size checked against the window before decoding | `simctl install`, `simctl launch --terminate-running-process` with the endpoint and token as `SIMCTL_CHILD_` launch values, `simctl terminate` when the lane ends |
-| chrome | BiDi `input.performActions` (trusted input: mouse, pen, touch, wheel, keys), one command of one instant action an event; IME through `goog:cdp.sendCommand` `Input.imeSetComposition`/`insertText`, the one lane that composes | none yet: the canvas mirrors its tree as an ARIA DOM, which the lane does not read; Chrome's accessibility tree over it (`Accessibility.getFullAXTree` through `goog:cdp`) is where it would | `browsingContext.captureScreenshot` clipped to the canvas | ChromeDriver from `CHROMEDRIVER` (or `CHROMEWEBDRIVER`'s directory) or a cached copy whose SHA-256 matches its record, fetched from Chrome for Testing only when the launch allows it; Chrome always headless; the page served by a loopback server of the lane's own |
+| chrome | the DevTools input domain (trusted input: mouse, pen, touch, wheel, keys), an event at a time from the lane's own record of what is held; IME through `Input.imeSetComposition`/`insertText`, the one lane that composes | none yet: the canvas mirrors its tree as an ARIA DOM, which the lane does not read; Chrome's accessibility tree over it (`Accessibility.getFullAXTree`) is where it would | `Page.captureScreenshot` clipped to the canvas | the Chrome of the host (`FLUI_CHROME` names another), always headless, in a profile of its own, over `--remote-debugging-pipe`; the page served by a loopback server of the lane's own |
 
 ### Determinism of OS lanes
 
@@ -627,7 +643,7 @@ Three rules come from what the interaction work measured.
 - **Single-step moves.** A lane sends every `pointerMove` as one step to its destination,
   separated from the next action by an explicit `pause`. A gesture's path is a sequence of such
   steps generated by the driver, never a single multi-step move left to the OS or browser to
-  interpolate. Chrome interpolates multi-step BiDi moves, which made recordings vary between runs.
+  interpolate. ChromeDriver interpolated multi-step moves, which made recordings vary between runs.
 - **Replay fidelity per lane.** `LaneCapabilities::fidelity` says what a lane reproduces exactly.
   It is recorded in the trace header (ADR-0241) and decides what replay and golden holds compare:
 
@@ -687,11 +703,11 @@ A trace is a directory `<name>.flui-trace/`:
 - `evidence/<sha256>.<png|json>`: content-addressed, so a repeated tree snapshot costs nothing.
 
 ```text
-{"flui_trace":1,"protocol":"0.5","target":{"kind":"windows","backend":"win32","app":"interaction_gallery","profile":"debug"},"started_unix_ms":…,"privacy":"redact"}
+{"flui_trace":2,"protocol":"0.5","target":{"kind":"windows","backend":"win32","app":"interaction_gallery","profile":"debug"},"started_unix_ms":…,"privacy":"redact"}
 {"command":{"seq":1,"t_ms":0,"method":"element.tap","params":{"target":{"locator":{…}},"via":"os"}}}
 {"result":{"seq":1,"t_ms":41,"ok":{"via":"os","effect":"ran","observed":{…}},"evidence":["evidence/9f…json"]}}
 {"event":{"t_ms":42,"name":"window.frame","params":{"frame":118}}}
-{"gap":{"rows":3,"reason":"evidence_budget"}}
+{"gap":{"rows":3,"reason":"evidence_lost"}}
 {"end":{}}
 ```
 
@@ -702,13 +718,18 @@ with `end`, and a crash leaves an incomplete trace that readers report as such (
 Modes: `off`, `on`, `retain_on_failure` (written in place, removed when the report passes; a
 `cannot_verify` run keeps it).
 
-- `trace.replay(trace, target)` re-issues the commands and compares each result with the recorded
-  one modulo volatile fields: handles renumbered by first appearance, times, frame ids. Evidence is
-  compared through `pixels` with the trace's recorded tolerances. It answers a divergence report
-  (first divergent seq, expected against actual).
-- `trace.codegen(trace)` emits a Rust test using the API above: locators become `Locator`
-  builders, waits become `expect`/`wait`, and captures become `expect_baseline` with the trace's
-  evidence as the new baseline.
+Text is redacted unless `keep_text` is set, and the captures that show it are left out and counted
+(`withheld`) unless `keep_captures` keeps them alone (ADR-0241 §4).
+
+- `trace::replay(trace, target)` re-issues the commands and compares each result with the recorded
+  one modulo volatile fields: times, frame ids and tree revisions. The names a run mints (handles, the numbers of
+  recordings and subscriptions) are paired by first appearance. It answers a divergence report
+  (first divergent seq, expected against actual); captures and events are not compared
+  (ADR-0241 §6).
+- `trace::codegen(trace)` emits a Rust test, a scenario over `flui_testing`'s `Tester`: locators become
+  `find` calls, an element named by handle becomes the locator the trace holds beside it (ADR-0497),
+  checks become assertions, and what cannot be written, a capture among it, is a marked
+  comment (ADR-0241 §7).
 
 ### Accessibility audit
 
@@ -854,24 +875,33 @@ A green parity table is then a set of reports, not a set of claims.
 
 ### Exploration
 
-`explore.run{window, seed, steps | budget, paths, invariants}` is composed in the driver from
-public methods, so it works on every target:
+`flui_driver::Explore` (built, FD22) starts an app, takes steps in it that nobody wrote until something
+that must hold does not, and answers the shortest list of steps found that fails the same way. It is
+composed from public methods, so it works on every target:
 
-- a `ChaCha8Rng` from the seed picks the next step among the actionable elements of the current
-  snapshot, weighted by role: tap, long press, drag, scroll, text into text fields, key chords,
-  back;
-- the input path is the session's (synthetic by default);
-- after each step the invariants are checked:
-  - no contained frame failure or panic report;
-  - no visible enabled element `not_actionable` other than `covered_by` another app node;
-  - semantics consistent: unique ids, parent and child links agree, finite bounds;
-  - no driver-injected contact or key still held.
+- **the next step** is one the screen offers, drawn by `Mix`'s weights: tap, double tap, long press,
+  swipe, drag to another element, text into a text field, a key chord. What a step reached
+  (`app.trail`) decides what is tried first and when to start the app again, and the way back to a
+  screen, or to a state of one, with something left to try is the one that led there;
+- **the input path** is the session's (synthetic by default);
+- **what must hold** after each step:
+  - the app runs, answers, and contained no failure;
+  - no input is left held;
+  - the tree names each element once (that parents and children agree is the shape it is sent in);
+  - the control a step is aimed at takes the press it offers, unless something covers it. The others of the
+    screen are looked at when a step is aimed at them, and all at once by the screen audit;
+  - the conditions the test names, of a screen (`Explore::holds`) or of how the app changes in a run
+    (`Explore::holds_throughout`);
+- **shortening** first sees the list fail again, then takes runs of steps out while it still fails in a
+  fresh start, and makes the steps that are left plainer, within a budget of runs. A step names its
+  element by a locator, never by a point. The answer says how often the short list failed when it was
+  run again;
+- **what is kept** is the steps, as data or as a Rust test (`Found::to_test`). The seed repeats a search
+  only on an unchanged app;
+- leaving the app is excluded by `Explore::stay_within`, and an element that must not be touched by
+  `Explore::avoid`, which holds before every step, those that shorten or replay a failure included.
 
-The trace is always on. On a failure, `explore.shrink` delta-debugs the action list: it removes
-chunks and replays from a fresh launch, keeps a shorter list only while it still fails the same
-invariant, and stops at a 1-minimal list or a replay budget. The report names the seed, the
-invariant and the minimal trace. Navigation away from the app (system back on the last route,
-links) is excluded by a configurable `stay_within` predicate.
+`flui drive explore` runs it over a project's application, and a run with an agent serves it as `app.explore`.
 
 ### Reports (R34)
 
@@ -903,40 +933,58 @@ becomes a cannot-verify check, never a failure.
   target, pid). The token itself lives in a `0600` file beside it, never in the JSON or argv.
   Later commands read it (R30). Output follows flui-cli's policy (`--json`, `--quiet`,
   documented exit codes 0/1/2 for checks).
-- **MCP:** `flui mcp` runs the `flui-driver` `mcp` adapter over stdio, `rmcp` at MCP 2026-07-28.
+- **MCP:** `flui mcp` runs the `flui-driver` `mcp` adapter over stdio, at MCP 2026-07-28 and the
+  handshake revisions before it (ADR-0421 §10).
   Each method in `METHODS` has a `tier`: `Core`, or one of the capability groups. Tools are
-  listed in `METHODS` order, each named for its method (`group_member`, ADR-0403 §7), with input
-  and output schemas from `schemars` and annotations from `EFFECT` (ADR-0080's widened error
-  branch stays).
-  - **Core (13, listed by default):** `app_launch`, `session_close`, `window_list`,
-    `window_snapshot`, `element_locate`, `element_perform_action`, `element_tap`,
-    `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `wait_until`,
-    `window_screenshot`, `audit_screen`. Acting tools answer a snapshot delta by default.
-  - **Groups (`--caps a,b`):** `control` (`session_attach`, `session_capabilities`,
+  listed in `METHODS` order, each named for its method (`group_member`, ADR-0403 §7), with its input
+  schema from `schemars` and annotations from `EFFECT`. One whose answer holds elements writes them as
+  lines within a budget; any other has an output schema and structured content (ADR-0486).
+  - **Core (listed by default):** `window_log`, `window_list`, `window_snapshot`, `element_locate`,
+    `element_perform_action`, `element_tap`, `element_type_text`, `element_press_keys`,
+    `element_scroll_into_view`, `wait_until`, `window_screenshot`, and `session_close` and
+    `audit_screen` once the driver composes them (`docs/gaps.md`). Acting tools answer a snapshot
+    delta by default.
+  - **Groups (`--caps a,b`):** `control` (`app_launch`, `session_attach`, `session_capabilities`,
     `app_reload`, `window_placement`, `wait_frames`, `wait_settled`, `clock_set`,
-    `overlay_show_build_status`, and `app_build`, `app_config` and `window_environment` when
-    they exist), `input` (`input_perform_actions`, `input_inject`, `os_perform_actions`, the
+    `overlay_show_build_status`, `app_build`, `app_config`, `window_environment`), `input`
+    (`input_perform_actions`, `input_inject`, `os_perform_actions`, the
     other gestures), `inspect`, `pixels`, `record` (with `trace_*`), `perf`, `audit`, `explore`,
     `layout` (assertions, snapshots, annotated screenshots) and `vision` (coordinate targets and
     `os.screenshot`, as Playwright MCP gates coordinate tools).
 
   Tool failure is `isError` with the error object; protocol failure is a JSON-RPC error. A
-  screenshot returns image content plus `Screenshot`. The adapter keeps no handle state: refs
-  are `w3/e12` strings the app validates. A test checks that the core set stays at 13 tools or
-  fewer and that every method belongs to exactly one tier.
+  screenshot returns image content plus `Screenshot`. Refs are `w3/e12@7f2m` strings: the adapter
+  refuses one of another run of the app and keeps no record of what it showed (ADR-0502), and the app
+  validates the handle. `with_no_flag_the_core_methods_are_the_tools` holds the core list and its size, and a
+  method belongs to exactly one tier by the type of its column.
 
-  **The adapter's design is open and owed its own decision record**, written with the task
-  that builds it (tasks.md, the CLI and MCP task, "Open design"). The paragraph above is
-  ADR-0238 §9's shape under ADR-0403's names; it does not say what `flui mcp` and a
-  one-command `flui drive` do with state a call leaves on a connection that can end before
-  the caller's next call, which tools reach beyond the app, which MCP revisions are served, or
-  how events reach a client.
+  What `flui mcp` and a one-command `flui drive` do with state a call leaves on a connection that
+  can end before the caller's next call, which tools reach beyond the app, which MCP revisions are
+  served and how events reach a client is ADR-0421 §7 to §10.
 - **Inspector:** `flui inspect` starts `tools/flui-inspector`. It is a FLUI app with material
-  widgets, built on `flui-driver`, with tree panes for semantics, widgets, render and layers
-  linked by the `links` ids; a live presented-frame view with click-to-pick (`element.actionability`
-  at the point gives the hit node) and highlight; a properties pane; a timeline of frames, input
-  journal entries and arena decisions from `events.subscribe`; and a trace player scrubbing
-  `trace.jsonl` with its evidence. It has its own scenario suite driven by `flui-driver`.
+  widgets, built on `flui-driver`: one pane lists the semantics, widget, render or layer tree, whose
+  nodes are joined by the `links` ids; one shows the presented frame, where a click picks and a node
+  is marked; one lists the properties of the selected node and its counterparts. Under them stand the
+  last 300 frames as bars.
+  - A click is answered from the rectangles of the reading that is shown (`InspectNode::shown`), so
+    it picks what the person sees, also on an app that moved on; a second click there picks what is
+    behind. Asking the app (`element.actionability`) answers for its frame now, and for elements that
+    act alone.
+  - It reads as an observer on a background thread, a frame at a time and with a rest of four times
+    what the reading took, so an app that is animating spends at most a fifth of its time on it.
+  - The frames come unasked (`window.frame`), each with what it took and the spans of the input
+    journal and the app's trail that led to it. The inputs come as `input.entry_added`; what the
+    arena decided comes from an input recording the inspector holds, whose decisions are on the
+    frames' clock; the code is asked for when a frame is chosen. An event of its own for the arena's
+    decisions would say the recording's rows a second time.
+  - `--trace DIR` shows a trace in the same panes: its steps in place of the app, the window before
+    each and after it, what the step changed (`trace::Difference`) and a strip of all steps to go
+    along. It judges a step as `flui drive trace show` does, by `trace::Step::failure`. Doing the
+    steps again on an app is `trace replay`, not this.
+  - It is built from the FLUI sources the project depends on, so it speaks the app's protocol, and
+    it finds the app through the session file (`flui_driver::session`), anew for each connection.
+  - Its scenario suite runs headless, over an app of its own.
+
   When a FLUI defect breaks the inspector, the CLI is the fallback that renders nothing with FLUI:
   `flui drive window snapshot`, `inspect widget-tree|render-tree|layer-tree --json`, `window screenshot -o` and
   `trace show` cover everything the inspector shows except picking on a live image.
@@ -973,19 +1021,8 @@ or `profiling` build.
 Everything a user needs ships in `flui-driver`, `flui-cli` and the inspector. The rule is
 enforced, not just intended.
 
-- **No network beyond the target.** The driver's dependencies carry no HTTP client except
-  `ureq`, which the `chrome` lane uses for the one ChromeDriver archive fetch and for the WebDriver
-  session a ChromeDriver on the loopback opens. A launch reaches no network unless it allows the
-  fetch (`ChromeDriverSource::FetchAllowed`): by default a host without `CHROMEDRIVER` (or the
-  directory `CHROMEWEBDRIVER` names) and without a cached copy cannot run the lane, with the
-  install hint, which is what `--offline` means. A fetch is HTTPS alone, for the installed
-  Chrome's version, or the newest release of its build when that patch is not published, and
-  records the binary's SHA-256 and the version fetched beside the binary; a cached copy runs only
-  while its hash matches that record, which guards against a torn or replaced file, not against
-  someone who can write the cache. A test in `flui-driver` lists the crate's resolved
-  dependencies and fails on any other network client (`reqwest`, `hyper` clients, telemetry SDKs).
-  Sockets are opened only to loopback, to the `adb`-forwarded port and to the BiDi WebSocket of a
-  local ChromeDriver.
+- **No network beyond the target.** The driver's dependencies carry no HTTP client, which `deny.toml` holds
+  (ADR-0531 §7), and it fetches nothing. Sockets are opened only to loopback and to the `adb`-forwarded port.
 - **No model in a check.** No method in `METHODS` calls out to a model. The `vision` group serves
   images to an agent; it never sends them anywhere. R44's advisory rule keeps an agent's opinion
   out of verdicts.
@@ -1027,7 +1064,7 @@ enforced, not just intended.
 | `windows-gallery` (built on the integration branch, against `examples/interaction_gallery`, both gone) | the **first scenario ported**, on the driver's scenario gallery until `interaction_gallery` returns: its checks by identifier, synthetic by default and OS input as the certification variant |
 | `windows-input` (contract child test + SendInput probe) | scenario: OS mouse, wheel, touch, pen and keys against the scenario gallery, verified through the journal, and a press beside the controls leaving them alone; native recording captured and held against the goldens (`recording.start{native}`) once the driver records native input |
 | `windows-notes` | scenario on a note field (`two_screens` is gone): chords, `VK_PACKET` text, IME through `input.inject`; DPI after resize once the driver resizes a window |
-| `web-input` (BiDi, wasm probe, JS API) | scenario on the chrome target: the same checks through the agent, and the probe's JS API is deleted |
+| `web-input` (wasm probe, JS API) | scenario on the chrome target: the same checks through the agent, and the probe's JS API is deleted |
 | `android-input` (adb, uinput, F-key probe, `status.txt`) | scenario on the android target: lane input, journal verification, `recording.row` events replace F12 flush, and `dumpsys` reads stay as lane helpers (`AndroidLane::shell`) |
 | `macos-*` (Python, Swift, `screencapture`) | scenarios on the macos target; `tools/device-checks/` is deleted |
 | `ios-*` (Swift XCUITest, Python) | scenarios on the ios_simulator target: `ios-input` (the tap and the no-target tap) and `ios-safe-area`; Home and return need a button the lane cannot press, and the `ios-execution` delegate probe's cases drove a probe binary's own protocol, which is no driver scenario |
@@ -1054,9 +1091,9 @@ fixture, with an identifier on every interactive widget.
   directory on Windows; `busy` only while another handle holds the lock, a lock file this user
   may only read opened for reading, one it cannot open the driver's I/O failure, never retried),
   so two drivers never interleave real input on one desktop.
-- Accepted work stays deliverable (F3). An action enqueued before its deadline stays queued; the
-  reply says `may_have_run`. The driver never resends an `Acts` method on timeout; front ends
-  surface the effect.
+- An action past its deadline is withdrawn (F3, ADR-0421 §4). One its window had not taken never
+  runs, and the reply names no effect; one it had taken runs, and the reply says `may_have_run`. The
+  driver never resends an `Acts` method on timeout; front ends surface the effect.
 - Injected contacts and keys are held by the window's runtime under the caller's lease and released
   when the lease ends (F2, R14, ADR-0421). OS
   lanes release what they pressed on drop and on error, as desktop-mcp's `input_held` recovery does.
@@ -1091,13 +1128,14 @@ fixture, with an identifier on every interactive widget.
 - **Agent over a real socket** on Linux CI: a debug example launched by `flui-driver`, driven over
   the socket, killed mid-call (F1). Then the driver is killed, and the test checks that the app
   exits and released its contacts (F2).
-- **Lanes.** Each lane's pure mapping code (coordinates, key vocabulary to the OS keycode, BiDi and
+- **Lanes.** Each lane's pure mapping code (coordinates, key vocabulary to the OS keycode, DevTools and
   uinput serialization) is table-tested on every host. Each lane's live scenario runs on its
   platform. CI runs Linux x11 under Xvfb and Chrome headless; the rest run on the owner's machine
   or devices, and the PR says which ran (AGENTS.md platform rule).
 - **Guards and determinism.**
   - User-activity guard: per lane, a foreign event injected through the OS's own test path (a
-    second `SendInput` caller on W, a second XTEST client on X) aborts the run with
+    second `SendInput` caller on W, but for a key the lane sent that a screen reader sends on, and a
+    second XTEST client on X) aborts the run with
     `interrupted_by_user` and releases everything.
   - A lane with no guard refuses on a `shared` desktop.
   - A wrong window size refuses.
@@ -1109,8 +1147,9 @@ fixture, with an identifier on every interactive widget.
     frame) must fail it.
   - Audit: one rule table over fixtures with an unnamed button, a reversed focus pair in LTR and
     RTL, an undersized target, and a gesture-only control with and without its alternative.
-  - Exploration: a fixture with a planted invariant break (a button that leaves a contact held)
-    is found from a fixed seed, shrunk to the minimal trace, and reproduced by replay.
+  - Exploration: each planted defect (a contact left held, an element published twice, a handler that
+    fails, an app that ends or hangs) is found, shortened to the steps it needs, and fails again when
+    they are taken again.
 - **Layout and parity.**
   - Layout rules: one table over fixtures with a label off centre by 6 px, near-miss leading edges
     2 px apart, one uneven gap, sibling overlap in a column, an ellipsized title, content past the
@@ -1168,10 +1207,12 @@ fixture, with an identifier on every interactive widget.
   a Simulator.** The Chrome lane reads none of a page's. The Simulator bridges `accesskit_ios`'s
   tree into the Mac's accessibility API on the device's window, through Apple's private
   translation framework, which the public API serves without documenting it: Apple can change
-  what it serves, and only a run on a Mac pins the roles it gives (`lane::ios_simulator::roles`).
-  Android serves its tree without the identifier and the bridge with one no run has confirmed, so
-  both lanes match the OS tree to the app's own (`lane::android::tree`,
-  `lane::ios_simulator::tree`). R17's cross-check runs on the desktops, Android and the iOS
+  what it serves, and a recording on a Mac pins the roles it gives (`lane::ios_simulator::roles`):
+  DeviceHub's are recorded (Xcode 27.1, `crates/flui-driver/tests/ios/`), Simulator.app's are
+  not. Android serves its tree without the identifier, and the bridge serves it as `AXIdentifier`
+  where DeviceHub was recorded, so both lanes match the OS tree to the app's own
+  (`lane::android::tree`, `lane::ios_simulator::tree`), an identifier an element carries checked
+  against its node. R17's cross-check runs on the desktops, Android and the iOS
   Simulator; the selector still works on a device and the web through the agent.
 - **Tier H publishing.** `flui-driver` is the first published tier-H crate besides the facade. If
   `cargo xtask workspace` refuses an Evolving kind in tier H, the task amends ADR-0081's kind table

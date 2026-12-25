@@ -8,6 +8,10 @@
   only where failed callback ownership, remaining captures and later panic payloads are retained
   according to ADR-0127: payloads go to `discard_payload`, and the rest is destroyed under the
   reveal's containment.
+- **Superseded-by:** [ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §1, for the
+  coordinate space of the reveal rectangle in "Addressability and geometry" only.
+- **Revised:** 2026-12-22: "Addressability and geometry" states the reveal rectangle in the node's
+  own space, no longer the root's.
 - **Related:** [ADR-0043](ADR-0043-presentation-bundled-trees-and-realm-globalkey-scope.md),
   [ADR-0054](ADR-0054-the-viewport-commits-one-result.md),
   [ADR-0127](ADR-0127-exceptional-path-retention.md)
@@ -39,8 +43,10 @@ exclusion retain their meanings. Viewport paint clipping alone does not mark
 these revealable descendants hidden in AccessKit.
 
 Publication geometry remains clipped where paint bounds intersect it. Each
-semantics node separately retains its source's unclipped root-space logical
-rectangle for reveal. Geometry and the receiving ancestor's published
+semantics node separately retains its source's unclipped rectangle for reveal, in the
+node's own space as the published one is ([ADR-0483](ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §1);
+`SemanticsTree::window_reveal_rect` gives it in window coordinates. Geometry and the
+receiving ancestor's published
 `scroll_position` come from the same semantics assembly. AccessKit's root
 device-pixel-ratio transform remains the physical-coordinate boundary.
 

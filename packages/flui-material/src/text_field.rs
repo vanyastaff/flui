@@ -1,4 +1,4 @@
-//! [`TextField`] — the Material single-line text field: an
+//! [`TextField`]: the Material text field, an
 //! [`EditableText`] wrapped directly in an [`InputDecorator`], with live
 //! focus/enabled/error plumbing and a press target spanning the whole
 //! decorated area.
@@ -73,21 +73,24 @@
 
 use std::rc::Rc;
 
-use flui_sdk::foundation::{Listenable, Subscription};
+use flui_sdk::foundation::{CreationSite, Listenable, Subscription};
 use flui_sdk::interaction::FocusNode;
 use flui_sdk::platform::text_store::TextInputOptions;
 use flui_sdk::view::RebuildHandle;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{EditableText, Listener, SubmitCallback, TextEditingController};
+use flui_sdk::widgets::{
+    EditableText, FieldLines, Listener, SubmitCallback, TextEditingController,
+};
 
 use crate::input_decorator::{InputDecoration, InputDecorator};
 use crate::theme::Theme;
+use flui_sdk::view::handler::ref_callback;
 
 // ============================================================================
 // TextField
 // ============================================================================
 
-/// The Material single-line text field — [`EditableText`] decorated by
+/// The Material text field: [`EditableText`] decorated by
 /// [`InputDecorator`], with live focus/enabled/error plumbing. See the
 /// module docs for exactly what's wired and what's deferred.
 ///
@@ -120,9 +123,8 @@ use crate::theme::Theme;
 ///
 /// # Deferred
 ///
-/// Everything [`EditableText`] itself defers applies here too (multi-line,
-/// input formatters, overflow scrolling) — see its own module docs.
-/// Additionally, narrowed at this layer:
+/// What [`EditableText`] does not support, this field does not either (see its
+/// docs). Additionally, narrowed at this layer:
 /// - **Per-field selection colors** — every field highlights with the
 ///   `Theme`'s `selection`, which reaches it as the inherited
 ///   `DefaultSelectionStyle`; `TextField` exposes no override of its own.
@@ -140,6 +142,8 @@ pub struct TextField {
     autofocus: bool,
     /// Forwarded to [`EditableText::obscure_text`] — a password field.
     obscure_text: bool,
+    /// Forwarded to [`EditableText::lines`].
+    lines: FieldLines,
     /// Forwarded to [`EditableText::text_input`].
     text_input: TextInputOptions,
     /// Forwarded to [`EditableText::required`] — see [`Self::required`].
@@ -151,19 +155,11 @@ pub struct TextField {
     on_submitted: Option<SubmitCallback>,
     /// Forwarded to [`EditableText::on_changed`] — see [`Self::on_changed`].
     on_changed: Option<TextChanged>,
+    site: CreationSite,
 }
 
 /// Callback for [`TextField::on_changed`], with the dispatch's [`EventContext`].
 type TextChanged = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
-
-/// Store a text callback, adapted to report its outcome (ADR-0086).
-fn text_callback<F, R>(callback: F) -> TextChanged
-where
-    F: Fn(&mut EventContext<'_>, &str) -> R + 'static,
-    R: EventOutcome,
-{
-    Rc::new(move |ctx: &mut EventContext<'_>, text: &str| callback(ctx, text).report())
-}
 
 // Hand-written rather than derived: `on_submitted`'s `Rc<dyn Fn(&str)>` has
 // no `Debug` impl. Mirrors `flui_sdk::widgets::EditableText`'s own manual impl,
@@ -177,12 +173,13 @@ impl std::fmt::Debug for TextField {
             .field("enabled", &self.enabled)
             .field("autofocus", &self.autofocus)
             .field("obscure_text", &self.obscure_text)
+            .field("lines", &self.lines)
             .field("text_input", &self.text_input)
             .field("required", &self.required)
             .field("identifier", &self.identifier)
             .field("on_submitted", &self.on_submitted.is_some())
             .field("on_changed", &self.on_changed.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -196,13 +193,21 @@ impl TextField {
     /// so the real characters never reach the render object or anything below
     /// it.
     ///
-    /// Deliberately narrow: there is no `obscuringCharacter` override, and no
-    /// `!obscureText || maxLines == 1` invariant to check — this field is
-    /// single-line by construction. The character override is available one
-    /// layer down on `EditableText` until a caller needs it here.
+    /// An obscured field shows one line, whatever [`lines`](Self::lines) asks.
+    /// There is no `obscuringCharacter` override: the one on `EditableText` is
+    /// a layer down until a caller needs it here.
     #[must_use]
     pub fn obscure_text(mut self, obscure: bool) -> Self {
         self.obscure_text = obscure;
+        self
+    }
+
+    /// How many lines the field shows (default [`FieldLines::ONE`]). Forwards
+    /// to [`EditableText::lines`], whose doc says what Enter and the arrow keys
+    /// do in a field of many lines.
+    #[must_use]
+    pub fn lines(mut self, lines: FieldLines) -> Self {
+        self.lines = lines;
         self
     }
 
@@ -241,6 +246,7 @@ impl TextField {
     /// [`InputDecoration::enabled`]'s own `true` default — see
     /// [`Self::enabled`]).
     #[must_use]
+    #[track_caller]
     pub fn new(controller: TextEditingController) -> Self {
         Self {
             controller,
@@ -249,11 +255,13 @@ impl TextField {
             enabled: None,
             autofocus: false,
             obscure_text: false,
+            lines: FieldLines::ONE,
             text_input: TextInputOptions::TEXT,
             required: false,
             identifier: None,
             on_submitted: None,
             on_changed: None,
+            site: CreationSite::here(),
         }
     }
 
@@ -299,12 +307,13 @@ impl TextField {
     /// rather than an IME action-button commit. The callback receives the
     /// dispatch's `&mut EventContext<'_>` first (ADR-0086).
     #[must_use]
+    #[track_caller]
     pub fn on_submitted<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &str) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_submitted = Some(text_callback(callback));
+        self.on_submitted = Some(ref_callback(callback));
         self
     }
 
@@ -313,12 +322,13 @@ impl TextField {
     /// to [`EditableText::on_changed`]; a caller's own controller edits do
     /// not call it.
     #[must_use]
+    #[track_caller]
     pub fn on_changed<F, R>(mut self, callback: F) -> Self
     where
         F: Fn(&mut EventContext<'_>, &str) -> R + 'static,
         R: EventOutcome,
     {
-        self.on_changed = Some(text_callback(callback));
+        self.on_changed = Some(ref_callback(callback));
         self
     }
 }
@@ -330,6 +340,10 @@ impl TextField {
 impl View for TextField {
     fn create_element(self: std::rc::Rc<Self>) -> flui_sdk::view::element::ElementKind {
         flui_sdk::view::element::ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 
@@ -498,6 +512,7 @@ impl ViewState<TextField> for MaterialTextFieldState {
             .autofocus(view.autofocus)
             .caret_color(caret_color)
             .obscure_text(view.obscure_text)
+            .lines(view.lines)
             .text_input(view.text_input)
             .invalid(has_error)
             .required(view.required);

@@ -11,6 +11,9 @@
 - **Superseded-by:** [ADR-0356](ADR-0356-a-surface-its-compositor-paces-presents-without-waiting-on-the-compositor.md)
   decision 5 only: a surface its compositor paces (Wayland) presents in `Mailbox`, else `Immediate`.
 - **Superseded-by:** [ADR-0368](ADR-0368-a-frame-polls-its-tasks-runs-its-pipeline-then-its-post-frame-callbacks.md) decision 3 only: no idle work is bounded, and the request's times stay data.
+- **Superseded-by:** [ADR-0514](ADR-0514-a-windows-frame-starts-as-late-before-its-refresh-as-its-frames-allow.md) decision 4 only: `Balanced` is at most two frames in flight, one
+  where that is enough; and decision 1 only, for the times of a request whose frame the host starts late: the refresh it is
+  for, and one so many before it as for the frame before.
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   §4 (a frame handed to a sink is stamped with its `FrameStamp`, which its settlement names) and §5
   (the latency setting is the window slot's), [ADR-0207](ADR-0207-host-input-boundary-and-timeline.md)
@@ -159,9 +162,23 @@ Option 1.
      `pre_present_notify`, on the main thread where the frames render, writes the frame into the
      slot of the drawable handed out last; a drawable no present of a frame claimed reports
      nothing.
+   - **X11 (Present)**: the server tells every client that selected a window's Present events when it
+     took each present, by the number the GPU driver gave it. The presenter counts the presents of
+     each swap chain (`SwapChainStatistics::Presents`, whose next present is that count plus one, as
+     Mesa numbers them), the host keeps each present's frame by that number until its completion, at
+     most 16, and a completion is of the oldest present of its number: the server takes a window's
+     presents in order, those of a replaced swap chain first, and ends the ones before it. A skipped
+     present is completed as its replacement arrives and ends itself alone. A completion with a number
+     no present has had, or of another present than the first before that one was taken, shows a driver
+     that counts its own way, and its window reports nothing from then on. A present taken while the
+     window is unmapped reports nothing. The time is held between the hand-over and the reading, which
+     holds on any clock, and no refresh period is reported: the server's refresh counter counts
+     presents under Xwayland. A window says it reports once one of the platform's did, and `Emulated`
+     under a compositing manager: the server copies the frame into the window's picture at the refresh
+     it names, and the manager shows that picture at its next pass.
    - **Headless**: each present is kept, per surface generation, until the simulated window system
      shows it (`simulate_presented`) or discards it (`simulate_discarded`), oldest first.
-   - UIKit, Android, X11 and the web report no presentation (`reports_presentation` is `Absent`)
+   - UIKit, Android and the web report no presentation (`reports_presentation` is `Absent`)
      and ignore the frame.
 
 ### Consequences
@@ -196,6 +213,9 @@ Option 1.
 - The hosts: `a_shown_present_reports_the_frame_its_present_carried` and
   `a_replaced_surface_reports_its_own_frame` (DXGI), `a_feedback_whose_present_did_not_commit_reports_nothing`
   and `a_new_surface_forgets_the_old_surfaces_feedbacks` (Wayland),
+  `a_completed_present_reports_the_frame_it_carried`, `a_replaced_swap_chain_numbers_its_presents_again`
+  and `a_present_the_server_shows_reports_its_frame` (X11, the last on a real server with a stand-in
+  driver), `each_swap_chain_counts_its_presents_from_none` (flui-engine),
   `a_presentation_report_names_the_present_it_describes` (headless, `tests/`), and
   `each_frame_reaches_the_backend_with_its_own_stamp` (flui-engine).
 - The window conformance row `presentation_is_reported_exactly_when_claimed` checks that a report

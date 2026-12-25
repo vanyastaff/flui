@@ -1,15 +1,13 @@
-//! Pipeline and mode-discriminant mapping for the advanced-blend composite pass.
+//! Pipeline for the advanced-blend composite pass.
 //!
 //! [`AdvancedBlendPipeline`] owns the single `wgpu::RenderPipeline` used by
 //! [`super::flush_advanced_layer`].  It is format-parametric so the same pipeline
 //! serves both the windowed surface format and any offscreen target format.
 //!
-//! [`mode_to_u32`] maps every [`BlendMode`] to the WGSL switch. The shader
-//! computes the full composite before applying geometric clip coverage.
-
-use flui_painting::paint::BlendMode;
+//! The shader computes the full composite before applying geometric clip coverage.
 
 use super::generated::advanced_blend;
+use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
 
 // ── Byte-identity gate (generated `BlendUniforms` vs the WGSL block) ──────────
 
@@ -34,16 +32,12 @@ use super::generated::advanced_blend;
 // | 60          | 4    | `mode`          | `u32`                  |
 // | 64          | 8    | `src_uv_min`    | `vec2<f32>`            |
 // | 72          | 8    | `src_uv_max`    | `vec2<f32>`            |
-// | 80          | 16   | `clip_rect`     | `vec4<f32>`            |
-// | 96          | 16   | `clip_inv`      | `vec4<f32>`            |
-// | 112         | 8    | `clip_origin`   | `vec2<f32>`            |
-// | 120         | 8    | `_pad1`         | `vec2<f32>` (size gap) |
 //
-// Total = 128 bytes (multiple of 16).
+// Total = 80 bytes (multiple of 16).
 
-/// The generated `BlendUniforms` must be exactly 128 bytes.
+/// The generated `BlendUniforms` must be exactly 80 bytes.
 const _GENERATED_BLEND_UNIFORMS_SIZE_CHECK: () = {
-    assert!(std::mem::size_of::<advanced_blend::BlendUniforms>() == 128);
+    assert!(std::mem::size_of::<advanced_blend::BlendUniforms>() == 80);
 };
 
 /// Field offsets must match the WGSL uniform-block layout exactly.  The
@@ -59,58 +53,7 @@ const _GENERATED_BLEND_FIELD_OFFSET_CHECKS: () = {
     assert!(std::mem::offset_of!(advanced_blend::BlendUniforms, mode) == 60);
     assert!(std::mem::offset_of!(advanced_blend::BlendUniforms, src_uv_min) == 64);
     assert!(std::mem::offset_of!(advanced_blend::BlendUniforms, src_uv_max) == 72);
-    assert!(std::mem::offset_of!(advanced_blend::BlendUniforms, clip_rect) == 80);
-    assert!(std::mem::offset_of!(advanced_blend::BlendUniforms, clip_inv) == 96);
-    assert!(std::mem::offset_of!(advanced_blend::BlendUniforms, clip_origin) == 112);
 };
-
-// ── Mode discriminant mapping ─────────────────────────────────────────────────
-
-/// Map every blend mode to its composite shader discriminant.
-///
-/// The discriminant assignment (0–14) is an engine-internal contract shared
-/// only between this function and `advanced_blend.wgsl`.  It is NOT derived
-/// from `BlendMode`'s Rust enum discriminant.
-pub(crate) fn mode_to_u32(mode: BlendMode) -> u32 {
-    match mode {
-        // ── Separable modes (0–10) ────────────────────────────────────────
-        BlendMode::Multiply => 0,
-        BlendMode::Screen => 1,
-        BlendMode::Overlay => 2,
-        BlendMode::Darken => 3,
-        BlendMode::Lighten => 4,
-        BlendMode::ColorDodge => 5,
-        BlendMode::ColorBurn => 6,
-        BlendMode::HardLight => 7,
-        BlendMode::SoftLight => 8,
-        BlendMode::Difference => 9,
-        BlendMode::Exclusion => 10,
-        // ── Non-separable modes (11–14) ───────────────────────────────────
-        BlendMode::Hue => 11,
-        BlendMode::Saturation => 12,
-        BlendMode::Color => 13,
-        BlendMode::Luminosity => 14,
-        // Porter-Duff and Modulate share the masked destination-reading path.
-        //
-        // Listed exhaustively so adding a new BlendMode variant is a *compile error*,
-        // not a silent runtime panic.  A wildcard arm would compile fine and only
-        // panic at runtime — that defeats the static-exhaustiveness guarantee.
-        BlendMode::Clear => 15,
-        BlendMode::Src => 16,
-        BlendMode::Dst => 17,
-        BlendMode::SrcOver => 18,
-        BlendMode::DstOver => 19,
-        BlendMode::SrcIn => 20,
-        BlendMode::DstIn => 21,
-        BlendMode::SrcOut => 22,
-        BlendMode::DstOut => 23,
-        BlendMode::SrcAtop => 24,
-        BlendMode::DstAtop => 25,
-        BlendMode::Xor => 26,
-        BlendMode::Plus => 27,
-        BlendMode::Modulate => 28,
-    }
-}
 
 // ── Pipeline ──────────────────────────────────────────────────────────────────
 
@@ -140,7 +83,7 @@ pub(crate) struct AdvancedBlendPipeline {
     /// The single render pipeline (format-parametric at construction time).
     pub(crate) pipeline: wgpu::RenderPipeline,
     /// Cached group-0 bind-group layout reused across blend passes.
-    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) bind_group_layout: GroupLayout,
     /// Shared nearest `ClampToEdge` sampler for pixel-aligned foregrounds.
     pub(crate) nearest_sampler: wgpu::Sampler,
     /// Shared linear `ClampToEdge` sampler for filtered foregrounds.
@@ -150,19 +93,22 @@ pub(crate) struct AdvancedBlendPipeline {
 impl AdvancedBlendPipeline {
     /// Build the pipeline for `surface_format`.
     pub(crate) fn new(
-        gpu: crate::pipelines::PipelineDevice<'_>,
+        gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
-        mask_layout: &wgpu::BindGroupLayout,
+        mask_layout: &GroupLayout,
         samplers: &crate::filters::pass::FilterSamplers,
     ) -> Self {
-        let bind_group_layout = advanced_blend::WgpuBindGroup0::get_bind_group_layout(gpu.device());
+        let bind_group_layout = gpu.bind_group_layout(
+            "advanced_blend layout",
+            advanced_blend::WgpuBindGroup0::LAYOUT_DESCRIPTOR.entries,
+        );
         let clamp_plus = crate::shaders::clamp_plus_constant(surface_format);
         let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline(
             gpu,
             crate::filters::pass::FullscreenPipelineSpec {
                 label: "Advanced Blend Pipeline",
                 bind_group_layouts: &[Some(&bind_group_layout), Some(mask_layout)],
-                wgsl: crate::shaders::ADVANCED_BLEND,
+                shader: crate::shaders::ADVANCED_BLEND,
                 surface_format,
                 constants: &clamp_plus,
             },

@@ -41,10 +41,7 @@ use core_graphics::display::CGDisplay;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSApplicationDidChangeScreenParametersNotification, NSDisplayGamut, NSScreen};
-use objc2_foundation::{
-    NSArray, NSDictionary, NSNotificationCenter, NSNotificationName, NSNumber, NSProcessInfo,
-    NSString,
-};
+use objc2_foundation::{NSArray, NSDictionary, NSNotificationCenter, NSNumber, NSString};
 
 use flui_platform::{DisplayDescription, DisplayId, DisplayKey, DisplaySnapshot};
 
@@ -52,18 +49,17 @@ use flui_platform::{DisplayDescription, DisplayId, DisplayKey, DisplaySnapshot};
 use super::screen::MacosPotentialHeadroom;
 use super::screen::screen_bounds;
 use super::screen::{macos_display_key, macos_display_persistent_key, screen_color};
-use super::screen_cadence::{self, CvTime, Panel, PowerMode, ProcessPowerState};
+use super::screen_cadence::{self, CvTime, Panel, PowerMode};
 use crate::display::scale::ScaleStreaks;
 use crate::display::source::DisplaySource;
 use crate::error::PlatformError;
+use crate::owner::apple::low_power::LowPowerMode;
 use crate::owner::apple::macos::bounds_of;
 use crate::owner::apple::macos::observation::Observation;
+use crate::owner::panic_boundary::AfterPanic;
 use crate::owner::signal::OwnerSignal;
 use crate::owner::watch::Watch;
-use crate::version::gate::{
-    Since,
-    apple::{AppleVersion, MacOSVersion},
-};
+use crate::version::gate::apple::{AppleVersion, MacOSVersion};
 
 // `CGDisplayCreateUUIDFromDisplayID` is declared by CoreGraphics but exported
 // by the ColorSync framework, which is why winit links the same one.
@@ -175,56 +171,6 @@ fn panel_of(display_id: u32) -> Panel {
     }
 }
 
-/// Whether the system is in Low Power Mode, which the proof says it can
-/// report. Any thread.
-fn power_mode(_: Since<ProcessPowerState>) -> PowerMode {
-    if NSProcessInfo::processInfo().isLowPowerModeEnabled() {
-        PowerMode::LowPower
-    } else {
-        PowerMode::Normal
-    }
-}
-
-/// Why a change of Low Power Mode cannot be observed on a system that has the
-/// mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-enum PowerStateNameMissing {
-    /// No loaded image exports the constant.
-    #[error("no loaded image exports `NSProcessInfoPowerStateDidChangeNotification`")]
-    NotExported,
-    /// The constant is there and holds no name.
-    #[error("`NSProcessInfoPowerStateDidChangeNotification` holds no name")]
-    Null,
-}
-
-/// The name Foundation posts a change of Low Power Mode under
-/// (`NSProcessInfoPowerStateDidChangeNotification`).
-///
-/// Looked up by name and not linked: the constant is macOS 12's, and a binary
-/// that linked it would not load on the releases below it this crate runs on.
-///
-/// # Errors
-/// [`PowerStateNameMissing`] when the running Foundation exports no such
-/// constant, or an empty one, although the proof says it should.
-fn power_state_notification(
-    _: Since<ProcessPowerState>,
-) -> Result<&'static NSNotificationName, PowerStateNameMissing> {
-    // SAFETY: `RTLD_DEFAULT` searches the images the process loaded, which
-    // include Foundation; the name is NUL-terminated.
-    let address = unsafe {
-        libc::dlsym(
-            libc::RTLD_DEFAULT,
-            c"NSProcessInfoPowerStateDidChangeNotification".as_ptr(),
-        )
-    };
-    let constant = NonNull::new(address.cast::<Option<&'static NSNotificationName>>())
-        .ok_or(PowerStateNameMissing::NotExported)?;
-    // SAFETY: Foundation exports the symbol as an initialised, immutable
-    // `NSNotificationName` variable: a pointer, null or to a string that
-    // lives for the process, which is what the pointee type holds.
-    unsafe { constant.read() }.ok_or(PowerStateNameMissing::Null)
-}
-
 impl crate::owner::notices::StaleOnWake for MacosDisplays {
     fn mark_stale(&self) {
         self.source.invalidate();
@@ -265,10 +211,10 @@ impl MacosDisplays {
         let screens: Retained<NSArray<NSScreen>> = NSScreen::screens(mtm);
         let mut displays = Vec::with_capacity(screens.count());
         // Before macOS 12 the system has no Low Power Mode to be in.
-        let power = self
-            .version
-            .since::<ProcessPowerState>()
-            .map_or(PowerMode::Normal, power_mode);
+        let power = match LowPowerMode::since(self.version) {
+            Some(mode) if mode.is_on() => PowerMode::LowPower,
+            _ => PowerMode::Normal,
+        };
         // The first screen is always the primary (main) display, and its
         // height is where every other screen's top edge is measured from.
         let primary_height = screens
@@ -335,6 +281,9 @@ impl MacosDisplays {
                 screen.canRepresentDisplayGamut(NSDisplayGamut::P3),
                 potential,
             )));
+            // macOS smooths text without stripes since 10.14, and names none.
+            display =
+                display.with_subpixels(Err(flui_platform::CapabilityAbsence::NOT_ON_THIS_PLATFORM));
             displays.push(display);
         }
         // A screen this sample did not read takes its streak with it.
@@ -381,31 +330,15 @@ impl DisplayObservers {
         let center = NSNotificationCenter::defaultCenter();
         // SAFETY: the name is AppKit's immutable notification-name constant.
         let screen_parameters = unsafe { NSApplicationDidChangeScreenParametersNotification };
-        let power_state = displays
-            .version
-            .since::<ProcessPowerState>()
-            .map(power_state_notification);
-        let power_state = match power_state {
-            Some(Ok(name)) => Some(Observation::new(
-                center.clone(),
-                name,
-                mark_stale_and_wake(),
-            )),
-            Some(Err(error)) => {
-                // Once per loop, with nothing borrowed: the observers are
-                // made as the loop is.
-                tracing::warn!(
-                    %error,
-                    "a change of Low Power Mode is not observed; the built-in display's \
-                     refresh period follows it only when the displays are read again"
-                );
-                None
-            }
-            None => None,
-        };
         Self {
-            _power_state: power_state,
-            _screen_parameters: Observation::new(center, screen_parameters, mark_stale_and_wake()),
+            _power_state: LowPowerMode::since(displays.version)
+                .and_then(|mode| mode.observe(mark_stale_and_wake())),
+            _screen_parameters: Observation::new(
+                center,
+                screen_parameters,
+                AfterPanic::Answer(|()| ()),
+                mark_stale_and_wake(),
+            ),
         }
     }
 }

@@ -4,26 +4,32 @@
 //! gesture method on a locator or an element is the table's `element.<gesture>`, with the options
 //! the builder set.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use flui_protocol::act::{ActOutcome, Actionability, ActionabilityParams};
+use flui_protocol::act::{ActOutcome, ActParams, Actionability, ActionabilityParams, EffectKind};
+use flui_protocol::arguments::{ArgumentValues, CommandCall};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
     ActionSequence, Direction, DragParams, GestureOptions, InputParams, InputPath, InputPolicy,
     Journal, JournalParams, LongPressParams, PinchParams, PressKeysParams, Released,
-    ScrollIntoViewParams, SwipeParams, TapParams, TypeTextParams,
+    ScrollIntoViewParams, SwipeParams, TapParams, TypeMode, TypeTextParams,
 };
 use flui_protocol::locator::{LocateParams, Locator, Matches, Target};
+use flui_protocol::log::{LogJournal, LogParams};
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::session::{Placement, WindowParams};
 use flui_protocol::snapshot::Snapshot;
-use flui_protocol::tree::{ElementRef, ReadParams, ReadQuery, Tree, WindowId};
-use flui_protocol::wait::{Condition, WaitOutcome};
+use flui_protocol::tree::{ElementRef, Preorder, ReadParams, ReadQuery, Tree, WindowId};
+use flui_protocol::wait::{Condition, SettledParams, WaitOutcome};
+use flui_protocol::window::Environment;
+use flui_protocol::wire::ActionName;
 
 use crate::compose;
-use crate::driver::Driver;
+use crate::coordinates::WindowGeometry;
+use crate::driver::{Driver, WINDOW_RETRY};
 use crate::error::Result;
-use crate::lane::AccessibilityApi;
+use crate::lane::{AccessibilityApi, Lane};
 use crate::projection::Projection;
 use crate::scenario::WindowSpec;
 
@@ -98,8 +104,80 @@ impl<'d> Window<'d> {
             .agent::<method::WindowPlacement>(WindowParams::new(self.id), Duration::ZERO)
     }
 
+    /// Runs `job` on the session's lane, which finds the window on the screen by the placement it
+    /// is handed; `no_lane` is the answer of a session without one.
+    ///
+    /// An app answers for a window before the window is on the screen: its first frame, which shows
+    /// it, may still be drawn on a thread beside the one that answers. So a job that found nothing
+    /// while the lane finds no window either runs once more when the window came
+    /// ([`Self::on_screen`]). A job looks first, since it may reach a window the lane has no place
+    /// for, and one that found nothing in a window on the screen answers so at once.
+    ///
+    /// # Errors
+    ///
+    /// `no_lane`'s, the app's, the job's own, and [`Error::NotFound`](crate::Error::NotFound) for a
+    /// window that did not come.
+    pub(crate) fn on_lane<R: Send + 'static>(
+        &mut self,
+        no_lane: fn() -> crate::Error,
+        job: impl Fn(&mut dyn Lane, &Placement) -> Result<R> + Send + Sync + 'static,
+    ) -> Result<R> {
+        let job = Arc::new(job);
+        let first = Arc::clone(&job);
+        let answered = self.once_on_lane(no_lane, move |lane, placement| first(lane, placement));
+        let Err(crate::Error::NotFound { .. }) = answered else {
+            return answered;
+        };
+        let place = self.once_on_lane(no_lane, |lane, placement| lane.locate_window(placement));
+        let Err(crate::Error::NotFound { .. }) = place else {
+            return answered;
+        };
+        let _geometry = self.on_screen(no_lane)?;
+        self.once_on_lane(no_lane, move |lane, placement| job(lane, placement))
+    }
+
+    /// Where the session's lane finds the window on the screen, asked again while it finds none
+    /// ([`Self::on_lane`]) for as long as an action waits for its element.
+    ///
+    /// # Errors
+    ///
+    /// `no_lane`'s, the app's, and the lane's last.
+    pub(crate) fn on_screen(&mut self, no_lane: fn() -> crate::Error) -> Result<WindowGeometry> {
+        let asked = Instant::now();
+        loop {
+            match self.once_on_lane(no_lane, |lane, placement| lane.locate_window(placement)) {
+                Err(crate::Error::NotFound { .. }) if asked.elapsed() < self.driver.timeout => {
+                    std::thread::sleep(WINDOW_RETRY);
+                }
+                answered => return answered,
+            }
+        }
+    }
+
+    /// Runs `job` on the session's lane with the window's placement as it is now.
+    fn once_on_lane<R: Send + 'static>(
+        &mut self,
+        no_lane: fn() -> crate::Error,
+        job: impl FnOnce(&mut dyn Lane, &Placement) -> Result<R> + Send + 'static,
+    ) -> Result<R> {
+        let placement = self.placement()?;
+        let lane = self.driver.lane().ok_or_else(no_lane)?;
+        lane.run(move |lane| job(lane, &placement))?
+    }
+
+    /// What the window follows: the user's preferences as its host observed them, and the motion
+    /// and text sizing its root made of them.
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot answer.
+    pub fn environment(&mut self) -> Result<Environment> {
+        self.driver
+            .agent::<method::WindowEnvironment>(WindowParams::new(self.id), Duration::ZERO)
+    }
+
     /// The window as the OS accessibility API shows it, through the session's lane, projected
-    /// onto the wire's nodes ([`Lane::read_tree`](crate::Lane::read_tree)), handed the app's own
+    /// onto the wire's nodes ([`Lane::read_tree`]), handed the app's own
     /// tree of the window, read first, when the lane matches against it. Its nodes' ids number
     /// them in the order they were read: they are no handles the app issued.
     ///
@@ -113,7 +191,7 @@ impl<'d> Window<'d> {
         if self.lane_matches_app_tree()? {
             return self.read_against().map(|(_, os)| os);
         }
-        self.os_tree_against(Tree::new(Vec::new(), false))
+        self.os_tree_against(Tree::new(Preorder::new(), false))
     }
 
     /// The app's tree of the window and its OS tree read against it, both of one revision, as
@@ -190,15 +268,15 @@ impl<'d> Window<'d> {
             .is_some_and(AccessibilityApi::matches_app_tree))
     }
 
-    /// [`Self::os_tree`], the lane handed `app` ([`Lane::read_tree`](crate::Lane::read_tree)).
+    /// [`Self::os_tree`], the lane handed `app` ([`Lane::read_tree`]).
     fn os_tree_against(&mut self, app: Tree) -> Result<Tree> {
-        let placement = self.placement()?;
-        let lane = self.driver.lane().ok_or_else(no_tree_lane)?;
-        lane.run(move |lane| lane.read_tree(&placement, &app))?
+        self.on_lane(no_tree_lane, move |lane, placement| {
+            lane.read_tree(placement, &app)
+        })
     }
 
     /// Activate the element whose identifier is `identifier` through the OS accessibility API, as
-    /// a screen reader does ([`Lane::invoke`](crate::Lane::invoke)): proof that assistive
+    /// a screen reader does ([`Lane::invoke`]): proof that assistive
     /// technology can act on it, not only read it. The lane is handed the app's own tree of the
     /// window, read first, when it matches against it and its API acts at all
     /// ([`AccessibilityApi::activates`]): a lane that refuses is not preceded by a read whose
@@ -220,12 +298,12 @@ impl<'d> Window<'d> {
         let app = if matches {
             self.read()?
         } else {
-            Tree::new(Vec::new(), false)
+            Tree::new(Preorder::new(), false)
         };
-        let placement = self.placement()?;
-        let lane = self.driver.lane().ok_or_else(no_lane)?;
         let identifier = identifier.to_owned();
-        lane.run(move |lane| lane.invoke(&placement, &identifier, &app))?
+        self.on_lane(no_lane, move |lane, placement| {
+            lane.invoke(placement, &identifier, &app)
+        })
     }
 
     /// The window's semantics tree and its OS accessibility tree, each as its normalized outline
@@ -278,6 +356,31 @@ impl<'d> Window<'d> {
         compose::wait_until(self.driver, self.id, condition, timeout)
     }
 
+    /// Hold out until the window has settled (`wait.settled`): no frame scheduled, no animation or
+    /// gesture under way, at most `timeout` of the app's clock. One that has not by then is an
+    /// answer, `unsatisfied`, with what kept it.
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot answer.
+    pub fn settle(&mut self, timeout: Duration) -> Result<WaitOutcome> {
+        let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+        self.driver
+            .call::<method::WaitSettled>(SettledParams::new(self.id).timeout_ms(timeout_ms))
+    }
+
+    /// The failures the app contained in the window and logged, after the entry numbered `since`
+    /// where one is given (`window.log`).
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot answer.
+    pub fn log(&mut self, since: Option<u64>) -> Result<LogJournal> {
+        let mut params = LogParams::new(self.id);
+        params.since = since;
+        self.driver.call::<method::WindowLog>(params)
+    }
+
     /// Perform `actions` by the session's input path.
     ///
     /// # Errors
@@ -327,6 +430,18 @@ impl<'d> Window<'d> {
     pub fn release_input(&mut self) -> Result<Released> {
         self.driver
             .agent::<method::InputReleaseActions>(WindowParams::new(self.id), Duration::ZERO)
+    }
+
+    /// Press each chord in turn (`"Control+a"`, `"Tab"`) to whatever holds the window's focus.
+    ///
+    /// # Errors
+    ///
+    /// As `element.press_keys`.
+    pub fn press_keys(&mut self, chords: &[&str]) -> Result<ActOutcome> {
+        let keys = chords.iter().map(|chord| (*chord).to_owned()).collect();
+        let params = PressKeysParams::new(self.id, keys);
+        self.driver
+            .command(method::ElementPressKeys::NAME, params, compose::press_keys)
     }
 
     /// The input the window's journal still holds.
@@ -387,16 +502,33 @@ macro_rules! gestures {
             self
         }
 
+        /// Do `method` as a command of its own, which fails where the app answers that it did not do it.
+        fn act<P: serde::Serialize>(
+            &mut self,
+            method: &'static str,
+            params: P,
+            run: impl FnOnce(&mut Driver, P) -> Result<ActOutcome>,
+        ) -> Result<ActOutcome> {
+            let outcome = self.driver.command(method, params, run)?;
+            if outcome.effect.kind == EffectKind::Declined {
+                return Err(crate::Error::Declined {
+                    outcome: Box::new(outcome),
+                });
+            }
+            Ok(outcome)
+        }
+
         /// Tap it.
         ///
         /// # Errors
         ///
         /// As `element.tap`: not found, ambiguous, not actionable, a path the policy requires
-        /// that the target lacks, the app's own failure.
+        /// that the target lacks, the app's own failure; [`Error::Declined`](crate::Error::Declined)
+        /// where the app was asked for a semantics action and did not do it.
         pub fn tap(&mut self) -> Result<ActOutcome> {
             let mut params = TapParams::new(self.target());
             params.options = self.options;
-            self.driver.command(method::ElementTap::NAME, params, compose::tap)
+            self.act(method::ElementTap::NAME, params, compose::tap)
         }
 
         /// Tap it twice, as one double tap.
@@ -407,7 +539,7 @@ macro_rules! gestures {
         pub fn double_tap(&mut self) -> Result<ActOutcome> {
             let mut params = TapParams::new(self.target());
             params.options = self.options;
-            self.driver.command(method::ElementDoubleTap::NAME, params, compose::double_tap)
+            self.act(method::ElementDoubleTap::NAME, params, compose::double_tap)
         }
 
         /// Press and hold it, `hold` long or the long-press delay and a margin.
@@ -421,7 +553,7 @@ macro_rules! gestures {
                 "duration_ms": hold.map(|hold| u64::try_from(hold.as_millis()).unwrap_or(u64::MAX)),
             });
             let params: LongPressParams = with_options(params, self.options)?;
-            self.driver.command(method::ElementLongPress::NAME, params, compose::long_press)
+            self.act(method::ElementLongPress::NAME, params, compose::long_press)
         }
 
         /// Press it, move to `to`, release.
@@ -432,7 +564,7 @@ macro_rules! gestures {
         pub fn drag_to(&mut self, to: impl Into<Target>) -> Result<ActOutcome> {
             let params = serde_json::json!({ "target": self.target(), "to": to.into() });
             let params: DragParams = with_options(params, self.options)?;
-            self.driver.command(method::ElementDragTo::NAME, params, compose::drag_to)
+            self.act(method::ElementDragTo::NAME, params, compose::drag_to)
         }
 
         /// A stroke from it towards `direction` that ends below the fling velocity.
@@ -443,7 +575,7 @@ macro_rules! gestures {
         pub fn swipe(&mut self, direction: Direction) -> Result<ActOutcome> {
             let params = serde_json::json!({ "target": self.target(), "direction": direction });
             let params: SwipeParams = with_options(params, self.options)?;
-            self.driver.command(method::ElementSwipe::NAME, params, |driver, params| compose::swipe(driver, params, false))
+            self.act(method::ElementSwipe::NAME, params, |driver, params| compose::swipe(driver, params, false))
         }
 
         /// A stroke from it towards `direction` that ends above the fling velocity.
@@ -454,7 +586,7 @@ macro_rules! gestures {
         pub fn fling(&mut self, direction: Direction) -> Result<ActOutcome> {
             let params = serde_json::json!({ "target": self.target(), "direction": direction });
             let params: SwipeParams = with_options(params, self.options)?;
-            self.driver.command(method::ElementFling::NAME, params, |driver, params| compose::swipe(driver, params, true))
+            self.act(method::ElementFling::NAME, params, |driver, params| compose::swipe(driver, params, true))
         }
 
         /// Two contacts around its centre, spreading (`scale` above 1) or closing.
@@ -465,29 +597,83 @@ macro_rules! gestures {
         pub fn pinch(&mut self, scale: f64) -> Result<ActOutcome> {
             let params = serde_json::json!({ "target": self.target(), "scale": scale });
             let params: PinchParams = with_options(params, self.options)?;
-            self.driver.command(method::ElementPinch::NAME, params, compose::pinch)
+            self.act(method::ElementPinch::NAME, params, compose::pinch)
+        }
+
+        /// Do one of the [`commands`](flui_protocol::tree::Node::commands) it offers, by its label,
+        /// as an assistive technology does: the row that a swipe archives offers `Archive Alice`. A
+        /// [`CommandCall`] sets arguments of the command otherwise than the application filled them in.
+        ///
+        /// # Errors
+        ///
+        /// As `element.perform_action`: not found, ambiguous, disabled, `action_unsupported` where it
+        /// offers no command of that label, `invalid_argument` where the command does not take an argument,
+        /// a path the policy requires that is not `semantic`;
+        /// [`Error::Declined`](crate::Error::Declined) where the app was asked and did not do it.
+        pub fn command(&mut self, call: impl Into<CommandCall>) -> Result<ActOutcome> {
+            let mut params = ActParams::command(self.target(), call);
+            params.snapshot = self.options.snapshot;
+            let options = self.options;
+            self.act(method::ElementPerformAction::NAME, params, |driver, params| {
+                compose::semantics_action(driver, params, &options)
+            })
+        }
+
+        /// Ask it for `action`, one of those it offers, as an assistive technology does, with `arguments` for the
+        /// fields its [form](flui_protocol::tree::Node::forms) lets be set: the press of a button that takes a
+        /// count, with another count than the one it shows.
+        ///
+        /// # Errors
+        ///
+        /// As [`Self::command`], with `action_unsupported` where it does not offer `action`.
+        pub fn semantics_action_with(
+            &mut self,
+            action: ActionName,
+            arguments: ArgumentValues,
+        ) -> Result<ActOutcome> {
+            let mut params = ActParams::new(self.target(), action).arguments(arguments);
+            params.snapshot = self.options.snapshot;
+            let options = self.options;
+            self.act(method::ElementPerformAction::NAME, params, |driver, params| {
+                compose::semantics_action(driver, params, &options)
+            })
         }
 
         /// Scroll each scrollable ancestor until it is visible.
         ///
         /// # Errors
         ///
-        /// As `element.scroll_into_view`.
+        /// As `element.scroll_into_view`; [`Error::Declined`](crate::Error::Declined) where a
+        /// scrollable on the way could not show it.
         pub fn scroll_into_view(&mut self) -> Result<ActOutcome> {
             let params = serde_json::json!({ "target": self.target() });
             let params: ScrollIntoViewParams = with_options(params, self.options)?;
-            self.driver.command(method::ElementScrollIntoView::NAME, params, compose::scroll_into_view)
+            self.act(method::ElementScrollIntoView::NAME, params, compose::scroll_into_view)
         }
 
-        /// Focus it, then commit `text` into it.
+        /// Focus it, then put `text` in place of all it holds; an empty `text` clears it.
+        ///
+        /// The answer's `value` is what the field holds then, which is not `text` where the field
+        /// formats or refuses it. It is absent for a password field and over the `os` path.
         ///
         /// # Errors
         ///
-        /// As [`Self::tap`].
+        /// As [`Self::tap`]; [`Error::NotActionable`](crate::Error::NotActionable) naming `focused`
+        /// or `editable` when the focus never reached it or it takes no text.
         pub fn type_text(&mut self, text: &str) -> Result<ActOutcome> {
-            let params = serde_json::json!({ "target": self.target(), "text": text });
-            let params: TypeTextParams = with_options(params, self.options)?;
-            self.driver.command(method::ElementTypeText::NAME, params, compose::type_text)
+            self.type_text_with(text, TypeMode::Replace)
+        }
+
+        /// Focus it, then commit `text` into it as `mode` says: at the caret for
+        /// [`TypeMode::Insert`].
+        ///
+        /// # Errors
+        ///
+        /// As [`Self::type_text`].
+        pub fn type_text_with(&mut self, text: &str, mode: TypeMode) -> Result<ActOutcome> {
+            let mut params = TypeTextParams::new(self.target(), text).mode(mode);
+            params.options = self.options;
+            self.act(method::ElementTypeText::NAME, params, compose::type_text)
         }
 
         /// Focus it, then press each chord in turn (`"Control+a"`, `"Enter"`).
@@ -498,7 +684,7 @@ macro_rules! gestures {
         pub fn press_keys(&mut self, chords: &[&str]) -> Result<ActOutcome> {
             let params = serde_json::json!({ "target": self.target(), "keys": chords });
             let params: PressKeysParams = with_options(params, self.options)?;
-            self.driver.command(method::ElementPressKeys::NAME, params, compose::press_keys)
+            self.act(method::ElementPressKeys::NAME, params, compose::press_keys)
         }
     };
 }
@@ -544,10 +730,6 @@ impl<'a> ElementLocator<'a> {
     #[must_use]
     pub fn locator(&self) -> &Locator {
         &self.locator
-    }
-
-    pub(crate) fn driver(&mut self) -> &mut Driver {
-        self.driver
     }
 
     /// Every element it matches now.

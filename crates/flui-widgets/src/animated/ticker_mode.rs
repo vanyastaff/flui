@@ -33,6 +33,7 @@
 //! finite runs settle immediately and repeats park until bound.
 
 use flui_animation::{Vsync, VsyncRegistration};
+use flui_foundation::CreationSite;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{InheritedView, impl_inherited_view};
@@ -58,6 +59,7 @@ use flui_view::environment::VsyncScope;
 pub struct TickerMode {
     child: BoxedView,
     enabled: bool,
+    site: CreationSite,
 }
 
 impl TickerMode {
@@ -75,10 +77,12 @@ impl TickerMode {
 
     /// A ticker scope around `child`. `enabled` defaults to `true`,
     /// so a bare `TickerMode` changes nothing.
+    #[track_caller]
     pub fn new(child: impl IntoView) -> Self {
         Self {
             child: BoxedView::new(child.into_view()),
             enabled: true,
+            site: CreationSite::here(),
         }
     }
 
@@ -101,6 +105,10 @@ impl std::fmt::Debug for TickerMode {
 impl View for TickerMode {
     fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
         ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> CreationSite {
+        self.site
     }
 }
 

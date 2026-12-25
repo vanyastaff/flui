@@ -10,7 +10,8 @@
 //! Its own harness: the cursor theme the host draws from is the harness's own
 //! (one written into a private directory and named in the process's
 //! environment before any thread starts), so a case knows the size of every
-//! image the theme gives. Nothing else is needed: the compositor is a thread
+//! image the theme gives. The session bus it names is private too (none
+//! without a `dbus-daemon`). Nothing else is needed: the compositor is a thread
 //! of the case, and libwayland-client and libxkbcommon are loaded as the host
 //! loads them.
 
@@ -19,28 +20,49 @@ fn main() {
     cases::main();
 }
 
+// The session bus the host's services are asked over.
+#[cfg(target_os = "linux")]
+#[path = "support/desktop_session.rs"]
+mod desktop_session;
+#[cfg(target_os = "linux")]
+#[path = "support/private_bus.rs"]
+mod private_bus;
+
 #[cfg(target_os = "linux")]
 mod cases {
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::mpsc::{RecvTimeoutError, Sender};
     use std::time::{Duration, Instant};
 
     use flui_foundation::geometry::Size;
+    use flui_foundation::{
+        FrameEpoch, FrameStamp, PresentationAddress, PresentationId, SurfaceGeneration,
+        UiRuntimeId, event_epoch,
+    };
     use flui_native::testing::portal::PortalParentRequest;
     use flui_native::testing::wayland::{
         MAX_BUFFER_SCALE, compositor_report, cursor_report, present, run_for,
     };
     use flui_native::testing::wayland_compositor::{
-        Configure, HangUp, Heard, KEY_A, Offer, OutputOffer, ScriptedCompositor, Step,
+        Configure, HangUp, Heard, KEY_A, Offer, OutputOffer, Refreshes, ScriptedCompositor, Step,
         ToplevelState,
     };
     use flui_native::{HostWindow, Platform as _, WaylandPlatform};
     use flui_platform::PortalParent;
+    use flui_platform::capability::{ForwardToken, WayBack};
     use flui_platform::input::keyboard::{KeyPress, KeyState};
     use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
-    use flui_platform::{Availability, PlatformInput, WindowOptions};
+    use flui_platform::{
+        Attention, Availability, FrameRequest, IconImage, PlatformInput, SettledFrames,
+        SizeConstraints, SurfaceChange, SwapChainStatistics, WindowCapability, WindowCommand,
+        WindowIcon, WindowOptions, WindowPosition,
+    };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
+
+    use crate::desktop_session::SessionSaver;
+    use crate::private_bus::PrivateBus;
 
     /// The cursor theme the harness writes and names.
     const THEME: &str = "flui-scripted";
@@ -51,7 +73,8 @@ mod cases {
     pub(super) fn main() {
         let theme = tempfile::tempdir().expect("a directory for the cursor theme");
         write_theme(theme.path());
-        name_theme(theme.path());
+        let bus = PrivateBus::start();
+        name_session(theme.path(), bus.as_ref());
         let arguments = libtest_mimic::Arguments::from_args();
         let trials = [
             (
@@ -79,12 +102,20 @@ mod cases {
                 a_moving_wake_deadline_polls_no_window_the_compositor_never_draws,
             ),
             (
+                "a_frame_starts_as_late_as_the_compositor_takes_it",
+                a_frame_starts_as_late_as_the_compositor_takes_it,
+            ),
+            (
                 "a_window_the_compositor_never_configures_holds_nothing",
                 a_window_the_compositor_never_configures_holds_nothing,
             ),
             (
                 "a_fractional_scale_no_screen_has_leaves_the_window_at_its_scale",
                 a_fractional_scale_no_screen_has_leaves_the_window_at_its_scale,
+            ),
+            (
+                "an_owned_window_names_its_owner_to_the_compositor",
+                an_owned_window_names_its_owner_to_the_compositor,
             ),
             (
                 "an_output_removed_under_a_window_leaves_it_on_the_others",
@@ -105,6 +136,10 @@ mod cases {
             (
                 "a_configure_no_frame_takes_up_is_committed_without_one",
                 a_configure_no_frame_takes_up_is_committed_without_one,
+            ),
+            (
+                "a_configure_waits_for_the_frame_on_its_way",
+                a_configure_waits_for_the_frame_on_its_way,
             ),
             (
                 "a_frame_that_presents_nothing_holds_no_configure_back",
@@ -161,6 +196,58 @@ mod cases {
                 "a_compositor_without_an_exporter_names_no_portal_parent",
                 a_compositor_without_an_exporter_names_no_portal_parent,
             ),
+            (
+                "a_window_shows_its_icon_at_the_sizes_the_compositor_prefers",
+                a_window_shows_its_icon_at_the_sizes_the_compositor_prefers,
+            ),
+            (
+                "a_compositor_without_icons_leaves_the_desktop_files_icon",
+                a_compositor_without_icons_leaves_the_desktop_files_icon,
+            ),
+            (
+                "a_window_asks_for_attention_with_a_token_that_names_no_input",
+                a_window_asks_for_attention_with_a_token_that_names_no_input,
+            ),
+            (
+                "a_hidden_window_is_shown_again_as_it_was_asked_to_be",
+                a_hidden_window_is_shown_again_as_it_was_asked_to_be,
+            ),
+            (
+                "a_window_opened_hidden_has_no_toplevel_until_it_is_shown",
+                a_window_opened_hidden_has_no_toplevel_until_it_is_shown,
+            ),
+            (
+                "a_window_shown_again_waits_for_nothing_it_drew_before",
+                a_window_shown_again_waits_for_nothing_it_drew_before,
+            ),
+            (
+                "an_owner_shown_again_is_the_parent_of_its_windows",
+                an_owner_shown_again_is_the_parent_of_its_windows,
+            ),
+            (
+                "an_owner_that_never_left_its_output_is_named_once_it_is_mapped",
+                an_owner_that_never_left_its_output_is_named_once_it_is_mapped,
+            ),
+            (
+                "a_fullscreen_window_is_shown_on_its_own_output",
+                a_fullscreen_window_is_shown_on_its_own_output,
+            ),
+            (
+                "a_maximized_window_is_held_to_its_own_size",
+                a_maximized_window_is_held_to_its_own_size,
+            ),
+            (
+                "a_window_hidden_and_shown_in_one_turn_stays_as_it_is",
+                a_window_hidden_and_shown_in_one_turn_stays_as_it_is,
+            ),
+            (
+                "a_window_shown_for_a_choice_comes_forward_with_the_token_of_it",
+                a_window_shown_for_a_choice_comes_forward_with_the_token_of_it,
+            ),
+            (
+                "a_window_keeps_its_output_from_idling",
+                a_window_keeps_its_output_from_idling,
+            ),
         ]
         .into_iter()
         .map(|(name, case)| {
@@ -171,23 +258,27 @@ mod cases {
         })
         .collect();
         let conclusion = libtest_mimic::run(&arguments, trials);
-        drop(theme);
+        drop((theme, bus));
         conclusion.exit();
     }
 
-    /// Name `directory`'s theme for the process: its path, its name and its
-    /// size at scale one.
+    /// Name `directory`'s theme for the process, its path, its name and its
+    /// size at scale one, and its session `bus`.
     #[expect(
         unsafe_code,
-        reason = "the harness names its cursor theme in the environment before any thread starts"
+        reason = "the harness names its theme and its bus in the environment before any thread starts"
     )]
-    fn name_theme(directory: &std::path::Path) {
+    fn name_session(directory: &std::path::Path, bus: Option<&PrivateBus>) {
         // SAFETY: `main` calls this first, before the process starts any
         // thread, so nothing reads or writes the environment meanwhile.
         unsafe {
             std::env::set_var("XCURSOR_PATH", directory);
             std::env::set_var("XCURSOR_THEME", THEME);
             std::env::set_var("XCURSOR_SIZE", "24");
+            match bus {
+                Some(bus) => std::env::set_var("DBUS_SESSION_BUS_ADDRESS", bus.address()),
+                None => std::env::remove_var("DBUS_SESSION_BUS_ADDRESS"),
+            }
         }
     }
 
@@ -356,7 +447,7 @@ mod cases {
         fn draw(&self) {
             self.window
                 .surface_target()
-                .pre_present_notify(None, flui_platform::SwapChainStatistics::None);
+                .pre_present_notify(None, SwapChainStatistics::None);
             let _ = present(self.window.as_ref());
         }
 
@@ -402,6 +493,32 @@ mod cases {
             );
             run_for(&session.platform, Duration::from_millis(5)).expect("the loop turns");
         }
+    }
+
+    /// A window opened with an owner is the owner's transient to the compositor,
+    /// which keeps it above the owner, and a window without one names none.
+    fn an_owned_window_names_its_owner_to_the_compositor() {
+        let session = Session::open(
+            Offer::default(),
+            WindowOptions::default().title("the owner"),
+        );
+        session.turn_until("the owner's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        assert_eq!(session.compositor.heard().owned, 0, "the owner has none");
+        let owned = session
+            .platform
+            .open_window(
+                WindowOptions::default()
+                    .title("owned")
+                    .owner(Some(session.window.id())),
+                RecordingWindowHandler::new() as _,
+            )
+            .expect("an owned window opens");
+        session.heard_until("the owned window's parent", |heard| heard.owned == 1);
+        owned.close_for_cleanup();
+        run_for(&session.platform, Duration::from_millis(50))
+            .expect("the connection is still open");
     }
 
     /// Every portal request exports the window anew (`xdg-foreign`) and is
@@ -459,6 +576,405 @@ mod cases {
         assert_eq!(session.compositor.heard().exports, 3, "and is not exported");
     }
 
+    /// The changes of its surface the window's handler heard of, in order.
+    fn surface_changes(session: &Session) -> Vec<SurfaceChange> {
+        (session.handler.calls().into_iter())
+            .filter_map(|call| match call {
+                HandlerCall::SurfaceChanged(change) => Some(change),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn apply(session: &Session, command: WindowCommand) {
+        let said = format!("{command:?}");
+        (session.window.admit_and_apply(command))
+            .unwrap_or_else(|refused| panic!("{said} was refused: {refused:?}"));
+    }
+
+    /// A window that hides destroys its toplevel once its handler let go of its
+    /// swap chain, and no request reaches the compositor for it meanwhile. Shown
+    /// again, it is a toplevel with all it was asked to be before and since: its
+    /// title, its limits, its icon and its mode, a mode still on its way
+    /// included. A portal is given no parent of a hidden window, and an export
+    /// another request holds goes with the toplevel it names.
+    fn a_hidden_window_is_shown_again_as_it_was_asked_to_be() {
+        use flui_platform::WindowMode::{Fullscreen, Maximized, Normal};
+
+        let session = Session::open(
+            Offer::default().exporter().frames().toplevel_icons([16]),
+            WindowOptions::default().title("before"),
+        );
+        session.turn_until("the first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let exported = portal_parent(&session);
+        apply(
+            &session,
+            WindowCommand::SetIcon(Some(picture(16, [255; 4]))),
+        );
+        session.turn_until("the icon", |session| {
+            !session.compositor.heard().icon.is_empty()
+        });
+        let size = session.window.state().content_size;
+        let framed =
+            |session: &Session| (session.compositor.heard().toplevel).map(|asked| asked.framed);
+        assert_eq!(framed(&session), Some(Some(true)), "a system title bar");
+        // The compositor never answers this one.
+        apply(&session, WindowCommand::SetMode(Maximized));
+        assert_eq!(session.window.state().mode, Normal);
+        let configures = session.compositor.heard().acknowledged.len();
+        session.handler.take_calls();
+
+        apply(&session, WindowCommand::Hide);
+        let state = session.window.state();
+        assert!(!state.visible && !state.is_seen(), "{state:?}");
+        let heard = session.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        assert_eq!(surface_changes(&session), [SurfaceChange::Release]);
+        assert!(heard.exported.is_empty(), "no export outlives its toplevel");
+        assert!(portal_parent(&session).is_none(), "nothing to name");
+        drop(exported);
+        let state = session.window.state();
+        assert_eq!(state.mode, Maximized, "it is shown in the mode asked for");
+        assert!(!state.occluded && !state.visible, "{state:?}");
+
+        let limits =
+            SizeConstraints::try_new(Some(Size::new(210.0, 120.0)), None).expect("finite limits");
+        let frames = heard.frames;
+        session.handler.take_calls();
+        apply(&session, WindowCommand::SetTitle("since".to_owned()));
+        apply(
+            &session,
+            WindowCommand::SetFrame(flui_platform::WindowFrame::None),
+        );
+        apply(&session, WindowCommand::SetConstraints(limits));
+        apply(&session, WindowCommand::SetMode(Fullscreen));
+        assert_eq!(session.window.state().mode, Fullscreen);
+        apply(&session, WindowCommand::SetMode(Normal));
+        assert_eq!(
+            session.window.state().content_size,
+            size,
+            "the size it had before"
+        );
+        apply(&session, WindowCommand::SetMode(Maximized));
+        session.window.request_redraw();
+        for _ in 0..20 {
+            run_for(&session.platform, Duration::from_millis(5)).expect("the loop turns");
+            session.draw();
+        }
+        let heard = session.compositor.heard();
+        assert_eq!((heard.frames, heard.toplevels), (frames, 1), "{heard:?}");
+        assert!(
+            !(session.handler.calls().iter())
+                .any(|call| matches!(call, HandlerCall::FrameRequested(_))),
+            "a hidden window is asked for no frame"
+        );
+
+        apply(&session, WindowCommand::Show);
+        assert!(session.window.state().visible);
+        session.turn_until("a frame of the new toplevel", |session| {
+            session.compositor.heard().frames > frames
+        });
+        assert_eq!(surface_changes(&session), [SurfaceChange::Rebuild]);
+        let heard = session.compositor.heard();
+        let toplevel = heard.toplevel.expect("a toplevel");
+        assert_eq!(toplevel.title.as_deref(), Some("since"));
+        assert!(toplevel.app_id.is_some_and(|id| !id.is_empty()));
+        assert!(toplevel.maximized && !toplevel.fullscreen);
+        assert_eq!(toplevel.min_size.0, 210);
+        assert_eq!(
+            toplevel.framed,
+            Some(false),
+            "the window draws its own frame"
+        );
+        assert_eq!(shown(&session.compositor.heard()), [(16, 1, u32::MAX)]);
+        assert_eq!(heard.toplevels, 2);
+        assert!(heard.acknowledged.len() > configures);
+        assert_eq!(heard.errors, []);
+    }
+
+    /// A window opened hidden is no toplevel, so no compositor maps it, and
+    /// takes commands all the same. Its handler has made no swap chain it was
+    /// told to let go of, and is told to make none.
+    fn a_window_opened_hidden_has_no_toplevel_until_it_is_shown() {
+        let session = Session::open(
+            Offer::default(),
+            WindowOptions::default().title("hidden").visible(false),
+        );
+        assert!(!session.window.state().visible);
+        apply(&session, WindowCommand::SetTitle("shown".to_owned()));
+        session.window.request_redraw();
+        run_for(&session.platform, Duration::from_millis(100)).expect("the loop turns");
+        let heard = session.compositor.heard();
+        assert_eq!((heard.toplevels, heard.frames), (0, 0), "{heard:?}");
+
+        apply(&session, WindowCommand::Show);
+        session.turn_until("the first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let heard = session.compositor.heard();
+        let title = heard.toplevel.and_then(|toplevel| toplevel.title);
+        assert_eq!(title.as_deref(), Some("shown"));
+        assert_eq!(surface_changes(&session), []);
+        assert_eq!(heard.errors, []);
+    }
+
+    /// The frame callback of a commit made before the window hid is not waited
+    /// for once it is shown, and is no word that the compositor shows it: its
+    /// first frame starts as its first configure comes.
+    fn a_window_shown_again_waits_for_nothing_it_drew_before() {
+        let session = Session::open(
+            Offer::default().withhold_frame_callbacks(),
+            WindowOptions::default().title("unanswered"),
+        );
+        session.turn_until("the first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        apply(&session, WindowCommand::Hide);
+        session.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        session.handler.take_calls();
+        let configures = session.compositor.heard().configures.len();
+        apply(&session, WindowCommand::Show);
+        let asked = Instant::now();
+        while !(session.handler.calls().iter())
+            .any(|call| matches!(call, HandlerCall::FrameRequested(_)))
+        {
+            run_for(&session.platform, Duration::from_millis(5)).expect("the loop turns");
+            assert!(asked.elapsed() < PATIENCE, "no frame was asked for");
+        }
+        assert!(
+            asked.elapsed() < Duration::from_millis(500),
+            "the frame waited {:?} for one drawn before",
+            asked.elapsed()
+        );
+        assert!(session.compositor.heard().configures.len() > configures);
+        // The compositor answers late, for a commit of the hidden window.
+        session.compositor.play(Step::WithholdFrameCallbacks(false));
+        run_for(&session.platform, Duration::from_millis(100)).expect("the loop turns");
+        let report = compositor_report(session.window.as_ref()).expect("a Wayland window");
+        assert!(
+            report.toplevel && !report.shown,
+            "the callbacks answered were the hidden window's: {report:?}"
+        );
+        assert_eq!(session.compositor.heard().errors, []);
+    }
+
+    /// The compositor forgets who owns a window as the owner's toplevel goes:
+    /// the owner shown again is named again, once it is mapped.
+    fn an_owner_shown_again_is_the_parent_of_its_windows() {
+        let session = Session::open(Offer::default(), WindowOptions::default().title("owner"));
+        session.turn_until("the owner's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        apply(&session, WindowCommand::Hide);
+        session.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        let owned = session
+            .platform
+            .open_window(
+                WindowOptions::default()
+                    .title("owned")
+                    .owner(Some(session.window.id())),
+                RecordingWindowHandler::new() as _,
+            )
+            .expect("an owned window opens");
+        run_for(&session.platform, Duration::from_millis(50)).expect("the loop turns");
+        assert_eq!(session.compositor.heard().owned, 0, "its owner is hidden");
+        apply(&session, WindowCommand::Show);
+        session.turn_until("the owned window's parent", |session| {
+            session.compositor.heard().owned == 1
+        });
+        owned.close_for_cleanup();
+        run_for(&session.platform, Duration::from_millis(50)).expect("the loop turns");
+        assert_eq!(session.compositor.heard().errors, []);
+    }
+
+    /// The owner is named again only once it is mapped: a compositor that never told
+    /// it that it left its output, as sway does not, has not mapped it by its first
+    /// configure.
+    fn an_owner_that_never_left_its_output_is_named_once_it_is_mapped() {
+        let session = Session::open(Offer::default(), WindowOptions::default().title("owner"));
+        session.compositor.play(Step::Enter(0));
+        session.turn_until("the owner on its output", |session| {
+            compositor_report(session.window.as_ref())
+                .is_some_and(|report| report.shown && report.outputs.len() == 1)
+        });
+        apply(&session, WindowCommand::Hide);
+        session.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        let owned = session
+            .platform
+            .open_window(
+                WindowOptions::default()
+                    .title("owned")
+                    .owner(Some(session.window.id())),
+                RecordingWindowHandler::new() as _,
+            )
+            .expect("an owned window opens");
+        apply(&session, WindowCommand::Show);
+        session.turn_until("the owned window's parent", |session| {
+            session.compositor.heard().owned == 1
+        });
+        owned.close_for_cleanup();
+        run_for(&session.platform, Duration::from_millis(50)).expect("the loop turns");
+        assert_eq!(session.compositor.heard().errors, []);
+    }
+
+    /// A window opened hidden to be fullscreen on a display is so on that one once
+    /// it is shown, and one hidden as it covered an output covers that one again.
+    fn a_fullscreen_window_is_shown_on_its_own_output() {
+        let outputs = [
+            OutputOffer::new(1920, 1080, 1),
+            OutputOffer::new(2560, 1440, 2),
+        ];
+        let session = Session::open(
+            Offer::default().outputs(outputs),
+            WindowOptions::default().title("another"),
+        );
+        let second = |session: &Session| {
+            let snapshot = session.platform.display_snapshot().ok()?;
+            (snapshot.displays().iter())
+                .find(|display| display.scale_factor.get() == 2.0)
+                .cloned()
+        };
+        session.turn_until("both outputs in the snapshot", |session| {
+            second(session).is_some()
+        });
+        let display = second(&session).expect("just seen");
+        let at = WindowPosition::try_new(display.id, display.bounds.usable().origin())
+            .expect("a finite point");
+        let fullscreen_on = |session: &Session| {
+            let heard = session.compositor.heard();
+            heard
+                .toplevel
+                .filter(|toplevel| toplevel.fullscreen)
+                .map(|toplevel| toplevel.fullscreen_on)
+        };
+        let handler = RecordingWindowHandler::new();
+        let window = session
+            .platform
+            .open_window(
+                WindowOptions::default()
+                    .title("covering")
+                    .visible(false)
+                    .mode(flui_platform::WindowMode::Fullscreen)
+                    .position(Some(at)),
+                Rc::clone(&handler) as _,
+            )
+            .expect("a window opens");
+        let covering = Session {
+            window,
+            handler,
+            ..session
+        };
+        assert_eq!(fullscreen_on(&covering), None, "it is hidden");
+        apply(&covering, WindowCommand::Show);
+        covering.turn_until("the window on the second output", |session| {
+            fullscreen_on(session) == Some(Some(1))
+        });
+        let hidden_and_shown = || {
+            covering.configure(Configure::default().state(ToplevelState::Fullscreen));
+            covering.turn_until("the window fullscreen", |session| {
+                session.window.state().mode == flui_platform::WindowMode::Fullscreen
+            });
+            apply(&covering, WindowCommand::Hide);
+            covering.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+            apply(&covering, WindowCommand::Show);
+            covering.turn_until("the window on the second output again", |session| {
+                fullscreen_on(session) == Some(Some(1))
+            });
+        };
+        // Before the compositor said where it is, then after it said the first
+        // output too, and that it left none.
+        hidden_and_shown();
+        // Hidden on its way to cover the output it is on.
+        covering.configure(Configure::default());
+        covering.compositor.play(Step::Enter(1));
+        covering.turn_until("the window's output", |session| {
+            compositor_report(session.window.as_ref())
+                .is_some_and(|report| report.outputs.len() == 1)
+        });
+        apply(
+            &covering,
+            WindowCommand::SetMode(flui_platform::WindowMode::Fullscreen),
+        );
+        apply(&covering, WindowCommand::Hide);
+        covering.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        apply(&covering, WindowCommand::Show);
+        covering.turn_until("the output it was on", |session| {
+            fullscreen_on(session) == Some(Some(1))
+        });
+        hidden_and_shown();
+        covering.compositor.play(Step::Enter(0));
+        covering.compositor.play(Step::Enter(1));
+        covering.turn_until("the window's outputs", |session| {
+            compositor_report(session.window.as_ref())
+                .is_some_and(|report| report.outputs.len() == 2)
+        });
+        hidden_and_shown();
+        assert_eq!(covering.compositor.heard().errors, []);
+    }
+
+    /// A window that is not resizable is held to its own size, not to the one the
+    /// compositor gives it while it is maximized: shown again, or told so, in that
+    /// mode.
+    fn a_maximized_window_is_held_to_its_own_size() {
+        let session = Session::open(
+            Offer::default(),
+            WindowOptions::default()
+                .title("fixed")
+                .size(
+                    flui_platform::WindowExtent::try_new(Size::new(400.0, 300.0))
+                        .expect("an extent"),
+                )
+                .resizable(false),
+        );
+        let limits = |session: &Session| {
+            (session.compositor.heard().toplevel).map(|asked| (asked.min_size, asked.max_size))
+        };
+        session.turn_until("the first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let own = limits(&session).expect("a toplevel");
+        assert_eq!(own.0, own.1, "both ways");
+        assert_eq!(own.0.0, 400);
+        session.compositor.play(Step::Configure(
+            Configure::default()
+                .size(1920, 1080)
+                .state(ToplevelState::Maximized),
+        ));
+        session.turn_until("the maximized size", |session| {
+            session.window.state().content_size.width() == 1920.0
+        });
+        apply(&session, WindowCommand::SetResizable(true));
+        session.turn_until("no limits", |session| {
+            limits(session) == Some(((0, 0), (0, 0)))
+        });
+        apply(&session, WindowCommand::SetResizable(false));
+        session.turn_until("the limits told while it is maximized", |session| {
+            limits(session) == Some(own)
+        });
+        apply(&session, WindowCommand::Hide);
+        session.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        apply(&session, WindowCommand::Show);
+        session.turn_until("the toplevel's limits", |session| {
+            (session.compositor.heard().toplevel).is_some_and(|asked| asked.maximized)
+                && limits(session) == Some(own)
+        });
+        assert_eq!(session.compositor.heard().errors, []);
+    }
+
+    /// Hidden and shown within one turn, the window stays the toplevel it is.
+    fn a_window_hidden_and_shown_in_one_turn_stays_as_it_is() {
+        let session = Session::open(Offer::default(), WindowOptions::default().title("twice"));
+        session.turn_until("the first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        apply(&session, WindowCommand::Hide);
+        apply(&session, WindowCommand::Show);
+        run_for(&session.platform, Duration::from_millis(50)).expect("the loop turns");
+        assert_eq!(session.compositor.heard().toplevels, 1);
+        assert_eq!(surface_changes(&session), []);
+    }
+
     /// Where the compositor offers no exporter, a request is answered at once
     /// with no window, and the portal shows its dialog unattached.
     fn a_compositor_without_an_exporter_names_no_portal_parent() {
@@ -467,6 +983,269 @@ mod cases {
             session.compositor.heard().frames > 0
         });
         assert!(portal_parent(&session).is_none());
+    }
+
+    /// A picture `side` pixels wide of one colour, straight alpha.
+    fn picture(side: u16, pixel: [u8; 4]) -> WindowIcon {
+        let pixels = pixel.repeat(usize::from(side).pow(2));
+        IconImage::try_new(side, pixels)
+            .expect("a square of pixels")
+            .into()
+    }
+
+    /// The icon the compositor shows, as (side, scale, first pixel).
+    fn shown(heard: &Heard) -> Vec<(i32, i32, u32)> {
+        heard
+            .icon
+            .iter()
+            .map(|picture| (picture.side, picture.scale, picture.first_pixel))
+            .collect()
+    }
+
+    /// A window shows its icon with its first frame, and another or none as
+    /// soon as it is told: each size the compositor prefers, for displays at
+    /// scale one and two, premultiplied. With a viewport the change is a
+    /// commit of its own; without one it is the next frame's.
+    fn a_window_shows_its_icon_at_the_sizes_the_compositor_prefers() {
+        // Red at half alpha, and opaque blue.
+        const RED: u32 = 0x8080_0000;
+        const BLUE: u32 = 0xff00_00ff;
+        let at_each_size = |pixel: u32| {
+            vec![
+                (32, 1, pixel),
+                (64, 2, pixel),
+                (64, 1, pixel),
+                (128, 2, pixel),
+            ]
+        };
+        for viewporter in [true, false] {
+            let session = Session::open(
+                Offer::default()
+                    .toplevel_icons([32, 64])
+                    .viewporter(viewporter),
+                WindowOptions::default()
+                    .title("an icon")
+                    .icon(Some(picture(512, [255, 0, 0, 128]))),
+            );
+            assert!(
+                session
+                    .window
+                    .state()
+                    .capabilities
+                    .sets_icon()
+                    .is_available()
+            );
+            session.turn_until("the window's first frame", |session| {
+                session.compositor.heard().frames > 0
+            });
+            assert_eq!(shown(&session.compositor.heard()), at_each_size(RED));
+
+            for (icon, expected) in [
+                (Some(picture(512, [0, 0, 255, 255])), at_each_size(BLUE)),
+                (None, Vec::new()),
+            ] {
+                session
+                    .window
+                    .admit_and_apply(WindowCommand::SetIcon(icon))
+                    .expect("the compositor takes icons");
+                if viewporter {
+                    session.heard_until("the icon with no frame drawn", |heard| {
+                        shown(heard) == expected
+                    });
+                } else {
+                    session.turn_until("the icon with the next frame", |session| {
+                        shown(&session.compositor.heard()) == expected
+                    });
+                }
+            }
+            assert_eq!(session.compositor.heard().errors, []);
+        }
+    }
+
+    /// A window that asks for its user hands back a token that names no input,
+    /// which the compositor marks it by; the activation it asks for names the
+    /// last one, and before any input it is such a request itself. One whose
+    /// token the compositor has not answered yet is taken back, or serves the
+    /// request that follows. A window the user is in asks for nothing.
+    ///
+    /// Red-check: name the last input for both; hand back the token of a
+    /// request that was taken back; ask for a token of its own with an
+    /// activation that names no input.
+    fn a_window_asks_for_attention_with_a_token_that_names_no_input() {
+        let session = Session::open(
+            Offer::default()
+                .seat(7)
+                .activation()
+                .first_configure(Some(Configure::default())),
+            WindowOptions::default().title("behind"),
+        );
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let ask = |command| {
+            session
+                .window
+                .admit_and_apply(command)
+                .expect("the compositor takes activation requests");
+        };
+        let once = || WindowCommand::RequestAttention(Some(Attention::Once));
+        let hears = |what, activations: &[bool]| {
+            session.heard_until(what, |heard| heard.activations == activations);
+        };
+
+        ask(WindowCommand::Activate);
+        ask(WindowCommand::RequestAttention(None));
+        ask(once());
+        hears("an activation taken back, and a request", &[false]);
+
+        session.compositor.play(Step::KeyboardEnter);
+        session.configure(Configure::default().state(ToplevelState::Activated));
+        ask(once());
+        session.configure(Configure::default());
+        ask(WindowCommand::RequestAttention(Some(Attention::UntilSeen)));
+        hears("the request of a window behind", &[false, false]);
+
+        ask(once());
+        ask(WindowCommand::RequestAttention(None));
+        ask(WindowCommand::Activate);
+        hears("the activation alone", &[false, false, true]);
+        ask(WindowCommand::Activate);
+        hears("nothing between the two", &[false, false, true, true]);
+    }
+
+    /// A window shown as the user chose something beside the clock comes to the front
+    /// with the token the desktop gave for that, once: the application is told to show
+    /// it and to activate it, and asks for no token of its own.
+    ///
+    /// Red-check: drop `come_forward` from the show or from the activation; spend the
+    /// token without the show.
+    fn a_window_shown_for_a_choice_comes_forward_with_the_token_of_it() {
+        let session = Session::open(
+            Offer::default()
+                .activation()
+                .first_configure(Some(Configure::default())),
+            WindowOptions::default().title("in the background"),
+        );
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let way_back = WayBack::default();
+        session.platform.keep_way_back(way_back.clone());
+        let choose = |token: &str| {
+            let until = web_time::Instant::now() + Duration::from_secs(10);
+            way_back.may_come_forward(ForwardToken::Activation(token.to_owned()), until);
+        };
+        apply(&session, WindowCommand::Hide);
+        session.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        choose("chosen");
+        apply(&session, WindowCommand::Show);
+        apply(&session, WindowCommand::Activate);
+        // Handed back with the first frame the compositor shows.
+        session.turn_until("the token of the choice", |session| {
+            session.compositor.heard().given_tokens == ["chosen"]
+        });
+        assert_eq!(session.compositor.heard().activations, [false; 0]);
+
+        // Of a window that is shown already.
+        choose("again");
+        apply(&session, WindowCommand::Activate);
+        session.heard_until("the token of the next choice", |heard| {
+            heard.given_tokens == ["chosen", "again"]
+        });
+        apply(&session, WindowCommand::Activate);
+        session.heard_until("a request of its own", |heard| heard.activations == [false]);
+        assert_eq!(
+            session.compositor.heard().given_tokens.len(),
+            2,
+            "once each"
+        );
+    }
+
+    /// A window keeps its screen on by one inhibitor on its surface, however
+    /// often it is told to, and the inhibitor goes at the window's word or
+    /// with the window. A compositor without the protocol leaves the screen to
+    /// the desktop's session, which the window says.
+    ///
+    /// Red-check: keep the inhibitor past the close.
+    fn a_window_keeps_its_output_from_idling() {
+        let lit = |session: &Session| session.window.state().capabilities.keeps_screen_on();
+        let session = Session::open(
+            Offer::default().idle_inhibit(),
+            WindowOptions::default().title("a film"),
+        );
+        assert_eq!(lit(&session), WindowCapability::Native);
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let keep = |on| {
+            session
+                .window
+                .admit_and_apply(WindowCommand::KeepScreenOn(on))
+                .expect("the compositor inhibits idling");
+            let expected = u32::from(on);
+            session.heard_until("the inhibitor", |heard| heard.inhibitors == expected);
+        };
+        for on in [true, true, false, true] {
+            keep(on);
+        }
+        session
+            .window
+            .admit_and_apply(WindowCommand::Close)
+            .expect("the window closes");
+        session.heard_until("no inhibitor of a closed window", |heard| {
+            heard.inhibitors == 0
+        });
+        assert_eq!(session.compositor.heard().errors, []);
+        drop(session);
+
+        // A compositor that inhibits nothing leaves it to the desktop's session.
+        let without = Session::open(Offer::default(), WindowOptions::default().title("a film"));
+        assert_eq!(lit(&without), WindowCapability::Emulated);
+        let Some(desktop) = SessionSaver::serve() else {
+            eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");
+            return;
+        };
+        for (command, heard) in [
+            (WindowCommand::KeepScreenOn(true), 1),
+            (WindowCommand::Close, 2),
+        ] {
+            without
+                .window
+                .admit_and_apply(command)
+                .expect("the session is asked");
+            without.turn_until("the desktop's session to hear of it", |_| {
+                desktop.heard().len() == heard
+            });
+        }
+        assert_eq!(desktop.heard()[1], "uninhibit 1");
+    }
+
+    /// A compositor that takes no icons (`xdg-toplevel-icon`) shows its desktop
+    /// entry's: a window with one opens all the same, says it cannot set it,
+    /// and refuses to.
+    fn a_compositor_without_icons_leaves_the_desktop_files_icon() {
+        let icon = picture(32, [255; 4]);
+        let session = Session::open(
+            Offer::default(),
+            WindowOptions::default()
+                .title("no icon")
+                .icon(Some(icon.clone())),
+        );
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        assert!(
+            !session
+                .window
+                .state()
+                .capabilities
+                .sets_icon()
+                .is_available()
+        );
+        let refused = session
+            .window
+            .admit_and_apply(WindowCommand::SetIcon(Some(icon)));
+        assert!(refused.is_err(), "{refused:?}");
     }
 
     /// A window asked for larger than the compositor's bounds opens within
@@ -1221,7 +2000,7 @@ mod cases {
                 if let Some(window) = target.borrow().as_ref() {
                     window
                         .surface_target()
-                        .pre_present_notify(None, flui_platform::SwapChainStatistics::None);
+                        .pre_present_notify(None, SwapChainStatistics::None);
                     let _ = present(window.as_ref());
                     drawn.set(drawn.get() + 1);
                 }
@@ -1260,6 +2039,108 @@ mod cases {
             "the loop turned {asked} times in three seconds for a window whose frame \
              callback is withheld"
         );
+    }
+
+    /// An animated window on a screen of 25 Hz, whose compositor takes what a
+    /// refresh shows 10 ms before it: each frame takes 5 ms and is taken, so
+    /// it starts some 20 ms before the refresh that shows it, not at the frame
+    /// callback of the commit before, 50 ms before it. None is lost to that:
+    /// each refresh shows the next one, whose animations moved on by one. A
+    /// frame asked for after a rest starts at once.
+    fn a_frame_starts_as_late_as_the_compositor_takes_it() {
+        const EVERY: Duration = Duration::from_millis(40);
+        const TAKES_BEFORE: Duration = Duration::from_millis(10);
+        const WORK: Duration = Duration::from_millis(5);
+        /// The first frames start as if they took most of a refresh, until some 45 took less;
+        /// and a busy machine makes some take that long, which the window allows for. So the
+        /// last frames are looked at again and again, until they are as they are on a quiet one.
+        const LEARNS: usize = 60;
+        const LAST: usize = 20;
+        const MOST: usize = 240;
+
+        let session = Session::open(
+            Offer::default().refreshes(Refreshes::new(EVERY, TAKES_BEFORE)),
+            WindowOptions::default().title("late"),
+        );
+        let animates = Rc::new(Cell::new(true));
+        let starts: Rc<RefCell<Vec<(Instant, FrameRequest)>>> = Rc::default();
+        session.handler.react_to_frame({
+            let window = Rc::downgrade(&session.window);
+            let (animates, starts) = (Rc::clone(&animates), Rc::clone(&starts));
+            move |request| {
+                let Some(window) = window.upgrade() else {
+                    return;
+                };
+                starts.borrow_mut().push((Instant::now(), request));
+                std::thread::sleep(WORK);
+                let epoch = u64::try_from(starts.borrow().len()).expect("a few frames");
+                window
+                    .surface_target()
+                    .pre_present_notify(Some(frame(epoch)), SwapChainStatistics::None);
+                assert!(present(window.as_ref()), "the frame has a buffer");
+                if animates.get() {
+                    window.request_redraw();
+                }
+            }
+        });
+        session.window.request_redraw();
+        // Each shows the frame after the last, whose animations moved on by a refresh, and
+        // which was told the refresh it is seen at.
+        let near = |one: Duration, other: Duration| one.abs_diff(other) < Duration::from_millis(1);
+        let in_step = |two: &[(Instant, (Instant, FrameRequest))]| {
+            let [(before, (_, last)), (at, (_, request))] = two else {
+                return false;
+            };
+            let moved = request.vsync.saturating_duration_since(last.vsync);
+            let due = (request.target_present).map(|due| Duration::from_nanos(due.as_nanos()));
+            *at - *before == EVERY
+                && near(moved, EVERY)
+                && due.is_some_and(|due| near(due, *at - event_epoch()))
+        };
+        for frames in (LEARNS..=MOST).step_by(LAST) {
+            let heard = session.heard_until("frames shown", |heard| heard.shown.len() >= frames);
+            let seen: Vec<(Instant, (Instant, FrameRequest))> = heard.shown[frames - LAST..frames]
+                .iter()
+                .map(|shown| (shown.at, starts.borrow()[shown.frame as usize - 1]))
+                .collect();
+            let mut ages: Vec<Duration> = seen.iter().map(|(at, start)| *at - start.0).collect();
+            ages.sort_unstable();
+            let in_step = seen.windows(2).filter(|two| in_step(two)).count();
+            if ages[LAST / 2] < EVERY && in_step * 4 >= (LAST - 1) * 3 {
+                break;
+            }
+            assert!(
+                frames < MOST,
+                "{in_step} of {LAST} frames were in step with a screen of {EVERY:?} for each \
+                 refresh, and they started so long before they were seen: {ages:?}"
+            );
+        }
+
+        animates.set(false);
+        run_for(&session.platform, EVERY * 8).expect("the loop turns");
+        let drawn = starts.borrow().len();
+        let asked = Instant::now();
+        session.window.request_redraw();
+        session.heard_until("the frame after the rest", |_| {
+            starts.borrow().len() > drawn
+        });
+        let waited = starts.borrow()[drawn].0 - asked;
+        assert!(
+            waited < EVERY / 2,
+            "the frame after a rest waited {waited:?}"
+        );
+    }
+
+    /// The stamp of a window's `epoch`th frame.
+    fn frame(epoch: u64) -> FrameStamp {
+        FrameStamp::new(
+            PresentationAddress {
+                ui_runtime_id: UiRuntimeId::new(1),
+                presentation_id: PresentationId::new(1),
+            },
+            FrameEpoch::from_raw(epoch),
+            SurfaceGeneration::ZERO.next(),
+        )
     }
 
     /// A window the compositor never configures opens and holds nothing: the
@@ -1685,6 +2566,70 @@ mod cases {
         );
     }
 
+    /// A configure waits for the frame on its way, whose present would commit
+    /// it with a buffer of the old size: it is acknowledged once that frame
+    /// has presented, for the next one, whose present commits it.
+    fn a_configure_waits_for_the_frame_on_its_way() {
+        // Without a viewport only a frame commits it, however late.
+        let session = Session::open(
+            Offer::default().viewporter(false),
+            WindowOptions::default().title("a frame on its way"),
+        );
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let before = session.compositor.heard().configures_without_frame;
+        // A renderer that has not presented yet.
+        let window = Rc::downgrade(&session.window);
+        let started = Rc::new(Cell::new(0_u64));
+        session.handler.react_to_frame({
+            let started = Rc::clone(&started);
+            move |_| {
+                started.set(started.get() + 1);
+                if let Some(window) = window.upgrade() {
+                    (window.surface_target()).frame_sent_notify(frame(started.get()));
+                }
+            }
+        });
+        session.window.request_redraw();
+        session.heard_until("the frame started", |_| started.get() == 1);
+        // The resize asks for the next frame, then its configure comes.
+        session.window.request_redraw();
+        let sent = session.compositor.heard().configures.len();
+        session.compositor.play(Step::Configure(
+            Configure::default()
+                .size(520, 380)
+                .state(ToplevelState::Activated),
+        ));
+        let heard =
+            session.heard_until("the configure sent", |heard| heard.configures.len() > sent);
+        let serial = heard.configures[sent];
+        run_for(&session.platform, Duration::from_millis(150)).expect("the loop turns");
+        let heard = session.compositor.heard();
+        assert!(
+            !heard.acknowledged.contains(&serial) && started.get() == 1,
+            "the frame on its way would commit it at the old size: {heard:?}"
+        );
+        let presents = |epoch| {
+            (session.window.surface_target())
+                .pre_present_notify(Some(frame(epoch)), SwapChainStatistics::None);
+            assert!(present(session.window.as_ref()), "the frame has a buffer");
+        };
+        presents(1);
+        session.heard_until("the configure acknowledged", |heard| {
+            heard.acknowledged.contains(&serial)
+        });
+        assert_eq!(started.get(), 2, "for the frame drawn at its size");
+        presents(2);
+        let heard = session.heard_until("the frame at the configured size", |heard| {
+            heard.buffer == Some((520, 380))
+        });
+        assert_eq!(
+            heard.configures_without_frame, before,
+            "the configure took effect with its frame: {heard:?}"
+        );
+    }
+
     /// A frame that presents nothing holds back no configure that follows it:
     /// once the app runner says no frame is on its way to a present
     /// (`SurfaceTarget::frames_settled_notify`), the frame drawn at the
@@ -1712,7 +2657,9 @@ mod cases {
         let window = Rc::downgrade(&session.window);
         session.handler.react_to_frame(move |_| {
             if let Some(window) = window.upgrade() {
-                window.surface_target().frames_settled_notify();
+                let target = window.surface_target();
+                target.frame_sent_notify(frame(1));
+                target.frames_settled_notify(SettledFrames::Undrawn(frame(1)));
             }
         });
         let delivered = frames(&session);
@@ -1740,8 +2687,7 @@ mod cases {
             );
             run_for(&session.platform, Duration::from_millis(5)).expect("the loop turns");
         }
-        // The empty frame held the next for `frame::CONFIGURE_COMMIT_GRACE`
-        // before the fix.
+        // It is not given up at a grace, nor committed without a frame at its own.
         assert!(
             empty_at.elapsed() < Duration::from_millis(100),
             "the empty frame held the configure back for {:?}",
@@ -1802,7 +2748,7 @@ mod cases {
     /// breaks it with that rule's protocol error: what makes a host that
     /// passes the cases above one that keeps the rules.
     fn the_compositor_refuses_each_request_a_strict_compositor_refuses() {
-        use wayland_protocols::xdg::shell::client::xdg_surface;
+        use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_wm_base};
         use wrong_client::Wrong;
 
         let xdg_surface = |error: xdg_surface::Error| ("xdg_surface", error as u32);
@@ -1838,6 +2784,13 @@ mod cases {
                 (
                     "wl_surface",
                     wayland_client::protocol::wl_surface::Error::InvalidSize as u32,
+                ),
+            ),
+            (
+                Wrong::RoleOnABuffer,
+                (
+                    "xdg_wm_base",
+                    xdg_wm_base::Error::InvalidSurfaceState as u32,
                 ),
             ),
         ] {
@@ -1904,6 +2857,8 @@ mod cases {
             CursorOnToplevel,
             /// Commits a 63-pixel buffer at buffer scale 2.
             BufferItsScaleDoesNotDivide,
+            /// Makes a surface that holds a buffer an `xdg_surface`.
+            RoleOnABuffer,
         }
 
         /// The globals the client bound as they were announced, and the
@@ -2053,6 +3008,12 @@ mod cases {
                     surface.set_buffer_scale(2);
                     surface.attach(Some(&buffer(63)), 0, 0);
                     surface.commit();
+                }
+                Wrong::RoleOnABuffer => {
+                    let held = wl_compositor.create_surface(&handle, ());
+                    held.attach(Some(&buffer(64)), 0, 0);
+                    held.commit();
+                    let _refused = base.get_xdg_surface(&held, &handle, ());
                 }
             }
             queue.roundtrip(&mut heard).is_err()

@@ -14,8 +14,9 @@ use super::{AppConfig, DiagnosticsProfile};
 pub const DEVELOPMENT_DIRECTIVES: &str =
     "info,flui_app=debug,flui_view=debug,flui_rendering=debug,wgpu=warn";
 
-/// Conservative defaults for a shipped FLUI application.
-pub const PRODUCTION_DIRECTIVES: &str = "warn,wgpu=error";
+/// Conservative defaults for a shipped FLUI application. A build that ships has no `mark!`; one with
+/// debug assertions shows it whatever its profile.
+pub const PRODUCTION_DIRECTIVES: &str = "warn,wgpu=error,flui.mark=info";
 
 /// Build the logging configuration for a managed application.
 ///

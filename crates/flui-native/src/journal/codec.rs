@@ -40,10 +40,10 @@ use flui_platform::{
     AppTitleBar, Brightness, CapabilityAbsence, CloseDecision, ColorGamut, ControlsOffset,
     CursorGrab, DesktopOrigin, DisplayBounds, DisplayColor, DisplayDescription, DisplayId,
     DisplayParts, Headroom, ImeEvent, InsetCurve, InsetMotion, KeyboardPlacement,
-    MemoryPressureLevel, PlatformInput, RefreshPeriod, SessionEndPhase, SizeConstraints,
-    SoftKeyboard, SystemControls, SystemNotice, SystemPreferences, WindowExecutionState,
-    WindowExtent, WindowFrame, WindowGeometry, WindowInsets, WindowInteraction, WindowLevel,
-    WindowMode, WindowPosition, WindowState, WindowStateParts,
+    MemoryPressureLevel, NormalGeometry, PlatformInput, RefreshPeriod, SessionEndPhase,
+    SizeConstraints, SoftKeyboard, SubpixelOrder, SystemControls, SystemNotice, SystemPreferences,
+    WindowExecutionState, WindowExtent, WindowFrame, WindowGeometry, WindowInsets,
+    WindowInteraction, WindowLevel, WindowMode, WindowPosition, WindowState, WindowStateParts,
 };
 use flui_protocol::native_recording as wire;
 use serde::Serialize;
@@ -303,8 +303,8 @@ pub enum Row {
     },
     /// A mouse wheel turned under the primary mouse.
     Wheel(WheelReading),
-    /// An open contact scrolled: a wheel step or a trackpad pan from where
-    /// its cursor rests, with its phase already resolved.
+    /// A contact scrolled: a wheel step or a trackpad pan, with its phase already
+    /// resolved, at the place its event names or else where its cursor rests.
     Scroll(ContactScroll),
     /// A device was announced.
     AddDevice {
@@ -423,7 +423,7 @@ pub enum Row {
 #[non_exhaustive]
 pub enum PreferenceRead {
     /// The preferences the system reported.
-    Observed(SystemPreferences),
+    Observed(Box<SystemPreferences>),
     /// The read failed; a failure is not an observation.
     Failed(ReadFailure),
 }
@@ -534,7 +534,7 @@ impl RecordedWindowState {
         parts.outer = parts.outer.at(None);
         let normal_position = parts
             .normal_geometry
-            .and_then(WindowGeometry::position)
+            .and_then(NormalGeometry::position)
             .map(RecordedPosition::of);
         parts.normal_geometry = parts.normal_geometry.map(|normal| normal.at(None));
         Self {
@@ -2209,7 +2209,7 @@ fn row_from_wire(row: wire::Row) -> DtoResult<Row> {
 fn read_to_wire(read: &PreferenceRead) -> DtoResult<wire::PreferenceRead> {
     Ok(match read {
         PreferenceRead::Observed(values) => {
-            wire::PreferenceRead::Observed(preferences_to_wire(values.clone())?)
+            wire::PreferenceRead::Observed(preferences_to_wire((**values).clone())?)
         }
         PreferenceRead::Failed(failure) => wire::PreferenceRead::Failed(failure_to_wire(failure)),
     })
@@ -2218,7 +2218,7 @@ fn read_to_wire(read: &PreferenceRead) -> DtoResult<wire::PreferenceRead> {
 fn read_from_wire(read: wire::PreferenceRead) -> DtoResult<PreferenceRead> {
     Ok(match read {
         wire::PreferenceRead::Observed(values) => {
-            PreferenceRead::Observed(preferences_from_wire(values)?)
+            PreferenceRead::Observed(Box::new(preferences_from_wire(values)?))
         }
         wire::PreferenceRead::Failed(wire::Failure { kind, message }) => {
             PreferenceRead::Failed(ReadFailure { kind, message })
@@ -2320,6 +2320,7 @@ fn display_to_wire(display: &RecordedDisplay) -> DtoResult<wire::Display> {
         is_primary,
         persistent_key,
         color,
+        subpixels,
     } = display.parts.clone();
     let (extent, usable) = display_bounds_to_wire(bounds);
     let color = match color {
@@ -2362,7 +2363,27 @@ fn display_to_wire(display: &RecordedDisplay) -> DtoResult<wire::Display> {
         primary: is_primary,
         persistent_key,
         color,
+        stripes: match subpixels {
+            Ok(Some(order)) => wire::DisplayStripes::SideBySide(stripes_to_wire(order)),
+            Ok(None) => wire::DisplayStripes::NotSideBySide,
+            Err(absence) => wire::DisplayStripes::Absent(absence_to_wire(absence)),
+        },
     })
+}
+
+const fn stripes_to_wire(order: SubpixelOrder) -> wire::StripeOrder {
+    match order {
+        SubpixelOrder::Rgb => wire::StripeOrder::Rgb,
+        SubpixelOrder::Bgr => wire::StripeOrder::Bgr,
+    }
+}
+
+fn stripes_from_wire(order: wire::StripeOrder) -> DtoResult<SubpixelOrder> {
+    match order {
+        wire::StripeOrder::Rgb => Ok(SubpixelOrder::Rgb),
+        wire::StripeOrder::Bgr => Ok(SubpixelOrder::Bgr),
+        other => Err(unread(other.name())),
+    }
 }
 
 /// The display `wire` describes, validated as its types validate it.
@@ -2378,6 +2399,7 @@ fn display_from_wire(wire: wire::Display) -> DtoResult<RecordedDisplay> {
         primary,
         persistent_key,
         color,
+        stripes,
     } = wire;
     let color = match color {
         wire::DisplayColor::Known(wire::Color {
@@ -2433,6 +2455,12 @@ fn display_from_wire(wire: wire::Display) -> DtoResult<RecordedDisplay> {
             is_primary: primary,
             persistent_key,
             color,
+            subpixels: match stripes {
+                wire::DisplayStripes::SideBySide(order) => Ok(Some(stripes_from_wire(order)?)),
+                wire::DisplayStripes::NotSideBySide => Ok(None),
+                wire::DisplayStripes::Absent(absence) => Err(absence_from_wire(absence)?),
+                _ => return Err(unread("DisplayStripes")),
+            },
         },
     })
 }
@@ -2549,6 +2577,7 @@ fn window_state_to_wire(state: &RecordedWindowState) -> DtoResult<wire::WindowSt
         interaction,
         cursor_grab,
         level,
+        backdrop,
         capabilities,
     } = (*state.parts).clone();
     Ok(wire::WindowState {
@@ -2563,7 +2592,9 @@ fn window_state_to_wire(state: &RecordedWindowState) -> DtoResult<wire::WindowSt
             _ => return Err(DtoError::Unmirrored("WindowMode")),
         },
         normal_geometry: normal_geometry
-            .map(|normal| geometry_to_wire(normal, state.normal_position)),
+            .map(|normal| geometry_to_wire(normal.outer(), state.normal_position)),
+        normal_content_size: normal_geometry
+            .map(|normal| size_to_wire(normal.content_size().get())),
         visible,
         occluded,
         focused: focus.is_focused(),
@@ -2614,6 +2645,7 @@ fn window_state_to_wire(state: &RecordedWindowState) -> DtoResult<wire::WindowSt
             WindowLevel::AlwaysOnTop => Some(wire::WindowLevel::AlwaysOnTop),
             WindowLevel::AlwaysOnBottom => Some(wire::WindowLevel::AlwaysOnBottom),
         },
+        backdrop,
         capabilities: capabilities_to_wire(capabilities),
     })
 }
@@ -2711,6 +2743,7 @@ fn window_state_from_wire(wire: wire::WindowState) -> DtoResult<RecordedWindowSt
         content_size,
         mode,
         normal_geometry,
+        normal_content_size,
         visible,
         occluded,
         focused,
@@ -2731,6 +2764,7 @@ fn window_state_from_wire(wire: wire::WindowState) -> DtoResult<RecordedWindowSt
         user_resizing,
         cursor_grab,
         level,
+        backdrop,
         capabilities,
     } = wire;
     let metrics = metrics
@@ -2757,8 +2791,16 @@ fn window_state_from_wire(wire: wire::WindowState) -> DtoResult<RecordedWindowSt
     let (outer, outer_position) = geometry_from_wire(outer, "outer")?;
     let (normal_geometry, normal_position) = match normal_geometry {
         Some(normal) => {
-            let (normal, position) = geometry_from_wire(normal, "normal geometry")?;
-            (Some(normal), position)
+            let (outer, position) = geometry_from_wire(normal, "normal geometry")?;
+            // A recording from before protocol 0.59 names no content size: its
+            // rectangle is read as all content.
+            let content = normal_content_size.map_or(Ok(outer.extent()), |size| {
+                extent_from_wire(size, "normal content size")
+            })?;
+            (Some(NormalGeometry::new(outer, content)), position)
+        }
+        None if normal_content_size.is_some() => {
+            return Err(invalid("a normal content size with no normal geometry"));
         }
         None => (None, None),
     };
@@ -2829,6 +2871,7 @@ fn window_state_from_wire(wire: wire::WindowState) -> DtoResult<RecordedWindowSt
             Some(wire::WindowLevel::AlwaysOnBottom) => WindowLevel::AlwaysOnBottom,
             Some(other) => return Err(unread(other.name())),
         },
+        backdrop,
         capabilities: capabilities_from_wire(capabilities)?,
     };
     Ok(RecordedWindowState {

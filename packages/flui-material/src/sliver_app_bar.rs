@@ -11,6 +11,7 @@
 //! objects. What this widget owns is the extent arithmetic joining the two,
 //! and the layering of `flexible_space` behind the toolbar.
 
+use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::view::element::SliverPersistentHeaderDelegate;
 use flui_sdk::view::environment::MediaQuery;
@@ -66,12 +67,15 @@ pub struct SliverAppBar {
     collapsed_height: Option<f64>,
     pinned: bool,
     floating: bool,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl SliverAppBar {
     /// A sliver app bar with an empty toolbar, no expansion, neither pinned
     /// nor floating.
     #[must_use]
+    #[track_caller]
     pub fn new() -> Self {
         Self {
             app_bar: AppBar::new(),
@@ -83,6 +87,7 @@ impl SliverAppBar {
             collapsed_height: None,
             pinned: false,
             floating: false,
+            site: CreationSite::here(),
         }
     }
 
@@ -212,6 +217,7 @@ impl SliverAppBar {
 }
 
 impl Default for SliverAppBar {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }

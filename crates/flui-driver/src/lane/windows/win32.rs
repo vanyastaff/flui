@@ -6,6 +6,8 @@
     reason = "Win32 FFI; each call takes plain values or pointers to locals"
 )]
 
+use std::time::{Duration, Instant};
+
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
@@ -15,7 +17,8 @@ use windows::Win32::System::StationsAndDesktops::{
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::{
     CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE,
-    POINTER_FEEDBACK_DEFAULT, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
+    POINTER_DEVICE_INFO, POINTER_DEVICE_TYPE_EXTERNAL_PEN, POINTER_DEVICE_TYPE_INTEGRATED_PEN,
+    POINTER_DEVICE_TYPE_TOUCH, POINTER_FEEDBACK_DEFAULT, POINTER_TYPE_INFO, POINTER_TYPE_INFO_0,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
@@ -31,15 +34,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::Input::Pointer::{
-    InjectSyntheticPointerInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE,
-    POINTER_FLAG_PRIMARY, POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_FLAGS, POINTER_INFO,
-    POINTER_PEN_INFO, POINTER_TOUCH_INFO,
+    GetPointerDevices, InjectSyntheticPointerInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
+    POINTER_FLAG_INRANGE, POINTER_FLAG_PRIMARY, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
+    POINTER_FLAGS, POINTER_INFO, POINTER_PEN_INFO, POINTER_TOUCH_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOT, GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow,
     GetSystemMetrics, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, PT_PEN, PT_TOUCH, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETSCREENREADER, SW_RESTORE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, ShowWindow, SystemParametersInfoW,
     WindowFromPoint,
 };
 use windows::core::BOOL;
@@ -47,7 +51,8 @@ use windows::core::BOOL;
 use crate::coordinates::DevicePoint;
 use crate::error::{Error, Result};
 use crate::lane::SendFailure;
-use crate::lane::windows::activity::LANE_TAG;
+use crate::lane::aim::WindowFrame;
+use crate::lane::windows::activity::{self, LANE_TAG, LaneDevices};
 use crate::lane::windows::contacts::{Frame, Phase, PointerKind};
 use crate::lane::windows::keys::{Modifier, VirtualKey};
 use crate::lane::windows::safety::LANE;
@@ -187,8 +192,8 @@ pub(super) fn process_windows(pid: u32) -> Result<Vec<Hwnd>> {
     Ok(search.found)
 }
 
-/// `window`'s client area: its top-left on screen and its size, in device pixels, and its DPI.
-pub(super) fn client_area(window: Hwnd) -> Result<(DevicePoint, i32, i32, u32)> {
+/// Where `window`'s client area stands on the screen, and its DPI.
+pub(super) fn client_area(window: Hwnd) -> Result<(WindowFrame, u32)> {
     let mut rect = RECT::default();
     // SAFETY: a window handle; `rect` is a local the call writes.
     unsafe { GetClientRect(window.raw(), &raw mut rect) }
@@ -202,12 +207,28 @@ pub(super) fn client_area(window: Hwnd) -> Result<(DevicePoint, i32, i32, u32)> 
     }
     // SAFETY: a window handle.
     let dpi = unsafe { GetDpiForWindow(window.raw()) };
-    Ok((
+    let frame = WindowFrame::new(
         DevicePoint::new(origin.x, origin.y),
         rect.right - rect.left,
         rect.bottom - rect.top,
-        dpi,
-    ))
+    );
+    Ok((frame, dpi))
+}
+
+/// Whether a screen reader says that it runs, as NVDA does. Narrator never does (Microsoft's
+/// reference of `SystemParametersInfoW`).
+pub(super) fn screen_reader_runs() -> bool {
+    let mut runs = BOOL(0);
+    // SAFETY: the action writes one `BOOL` through the pointer, which names a local.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETSCREENREADER,
+            0,
+            Some((&raw mut runs).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    read.is_ok() && runs.as_bool()
 }
 
 /// The window in front.
@@ -338,12 +359,12 @@ fn mouse(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     }
 }
 
-/// Move the pointer to `point` by an absolute move over the virtual desktop, then read where it
-/// landed.
+/// Move the pointer to `point` by an absolute move over the virtual desktop. Windows shows it at
+/// [`cursor`] a moment after the hook that confirms the move ([`arrives`](crate::lane::aim::arrives)).
 ///
 /// # Errors
 ///
-/// When the point is off the desktop, the move is blocked, or the pointer landed elsewhere.
+/// When the point is off the desktop or the move is blocked.
 pub(super) fn move_pointer(point: DevicePoint) -> Result<()> {
     // SAFETY: plain metric indexes.
     let (left, top, width, height) = unsafe {
@@ -372,14 +393,8 @@ pub(super) fn move_pointer(point: DevicePoint) -> Result<()> {
             MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
         )],
         "a pointer move",
-    )?;
-    match cursor() {
-        Some(landed) if landed == point => Ok(()),
-        landed => Err(lane_error(format!(
-            "the pointer landed at {landed:?}, not at ({}, {})",
-            point.x, point.y
-        ))),
-    }
+    )
+    .map_err(Error::from)
 }
 
 /// A physical mouse button: 0 left, 1 right, 2 middle, 3 and 4 the extra buttons.
@@ -497,6 +512,32 @@ pub(super) fn character_key(c: char, window: Hwnd) -> Option<(VirtualKey, bool)>
     ))
 }
 
+/// How long Windows may take to list a synthetic device once it is made.
+const LISTED_WITHIN: Duration = Duration::from_secs(1);
+
+/// The handles of the pointer devices of `kind` attached now, or none at all where Windows does not say.
+fn pointer_devices(kind: PointerKind) -> Option<Vec<isize>> {
+    let mut count = 0_u32;
+    // SAFETY: a local count; without an array Windows writes the count alone.
+    unsafe { GetPointerDevices(&raw mut count, None) }.ok()?;
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    let mut devices = vec![POINTER_DEVICE_INFO::default(); count as usize];
+    // SAFETY: `devices` holds `count` initialized entries, and Windows writes no more.
+    unsafe { GetPointerDevices(&raw mut count, Some(devices.as_mut_ptr())) }.ok()?;
+    devices.truncate(count as usize);
+    let of_kind = |info: &&POINTER_DEVICE_INFO| match kind {
+        PointerKind::Touch => info.pointerDeviceType == POINTER_DEVICE_TYPE_TOUCH,
+        _ => {
+            info.pointerDeviceType == POINTER_DEVICE_TYPE_INTEGRATED_PEN
+                || info.pointerDeviceType == POINTER_DEVICE_TYPE_EXTERNAL_PEN
+        }
+    };
+    let handles = devices.iter().filter(of_kind);
+    Some(handles.map(|info| info.device.0 as isize).collect())
+}
+
 /// A synthetic touch or pen device, destroyed when dropped; kept by the value of its handle so
 /// the lane that holds it stays `Send`.
 #[derive(Debug)]
@@ -506,7 +547,20 @@ pub(super) struct PointerDevice {
 }
 
 impl PointerDevice {
-    pub(super) fn create(kind: PointerKind) -> Result<Self> {
+    /// Makes a device of `kind`, and notes it in `own` by the handle its raw input names.
+    ///
+    /// # Errors
+    ///
+    /// When Windows does not make it, or does not show within [`LISTED_WITHIN`] which device it is: its
+    /// input could not be told from a person's.
+    pub(super) fn create(kind: PointerKind, own: &LaneDevices) -> Result<Self> {
+        let unknown = || {
+            lane_error(
+                "Windows does not show which pointer device the lane made, so its input could not be \
+                 told from yours",
+            )
+        };
+        let before = pointer_devices(kind).ok_or_else(unknown)?;
         let (pointer_type, contacts) = match kind {
             PointerKind::Touch => (PT_TOUCH, crate::lane::windows::contacts::MAX_TOUCH_CONTACTS),
             _ => (PT_PEN, 1),
@@ -516,14 +570,22 @@ impl PointerDevice {
             CreateSyntheticPointerDevice(pointer_type, contacts, POINTER_FEEDBACK_DEFAULT)
         }
         .map_err(|error| platform("creating a synthetic pointer device", &error))?;
-        Ok(Self {
+        let made = Self {
             handle: handle.0 as isize,
             kind,
-        })
-    }
-
-    pub(super) fn kind(&self) -> PointerKind {
-        self.kind
+        };
+        let deadline = Instant::now() + LISTED_WITHIN;
+        loop {
+            let after = pointer_devices(kind).unwrap_or_default();
+            if let Some(device) = activity::lone_arrival(&before, &after) {
+                own.made(kind != PointerKind::Touch, device);
+                return Ok(made);
+            }
+            if Instant::now() >= deadline {
+                return Err(unknown());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Inject `frame`.

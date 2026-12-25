@@ -16,12 +16,13 @@ use flui_layer::{
     BackdropFilterLayer, ContentToken, DamageRegion, Layer, LayerDiffer, LayerNode, LayerTree,
     OffsetLayer, PictureLayer, Scene, StampedTree, TransformLayer,
 };
-use flui_painting::paint::{BlendMode, ImageFilter, Path};
+use flui_painting::paint::{BlendMode, FilterLength, ImageFilter, Path};
 use flui_painting::styling::Color;
 use flui_painting::typography::{TextSpan, TextStyle};
 use flui_painting::{Canvas, TextPainter, paint::Paint};
 
 use crate::frame::damage::FramePlan;
+use crate::frame::region_cost::RegionShape;
 use crate::headless::RetainedCapture;
 
 const SIDE: u32 = 128;
@@ -113,6 +114,19 @@ fn scene(
     boundaries: &[Boundary<'_>],
     backdrop: Option<Rect<f64>>,
 ) -> Authored {
+    scene_with_backdrop(
+        root,
+        boundaries,
+        backdrop.map(|bounds| (bounds, ImageFilter::blur(FilterLength::new(3.0)))),
+    )
+}
+
+/// [`scene`] with the backdrop's filter named.
+fn scene_with_backdrop(
+    root: &ContentToken,
+    boundaries: &[Boundary<'_>],
+    backdrop: Option<(Rect<f64>, ImageFilter)>,
+) -> Authored {
     let mut tree = StampedTree::new(
         LayerNode::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)))
             .with_boundary(id(1), root.clone()),
@@ -128,14 +142,10 @@ fn scene(
         (boundary.paint)(&mut canvas);
         tree.push_child(layer, Layer::from(PictureLayer::new(canvas.finish())));
     }
-    if let Some(bounds) = backdrop {
+    if let Some((bounds, filter)) = backdrop {
         tree.push_child(
             root_id,
-            Layer::from(BackdropFilterLayer::new(
-                ImageFilter::blur(3.0),
-                BlendMode::SrcOver,
-                bounds,
-            )),
+            Layer::from(BackdropFilterLayer::new(filter, BlendMode::SrcOver, bounds)),
         );
     }
     Authored::new(tree)
@@ -301,6 +311,75 @@ fn a_moved_box_repaints_its_old_and_new_positions_only() {
     assert_eq!(px(&pixels, 88, 88), BLUE, "the still box is untouched");
 }
 
+/// A backdrop blur whose tile mode is `Clamp` reads the backdrop only its
+/// kernel's reach around its bounds, so a box moving far from it repaints a
+/// partial frame equal to a full one, with the backdrop's pixels kept.
+#[test]
+fn a_clamp_backdrop_blur_with_damage_outside_its_reach_gives_a_partial_frame() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (root, moving, still) = (
+        ContentToken::mint(),
+        ContentToken::mint(),
+        ContentToken::mint(),
+    );
+    let red = square(Color::RED);
+    let blue = square(Color::BLUE);
+    let glass = Rect::from_xywh(4.0, 4.0, 24.0, 24.0);
+    let build = |at: Offset<f64>| {
+        scene_with_backdrop(
+            &root,
+            &[
+                Boundary {
+                    id: 2,
+                    token: &still,
+                    at: Offset::new(8.0, 8.0),
+                    paint: &blue,
+                },
+                Boundary {
+                    id: 3,
+                    token: &moving,
+                    at,
+                    paint: &red,
+                },
+            ],
+            Some((
+                glass,
+                ImageFilter::blur_with_tile_mode(
+                    FilterLength::new(3.0),
+                    FilterLength::new(3.0),
+                    flui_painting::paint::TileMode::Clamp,
+                ),
+            )),
+        )
+    };
+    let before = build(Offset::new(96.0, 64.0));
+    let after = build(Offset::new(96.0, 100.0));
+    let mut differ = LayerDiffer::default();
+    let _ = differ.diff(&before.tree, (SIDE, SIDE));
+    let DamageRegion::Region(damage) = differ.diff(&after.tree, (SIDE, SIDE)) else {
+        panic!("a box moving far from a Clamp backdrop damages a region");
+    };
+    let damage = damage.bounds();
+    assert!(
+        damage.left() >= 64,
+        "the damage stays away from the backdrop's reach: {damage:?}"
+    );
+
+    let (partial, full) = partial_and_full(&renderer, &before, &after);
+    let mismatches = mismatches(&partial, &full, 2);
+    assert!(
+        mismatches.is_empty(),
+        "partial and full frames differ at (x, y, partial, full): {mismatches:?}"
+    );
+    assert_ne!(
+        px(&full, 16, 16),
+        WHITE,
+        "precondition: the backdrop blurs the still box under it"
+    );
+}
+
 /// Content inside the damage blends over the background, not over what the
 /// previous frame left there: 50% blue over the partial clear reads light
 /// blue, where 50% blue over the old opaque red would read purple.
@@ -350,179 +429,6 @@ fn the_partial_clear_runs_before_content() {
     );
 }
 
-// Private quota seam is necessary: public capture uses the default profile.
-// Assertions observe rendered pixels and admission, never slot/texture identity.
-#[cfg(feature = "testing")]
-fn bounded_reused_targets_preserve_pixels() {
-    use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
-    use crate::frame::retained_target::RetainedTarget;
-    use std::sync::Arc;
-    let (device, queue) = crate::tests::support::test_device_and_queue("Bounded retained reuse");
-    let domain = DeviceDomain::with_limits(
-        Arc::clone(&device),
-        queue,
-        PreparedIrLimits {
-            cost: PreparedCost {
-                gpu_bytes: 8 * 8 * 4 * 2,
-                cpu_bytes: 4096,
-                objects: 5,
-            },
-            submissions: 64,
-            frame_submissions: 64,
-        },
-    );
-    missing_partial_source_preserves_both_targets(&device, domain.queue());
-    let mut target = RetainedTarget::default();
-    for (size, fail, red) in [
-        ((8, 8), false, false),
-        ((8, 8), false, true),
-        ((8, 8), false, false),
-        ((8, 8), true, true),
-        ((8, 8), false, true),
-        ((4, 4), false, false),
-    ] {
-        let candidate = target
-            .begin(&domain, size, wgpu::TextureFormat::Rgba8Unorm, false)
-            .expect("two-slot quota admits reused candidate");
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-        {
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: candidate.view(),
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(if red {
-                            wgpu::Color::RED
-                        } else {
-                            wgpu::Color::GREEN
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-        }
-        domain
-            .submit(
-                domain
-                    .prepare(encoder.finish(), vec![])
-                    .expect("prepare clear"),
-            )
-            .expect("candidate clear submits");
-        if fail {
-            drop(candidate);
-        } else {
-            target.commit(candidate);
-        }
-        let expected = if red && !fail {
-            [255, 0, 0, 255]
-        } else {
-            [0, 255, 0, 255]
-        };
-        let pixels = crate::tests::support::readback_bytes(
-            &device,
-            domain.queue(),
-            target.texture().expect("committed image"),
-            size.0,
-            size.1,
-        );
-        assert_eq!(
-            &pixels[0..4],
-            &expected,
-            "failed clear must not replace committed pixels"
-        );
-    }
-}
-
-#[cfg(feature = "testing")]
-fn missing_partial_source_preserves_both_targets(
-    device: &std::sync::Arc<wgpu::Device>,
-    queue: &std::sync::Arc<wgpu::Queue>,
-) {
-    use crate::device::domain::{DeviceDomain, DomainError, PreparedCost, PreparedIrLimits};
-    use crate::error::{Error, Recoverability};
-    use crate::frame::retained_target::RetainedTarget;
-    use std::sync::Arc;
-    let limits = PreparedIrLimits {
-        cost: PreparedCost {
-            gpu_bytes: 8 * 8 * 4 * 2,
-            cpu_bytes: 4096,
-            objects: 5,
-        },
-        submissions: 64,
-        frame_submissions: 64,
-    };
-    let domain = DeviceDomain::with_limits(Arc::clone(device), Arc::clone(queue), limits);
-    let foreign = DeviceDomain::new(Arc::clone(device), Arc::clone(queue));
-    let format = wgpu::TextureFormat::Rgba8Unorm;
-    let mut target = RetainedTarget::default();
-    let Err(missing) = target.begin(&domain, (8, 8), format, true) else {
-        panic!("partial preparation requires a committed source");
-    };
-    assert!(matches!(missing, Error::MissingRetainedSource));
-    assert_eq!(missing.recoverability(), Recoverability::Recoverable);
-    for color in [wgpu::Color::GREEN, wgpu::Color::RED] {
-        let candidate = target
-            .begin(&domain, (8, 8), format, false)
-            .expect("bounded candidate");
-        crate::tests::support::clear_target(device, queue, candidate.view(), color);
-        target.commit(candidate);
-    }
-    for (owner, size, expected_missing) in [(&foreign, (8, 8), false), (&domain, (4, 4), true)] {
-        let Err(error) = target.begin(owner, size, format, true) else {
-            panic!("incompatible partial source must fail");
-        };
-        if expected_missing {
-            assert!(matches!(error, Error::MissingRetainedSource));
-            assert_eq!(error.recoverability(), Recoverability::Recoverable);
-        } else {
-            assert!(matches!(error, Error::DeviceDomainMismatch));
-            assert_eq!(error.recoverability(), Recoverability::Unrecoverable);
-        }
-    }
-    // Acquire/reconfigure can invalidate the source after planning a partial.
-    target.invalidate();
-    assert!(matches!(
-        target.begin(&domain, (8, 8), format, true),
-        Err(Error::MissingRetainedSource)
-    ));
-    let pixels = crate::tests::support::readback_bytes(
-        device,
-        queue,
-        target.texture().expect("previous committed image"),
-        8,
-        8,
-    );
-    assert_eq!(&pixels[0..4], &[255, 0, 0, 255]);
-    domain
-        .poll()
-        .expect("retirement progress after rejected preparation");
-    // Both allocations must remain owned: polling must not free a spare that
-    // failed source validation never had authority to consume.
-    assert!(matches!(
-        domain.reserve(PreparedCost {
-            gpu_bytes: 1,
-            cpu_bytes: 0,
-            objects: 0
-        }),
-        Err(DomainError::Budget { .. })
-    ));
-    let candidate = target
-        .begin(&domain, (8, 8), format, false)
-        .expect("full retry reuses spare within two-target quota");
-    crate::tests::support::clear_target(device, queue, candidate.view(), wgpu::Color::GREEN);
-    target.commit(candidate);
-    let pixels = crate::tests::support::readback_bytes(
-        device,
-        queue,
-        target.texture().expect("retried committed image"),
-        8,
-        8,
-    );
-    assert_eq!(&pixels[0..4], &[0, 255, 0, 255]);
-}
-
 fn many_backdrops_and_mask_render_with_default_profile(renderer: &crate::HeadlessRenderer) {
     use flui_layer::ShaderMaskLayer;
     use flui_painting::paint::Shader;
@@ -538,7 +444,7 @@ fn many_backdrops_and_mask_render_with_default_profile(renderer: &crate::Headles
         tree.push_child(
             root,
             Layer::from(BackdropFilterLayer::new(
-                ImageFilter::blur(1.0),
+                ImageFilter::blur(FilterLength::new(1.0)),
                 BlendMode::SrcOver,
                 Rect::from_xywh(8.0, 8.0, 16.0, 16.0),
             )),
@@ -580,15 +486,14 @@ fn many_backdrops_and_mask_render_with_default_profile(renderer: &crate::Headles
 }
 
 /// A retained target that is not known to hold the last frame is never
-/// trusted after resize. A failed candidate preserves the committed image
-/// and leaves a full retry owed; the retry then overwrites stale pixels.
+/// trusted after resize. A failed frame before submission preserves the
+/// retained image and leaves a full retry owed; the retry then overwrites
+/// stale pixels.
 #[test]
 fn an_invalid_target_promotes_to_full() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    #[cfg(feature = "testing")]
-    bounded_reused_targets_preserve_pixels();
     let root = ContentToken::mint();
     let token = ContentToken::mint();
     let red = square(Color::RED);
@@ -613,14 +518,14 @@ fn an_invalid_target_promotes_to_full() {
     capture.render_scene(&still).expect("first frame");
     warm(&mut capture, &still);
     capture.paint_retained(sentinel, GREEN);
-    // Alternate candidates repeatedly: reuse must seed from the latest committed
-    // image rather than exposing stale contents from the spare slot.
+    // Repeat partial frames in place: each frame must preserve untouched
+    // retained pixels outside the damage rect.
     for _ in 0..4 {
         capture.mark_dirty(small);
         capture
             .render_scene(&still)
-            .expect("reused partial candidate");
-        let pixels = capture.read_rgba().expect("reused candidate readback");
+            .expect("reused partial retained frame");
+        let pixels = capture.read_rgba().expect("reused retained readback");
         assert_eq!(
             px(&pixels, 84, 84),
             GREEN,
@@ -1263,14 +1168,26 @@ fn registry_frames_upload_replace_resize_and_retire() {
         None,
     );
     capture.mark_full_repaint();
+    // A retired texture is no longer drawable: the list that samples it is
+    // left out of the frame, and the frame counts it (ADR-0463 §1).
+    capture
+        .render_scene(&tree)
+        .expect("a list sampling a retired texture is left out");
+    let counters = capture.counters();
+    assert_eq!(counters.chunks_left_out, 1);
+    assert_eq!(
+        counters.first_left_out.map(|left_out| left_out.kind),
+        Some(flui_foundation::LayerFault::External)
+    );
+    let shown = px(&capture.read_rgba().expect("readback"), 56, 56);
     assert!(
-        capture.render_scene(&tree).is_err(),
-        "a retired texture is no longer drawable"
+        !near(shown, GREEN, 2),
+        "the retired texture's last frame is not drawn: {shown:?}"
     );
 }
 
-/// A partial frame whose damage cuts through destination-reading blends (a
-/// Multiply rect, a ColorBurn circle, a Screen save-layer) presents the same
+/// A partial frame whose damage cuts through blends that mix with a copy of what is under them
+/// (a Darken rect, a ColorBurn circle, an Overlay save-layer) presents the same
 /// pixels as the frame rendered in full, everywhere. Such a shape composites
 /// over its whole device bounds with no scissor, but its foreground was
 /// recorded under the damage scissor: outside the damage it is transparent,
@@ -1288,7 +1205,7 @@ fn a_damage_edge_through_an_advanced_blend_matches_a_full_frame() {
         );
         canvas.draw_rect(
             Rect::from_xywh(8.0, 8.0, 32.0, 32.0),
-            &Paint::fill(Color::rgba(128, 128, 128, 255)).with_blend_mode(BlendMode::Multiply),
+            &Paint::fill(Color::rgba(128, 128, 128, 255)).with_blend_mode(BlendMode::Darken),
         );
         canvas.draw_circle(
             flui_foundation::geometry::Point::new(24.0, 24.0),
@@ -1297,7 +1214,7 @@ fn a_damage_edge_through_an_advanced_blend_matches_a_full_frame() {
         );
         canvas.save_layer_blend(
             Some(Rect::from_xywh(4.0, 14.0, 10.0, 30.0)),
-            BlendMode::Screen,
+            BlendMode::Overlay,
         );
         canvas.draw_rect(
             Rect::from_xywh(4.0, 14.0, 10.0, 30.0),
@@ -1348,10 +1265,10 @@ fn a_damage_edge_through_an_advanced_blend_matches_a_full_frame() {
         panic!("the moved marker is a partial region, got {region:?}");
     };
     let damage = damage.bounds();
-    let multiply = Rect::from_xywh(48.0, 48.0, 32.0, 32.0);
+    let darkened = Rect::from_xywh(48.0, 48.0, 32.0, 32.0);
     assert!(
-        damage.to_rect().intersects(&multiply) && !damage.to_rect().contains_rect(&multiply),
-        "precondition: the damage {damage:?} cuts through the multiply {multiply:?}"
+        damage.to_rect().intersects(&darkened) && !damage.to_rect().contains_rect(&darkened),
+        "precondition: the damage {damage:?} cuts through the darkened square {darkened:?}"
     );
     frame(&mut partial, &after, region, |plan| {
         matches!(plan, FramePlan::RetainedPartial(_))
@@ -1365,8 +1282,8 @@ fn a_damage_edge_through_an_advanced_blend_matches_a_full_frame() {
         "the presented frame differs from the full frame at (x, y, partial, full): {wrong:?}"
     );
     assert!(
-        near(px(&full_pixels, 79, 79), [128, 80, 0, 255], 3),
-        "precondition: the multiply painted, got {:?}",
+        near(px(&full_pixels, 79, 79), [128, 128, 0, 255], 3),
+        "precondition: the darkening painted, got {:?}",
         px(&full_pixels, 79, 79)
     );
 }
@@ -1582,10 +1499,10 @@ fn damaged_and_full(
     frame(&mut partial, before, region, |plan| {
         plan == FramePlan::Direct
     });
-    // The warm-up seeds the retained target, unless `before` holds a filter
-    // that paints transparent black: its version closes every damage to the
-    // whole surface (`SceneVersion::close_damage`), so the frame renders in
-    // full and direct, as a pipeline's version with that filter does.
+    // The warm-up seeds the retained target, unless a filter of `before`
+    // takes even this pixel to the whole surface (`SceneVersion::close_damage`):
+    // then the frame renders in full and direct, as a pipeline's version with
+    // that filter does.
     partial.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
     partial.render_scene(before).expect("the warm-up renders");
     assert!(
@@ -1754,8 +1671,8 @@ fn green_background(canvas: &mut Canvas) {
 const GREEN_COLOR: Color = Color::rgba(0, 255, 0, 255);
 
 /// A damage scissor belongs to the group's output, even when recording the
-/// group's input temporarily clears it. Failed geometry must not commit a
-/// candidate, and the same capture must accept the following valid frame.
+/// group's input temporarily clears it. A list whose clip is invalid is left
+/// out of the frame, and the same capture accepts the following valid frame.
 #[test]
 fn save_layer_output_preserves_damage_and_recovers_after_invalid_clip() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1780,8 +1697,12 @@ fn save_layer_output_preserves_damage_and_recovers_after_invalid_clip() {
                 )));
                 let root = tree.root();
                 if blur_prefix {
-                    let filter =
-                        tree.push_child(root, Layer::from(flui_layer::ImageFilterLayer::blur(1.0)));
+                    let filter = tree.push_child(
+                        root,
+                        Layer::from(flui_layer::ImageFilterLayer::new(ImageFilter::blur(
+                            FilterLength::new(1.0),
+                        ))),
+                    );
                     tree.push_child(
                         filter,
                         rect_picture(Rect::from_xywh(8.0, 8.0, 12.0, 12.0), Color::BLUE),
@@ -1790,7 +1711,8 @@ fn save_layer_output_preserves_damage_and_recovers_after_invalid_clip() {
                 let mut canvas = Canvas::new();
                 green_background(&mut canvas);
                 if invalid {
-                    // Finite but inverted: the engine refuses it at the frame.
+                    // Finite but inverted: the engine refuses it, a fault of
+                    // the list.
                     canvas.clip_rect(Rect::from_xywh(20.0, 0.0, -20.0, 20.0));
                 }
                 canvas.save_layer(None, &Paint::fill(Color::WHITE).with_opacity(opacity));
@@ -1827,17 +1749,18 @@ fn save_layer_output_preserves_damage_and_recovers_after_invalid_clip() {
             assert_eq!(px(&partial, 48, 48), px(&expected, 48, 48));
             assert_eq!(px(&partial, 20, 80), px(&expected, 20, 80));
 
-            let committed = capture.read_retained_rgba().expect("committed readback");
+            // The inverted clip is a fault of the background's list, which
+            // the partial frame leaves out alone (ADR-0463 §1).
             capture.mark_dirty(Rect::from_xywh(40.0, 40.0, 16.0, 16.0));
-            assert!(matches!(
-                capture.render_scene(&build(true)),
-                Err(crate::Error::InvalidGeometry(_))
-            ));
-            assert_eq!(
-                capture
-                    .read_retained_rgba()
-                    .expect("failed candidate readback"),
-                committed
+            capture
+                .render_scene(&build(true))
+                .expect("a list with an inverted clip is left out");
+            let left_out = capture.read_retained_rgba().expect("left-out readback");
+            assert_eq!(px(&left_out, 100, 100), BLUE, "outside damage is untouched");
+            assert_ne!(
+                px(&left_out, 48, 48),
+                px(&expected, 48, 48),
+                "nothing of the left-out list is drawn"
             );
             capture.mark_full_repaint();
             capture.render_scene(&valid).expect("same painter recovers");
@@ -2165,7 +2088,7 @@ fn a_removed_offscreen_effect_under_a_clip_leaves_nothing_behind() {
                     tree.push_child(
                         clipped,
                         Layer::from(BackdropFilterLayer::new(
-                            ImageFilter::blur(4.0),
+                            ImageFilter::blur(FilterLength::new(4.0)),
                             BlendMode::SrcOver,
                             effect_bounds,
                         )),
@@ -2216,7 +2139,12 @@ fn a_change_beside_a_foreground_blur_matches_a_full_frame() {
                 LayerNode::new(Layer::from(OffsetLayer::new(Offset::ZERO)))
                     .with_boundary(id(4), blurred.clone()),
             );
-            let filter = tree.push_child(boundary, Layer::from(ImageFilterLayer::blur(4.0)));
+            let filter = tree.push_child(
+                boundary,
+                Layer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                    4.0,
+                )))),
+            );
             tree.push_child(
                 filter,
                 rect_picture(Rect::from_xywh(40.0, 40.0, 30.0, 30.0), Color::RED),
@@ -2246,7 +2174,7 @@ fn a_change_beside_a_foreground_blur_matches_a_full_frame() {
 /// their composite reached, not only under their child.
 #[test]
 fn a_removed_destination_affecting_layer_leaves_nothing_behind() {
-    use flui_layer::{ColorFilterLayer, OpacityLayer};
+    use flui_layer::{ColorFilterLayer, GroupComposite, OpacityLayer};
     use flui_painting::paint::ColorFilter;
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -2263,15 +2191,17 @@ fn a_removed_destination_affecting_layer_leaves_nothing_behind() {
     let effects = [
         (
             "opacity Src",
-            Layer::from(OpacityLayer::with_blend(1.0, Offset::ZERO, BlendMode::Src)),
+            Layer::from(OpacityLayer::group(
+                GroupComposite::new(1.0, BlendMode::Src),
+                Offset::ZERO,
+            )),
             Some([0, 0, 0, 0]),
         ),
         (
             "opacity Clear",
-            Layer::from(OpacityLayer::with_blend(
-                1.0,
+            Layer::from(OpacityLayer::group(
+                GroupComposite::new(1.0, BlendMode::Clear),
                 Offset::ZERO,
-                BlendMode::Clear,
             )),
             Some([0, 0, 0, 0]),
         ),
@@ -2343,7 +2273,7 @@ fn a_removed_destination_affecting_layer_leaves_nothing_behind() {
 ///   clip it was queued with, not over the opacity layer's whole region.
 #[test]
 fn an_effect_layer_composites_its_whole_region_with_its_mode() {
-    use flui_layer::{ClipRectLayer, OpacityLayer, ShaderMaskLayer};
+    use flui_layer::{ClipRectLayer, GroupComposite, OpacityLayer, ShaderMaskLayer};
     use flui_painting::paint::Shader;
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -2366,7 +2296,10 @@ fn an_effect_layer_composites_its_whole_region_with_its_mode() {
             let card = boundary(tree, root_id, Offset::new(40.0, 40.0));
             let layer = tree.push_child(
                 card,
-                Layer::from(OpacityLayer::with_blend(alpha, Offset::ZERO, blend)),
+                Layer::from(OpacityLayer::group(
+                    GroupComposite::new(alpha, blend),
+                    Offset::ZERO,
+                )),
             );
             tree.push_child(layer, red_child());
         }
@@ -2470,11 +2403,10 @@ fn an_effect_layer_composites_its_whole_region_with_its_mode() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
-/// A change in the halo of a foreground blur under a shrinking transform
-/// presents the same pixels as a full frame. The renderer blurs with the
-/// filter's sigma in physical pixels whatever the transform, so its halo
-/// reaches `ceil(sqrt(3) x sigma)` pixels even where the transform shrinks
-/// the content to a quarter, and damage there must take in the blur.
+/// A change in the halo of a subtree's blur under a shrinking transform
+/// presents the same pixels as a full frame. The transform shrinks the
+/// stated sigma with the content (ADR-0447 §5): the change lies past the
+/// content's own edge, where the damage has to take in what the halo covers.
 #[test]
 fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
     use flui_layer::ImageFilterLayer;
@@ -2497,11 +2429,16 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
                 ))))
                 .with_boundary(id(4), blurred.clone()),
             );
-            let filter = tree.push_child(boundary, Layer::from(ImageFilterLayer::blur(8.0)));
-            // Device rect (40, 40)-(70, 70).
+            let filter = tree.push_child(
+                boundary,
+                Layer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                    32.0,
+                )))),
+            );
+            // Device rect (54, 48)-(70, 64).
             tree.push_child(
                 filter,
-                rect_picture(Rect::from_xywh(160.0, 160.0, 120.0, 120.0), Color::RED),
+                rect_picture(Rect::from_xywh(216.0, 192.0, 64.0, 64.0), Color::RED),
             );
             let mover = tree.push_child(
                 root_id,
@@ -2514,8 +2451,8 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
             );
         })
     };
-    // Beside the blur, 8 to 12 px past its edge: inside the renderer's
-    // 14 px halo, outside a quarter-scaled three-sigma reach of 6 px.
+    // Beside the blur, 8 to 12 px past its edge: inside the 33 px a kernel of
+    // sigma 8 reaches on the device, where the filter states 32.
     let (before, after) = (
         build(Offset::new(78.0, 50.0)),
         build(Offset::new(78.0, 56.0)),
@@ -2524,7 +2461,7 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
     assert_ne!(
         px(&full_before, 77, 62),
         GREEN,
-        "precondition: the halo reaches past the quarter-scaled reach"
+        "precondition: the halo reaches the change"
     );
     let (partial, full) = partial_and_full(&renderer, &before, &after);
     let stale = mismatches(&partial, &full, 2);
@@ -2535,10 +2472,10 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
 /// layer whose blend changes what a transparent source covers, a colour
 /// filter or an image filter that paints transparent pixels, alone or inside
 /// a composition) matches a full frame when an
-/// unrelated boundary elsewhere changes. The layer's child is recorded under
-/// the damage scissor but its result composites over the viewport, so a
-/// partial frame would composite a truncated input over retained pixels
-/// that already hold its result, and over a later sibling it would wipe.
+/// unrelated boundary elsewhere changes. A partial frame cuts the layer's
+/// composite by the damage and draws its child in full inside it, so the
+/// retained pixels outside, which already hold its result, are not written
+/// again, nor is a later sibling there wiped.
 ///
 /// A shader mask, which composites an offscreen of its own, keeps its
 /// composite inside the damage scissor the same way: a translucent one
@@ -2547,7 +2484,8 @@ fn a_change_in_a_shrunk_blurs_halo_matches_a_full_frame() {
 #[test]
 fn a_change_beside_a_viewport_compositing_layer_matches_a_full_frame() {
     use flui_layer::{
-        ClipRectLayer, ColorFilterLayer, ImageFilterLayer, OpacityLayer, ShaderMaskLayer,
+        ClipRectLayer, ColorFilterLayer, GroupComposite, ImageFilterLayer, OpacityLayer,
+        ShaderMaskLayer,
     };
     use flui_painting::paint::{ColorAdjustment, ColorMatrix};
     use flui_painting::paint::{ColorFilter, Shader};
@@ -2557,9 +2495,10 @@ fn a_change_beside_a_viewport_compositing_layer_matches_a_full_frame() {
     };
     // Identity plus an offset that turns transparent black into half-opaque
     // red.
-    let mut offset = ColorMatrix::identity();
-    offset.values[4] = 1.0;
-    offset.values[19] = 0.5;
+    let mut offset = *ColorMatrix::identity().values();
+    offset[4] = 1.0;
+    offset[19] = 0.5;
+    let offset = ColorMatrix::new(offset);
     let (root, background, card, later, moving) = (
         ContentToken::mint(),
         ContentToken::mint(),
@@ -2570,18 +2509,16 @@ fn a_change_beside_a_viewport_compositing_layer_matches_a_full_frame() {
     let effects = [
         (
             "opacity Src",
-            vec![Layer::from(OpacityLayer::with_blend(
-                0.5,
+            vec![Layer::from(OpacityLayer::group(
+                GroupComposite::new(0.5, BlendMode::Src),
                 Offset::ZERO,
-                BlendMode::Src,
             ))],
         ),
         (
             "opacity Clear",
-            vec![Layer::from(OpacityLayer::with_blend(
-                1.0,
+            vec![Layer::from(OpacityLayer::group(
+                GroupComposite::new(1.0, BlendMode::Clear),
                 Offset::ZERO,
-                BlendMode::Clear,
             ))],
         ),
         (
@@ -2600,7 +2537,9 @@ fn a_change_beside_a_viewport_compositing_layer_matches_a_full_frame() {
         ),
         (
             "image filter matrix",
-            vec![Layer::from(ImageFilterLayer::matrix(offset))],
+            vec![Layer::from(ImageFilterLayer::new(ImageFilter::matrix(
+                offset,
+            )))],
         ),
         (
             "image filter colour adjustment",
@@ -2611,7 +2550,10 @@ fn a_change_beside_a_viewport_compositing_layer_matches_a_full_frame() {
         (
             "image filter composing a matrix",
             vec![Layer::from(ImageFilterLayer::new(ImageFilter::Compose(
-                vec![ImageFilter::blur(1.0), ImageFilter::Matrix(offset)],
+                vec![
+                    ImageFilter::blur(FilterLength::new(1.0)),
+                    ImageFilter::Matrix(offset),
+                ],
             )))],
         ),
         (
@@ -2694,7 +2636,9 @@ fn a_change_beside_a_viewport_compositing_layer_matches_a_full_frame() {
         ),
         (
             "partial standalone blur",
-            Layer::from(ImageFilterLayer::new(ImageFilter::blur(1.0))),
+            Layer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                1.0,
+            )))),
         ),
     ] {
         let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)));
@@ -2745,17 +2689,18 @@ fn a_change_beside_a_viewport_compositing_layer_matches_a_full_frame() {
 
 /// A partial frame resolves a clip's coverage only over the pixels its draws
 /// can write, which its damage bounds. The clip is a full-window rounded
-/// rectangle repeated as 16 antialiased leaves: over the whole 1024² window
-/// its mask is 1024² × 64 samples × 16 leaves, over the frame's work limit,
-/// while over a 44 px corner of damage it is a few million.
+/// rectangle under 15 wider ones, which cut nothing of it: over the whole
+/// 1024² window its mask is 1024² × 64 samples × 16 leaves, over the frame's
+/// work limit, while over a 44 px corner of damage it is a few million.
 ///
 /// Each row is one kind of draw that reads the mask. It repaints the damaged
 /// corner of a green frame under the clip, and the corner must equal a full
-/// frame of the same draw under one leaf of the clip, whose coverage is the
-/// same (ADR-0102 §3), while the pixels outside the damage keep the green. A
-/// footprint cut short reads no coverage inside the damage, a footprint left
-/// at the whole window is refused, and a draw that ignores its scissor paints
-/// outside the damage.
+/// frame of the same draw under one wider leaf in place of 15, whose coverage
+/// is the same (ADR-0102 §3), while the pixels outside the damage keep the
+/// green. A footprint cut short reads no coverage inside the damage, a
+/// footprint left at the whole window is refused, and a draw that ignores its
+/// scissor paints outside the damage. Under the one leaf alone a draw is cut
+/// by its slot (ADR-0489), in a partial frame as in a full one.
 #[test]
 fn a_partial_frame_resolves_clip_coverage_only_inside_its_damage() {
     use flui_foundation::geometry::{Point, RRect};
@@ -2792,8 +2737,7 @@ fn a_partial_frame_resolves_clip_coverage_only_inside_its_damage() {
         Shader::linear_gradient(
             Offset::new(960.0, 960.0),
             Offset::new(1024.0, 1024.0),
-            vec![Color::RED, Color::BLUE],
-            None,
+            [Color::RED, Color::BLUE],
             TileMode::Clamp,
         )
     };
@@ -2825,7 +2769,7 @@ fn a_partial_frame_resolves_clip_coverage_only_inside_its_damage() {
             }),
         ),
         (
-            "filled path (a supersampled tile)",
+            "filled path (tessellated in the segment)",
             Box::new(move |canvas: &mut Canvas| {
                 canvas.draw_path(&triangle(), &Paint::fill(Color::BLUE));
             }),
@@ -2840,8 +2784,7 @@ fn a_partial_frame_resolves_clip_coverage_only_inside_its_damage() {
                 let shader = Shader::radial_gradient(
                     Offset::new(1000.0, 1000.0),
                     40.0,
-                    vec![Color::RED, Color::BLUE],
-                    None,
+                    [Color::RED, Color::BLUE],
                     TileMode::Clamp,
                     None,
                     None,
@@ -2854,8 +2797,7 @@ fn a_partial_frame_resolves_clip_coverage_only_inside_its_damage() {
             Box::new(move |canvas: &mut Canvas| {
                 let shader = Shader::sweep_gradient(
                     Offset::new(1000.0, 1000.0),
-                    vec![Color::RED, Color::BLUE],
-                    None,
+                    [Color::RED, Color::BLUE],
                     TileMode::Clamp,
                     0.0,
                     std::f64::consts::TAU,
@@ -2930,10 +2872,14 @@ fn a_partial_frame_resolves_clip_coverage_only_inside_its_damage() {
     let root = ContentToken::mint();
     let clipped = |leaves: usize, draw: &Draw| {
         let paint = |canvas: &mut Canvas| {
-            let rrect = RRect::from_rect_circular(window, 32.0);
-            for _ in 0..leaves {
+            let rounded = |canvas: &mut Canvas, past: f64| {
+                let rrect = RRect::from_rect_circular(window.inflate(past, past), 32.0);
                 canvas.clip_rrect_with(rrect, ClipOp::Intersect, Clip::AntiAlias);
+            };
+            for wider in 1..leaves {
+                rounded(canvas, 40.0 + wider as f64);
             }
+            rounded(canvas, 0.0);
             draw(canvas);
         };
         scene(
@@ -2970,61 +2916,64 @@ fn a_partial_frame_resolves_clip_coverage_only_inside_its_damage() {
 
     let mut failures = Vec::new();
     for (row, draw) in &rows {
-        let mut partial = renderer
-            .retained_capture((WIDE, WIDE))
-            .expect("capture target");
-        partial.set_solid_texture(texture, RED);
-        partial.mark_full_repaint();
-        partial.render_scene(&green).expect("the green frame");
-        warm(&mut partial, &green);
-        partial.mark_dirty(damage);
-        if let Err(error) = partial.render_scene(&clipped(16, draw)) {
-            failures.push(format!("{row}: the partial frame is refused: {error}"));
-            continue;
-        }
-        if !matches!(partial.last_plan(), Some(FramePlan::RetainedPartial(_))) {
-            failures.push(format!("{row}: plan {:?}", partial.last_plan()));
-            continue;
-        }
-        let pixels = partial.read_rgba().expect("readback");
+        for (leaves, reference_leaves) in [(16, 2), (1, 1)] {
+            let row = format!("{row}, {leaves} leaves");
+            let mut partial = renderer
+                .retained_capture((WIDE, WIDE))
+                .expect("capture target");
+            partial.set_solid_texture(texture, RED);
+            partial.mark_full_repaint();
+            partial.render_scene(&green).expect("the green frame");
+            warm(&mut partial, &green);
+            partial.mark_dirty(damage);
+            if let Err(error) = partial.render_scene(&clipped(leaves, draw)) {
+                failures.push(format!("{row}: the partial frame is refused: {error}"));
+                continue;
+            }
+            if !matches!(partial.last_plan(), Some(FramePlan::RetainedPartial(_))) {
+                failures.push(format!("{row}: plan {:?}", partial.last_plan()));
+                continue;
+            }
+            let pixels = partial.read_rgba().expect("readback");
 
-        let mut full = renderer
-            .retained_capture((WIDE, WIDE))
-            .expect("capture target");
-        full.set_solid_texture(texture, RED);
-        full.mark_full_repaint();
-        full.render_scene(&clipped(1, draw))
-            .expect("one leaf over the whole window is admitted");
-        let reference = full.read_rgba().expect("readback");
+            let mut full = renderer
+                .retained_capture((WIDE, WIDE))
+                .expect("capture target");
+            full.set_solid_texture(texture, RED);
+            full.mark_full_repaint();
+            full.render_scene(&clipped(reference_leaves, draw))
+                .expect("two leaves over the whole window are admitted");
+            let reference = full.read_rgba().expect("readback");
 
-        let differing: Vec<_> = (0..WIDE)
-            .flat_map(|y| (0..WIDE).map(move |x| (x, y)))
-            .filter(|&(x, y)| inside(x, y))
-            .filter_map(|(x, y)| {
-                let (p, f) = (at(&pixels, x, y), at(&reference, x, y));
-                (!near(p, f, 2)).then_some((x, y, p, f))
-            })
-            .take(4)
-            .collect();
-        if !differing.is_empty() {
-            failures.push(format!(
-                "{row}: inside the damage (x, y, partial, full): {differing:?}"
-            ));
-        }
-        // The window's corner pixel lies outside the rounded clip: the clear.
-        let painted = (0..WIDE)
-            .flat_map(|y| (0..WIDE).map(move |x| (x, y)))
-            .filter(|&(x, y)| inside(x, y))
-            .any(|(x, y)| at(&reference, x, y) != at(&reference, 1023, 1023));
-        if !painted {
-            failures.push(format!("{row}: precondition: the draw reaches the damage"));
-        }
-        for (x, y) in [(979, 1000), (1000, 979), (512, 512)] {
-            if at(&pixels, x, y) != GREEN {
+            let differing: Vec<_> = (0..WIDE)
+                .flat_map(|y| (0..WIDE).map(move |x| (x, y)))
+                .filter(|&(x, y)| inside(x, y))
+                .filter_map(|(x, y)| {
+                    let (p, f) = (at(&pixels, x, y), at(&reference, x, y));
+                    (!near(p, f, 2)).then_some((x, y, p, f))
+                })
+                .take(4)
+                .collect();
+            if !differing.is_empty() {
                 failures.push(format!(
-                    "{row}: ({x}, {y}) outside the damage is {:?}",
-                    at(&pixels, x, y)
+                    "{row}: inside the damage (x, y, partial, full): {differing:?}"
                 ));
+            }
+            // The window's corner pixel lies outside the rounded clip: the clear.
+            let painted = (0..WIDE)
+                .flat_map(|y| (0..WIDE).map(move |x| (x, y)))
+                .filter(|&(x, y)| inside(x, y))
+                .any(|(x, y)| at(&reference, x, y) != at(&reference, 1023, 1023));
+            if !painted {
+                failures.push(format!("{row}: precondition: the draw reaches the damage"));
+            }
+            for (x, y) in [(979, 1000), (1000, 979), (512, 512)] {
+                if at(&pixels, x, y) != GREEN {
+                    failures.push(format!(
+                        "{row}: ({x}, {y}) outside the damage is {:?}",
+                        at(&pixels, x, y)
+                    ));
+                }
             }
         }
     }
@@ -3101,7 +3050,8 @@ fn a_static_shadow_outside_the_damage_is_not_repainted() {
 }
 
 /// Renders `before` in full, warms the retained target, marks `rects` and
-/// renders `after`. Answers the capture, after that frame.
+/// renders `after` one pass per rect, whatever their box would cost. Answers
+/// the capture, after that frame.
 fn region_frame(
     renderer: &crate::headless::HeadlessRenderer,
     before: &Scene,
@@ -3122,6 +3072,7 @@ fn region_frame_over(
     let mut capture = renderer
         .retained_capture((SIDE, SIDE))
         .expect("capture target");
+    capture.pin_region_shape(Some(RegionShape::Rects));
     capture.mark_full_repaint();
     capture
         .render_scene(before)
@@ -3183,7 +3134,7 @@ fn a_backdrop_reader_in_the_gap_between_a_regions_rects_is_left_alone() {
             tree.push_child(
                 root_id,
                 Layer::from(BackdropFilterLayer::new(
-                    ImageFilter::blur(3.0),
+                    ImageFilter::blur(FilterLength::new(3.0)),
                     BlendMode::SrcOver,
                     Rect::from_ltrb(45.0, 60.0, 55.0, 120.0),
                 )),
@@ -3246,7 +3197,7 @@ fn a_backdrop_group_takes_one_rect_of_a_region_frame() {
                     root_id,
                     Layer::from(
                         BackdropFilterLayer::new(
-                            ImageFilter::blur(3.0),
+                            ImageFilter::blur(FilterLength::new(3.0)),
                             BlendMode::SrcOver,
                             bounds,
                         )
@@ -3314,8 +3265,12 @@ fn a_backdrop_group_outside_the_damage_still_captures_at_its_first_member() {
         let group = BackdropGroupKey::new();
         let grouped = |bounds: Rect<f64>| {
             Layer::from(
-                BackdropFilterLayer::new(ImageFilter::blur(3.0), BlendMode::SrcOver, bounds)
-                    .with_group(Some(group.clone())),
+                BackdropFilterLayer::new(
+                    ImageFilter::blur(FilterLength::new(3.0)),
+                    BlendMode::SrcOver,
+                    bounds,
+                )
+                .with_group(Some(group.clone())),
             )
         };
         let build = |color: Color| {
@@ -3377,7 +3332,7 @@ fn a_destination_reading_shape_across_a_region_pass_is_redrawn_whole() {
         Rect::from_xywh(4.0, 4.0, 20.0, 20.0),
         Rect::from_xywh(100.0, 100.0, 20.0, 20.0),
     ];
-    // (case, the Multiply shape)
+    // (case, the Darken shape)
     let cases = [
         (
             "across the first rect",
@@ -3402,7 +3357,7 @@ fn a_destination_reading_shape_across_a_region_pass_is_redrawn_whole() {
                 canvas.draw_rect(
                     shape,
                     &Paint::fill(Color::rgba(128, 128, 255, 255))
-                        .with_blend_mode(BlendMode::Multiply),
+                        .with_blend_mode(BlendMode::Darken),
                 );
                 tree.push_child(root_id, Layer::from(PictureLayer::new(canvas.finish())));
             })
@@ -3428,5 +3383,142 @@ fn a_destination_reading_shape_across_a_region_pass_is_redrawn_whole() {
             "{case}: the next frame stays partial: {:?}",
             capture.last_plan()
         );
+    }
+}
+
+/// A boundary holding a `DrawOp::Points` point with `MaskFilter::blur`
+/// (`stroke_width = 3.0` and `stroke_width = 0.0` hairline) damages its full
+/// `3 * sigma + 1` blur halo when moved on a partial frame: the old halo is
+/// cleared, the new halo renders unclipped to match a full frame, and a
+/// sentinel outside the damage stays intact.
+///
+/// Red-check: drop `mask_blurred` from the `DrawOp::Points` arm of
+/// `DrawOp::damage_bounds` and the partial scissor clips the new blur halo
+/// while leaving the old halo stained around `(32, 32)`.
+#[test]
+fn a_blurred_point_repaints_its_full_halo_on_partial_damage() {
+    use flui_foundation::geometry::Point;
+    use flui_painting::paint::{BlurStyle, MaskFilter, PointMode, StrokeCap};
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let bg_rect = Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE));
+    let wide_points: Vec<Point<f64>> = (-2..=2)
+        .map(|i| Point::new(0.0, f64::from(i) * 3.0))
+        .collect();
+    let hairline_points: Vec<Point<f64>> = (-8..=8)
+        .map(|i| Point::new(0.5, f64::from(i) + 0.5))
+        .collect();
+
+    // Unblurred X reach is `2 * width.max(1)` plus `DamageRect`'s 1 px AA
+    // margin: `[25, 39)` for width 3 at `x = 32.0` and `[29, 36)` for width 0
+    // at `x = 32.5`. `halo_dx` samples strictly past that unblurred damage box:
+    // `x = 39` (`dx = 7`) and `x = 36` (`dx = 4`).
+    for (label, width, sigma, points, halo_dx) in [
+        ("width 3", 3.0, 5.0, &wide_points, 7_u32),
+        ("hairline width 0", 0.0, 3.0, &hairline_points, 4_u32),
+    ] {
+        let filter = MaskFilter::blur(BlurStyle::Normal, sigma).expect("positive sigma");
+        let mut capture = renderer
+            .retained_capture((SIDE, SIDE))
+            .expect("capture target");
+        let (root, backdrop_tok, moving) = (
+            ContentToken::mint(),
+            ContentToken::mint(),
+            ContentToken::mint(),
+        );
+        let paint = Paint::stroke(Color::RED, width)
+            .with_stroke_cap(StrokeCap::Round)
+            .with_mask_filter(filter);
+        let build = |at: Offset<f64>| {
+            scene(
+                &root,
+                &[
+                    Boundary {
+                        id: 2,
+                        token: &backdrop_tok,
+                        at: Offset::ZERO,
+                        paint: &|canvas: &mut Canvas| {
+                            canvas.draw_rect(bg_rect, &Paint::fill(Color::WHITE));
+                        },
+                    },
+                    Boundary {
+                        id: 3,
+                        token: &moving,
+                        at,
+                        paint: &|canvas: &mut Canvas| {
+                            canvas.draw_points_with_mode(PointMode::Points, points.clone(), &paint);
+                        },
+                    },
+                ],
+                None,
+            )
+        };
+
+        let (a, a_moved) = (Offset::new(32.0, 32.0), Offset::new(32.0, 92.0));
+        let mut differ = LayerDiffer::default();
+        let first = build(a);
+        let region = differ.diff(&first.tree, (SIDE, SIDE));
+        frame(&mut capture, &first, region, |plan| {
+            plan == FramePlan::Direct
+        });
+        warm(&mut capture, &first);
+
+        let initial = capture.read_rgba().expect("initial readback");
+        assert!(
+            px(&initial, 32 + halo_dx, 32)[1] < 248,
+            "{label}: precondition: blur halo is visible past unblurred reach at ({}, 32), got {:?}",
+            32 + halo_dx,
+            px(&initial, 32 + halo_dx, 32)
+        );
+
+        let sentinel = (96, 8, 8, 8);
+        capture.paint_retained(sentinel, GREEN);
+
+        let second = build(a_moved);
+        let region = differ.diff(&second.tree, (SIDE, SIDE));
+        assert!(
+            matches!(region, DamageRegion::Region(_)),
+            "{label}: {region:?}"
+        );
+        frame(&mut capture, &second, region, |plan| {
+            matches!(plan, FramePlan::RetainedPartial(_))
+        });
+
+        let partial = capture.read_rgba().expect("partial readback");
+        assert_eq!(
+            px(&partial, 100, 12),
+            GREEN,
+            "{label}: sentinel outside damage stays untouched"
+        );
+        assert_eq!(
+            px(&partial, 32 + halo_dx, 32),
+            WHITE,
+            "{label}: old blur halo at ({}, 32) is cleared",
+            32 + halo_dx
+        );
+        assert!(
+            px(&partial, 32 + halo_dx, 92)[1] < 248,
+            "{label}: new blur halo at ({}, 92) is painted unclipped, got {:?}",
+            32 + halo_dx,
+            px(&partial, 32 + halo_dx, 92)
+        );
+
+        // Compare every non-sentinel pixel against a full render of `second`.
+        let full = full_frame_pixels(&renderer, &second);
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                if (96..104).contains(&x) && (8..16).contains(&y) {
+                    continue;
+                }
+                assert!(
+                    near(px(&partial, x, y), px(&full, x, y), 2),
+                    "{label}: partial pixel ({x}, {y}) {:?} != full {:?}",
+                    px(&partial, x, y),
+                    px(&full, x, y)
+                );
+            }
+        }
     }
 }

@@ -227,7 +227,7 @@ impl RenderFittedBox {
     }
 
     /// Updates the alignment and, when it changed, reports paint and the
-    /// re-placing of the child's semantics, which the fitted transform moves.
+    /// child's semantics, which the fitted transform moves.
     /// The alignment moves the child but does not change what is cropped.
     pub fn set_alignment(&mut self, alignment: Alignment) -> flui_rendering::RenderUpdateImpact {
         if self.alignment == alignment {
@@ -237,8 +237,7 @@ impl RenderFittedBox {
         if let Some((size, child_size)) = self.last_layout_sizes {
             self.update_paint_data(size, child_size);
         }
-        flui_rendering::RenderUpdateImpact::PAINT
-            | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+        flui_rendering::RenderUpdateImpact::PAINT | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
     /// Updates the overflow clip and reports paint plus semantics when changed.
@@ -410,6 +409,10 @@ impl flui_foundation::inspect::Inspect for RenderFittedBox {
 impl RenderBox for RenderFittedBox {
     type Arity = Single;
     type ParentData = BoxParentData;
+
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     fn forwards_baseline_to_only_child(&self) -> bool {
         true

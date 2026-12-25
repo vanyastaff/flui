@@ -212,9 +212,8 @@ are owed this, `build_owner.rs` last, since two other lines of work edit it.
 
 ### Confirmation
 
-- The compiler: the fixtures in `tests/ui/thread_boundary/` and each crate's `compile_fail`
-  cases (`recognizer_stays_on_its_thread`, `a_clipboard_handle_stays_on_its_thread`,
-  `async_driver_stays_on_its_thread`) refuse an owner-local value on another thread.
+- The compiler: `assert_not_impl_any!(T: Send, Sync)` in each crate, over its owner-local types,
+  which every build of its tests checks.
 - `cargo xtask send-impls` in `cargo xtask checks` and `cargo xtask send-positions` in CI's
   `api-contracts` job, each with its `--self-test`; xtask's
   `send_positions_list_entry_names_one_of_the_kinds_that_cross` refuses a `crosses` value §2 does

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-12)
 - **Date:** 2026-10-12
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
 - **Related:** ADR-0178, ADR-0199, ADR-0088
 
 ## Context
@@ -127,7 +128,7 @@ The same-frame closed-sampling row bounds the original sampling operation with
 an independent subscriber and reenters its retained span during a real value
 listener. Listener work exceeds the measured original operation, but cannot
 increase that operation's sampling duration.
-The retained-rendering row retains actual build/layout/compositing/paint spans
+The retained-rendering row retains actual build/layout/paint spans
 until a later idle frame, asserting complete original timings and absent idle
 paint work. The observation table also admits value listeners, controllers and
 child registries from both span creation and entry, asserting deferred delivery

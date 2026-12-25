@@ -217,9 +217,9 @@ impl crate::host::WindowAccessibility for IosAccessibility {
 }
 
 impl PlatformAccessibility for IosAccessibility {
-    fn publish(&self, update: TreeUpdate) {
+    fn publish(&self, update: &TreeUpdate) {
         // The composition root publishes on the owner thread, which is the
-        // main thread on iOS; anywhere else the update is only retained.
+        // main thread on iOS; anywhere else no adapter can be reached.
         let marker = MainThreadMarker::new();
         debug_assert!(
             marker.is_some(),
@@ -228,12 +228,12 @@ impl PlatformAccessibility for IosAccessibility {
         // The field a text input view edits follows every update the bridge
         // sees, an activation's answer included.
         if let Some(marker) = marker {
-            let change = self.link.get(marker).borrow_mut().applied(&update);
+            let change = self.link.get(marker).borrow_mut().applied(update);
             tell(self.adapter.get(marker), change);
         }
-        // Retained when self-contained; one published from inside the
-        // activation is its answer and goes no further (`BridgeShared::publish`).
-        let Some(update) = self.shared.publish(update) else {
+        // One published from inside the activation is its answer and goes no
+        // further (`BridgeShared::publish`).
+        let Some(handed) = self.shared.publish(update) else {
             return;
         };
         let Some(marker) = marker else {
@@ -244,7 +244,7 @@ impl PlatformAccessibility for IosAccessibility {
         let events = self
             .adapter
             .get(marker)
-            .with(|adapter| adapter.update_if_active(move || update))
+            .with(|adapter| adapter.update_if_active(move || handed.take()))
             .flatten();
         if let Some(events) = events {
             events.raise();

@@ -38,10 +38,9 @@
 //! }
 //! ```
 
-use flui_rendering::parent_data::SliverSlot;
 use std::{any::TypeId, cell::Cell, marker::PhantomData, rc::Rc};
 
-use flui_foundation::{ElementId, ListenerCallback, RenderId};
+use flui_foundation::{ElementId, ListenerCallback};
 use flui_rendering::pipeline::PipelineCell;
 
 use super::arity::ElementArity;
@@ -56,7 +55,7 @@ use crate::{
 /// per `Element<V, A, B>` instantiation.
 ///
 /// Why this split exists: the lifecycle methods (`mount`/`unmount`/
-/// `activate`/`deactivate`/`set_pipeline_owner`/`set_parent_render_id`)
+/// `activate`/`deactivate`/`set_pipeline_owner`)
 /// run only when nodes mount or move — never per frame — yet as generic
 /// methods their bodies (dominated by `tracing` callsite machinery) were
 /// duplicated into every one of the 130+ view-type instantiations in
@@ -74,44 +73,22 @@ pub(crate) struct CoreState {
     /// [`ElementTree`](crate::tree::ElementTree) through
     /// [`ElementBase::set_depth`](crate::view::ElementBase::set_depth)
     /// whenever the node's depth is set, before `mount` and on every move.
-    /// Held in 32 bits, which share a word with the lifecycle and the dirty
-    /// flag: a tree four billion elements deep does not fit in memory.
+    /// Held in 32 bits, which share a word with the lifecycle and the owed
+    /// build: a tree four billion elements deep does not fit in memory.
     pub(super) depth: u32,
 
-    /// Whether this element needs to rebuild.
+    /// The build this element is owed.
     /// A listener between frames does not touch it: its rebuild handle queues
     /// the element on the external build inbox, and the drain marks it dirty.
-    pub(super) dirty: Cell<bool>,
+    owed: Cell<OwedBuild>,
 
     /// Owner-local handle to the render tree's `PipelineOwner`, propagated
     /// from parent elements. Typed directly -- no `Arc<dyn Any>` erasure --
     /// since `PipelineCell` is already a concrete, non-generic type.
     pub(super) pipeline_owner: Option<PipelineCell>,
 
-    /// Parent's RenderId for tree structure.
-    pub(super) parent_render_id: Option<RenderId>,
-
-    /// The lazy-sliver logical index this element's render object (or the
-    /// render object of its first render descendant) carries, when this
-    /// element sits between a sparse sliver host and that render object.
-    ///
-    /// Seeded at insert from the parent's `ElementBase::child_sliver_slot`
-    /// and passed through composite elements exactly like
-    /// `parent_render_id`; a render element consumes it (stamps its
-    /// `SliverMultiBoxAdaptorParentData` at mount) and hands `None` to its
-    /// own children.
-    pub(super) sliver_slot: Option<SliverSlot>,
-
     /// This element's own `ElementId`, stamped at slab insertion.
     pub(super) self_id: Option<ElementId>,
-
-    /// The element-tree parent this element was mounted under, as handed to
-    /// `mount`. Meaningful only while `on_mount` runs: the mount decision it
-    /// feeds (`RenderBehavior`'s adoption) happens there. A retake or
-    /// reparent re-parents through `set_parent_render_id` directly and never
-    /// re-runs `on_mount`, so this field goes stale for everything after the
-    /// mount frame — nothing may read it as current tree state.
-    pub(super) element_parent: Option<ElementId>,
 
     /// Handle for scheduling THIS element's rebuild from a listener callback
     /// fired outside a frame; captured at mount.
@@ -122,17 +99,47 @@ pub(crate) struct CoreState {
     pub(super) site: flui_foundation::CreationSite,
 }
 
+/// The build an element is owed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwedBuild {
+    /// None: it shows what it was last built from.
+    Nothing,
+    /// Its first one, before which it owns no render object and no child.
+    First,
+    /// Another one, for whatever marked it.
+    Another,
+}
+
 impl CoreState {
+    /// Whether the element is owed a build.
+    pub(super) fn is_dirty(&self) -> bool {
+        self.owed.get() != OwedBuild::Nothing
+    }
+
+    /// Whether the build the element is owed is its first one.
+    fn awaits_first_build(&self) -> bool {
+        self.owed.get() == OwedBuild::First
+    }
+
+    /// Owes the element a build. One that waits for its first still does.
+    pub(super) fn mark_dirty(&self) {
+        if !self.awaits_first_build() {
+            self.owed.set(OwedBuild::Another);
+        }
+    }
+
+    /// Notes that a build ran to its end.
+    pub(super) fn clear_dirty(&self) {
+        self.owed.set(OwedBuild::Nothing);
+    }
+
     fn new() -> Self {
         Self {
             lifecycle: Lifecycle::Initial,
             depth: 0,
-            dirty: Cell::new(true),
+            owed: Cell::new(OwedBuild::First),
             pipeline_owner: None,
-            parent_render_id: None,
-            sliver_slot: None,
             self_id: None,
-            element_parent: None,
             external_scheduler: None,
             site: flui_foundation::CreationSite::unknown(),
         }
@@ -143,12 +150,7 @@ impl CoreState {
             u32::try_from(depth).expect("BUG: an element tree is never 2^32 elements deep");
     }
 
-    fn mount(
-        &mut self,
-        parent: Option<ElementId>,
-        owner: &mut crate::ElementOwner<'_>,
-        view_type: TypeId,
-    ) {
+    fn mount(&mut self, owner: &mut crate::ElementOwner<'_>, view_type: TypeId) {
         debug_assert!(
             self.lifecycle.is_initial(),
             "BUG: mount from {:?} — mount runs once, \
@@ -156,8 +158,6 @@ impl CoreState {
             self.lifecycle
         );
         self.lifecycle = Lifecycle::Active;
-        self.element_parent = parent;
-        self.dirty.set(true);
 
         // Capture the handle that lets an out-of-frame listener tick schedule
         // THIS element's rebuild (see `create_mark_dirty_callback`). Stamped
@@ -221,15 +221,6 @@ impl CoreState {
         self.pipeline_owner = Some(owner);
         tracing::debug!(
             "ElementCore::set_pipeline_owner received PipelineCell for view_type={:?}",
-            view_type
-        );
-    }
-
-    fn set_parent_render_id(&mut self, parent_id: Option<RenderId>, view_type: TypeId) {
-        self.parent_render_id = parent_id;
-        tracing::debug!(
-            "ElementCore::set_parent_render_id parent_id={:?} for view_type={:?}",
-            parent_id,
             view_type
         );
     }
@@ -383,7 +374,7 @@ where
     ///
     /// # Arguments
     ///
-    /// * `parent` - The parent ElementId (if any)
+    /// * `_parent` - The parent ElementId (if any); not stored
     /// * `_slot` - The element's sibling slot index; not stored
     /// * `owner` - Split-borrow handle into the BuildOwner. Kept on the
     ///   signature so behavior `on_mount` hooks can register global keys,
@@ -392,11 +383,11 @@ where
     #[inline]
     pub fn mount(
         &mut self,
-        parent: Option<ElementId>,
+        _parent: Option<ElementId>,
         _slot: usize,
         owner: &mut crate::ElementOwner<'_>,
     ) {
-        self.state.mount(parent, owner, TypeId::of::<V>());
+        self.state.mount(owner, TypeId::of::<V>());
     }
 
     /// Unmount this element (permanently removed).
@@ -496,17 +487,18 @@ where
     /// [`crate::element::dispatch::dispatch_view_update`] after the
     /// view is replaced.
     pub(crate) fn mark_dirty_for_dispatch(&self) {
-        self.state.dirty.set(true);
+        self.state.mark_dirty();
     }
 
     // Child management lives outside the element. It only PRODUCES its
-    // child views (`build_into_views`, on the behavior); the reconcile +
-    // recursive build runs against the slab-resident
-    // [`ElementTree`](crate::tree::ElementTree) in
-    // [`BuildOwner::build_scope`](crate::owner::BuildOwner) via
-    // [`reconcile_children_by_id`](crate::tree::id_reconcile), which
-    // schedules each child as its own drain entry. No element ever holds a
-    // `&mut` into the slab across a second slab mutation.
+    // child views (`build_into_views`, on the behavior);
+    // [`BuildOwner::build_scope`](crate::owner::BuildOwner) turns them into
+    // elements of the slab-resident [`ElementTree`](crate::tree::ElementTree):
+    // a first build mounts and builds the subtree depth first, a later one
+    // matches the views against the children it has
+    // ([`reconcile_children_by_id`](crate::tree::id_reconcile)) and queues
+    // those that need a build. No element ever holds a `&mut` into the slab
+    // across a second slab mutation.
 
     // ========================================================================
     // Pipeline Owner (eliminates propagation boilerplate ~15 lines)
@@ -520,45 +512,6 @@ where
     #[inline]
     pub fn set_pipeline_owner(&mut self, owner: PipelineCell) {
         self.state.set_pipeline_owner(owner, TypeId::of::<V>());
-    }
-
-    /// Set the parent's RenderId for tree structure.
-    ///
-    /// # Arguments
-    ///
-    /// * `parent_id` - The parent's RenderId
-    #[inline]
-    pub fn set_parent_render_id(&mut self, parent_id: Option<RenderId>) {
-        self.state
-            .set_parent_render_id(parent_id, TypeId::of::<V>());
-    }
-
-    /// The `RenderId` that this element's *children* should attach their
-    /// `RenderObject`s under.
-    ///
-    /// Propagation contract: when the slab inserts a child below this
-    /// element, the child's `set_parent_render_id` receives this value.
-    /// For a component element (Stateless/Stateful/Proxy/Inherited) it is
-    /// the `parent_render_id` this element itself received — the nearest
-    /// ancestor `RenderObject` is passed straight through. A
-    /// `RenderObjectElement` overrides the effective value at the
-    /// `ElementBase` layer (it returns its own `render_id`), since its
-    /// children attach under *it*. Defaults here to the pass-through.
-    pub fn child_parent_render_id(&self) -> Option<RenderId> {
-        self.state.parent_render_id
-    }
-    /// The lazy-sliver logical index this element carries, if it sits
-    /// between a sparse sliver host and the render object that will carry
-    /// that index. See `CoreState::sliver_slot`.
-    #[inline]
-    pub fn sliver_slot(&self) -> Option<SliverSlot> {
-        self.state.sliver_slot
-    }
-    /// Seed (or clear) the inherited lazy-sliver slot. Called by the slab at
-    /// the same seams as [`Self::set_parent_render_id`].
-    #[inline]
-    pub fn set_sliver_slot(&mut self, slot: Option<SliverSlot>) {
-        self.state.sliver_slot = slot;
     }
 
     // ========================================================================
@@ -603,24 +556,29 @@ where
     ///
     /// Returns `true` if dirty and lifecycle allows building.
     pub fn should_build(&self) -> bool {
-        self.state.dirty.get() && self.state.lifecycle.can_build()
+        self.state.is_dirty() && self.state.lifecycle.can_build()
     }
 
     /// Check if this element is dirty (needs rebuild).
     pub fn is_dirty(&self) -> bool {
-        self.state.dirty.get()
+        self.state.is_dirty()
+    }
+
+    /// Whether the build this element is owed is its first one.
+    pub(crate) fn awaits_first_build(&self) -> bool {
+        self.state.awaits_first_build()
     }
 
     /// Mark this element as needing a rebuild.
     pub fn mark_dirty(&mut self) {
-        self.state.dirty.set(true);
+        self.state.mark_dirty();
     }
 
     /// Clear the dirty flag.
     ///
     /// Should be called after perform_build completes.
     pub fn clear_dirty(&mut self) {
-        self.state.dirty.set(false);
+        self.state.clear_dirty();
     }
 
     /// Create a callback that schedules this element's rebuild.
@@ -671,11 +629,6 @@ where
         self.state.pipeline_owner.as_ref()
     }
 
-    /// Get the parent RenderId, if set.
-    pub fn parent_render_id(&self) -> Option<RenderId> {
-        self.state.parent_render_id
-    }
-
     // `ElementCore` owns no child graph. Children are slab-resident;
     // traverse them via `tree.get(id).child_ids()` on the single
     // [`ElementTree`](crate::tree::ElementTree).
@@ -691,9 +644,8 @@ where
             .field("view_type", &TypeId::of::<V>())
             .field("lifecycle", &self.state.lifecycle)
             .field("depth", &self.state.depth)
-            .field("dirty", &self.state.dirty.get())
+            .field("owed", &self.state.owed.get())
             .field("has_pipeline_owner", &self.state.pipeline_owner.is_some())
-            .field("parent_render_id", &self.state.parent_render_id)
             .finish_non_exhaustive()
     }
 }

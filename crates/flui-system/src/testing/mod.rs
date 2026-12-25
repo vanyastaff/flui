@@ -26,6 +26,9 @@ pub(crate) mod win32;
 pub(crate) mod window;
 
 mod grants;
+mod notifications;
+mod secrets;
+mod status_icon;
 
 use std::{cell::Cell, cell::RefCell, fmt, rc::Rc};
 
@@ -45,15 +48,21 @@ use crate::dialog::{
 };
 use crate::grant::Grants;
 use crate::jump_list::{JumpList, JumpListBackend, JumpListResult, JumpListTask};
+use crate::notifications::Notifications;
 use crate::os::{Architecture, Os, OsBackend, OsInfo, OsVersion};
 use crate::providers::{Providers, Provision};
+use crate::secrets::Secrets;
 use crate::share::{Share, ShareBackend, ShareRequest, ShareResult};
 use crate::shortcuts::{
     GlobalShortcuts, Shortcut, ShortcutBackend, ShortcutEvent, ShortcutFeed, ShortcutHold,
 };
+use crate::status_icon::StatusIcons;
 use crate::taskbar::{EntryState, Honoured, TaskbarBackend, TaskbarEntry};
 use crate::user_dirs::{UserDir, UserDirBackend, UserDirResult, UserDirs};
 pub use grants::{GrantStore, ScriptedGrants};
+pub use notifications::ScriptedNotifications;
+pub use secrets::{ScriptedSecrets, SecretVault};
+pub use status_icon::ScriptedStatusArea;
 
 /// One dialog a [`ScriptedFileDialogs`] was asked to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -548,6 +557,9 @@ pub struct ScriptedSystem {
     jump_list: ScriptedJumpList,
     os: ScriptedOs,
     grants: ScriptedGrants,
+    secrets: ScriptedSecrets,
+    notifications: ScriptedNotifications,
+    status_icons: ScriptedStatusArea,
 }
 
 impl Default for ScriptedSystem {
@@ -584,6 +596,9 @@ impl ScriptedSystem {
             jump_list: ScriptedJumpList::on(scenario),
             os: ScriptedOs::default(),
             grants: ScriptedGrants::default(),
+            secrets: ScriptedSecrets::default(),
+            notifications: ScriptedNotifications::default(),
+            status_icons: ScriptedStatusArea::default(),
         }
     }
 
@@ -652,6 +667,24 @@ impl ScriptedSystem {
     pub fn grants(&self) -> &ScriptedGrants {
         &self.grants
     }
+
+    /// The secrets the plugin provides over.
+    #[must_use]
+    pub fn secrets(&self) -> &ScriptedSecrets {
+        &self.secrets
+    }
+
+    /// The notifications the plugin provides over.
+    #[must_use]
+    pub fn notifications(&self) -> &ScriptedNotifications {
+        &self.notifications
+    }
+
+    /// The status area the plugin provides over.
+    #[must_use]
+    pub fn status_icons(&self) -> &ScriptedStatusArea {
+        &self.status_icons
+    }
 }
 
 impl Plugin for ScriptedSystem {
@@ -667,6 +700,9 @@ impl Plugin for ScriptedSystem {
         let jump_list = self.jump_list.clone();
         let os = self.os.clone();
         let grants = self.grants.clone();
+        let secrets = self.secrets.clone();
+        let notifications = self.notifications.clone();
+        let status_icons = self.status_icons.clone();
         Providers {
             launcher: Provision::provided(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Launcher::new(launcher.clone(), ctx))
@@ -701,6 +737,15 @@ impl Plugin for ScriptedSystem {
             grants: Provision::provided(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Grants::new(grants.clone(), ctx))
             }),
+            secrets: Provision::provided(move |ctx: &ProviderContext<'_>| {
+                Ok::<_, Unsupported>(Secrets::new(secrets.clone(), ctx))
+            }),
+            notifications: Provision::provided(move |ctx: &ProviderContext<'_>| {
+                Notifications::try_new(notifications.of(ctx), ctx)
+            }),
+            status_icons: Provision::provided(move |ctx: &ProviderContext<'_>| {
+                Ok::<_, Unsupported>(StatusIcons::new(status_icons.clone(), ctx))
+            }),
         }
         .register(registrar);
     }
@@ -713,8 +758,7 @@ impl Plugin for ScriptedSystem {
 #[cfg(target_os = "linux")]
 #[derive(Clone, Debug)]
 pub struct PortalOnBus {
-    address: std::sync::Arc<str>,
-    app_id: Option<crate::portal::AppName>,
+    reach: crate::portal::Reach,
 }
 
 #[cfg(target_os = "linux")]
@@ -725,8 +769,10 @@ impl PortalOnBus {
     #[must_use]
     pub fn new(address: impl Into<std::sync::Arc<str>>) -> Self {
         Self {
-            address: address.into(),
-            app_id: None,
+            reach: crate::portal::Reach {
+                address: Some(address.into()),
+                ..crate::portal::Reach::default()
+            },
         }
     }
 
@@ -734,7 +780,15 @@ impl PortalOnBus {
     /// that declares it does.
     #[must_use]
     pub fn app_id(mut self, app_id: &str) -> Self {
-        self.app_id = Some(crate::portal::AppName::scripted(app_id));
+        self.reach.app_id = Some(crate::portal::AppName::scripted(app_id));
+        self
+    }
+
+    /// Give up on a call to the bus, and on an answer that waits for no
+    /// user, after `timeout`, for a stand-in that never answers.
+    #[must_use]
+    pub fn call_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.reach.call_timeout = timeout;
         self
     }
 }
@@ -742,10 +796,6 @@ impl PortalOnBus {
 #[cfg(target_os = "linux")]
 impl Plugin for PortalOnBus {
     fn register(&self, registrar: &mut CapabilityRegistrar) {
-        crate::portal::providers(
-            Some(std::sync::Arc::clone(&self.address)),
-            self.app_id.clone(),
-        )
-        .register(registrar);
+        crate::portal::providers(self.reach.clone()).register(registrar);
     }
 }

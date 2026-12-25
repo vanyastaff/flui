@@ -3,18 +3,19 @@
 
 use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_painting::Alignment;
-use flui_painting::paint::{Path, PathCommand, TileMode};
+use flui_painting::paint::{Path, PathCommand};
 use flui_painting::styling::{
     Border, BorderRadius, BorderRadiusExt, BorderSide, BorderStyle, BoxDecoration, BoxShadow,
-    Color, Gradient, LinearGradient, RadialGradient, SweepGradient,
+    Color, ColorRamp, ColorStop, Gradient, LinearGradient, RadialGradient, SweepGradient,
 };
 use flui_painting::typography::FontWeight;
 
 pub(crate) fn color_matrix_checks_intermediate_overflow() {
     use flui_painting::paint::ColorMatrix;
     for offset in [0.0, 0.25, 1.0] {
-        let mut matrix = ColorMatrix::identity();
-        matrix.values[..5].copy_from_slice(&[f32::MAX, f32::MAX, -f32::MAX, -f32::MAX, offset]);
+        let mut values = *ColorMatrix::identity().values();
+        values[..5].copy_from_slice(&[f32::MAX, f32::MAX, -f32::MAX, -f32::MAX, offset]);
+        let matrix = ColorMatrix::new(values);
         assert_eq!(
             matrix.apply([1.0; 4]),
             [offset, 1.0, 1.0, 1.0],
@@ -24,61 +25,29 @@ pub(crate) fn color_matrix_checks_intermediate_overflow() {
 }
 
 fn gradient_geometry_extrapolates(through_decoration: bool) {
-    let colors = vec![Color::RED, Color::BLUE];
+    let colors = [Color::RED, Color::BLUE];
     let pairs = [
         (
             Gradient::Linear(LinearGradient::new(
                 Alignment::CENTER,
                 Alignment::CENTER_RIGHT,
-                colors.clone(),
-                None,
-                TileMode::Clamp,
+                colors,
             )),
             Gradient::Linear(LinearGradient::new(
                 Alignment::new(1.0, 2.0),
                 Alignment::new(2.0, 2.0),
-                colors.clone(),
-                None,
-                TileMode::Clamp,
-            )),
-        ),
-        (
-            Gradient::Radial(RadialGradient::new(
-                Alignment::CENTER,
-                0.5,
-                colors.clone(),
-                None,
-                TileMode::Clamp,
-                None,
-                None,
-            )),
-            Gradient::Radial(RadialGradient::new(
-                Alignment::new(1.0, 2.0),
-                1.0,
-                colors.clone(),
-                None,
-                TileMode::Clamp,
-                None,
-                None,
-            )),
-        ),
-        (
-            Gradient::Sweep(SweepGradient::new(
-                Alignment::CENTER,
-                colors.clone(),
-                None,
-                TileMode::Clamp,
-                0.25,
-                1.25,
-            )),
-            Gradient::Sweep(SweepGradient::new(
-                Alignment::new(1.0, 2.0),
                 colors,
-                None,
-                TileMode::Clamp,
-                1.25,
-                2.25,
             )),
+        ),
+        (
+            Gradient::Radial(RadialGradient::new(Alignment::CENTER, 0.5, colors)),
+            Gradient::Radial(RadialGradient::new(Alignment::new(1.0, 2.0), 1.0, colors)),
+        ),
+        (
+            Gradient::Sweep(SweepGradient::new(Alignment::CENTER, colors).angles(0.25, 1.25)),
+            Gradient::Sweep(
+                SweepGradient::new(Alignment::new(1.0, 2.0), colors).angles(1.25, 2.25),
+            ),
         ),
     ];
     for (a, b) in pairs {
@@ -183,8 +152,8 @@ pub(crate) fn decoration_gradient_geometry_preserves_overshoot() {
             3.0,
             1.0,
         )]));
-    let linear = Gradient::Linear(LinearGradient::horizontal(vec![Color::RED, Color::BLUE]));
-    let radial = Gradient::Radial(RadialGradient::circular(vec![Color::RED, Color::BLUE]));
+    let linear = Gradient::Linear(LinearGradient::horizontal([Color::RED, Color::BLUE]));
+    let radial = Gradient::Radial(RadialGradient::centered(0.5, [Color::RED, Color::BLUE]));
     for (a, b) in [
         (
             populated.clone().set_gradient(Some(linear.clone())),
@@ -204,14 +173,14 @@ pub(crate) fn decoration_gradient_geometry_preserves_overshoot() {
 }
 
 pub(crate) fn gradient_geometry_rejects_invalid_inputs_before_equal_shortcuts() {
-    let colors = vec![Color::RED, Color::BLUE];
-    let mut linear = LinearGradient::horizontal(colors.clone());
+    let colors = [Color::RED, Color::BLUE];
+    let mut linear = LinearGradient::horizontal(colors);
     linear.begin.x = f64::INFINITY;
-    let mut radial = RadialGradient::circular(colors.clone());
+    let mut radial = RadialGradient::centered(0.5, colors);
     radial.radius = -1.0;
-    let mut focal = RadialGradient::circular(colors.clone());
+    let mut focal = RadialGradient::centered(0.5, colors);
     focal.focal = Some(Alignment::new(f64::INFINITY, 0.0));
-    let mut focal_radius = RadialGradient::circular(colors.clone());
+    let mut focal_radius = RadialGradient::centered(0.5, colors);
     focal_radius.focal_radius = Some(f64::INFINITY);
     let mut sweep = SweepGradient::centered(colors);
     sweep.end_angle = f64::INFINITY;
@@ -225,9 +194,9 @@ pub(crate) fn gradient_geometry_rejects_invalid_inputs_before_equal_shortcuts() 
         rejects_invalid_gradient(&bad);
     }
     for healthy in [
-        Gradient::Linear(LinearGradient::horizontal(vec![Color::RED, Color::BLUE])),
-        Gradient::Radial(RadialGradient::circular(vec![Color::RED, Color::BLUE])),
-        Gradient::Sweep(SweepGradient::centered(vec![Color::RED, Color::BLUE])),
+        Gradient::Linear(LinearGradient::horizontal([Color::RED, Color::BLUE])),
+        Gradient::Radial(RadialGradient::centered(0.5, [Color::RED, Color::BLUE])),
+        Gradient::Sweep(SweepGradient::centered([Color::RED, Color::BLUE])),
     ] {
         for t in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(
@@ -240,7 +209,7 @@ pub(crate) fn gradient_geometry_rejects_invalid_inputs_before_equal_shortcuts() 
 }
 
 pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
-    let mut zero_a = SweepGradient::centered(vec![Color::RED, Color::BLUE]);
+    let mut zero_a = SweepGradient::centered([Color::RED, Color::BLUE]);
     zero_a.start_angle = 0.0;
     zero_a.end_angle = 0.5;
     let mut zero_b = zero_a.clone();
@@ -253,9 +222,7 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
     let large_a = LinearGradient::new(
         Alignment::CENTER,
         Alignment::CENTER_RIGHT,
-        vec![Color::RED, Color::BLUE],
-        None,
-        TileMode::Clamp,
+        [Color::RED, Color::BLUE],
     );
     let mut large_b = large_a.clone();
     large_b.end.x = 2.0;
@@ -282,21 +249,12 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
     let linear_a = LinearGradient::new(
         Alignment::CENTER,
         Alignment::CENTER_RIGHT,
-        vec![Color::RED, Color::BLUE],
-        None,
-        TileMode::Clamp,
+        [Color::RED, Color::BLUE],
     );
     let mut linear_b = linear_a.clone();
     linear_b.begin.x = 1.0;
     linear_b.end.x = 2.0;
-    let sweep_a = SweepGradient::new(
-        Alignment::CENTER,
-        vec![Color::RED, Color::BLUE],
-        None,
-        TileMode::Clamp,
-        0.0,
-        1.0,
-    );
+    let sweep_a = SweepGradient::centered([Color::RED, Color::BLUE]).angles(0.0, 1.0);
     let mut sweep_b = sweep_a.clone();
     sweep_b.start_angle = 1.0;
     sweep_b.end_angle = 2.0;
@@ -328,7 +286,7 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
             "an intended zero span remains valid"
         );
     }
-    let mut sweep_from = SweepGradient::centered(vec![Color::RED, Color::BLUE]);
+    let mut sweep_from = SweepGradient::centered([Color::RED, Color::BLUE]);
     sweep_from.end_angle = 0.0;
     let mut sweep_to = sweep_from.clone();
     sweep_to.end_angle = 1.0;
@@ -360,13 +318,13 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
         invalid.end_angle = span;
         assert!(SweepGradient::lerp(&invalid, &invalid, 0.5).is_none());
     }
-    let mut linear_a = LinearGradient::horizontal(vec![Color::RED, Color::BLUE]);
+    let mut linear_a = LinearGradient::horizontal([Color::RED, Color::BLUE]);
     linear_a.begin = Alignment::CENTER;
     linear_a.end = Alignment::CENTER;
     let mut linear_b = linear_a.clone();
     linear_b.begin.x = 1.0;
     linear_b.end.x = -1.0;
-    let mut sweep_a = SweepGradient::centered(vec![Color::RED, Color::BLUE]);
+    let mut sweep_a = SweepGradient::centered([Color::RED, Color::BLUE]);
     sweep_a.start_angle = 0.0;
     sweep_a.end_angle = 0.0;
     let mut sweep_b = sweep_a.clone();
@@ -400,7 +358,7 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
         }
         assert!(Gradient::lerp(&invalid, &invalid, 0.5).is_none());
     }
-    let colors = vec![Color::RED, Color::BLUE];
+    let colors = [Color::RED, Color::BLUE];
     let mut a = LinearGradient::horizontal(colors);
     let mut b = a.clone();
     a.begin.x = -f64::MAX;
@@ -428,12 +386,12 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
         2.0,
     );
     assert_eq!(mixed.gradient, Some(Gradient::Linear(b)));
-    let healthy = Gradient::Linear(LinearGradient::horizontal(vec![Color::RED, Color::BLUE]));
+    let healthy = Gradient::Linear(LinearGradient::horizontal([Color::RED, Color::BLUE]));
     assert!(Gradient::lerp(&healthy, &healthy, 0.5).is_some());
 }
 
 pub(crate) fn gradient_domains_keep_zero_radii_and_signed_angles() {
-    let mut a = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    let mut a = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     a.radius = 1.0;
     a.focal_radius = Some(1.0);
     let mut b = a.clone();
@@ -449,7 +407,7 @@ pub(crate) fn gradient_domains_keep_zero_radii_and_signed_angles() {
     assert_eq!(mixed.radius, 0.0);
     assert_eq!(mixed.focal_radius, Some(0.0));
 
-    let mut a = SweepGradient::centered(vec![Color::RED, Color::BLUE]);
+    let mut a = SweepGradient::centered([Color::RED, Color::BLUE]);
     a.start_angle = 0.25;
     a.end_angle = 1.25;
     let mut b = a.clone();
@@ -461,7 +419,7 @@ pub(crate) fn gradient_domains_keep_zero_radii_and_signed_angles() {
 
 pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
     for focal_only in [false, true] {
-        let mut a = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+        let mut a = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
         let mut b = a.clone();
         if focal_only {
             a.focal = Some(Alignment::CENTER);
@@ -474,7 +432,7 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
         let end = BoxDecoration::with_gradient(Gradient::Radial(b));
         assert_eq!(BoxDecoration::lerp(&start, &end, 1e100), end);
     }
-    let mut a = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    let mut a = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     a.radius = 1.0;
     a.focal_radius = Some(0.0);
     let mut b = a.clone();
@@ -487,12 +445,12 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
         BoxDecoration::lerp(&start, &end, 9_007_199_254_740_994.0),
         end
     );
-    let mut infinite_offset = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    let mut infinite_offset = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     infinite_offset.center.x = -f64::MAX;
     infinite_offset.focal = Some(Alignment::new(f64::MAX, 0.0));
     assert!(RadialGradient::lerp(&infinite_offset, &infinite_offset, 0.5).is_none());
     for axis in [true, false] {
-        let mut a = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+        let mut a = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
         a.focal = Some(if axis {
             Alignment::CENTER_RIGHT
         } else {
@@ -514,7 +472,7 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
         );
     }
     for focal_radius in [false, true] {
-        let mut a = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+        let mut a = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
         let mut b = a.clone();
         if focal_radius {
             a.focal_radius = Some(1.0);
@@ -554,7 +512,7 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
             assert_eq!(*resolved_focal_radius, focal_radius.then_some(200.0));
         }
     }
-    let mut oversized = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    let mut oversized = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     oversized.radius = 1e100;
     assert!(RadialGradient::lerp(&oversized, &oversized, 0.5).is_none());
     oversized.radius = f64::from(f32::MAX);
@@ -571,7 +529,7 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
     );
 
     for focal in [None, Some(Alignment::CENTER)] {
-        let mut coincident = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+        let mut coincident = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
         coincident.radius = 1.0;
         coincident.focal_radius = Some(1.0);
         coincident.focal = focal;
@@ -579,7 +537,7 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
         let gradient = Gradient::Radial(coincident);
         assert!(Gradient::lerp(&gradient, &gradient, 0.5).is_none());
     }
-    let mut a = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    let mut a = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     a.radius = 1.0;
     a.focal_radius = Some(0.0);
     let mut b = a.clone();
@@ -595,16 +553,16 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
 }
 
 fn healthy_gradient_like(gradient: &Gradient) -> Gradient {
-    let colors = vec![Color::RED, Color::BLUE];
+    let colors = [Color::RED, Color::BLUE];
     match gradient {
         Gradient::Linear(_) => Gradient::Linear(LinearGradient::horizontal(colors)),
-        Gradient::Radial(_) => Gradient::Radial(RadialGradient::circular(colors)),
+        Gradient::Radial(_) => Gradient::Radial(RadialGradient::centered(0.5, colors)),
         Gradient::Sweep(_) => Gradient::Sweep(SweepGradient::centered(colors)),
     }
 }
 
 pub(crate) fn gradient_packing_preserves_extrapolated_geometry() {
-    let mut sweep = SweepGradient::centered(vec![Color::RED, Color::BLUE]);
+    let mut sweep = SweepGradient::centered([Color::RED, Color::BLUE]);
     sweep.start_angle = 0.0;
     sweep.end_angle = 1.0;
     let mut moved = sweep.clone();
@@ -645,9 +603,7 @@ pub(crate) fn gradient_packing_preserves_extrapolated_geometry() {
     let linear = LinearGradient::new(
         Alignment::CENTER_LEFT,
         Alignment::new(1e50, 0.0),
-        vec![Color::RED, Color::BLUE],
-        None,
-        TileMode::Clamp,
+        [Color::RED, Color::BLUE],
     );
     assert_eq!(
         LinearGradient::lerp(&linear, &linear, 0.5),
@@ -691,13 +647,13 @@ pub(crate) fn gradient_packing_preserves_extrapolated_geometry() {
         Some(sweep.clone())
     );
     let mut recolored = sweep.clone();
-    recolored.colors = vec![Color::GREEN, Color::BLACK];
+    recolored.ramp = ColorRamp::from([Color::GREEN, Color::BLACK]);
     assert!(
         SweepGradient::lerp(&sweep, &recolored, 2.0).is_some(),
         "unchanged angles with changed colors"
     );
 
-    let mut radial = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    let mut radial = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     radial.center = Alignment::CENTER_RIGHT;
     radial.focal = Some(Alignment::CENTER_LEFT);
     radial.focal_radius = Some(0.0);
@@ -708,7 +664,7 @@ pub(crate) fn gradient_packing_preserves_extrapolated_geometry() {
         RadialGradient::lerp(&radial, &other, 1.999_999_96).is_none(),
         "radial quadratic packing"
     );
-    radial = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    radial = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     other = radial.clone();
     other.center.x = 1.0;
     assert!(
@@ -718,7 +674,7 @@ pub(crate) fn gradient_packing_preserves_extrapolated_geometry() {
 }
 
 pub(crate) fn decoration_gradient_falls_back_after_bounds_scaling() {
-    let mut a = LinearGradient::horizontal(vec![Color::RED, Color::BLUE]);
+    let mut a = LinearGradient::horizontal([Color::RED, Color::BLUE]);
     a.begin = Alignment::CENTER;
     a.end = Alignment::new(0.0, 1.0);
     let mut b = a.clone();
@@ -747,7 +703,7 @@ pub(crate) fn decoration_gradient_falls_back_after_bounds_scaling() {
         };
         assert_eq!(to.dy, expected_y, "resolved gradient at height {height}");
     }
-    let mut replacement = LinearGradient::horizontal(vec![Color::RED, Color::BLUE]);
+    let mut replacement = LinearGradient::horizontal([Color::RED, Color::BLUE]);
     replacement.begin = Alignment::CENTER;
     replacement.end = Alignment::new(0.0, 3.0);
     let mut direct = mixed.clone();
@@ -791,14 +747,14 @@ fn rejects_invalid_gradient(bad: &Gradient) {
     );
     let next =
         Gradient::lerp(&healthy, &healthy, 0.5).expect("valid interpolation after rejection");
-    assert_eq!(next.colors(), &[Color::RED, Color::BLUE]);
+    assert_eq!(next.ramp(), healthy.ramp());
 }
 
 pub(crate) fn decoration_gradient_centers_fall_back_after_bounds_scaling() {
-    let sweep = SweepGradient::centered(vec![Color::RED, Color::BLUE]);
+    let sweep = SweepGradient::centered([Color::RED, Color::BLUE]);
     let mut moved_sweep = sweep.clone();
     moved_sweep.center.y = 1.0;
-    let radial = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+    let radial = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
     let mut moved_radial = radial.clone();
     moved_radial.center.y = 1.0;
     for (a, b, t, height) in [
@@ -850,7 +806,7 @@ pub(crate) fn decoration_gradient_centers_fall_back_after_bounds_scaling() {
 
 pub(crate) fn decoration_silhouette_and_terminal_fallback() {
     decoration_interior_fallbacks();
-    let a = BoxDecoration::<f64>::with_gradient(Gradient::Sweep(SweepGradient::centered(vec![
+    let a = BoxDecoration::<f64>::with_gradient(Gradient::Sweep(SweepGradient::centered([
         Color::RED,
         Color::BLUE,
     ])));
@@ -890,11 +846,10 @@ pub(crate) fn decoration_silhouette_and_terminal_fallback() {
 }
 
 fn decoration_interior_fallbacks() {
-    let start =
-        BoxDecoration::<f64>::with_gradient(Gradient::Sweep(SweepGradient::centered(vec![
-            Color::RED,
-            Color::BLUE,
-        ])));
+    let start = BoxDecoration::<f64>::with_gradient(Gradient::Sweep(SweepGradient::centered([
+        Color::RED,
+        Color::BLUE,
+    ])));
     let mut end = start.clone();
     let Some(Gradient::Sweep(sweep)) = &mut end.gradient else {
         panic!("sweep endpoint");
@@ -939,7 +894,7 @@ fn decoration_interior_fallbacks() {
         );
     }
     let radial = |center, focal, focal_radius| {
-        let mut gradient = RadialGradient::circular(vec![Color::RED, Color::BLUE]);
+        let mut gradient = RadialGradient::centered(0.5, [Color::RED, Color::BLUE]);
         gradient.center = Alignment::new(center, center);
         gradient.focal = Some(Alignment::new(focal, focal));
         gradient.radius = 1.0;
@@ -985,17 +940,17 @@ fn decoration_interior_fallbacks() {
 }
 
 pub(crate) fn decoration_endpoint_ramp_preserves_stop_limit() {
-    let a = LinearGradient::new(
-        Alignment::CENTER_LEFT,
-        Alignment::CENTER_RIGHT,
-        vec![Color::RED; 256],
-        Some((0..256).map(|i| (f64::from(i) + 0.25) / 256.0).collect()),
-        TileMode::Clamp,
-    );
+    let ramp = |color: Color, inset: f64| {
+        ColorRamp::try_new((0..256).map(|stop| ColorStop {
+            at: (f64::from(stop) + inset) / 256.0,
+            color,
+        }))
+        .expect("256 stops")
+    };
+    let a = LinearGradient::horizontal(ramp(Color::RED, 0.25));
     let mut b = a.clone();
     b.end.x = 2.0;
-    b.colors = vec![Color::BLUE; 256];
-    b.stops = Some((0..256).map(|i| (f64::from(i) + 0.75) / 256.0).collect());
+    b.ramp = ramp(Color::BLUE, 0.75);
     let mixed = BoxDecoration::<f64>::lerp(
         &BoxDecoration::with_gradient(Gradient::Linear(a)),
         &BoxDecoration::with_gradient(Gradient::Linear(b.clone())),
@@ -1013,14 +968,10 @@ pub(crate) fn decoration_endpoint_ramp_preserves_stop_limit() {
     else {
         panic!("rect fill");
     };
-    let Some(flui_painting::paint::Shader::LinearGradient {
-        to, colors, stops, ..
-    }) = &paint.shader
-    else {
+    let Some(flui_painting::paint::Shader::LinearGradient { to, ramp, .. }) = &paint.shader else {
         panic!("linear fill");
     };
-    assert_eq!(colors, &b.colors);
-    assert_eq!(stops, &b.stops);
+    assert_eq!(ramp, &b.ramp);
     assert_eq!(to.dx, 200.0, "geometry still extrapolates");
 }
 
@@ -1028,9 +979,7 @@ pub(crate) fn decoration_linear_overshoot_resolves_in_small_box() {
     let a = LinearGradient::new(
         Alignment::CENTER_LEFT,
         Alignment::CENTER,
-        vec![Color::RED, Color::BLUE],
-        None,
-        TileMode::Clamp,
+        [Color::RED, Color::BLUE],
     );
     let mut b = a.clone();
     b.end.x = 1.0;
@@ -1058,117 +1007,66 @@ pub(crate) fn decoration_linear_overshoot_resolves_in_small_box() {
     assert_eq!(to.dx, 1e50 * (1e-20 / 2.0) + 1e-20 / 2.0);
 }
 
-pub(crate) fn linear_nan_stops_are_rejected() {
-    let mut gradient = LinearGradient::horizontal(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![0.0, f64::NAN]);
-    rejects_invalid_gradient(&Gradient::Linear(gradient));
-}
-
-pub(crate) fn radial_infinite_stops_are_rejected() {
-    let mut gradient = RadialGradient::circular(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![0.0, f64::INFINITY]);
-    rejects_invalid_gradient(&Gradient::Radial(gradient));
-}
-
-pub(crate) fn negative_linear_stops_are_rejected() {
-    let mut gradient = LinearGradient::horizontal(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![-0.1, 1.0]);
-    rejects_invalid_gradient(&Gradient::Linear(gradient));
-}
-
-pub(crate) fn radial_stops_above_one_are_rejected() {
-    let mut gradient = RadialGradient::circular(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![0.0, 1.1]);
-    rejects_invalid_gradient(&Gradient::Radial(gradient));
-}
-
-pub(crate) fn extreme_negative_sweep_stops_are_rejected() {
-    let mut gradient = SweepGradient::centered(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![-f64::MAX, 1.0]);
-    rejects_invalid_gradient(&Gradient::Sweep(gradient));
-}
-
-pub(crate) fn extreme_positive_linear_stops_are_rejected() {
-    let mut gradient = LinearGradient::horizontal(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![0.0, f64::MAX]);
-    rejects_invalid_gradient(&Gradient::Linear(gradient));
-}
-
-pub(crate) fn sweep_descending_stops_are_rejected() {
-    let mut gradient = SweepGradient::centered(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![1.0, 0.0]);
-    rejects_invalid_gradient(&Gradient::Sweep(gradient));
-}
-
-pub(crate) fn empty_equal_gradients_are_rejected() {
-    rejects_invalid_gradient(&Gradient::Linear(LinearGradient::horizontal(Vec::new())));
-}
-
-pub(crate) fn mismatched_equal_gradient_stops_are_rejected() {
-    let mut gradient = RadialGradient::circular(vec![Color::GREEN, Color::BLUE]);
-    gradient.stops = Some(vec![0.0]);
-    rejects_invalid_gradient(&Gradient::Radial(gradient));
-}
-
 pub(crate) fn nan_gradient_interpolation_is_rejected() {
-    let gradient = SweepGradient::centered(vec![Color::RED, Color::BLUE]);
+    let gradient = SweepGradient::centered([Color::RED, Color::BLUE]);
     assert!(SweepGradient::lerp(&gradient, &gradient, f64::NAN).is_none());
     assert_eq!(
         SweepGradient::lerp(&gradient, &gradient, 0.5)
             .expect("valid interpolation after rejection")
-            .colors,
-        [Color::RED, Color::BLUE]
+            .ramp,
+        gradient.ramp
     );
 }
 
-fn keeps_hard_gradient_transition(gradient: Gradient) {
-    let black = vec![Color::BLACK, Color::BLACK];
-    let other = match &gradient {
-        Gradient::Linear(_) => Gradient::Linear(LinearGradient::horizontal(black)),
-        Gradient::Radial(_) => Gradient::Radial(RadialGradient::circular(black)),
-        Gradient::Sweep(_) => Gradient::Sweep(SweepGradient::centered(black)),
-    };
-    let mixed =
-        Gradient::lerp(&gradient, &other, 0.5).expect("valid hard-edge gradients interpolate");
-    assert_eq!(mixed.stops(), Some([0.0, 0.5, 0.5, 1.0].as_slice()));
+/// Two gradients of one kind blend into one with a stop wherever either has one, and a hard edge
+/// of either stays one.
+pub(crate) fn an_interpolated_gradient_keeps_its_hard_edges() {
+    let (red, blue, black) = (Color::RED, Color::BLUE, Color::BLACK);
+    let edge = || ColorRamp::from([(0.0, red), (0.5, red), (0.5, blue), (1.0, blue)]);
+    let mixed: [Gradient; 3] = [
+        LinearGradient::lerp(
+            &LinearGradient::horizontal(edge()),
+            &LinearGradient::horizontal([black, black]),
+            0.5,
+        )
+        .map(Gradient::from),
+        RadialGradient::lerp(
+            &RadialGradient::centered(0.5, edge()),
+            &RadialGradient::centered(0.5, [black, black]),
+            0.5,
+        )
+        .map(Gradient::from),
+        SweepGradient::lerp(
+            &SweepGradient::centered(edge()),
+            &SweepGradient::centered([black, black]),
+            0.5,
+        )
+        .map(Gradient::from),
+    ]
+    .map(|mixed| mixed.expect("gradients of one geometry interpolate"));
     // Half way to black in Oklab halves L, a and b, which scales linear light by
     // 1/8: a full channel becomes 0.125 linear. Check continuous sRGB,
     // independently of the conversion implementation or byte exports.
     let encoded = 1.055 * 0.125_f64.powf(1.0 / 2.4) - 0.055;
-    for (actual, expected) in mixed.colors().iter().zip([
-        [encoded, 0.0, 0.0, 1.0],
-        [encoded, 0.0, 0.0, 1.0],
-        [0.0, 0.0, encoded, 1.0],
-        [0.0, 0.0, encoded, 1.0],
-    ]) {
-        for (actual, expected) in actual.to_rgba_f32_array().into_iter().zip(expected) {
-            assert!(
-                (f64::from(actual) - expected).abs() < 2e-6,
-                "both sides of the discontinuity retain continuous color: {actual} vs {expected}"
-            );
+    let expected = [
+        (0.0, [encoded, 0.0, 0.0, 1.0]),
+        (0.5, [encoded, 0.0, 0.0, 1.0]),
+        (0.5, [0.0, 0.0, encoded, 1.0]),
+        (1.0, [0.0, 0.0, encoded, 1.0]),
+    ];
+    for gradient in mixed {
+        let stops = gradient.ramp().stops();
+        assert_eq!(stops.len(), expected.len(), "{stops:?}");
+        for (stop, (at, color)) in stops.iter().zip(expected) {
+            assert_eq!(stop.at, at);
+            for (actual, expected) in stop.color.to_rgba_f32_array().into_iter().zip(color) {
+                assert!(
+                    (f64::from(actual) - expected).abs() < 2e-6,
+                    "{gradient:?}: {actual} vs {expected}"
+                );
+            }
         }
     }
-}
-
-pub(crate) fn linear_interpolation_keeps_hard_transitions() {
-    let mut gradient =
-        LinearGradient::horizontal(vec![Color::RED, Color::RED, Color::BLUE, Color::BLUE]);
-    gradient.stops = Some(vec![0.0, 0.5, 0.5, 1.0]);
-    keeps_hard_gradient_transition(Gradient::Linear(gradient));
-}
-
-pub(crate) fn radial_interpolation_keeps_hard_transitions() {
-    let mut gradient =
-        RadialGradient::circular(vec![Color::RED, Color::RED, Color::BLUE, Color::BLUE]);
-    gradient.stops = Some(vec![0.0, 0.5, 0.5, 1.0]);
-    keeps_hard_gradient_transition(Gradient::Radial(gradient));
-}
-
-pub(crate) fn sweep_interpolation_keeps_hard_transitions() {
-    let mut gradient =
-        SweepGradient::centered(vec![Color::RED, Color::RED, Color::BLUE, Color::BLUE]);
-    gradient.stops = Some(vec![0.0, 0.5, 0.5, 1.0]);
-    keeps_hard_gradient_transition(Gradient::Sweep(gradient));
 }
 
 /// A weight is any CSS weight from 1 to 1000, and an animated weight passes
@@ -1184,10 +1082,7 @@ pub(crate) fn a_font_weight_is_any_css_weight() {
         let parsed = FontWeight::try_new(weight).expect("a CSS weight");
         assert_eq!(parsed.value(), weight);
     }
-    let weighted = |weight: FontWeight| TextStyle {
-        font_weight: Some(weight),
-        ..TextStyle::default()
-    };
+    let weighted = |weight: FontWeight| TextStyle::new().with_font_weight(weight);
     let (normal, black) = (weighted(FontWeight::NORMAL), weighted(FontWeight::W900));
     for (t, expected) in [
         (0.3, 550),
@@ -1198,22 +1093,17 @@ pub(crate) fn a_font_weight_is_any_css_weight() {
     ] {
         let weight = normal
             .lerp_to(&black, t)
-            .font_weight
+            .font_weight()
             .expect("both ends weigh");
         assert_eq!(weight.value(), expected, "weight at t = {t}");
     }
 }
 
 fn radial(center: Alignment, focal: Option<Alignment>) -> RadialGradient {
-    RadialGradient::new(
-        center,
-        0.5,
-        vec![Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)],
-        None,
-        TileMode::Clamp,
+    RadialGradient {
         focal,
-        None,
-    )
+        ..RadialGradient::new(center, 0.5, [Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)])
+    }
 }
 
 /// A gradient without a focal point is focused on its center, so a focal
@@ -1399,12 +1289,89 @@ pub(crate) fn deserialized_images_validate_rgba_dimensions_and_data() {
     let wire = serde_json::to_value(&original).expect("an image serializes");
     let restored: Image = serde_json::from_value(wire).expect("a valid image deserializes");
     assert_eq!(restored.size(), original.size());
-    assert_eq!(restored.data(), original.data());
+    assert_eq!(
+        restored.content().pixel_bytes(),
+        original.content().pixel_bytes()
+    );
     let empty: Image = serde_json::from_value(
         serde_json::to_value(Image::default()).expect("an empty image serializes"),
     )
     .expect("a zero-sized image remains valid");
-    assert_eq!(empty.data(), [0_u8; 0]);
+    assert_eq!(empty.content().pixel_bytes(), Some(&[0_u8; 0][..]));
+}
+
+/// A `KTX 2.0` image serializes as its container and comes back as the same
+/// blocks, not as pixels, through JSON and through CBOR, whose maps carry the
+/// field count the image declares; a payload naming both forms, neither,
+/// `pixels` beside `ktx2`, or a size its container does not have is refused.
+///
+/// Red-check: declare four fields for a `KTX2` image and its CBOR map is cut
+/// short; accept any `pixels` beside `ktx2` and that payload deserializes.
+#[cfg(feature = "serde")]
+pub(crate) fn a_ktx2_image_round_trips_through_serde() {
+    use flui_painting::paint::{Image, ImageContent, ImagePixels, Ktx2Format, Ktx2Image};
+
+    let red = [255_u8, 0, 0, 255].repeat(8 * 8);
+    let level_zero = Ktx2Image::compress_rgba8_to_bc1(8, 8, &red);
+    let level_one = Ktx2Image::compress_rgba8_to_bc1(4, 4, &red[..4 * 4 * 4]);
+    let container = Ktx2Image::encode(Ktx2Format::Bc1RgbaSrgb, 8, 8, &[level_zero, level_one])
+        .expect("two BC1 levels encode");
+    let original = Image::from_ktx2_bytes(&container).expect("the container parses");
+
+    let wire = serde_json::to_value(&original).expect("a KTX2 image serializes");
+    assert!(wire.get("data").is_none(), "no pixels are written: {wire}");
+    let restored: Image = serde_json::from_value(wire.clone()).expect("a KTX2 image deserializes");
+    let (ImageContent::Ktx2(restored), ImageContent::Ktx2(blocks)) =
+        (restored.content(), original.content())
+    else {
+        panic!("a KTX2 image comes back as blocks");
+    };
+    assert_eq!(restored, blocks);
+
+    let pixels = Image::try_from_pixels(1, 1, vec![0; 8], ImagePixels::Rgba16Float)
+        .expect("one float pixel");
+    for image in [&original, &pixels] {
+        let mut cbor = Vec::new();
+        ciborium::into_writer(image, &mut cbor).expect("an image writes as CBOR");
+        let read: Image = ciborium::from_reader(cbor.as_slice()).expect("an image reads from CBOR");
+        assert_eq!(
+            (read.width(), read.height(), read.pixels()),
+            (image.width(), image.height(), image.pixels())
+        );
+        match (read.content(), image.content()) {
+            (ImageContent::Ktx2(read), ImageContent::Ktx2(written)) => assert_eq!(read, written),
+            (read, written) => {
+                assert!(written.pixel_bytes().is_some(), "the image holds pixels");
+                assert_eq!(read.pixel_bytes(), written.pixel_bytes());
+            }
+        }
+    }
+
+    let mut both = wire.clone();
+    both["data"] = serde_json::json!([0, 0, 0, 0]);
+    let mut neither = wire.clone();
+    neither
+        .as_object_mut()
+        .expect("an image serializes as a map")
+        .remove("ktx2");
+    let mut with_pixels = wire.clone();
+    with_pixels["pixels"] = serde_json::to_value(ImagePixels::Rgba8).expect("a format serializes");
+    let mut wider = wire.clone();
+    wider["width"] = serde_json::json!(16);
+    let mut taller = wire;
+    taller["height"] = serde_json::json!(16);
+    for (case, rejected) in [
+        ("both", both),
+        ("neither", neither),
+        ("pixels beside ktx2", with_pixels),
+        ("wider", wider),
+        ("taller", taller),
+    ] {
+        assert!(
+            serde_json::from_value::<Image>(rejected).is_err(),
+            "{case} is refused"
+        );
+    }
 }
 
 pub(crate) fn cubic_resampler_validates_bounds_and_canonicalizes_negative_zero() {
@@ -1524,60 +1491,55 @@ pub(crate) fn rsuperellipse_paths_preserve_split_bounds_and_degenerate_corners()
 /// else switches; a style set on one end only switches at `t = 0.5`.
 pub(crate) fn text_styles_interpolate_magnitudes_and_switch_the_rest() {
     use flui_foundation::geometry::Lerp;
-    use flui_painting::typography::TextStyle;
-    let start = TextStyle {
-        font_size: Some(10.0),
-        font_weight: Some(FontWeight::W400),
-        letter_spacing: Some(0.0),
-        font_family: Some("Start".into()),
-        color: Some(Color::rgb(0, 0, 0)),
-        ..TextStyle::default()
-    };
-    let end = TextStyle {
-        font_size: Some(20.0),
-        font_weight: Some(FontWeight::W700),
-        letter_spacing: Some(2.0),
-        height: Some(1.5),
-        font_family: Some("End".into()),
-        color: Some(Color::rgb(0, 0, 0)),
-        ..TextStyle::default()
-    };
+    use flui_painting::typography::{FontFamilyName, TextStyle};
+    let start = TextStyle::new()
+        .with_font_size(10.0)
+        .with_font_weight(FontWeight::W400)
+        .with_letter_spacing(0.0)
+        .with_font_family("Start")
+        .with_color(Color::rgb(0, 0, 0));
+    let end = TextStyle::new()
+        .with_font_size(20.0)
+        .with_font_weight(FontWeight::W700)
+        .with_letter_spacing(2.0)
+        .with_height(1.5)
+        .with_font_family("End")
+        .with_color(Color::rgb(0, 0, 0));
     let half = start.lerp_to(&end, 0.5);
-    assert_eq!(half.font_size, Some(15.0));
-    assert_eq!(half.letter_spacing, Some(1.0));
+    assert_eq!(half.font_size(), Some(15.0));
+    assert_eq!(half.letter_spacing(), Some(1.0));
     // The weight between the ends, not the nearest hundred.
-    assert_eq!(half.font_weight.map(FontWeight::value), Some(550));
-    assert_eq!(half.font_family.as_deref(), Some("End"));
-    assert_eq!(half.height, Some(1.5), "one-sided switches at 0.5");
+    assert_eq!(half.font_weight().map(FontWeight::value), Some(550));
+    assert_eq!(half.font_family().map(FontFamilyName::as_str), Some("End"));
+    assert_eq!(half.height(), Some(1.5), "one-sided switches at 0.5");
     let early = start.lerp_to(&end, 0.25);
-    assert_eq!(early.font_family.as_deref(), Some("Start"));
-    assert_eq!(early.height, None);
-    assert_eq!(early.font_weight.map(FontWeight::value), Some(475));
+    assert_eq!(
+        early.font_family().map(FontFamilyName::as_str),
+        Some("Start")
+    );
+    assert_eq!(early.height(), None);
+    assert_eq!(early.font_weight().map(FontWeight::value), Some(475));
     let overshoot = start.lerp_to(&end, -2.0);
-    let large = |size: f64| TextStyle {
-        font_size: Some(size),
-        ..TextStyle::default()
-    };
+    let large = |size: f64| TextStyle::new().with_font_size(size);
     let max = f64::from(f32::MAX);
     let beyond = large(max / 2.0)
         .lerp_to(&large(max), 1.5)
-        .font_size
+        .font_size()
         .expect("a size");
     assert!(
         (beyond as f32).is_finite(),
         "an overshoot stays inside the shaper's f32 range, got {beyond}"
     );
-    let size = overshoot.font_size.expect("a size");
+    let size = overshoot.font_size().expect("a size");
     assert!(
         size > 0.0 && (size as f32) > 0.0,
         "a font size stays positive for the shaper, got {size}"
     );
-    let wide = |spacing: f64| TextStyle {
-        letter_spacing: Some(spacing),
-        ..TextStyle::default()
-    };
+    let wide = |spacing: f64| TextStyle::new().with_letter_spacing(spacing);
     assert_eq!(
-        wide(f64::MAX).lerp_to(&wide(-f64::MAX), 0.5).letter_spacing,
+        wide(f64::MAX)
+            .lerp_to(&wide(-f64::MAX), 0.5)
+            .letter_spacing(),
         Some(0.0),
         "finite magnitudes keep a finite midpoint"
     );
@@ -1754,7 +1716,7 @@ pub(crate) fn a_lerp_serializes_its_gradient_fallback_but_not_its_image_blend() 
 
     // An extrapolated gradient keeps a bounded fallback; images on both
     // endpoints add a blend beside it.
-    let mut begin = LinearGradient::horizontal(vec![Color::RED, Color::BLUE]);
+    let mut begin = LinearGradient::horizontal([Color::RED, Color::BLUE]);
     begin.begin = Alignment::CENTER;
     begin.end = Alignment::new(0.0, 1.0);
     let mut end = begin.clone();
@@ -1789,7 +1751,7 @@ pub(crate) fn lerp_endpoints_keep_a_gradient_fallback_and_an_image_blend() {
     use flui_painting::paint::Image;
     use flui_painting::styling::DecorationImage;
 
-    let mut begin = LinearGradient::horizontal(vec![Color::RED, Color::BLUE]);
+    let mut begin = LinearGradient::horizontal([Color::RED, Color::BLUE]);
     begin.begin = Alignment::CENTER;
     begin.end = Alignment::new(0.0, 1.0);
     let mut end = begin.clone();
@@ -1858,15 +1820,12 @@ pub(crate) fn lerp_endpoints_keep_a_gradient_fallback_and_an_image_blend() {
 pub(crate) fn a_style_copy_and_merge_share_its_font_lists() {
     use flui_painting::styling::{Color, Shadow};
     use flui_painting::typography::{FontFeature, FontVariation, OpenTypeTag, TextStyle};
-    let named = TextStyle {
-        font_family: Some("Roboto".into()),
-        font_family_fallback: ["Noto Sans", "sans-serif"].into(),
-        ..TextStyle::default()
-    };
-    let family = |style: &TextStyle| {
-        std::sync::Arc::as_ptr(style.font_family.as_ref().expect("a family").as_arc())
-    };
-    let fallback = |style: &TextStyle| style.font_family_fallback.as_slice().as_ptr();
+    let named = TextStyle::new()
+        .with_font_family("Roboto")
+        .with_font_family_fallback(["Noto Sans", "sans-serif"]);
+    let family =
+        |style: &TextStyle| std::sync::Arc::as_ptr(style.font_family().expect("a family").as_arc());
+    let fallback = |style: &TextStyle| style.font_family_fallback().as_slice().as_ptr();
 
     let copy = named.clone();
     assert_eq!(family(&copy), family(&named), "a copy shares the family");
@@ -1883,10 +1842,10 @@ pub(crate) fn a_style_copy_and_merge_share_its_font_lists() {
         "a merge inheriting the family shares it"
     );
     assert_eq!(fallback(&inherited), fallback(&named));
-    assert_eq!(inherited.font_size, Some(12.0));
+    assert_eq!(inherited.font_size(), Some(12.0));
 
     assert!(
-        TextStyle::default().font_family_fallback.is_empty(),
+        TextStyle::default().font_family_fallback().is_empty(),
         "no fallback is the empty list"
     );
 
@@ -1904,13 +1863,381 @@ pub(crate) fn a_style_copy_and_merge_share_its_font_lists() {
         allocations, 0,
         "copying and merging a style copied its lists"
     );
-    assert_eq!(copy.font_variations, set.font_variations);
-    assert_eq!(copy.font_features.as_ptr(), set.font_features.as_ptr());
-    assert_eq!(copy.shadows, set.shadows);
+    assert_eq!(copy.font_variations(), set.font_variations());
+    assert_eq!(copy.font_features().as_ptr(), set.font_features().as_ptr());
+    assert_eq!(copy.shadows(), set.shadows());
     assert_eq!(
-        copy.font_variations.as_slice(),
+        copy.font_variations().as_slice(),
         [FontVariation::new(OpenTypeTag::new(*b"wght"), 500.0)]
     );
+}
+
+/// Every property of a style: what its accessor reads once it is set, and that setting it moves
+/// no other; what a later value makes of it, over the first and in a merge; and that it is
+/// inherited again once cleared.
+pub(crate) fn a_style_property_is_set_replaced_inherited_and_cleared() {
+    use flui_foundation::{TextScaleProfile, TextSizingIntent};
+    use flui_painting::styling::{Color, Shadow};
+    use flui_painting::typography::{
+        FontFamilyName, FontFeature, FontStyle, FontVariation, OpenTypeTag, SharedSlice,
+        TextDecoration, TextFill, TextStyle,
+    };
+
+    struct Property {
+        name: &'static str,
+        read: fn(&TextStyle) -> String,
+        set: fn(TextStyle) -> TextStyle,
+        reads: String,
+        replace: fn(TextStyle) -> TextStyle,
+        clear: fn(TextStyle) -> TextStyle,
+    }
+    fn property<V: std::fmt::Debug>(
+        name: &'static str,
+        read: fn(&TextStyle) -> String,
+        (set, value): (fn(TextStyle) -> TextStyle, V),
+        replace: fn(TextStyle) -> TextStyle,
+        clear: fn(TextStyle) -> TextStyle,
+    ) -> Property {
+        Property {
+            name,
+            read,
+            set,
+            reads: format!("{value:?}"),
+            replace,
+            clear,
+        }
+    }
+    let shadow = Shadow::new(Color::BLACK, Offset::new(1.0, 1.0), 2.0);
+    let small_caps = FontFeature::enable(OpenTypeTag::new(*b"smcp"));
+    let weight = FontVariation::new(OpenTypeTag::new(*b"wght"), 500.0);
+    let properties = [
+        property(
+            "fill",
+            |style| format!("{:?}", style.fill()),
+            (
+                |style| style.with_color(Color::RED),
+                Some(TextFill::Color(Color::RED)),
+            ),
+            |style| style.with_color(Color::BLUE),
+            |style| style.with_fill(None),
+        ),
+        property(
+            "background_color",
+            |style| format!("{:?}", style.background_color()),
+            (
+                |style| style.with_background_color(Color::GREEN),
+                Some(Color::GREEN),
+            ),
+            |style| style.with_background_color(Color::BLUE),
+            |style| style.with_background_color(None),
+        ),
+        property(
+            "font_size",
+            |style| format!("{:?}", style.font_size()),
+            (|style| style.with_font_size(12.0), Some(12.0)),
+            // A size a shaper refuses is still a set one, whatever its bits.
+            |style| style.with_font_size(f64::from_bits(0xFFFE_696E_6865_7269)),
+            |style| style.with_font_size(None),
+        ),
+        property(
+            "sizing",
+            |style| format!("{:?}", style.sizing()),
+            (
+                |style| style.with_sizing(TextSizingIntent::Fixed),
+                Some(TextSizingIntent::Fixed),
+            ),
+            |style| style.with_sizing(TextSizingIntent::Profile(TextScaleProfile::Body)),
+            |style| style.with_sizing(None),
+        ),
+        property(
+            "font_weight",
+            |style| format!("{:?}", style.font_weight()),
+            (
+                |style| style.with_font_weight(FontWeight::BOLD),
+                Some(FontWeight::BOLD),
+            ),
+            |style| style.with_font_weight(FontWeight::NORMAL),
+            |style| style.with_font_weight(None),
+        ),
+        property(
+            "font_style",
+            |style| format!("{:?}", style.font_style()),
+            (
+                |style| style.with_font_style(FontStyle::Italic),
+                Some(FontStyle::Italic),
+            ),
+            |style| style.with_font_style(FontStyle::Normal),
+            |style| style.with_font_style(None),
+        ),
+        property(
+            "letter_spacing",
+            |style| format!("{:?}", style.letter_spacing()),
+            (|style| style.with_letter_spacing(1.0), Some(1.0)),
+            |style| style.with_letter_spacing(-0.0),
+            |style| style.with_letter_spacing(None),
+        ),
+        property(
+            "word_spacing",
+            |style| format!("{:?}", style.word_spacing()),
+            (|style| style.with_word_spacing(3.0), Some(3.0)),
+            |style| style.with_word_spacing(0.0),
+            |style| style.with_word_spacing(None),
+        ),
+        property(
+            "height",
+            |style| format!("{:?}", style.height()),
+            (|style| style.with_height(1.5), Some(1.5)),
+            |style| style.with_height(f64::INFINITY),
+            |style| style.with_height(None),
+        ),
+        property(
+            "font_family",
+            |style| format!("{:?}", style.font_family().map(|family| &**family)),
+            (|style| style.with_font_family("Roboto"), Some("Roboto")),
+            |style| style.with_font_family("Inter"),
+            |style| style.with_font_family_or_inherit(None),
+        ),
+        property(
+            "font_family_fallback",
+            |style| {
+                let families = style.font_family_fallback().iter();
+                format!(
+                    "{:?}",
+                    families.map(FontFamilyName::as_str).collect::<Vec<_>>()
+                )
+            },
+            (
+                |style| style.with_font_family_fallback(["Noto Sans"]),
+                ["Noto Sans"],
+            ),
+            |style| style.with_font_family_fallback(["sans-serif"]),
+            |style| style.with_font_family_fallback(SharedSlice::new()),
+        ),
+        property(
+            "font_features",
+            |style| format!("{:?}", style.font_features().as_slice()),
+            (
+                |style| style.with_font_features([FontFeature::enable(OpenTypeTag::new(*b"smcp"))]),
+                [small_caps],
+            ),
+            |style| style.with_font_features([FontFeature::enable(OpenTypeTag::new(*b"tnum"))]),
+            |style| style.with_font_features(SharedSlice::new()),
+        ),
+        property(
+            "font_variations",
+            |style| format!("{:?}", style.font_variations().as_slice()),
+            (
+                |style| {
+                    style.with_font_variations([FontVariation::new(
+                        OpenTypeTag::new(*b"wght"),
+                        500.0,
+                    )])
+                },
+                [weight],
+            ),
+            |style| {
+                style.with_font_variations([FontVariation::new(OpenTypeTag::new(*b"wght"), 600.0)])
+            },
+            |style| style.with_font_variations(SharedSlice::new()),
+        ),
+        property(
+            "shadows",
+            |style| format!("{:?}", style.shadows()),
+            (
+                |style| style.with_shadow(Shadow::new(Color::BLACK, Offset::new(1.0, 1.0), 2.0)),
+                Some([shadow]),
+            ),
+            |style| style.with_shadows(std::sync::Arc::from([])),
+            |style| style.with_shadows(None),
+        ),
+        property(
+            "decoration",
+            |style| format!("{:?}", style.decoration()),
+            (
+                |style| style.with_decoration(TextDecoration::UNDERLINE),
+                Some(TextDecoration::UNDERLINE),
+            ),
+            |style| style.with_decoration(TextDecoration::NONE),
+            |style| style.with_decoration(None),
+        ),
+    ];
+
+    // A NaN is unequal to itself, so the styles are compared as they read.
+    let read = |style: &TextStyle| -> Vec<(&str, String)> {
+        let read = |property: &Property| (property.name, (property.read)(style));
+        properties.iter().map(read).collect()
+    };
+    let bare = TextStyle::new();
+    // A parent that sets every property, no two of them to one value, so a swap shows.
+    let full = properties
+        .iter()
+        .fold(bare.clone(), |style, property| (property.set)(style));
+    for (at, property) in properties.iter().enumerate() {
+        let name = property.name;
+        let first = (property.set)(bare.clone());
+        let mut expected = read(&bare);
+        expected[at].1.clone_from(&property.reads);
+        assert_eq!(read(&first), expected, "{name} is set, and nothing else");
+
+        let second = (property.replace)(bare.clone());
+        let replaced = (property.read)(&second);
+        assert_ne!(replaced, (property.read)(&bare), "{name} is set to another");
+        assert_ne!(replaced, property.reads, "{name} is set to another");
+        let mut expected = read(&full);
+        expected[at].1 = replaced;
+        assert_eq!(
+            read(&(property.replace)(full.clone())),
+            expected,
+            "{name} replaced"
+        );
+        assert_eq!(read(&full.merge(&second)), expected, "{name} of the child");
+        assert_eq!(full.merge(&bare), full, "{name} inherited");
+        assert_eq!(bare.merge(&first), first, "{name} over nothing");
+        assert_eq!((property.clear)(first), bare, "{name} cleared is inherited");
+        expected[at] = read(&bare).swap_remove(at);
+        assert_eq!(
+            read(&(property.clear)(full.clone())),
+            expected,
+            "{name} alone is cleared"
+        );
+    }
+}
+
+/// The styles most text has are values: setting, clearing, copying and merging them asks nothing
+/// of the heap.
+pub(crate) fn a_common_style_allocates_nothing() {
+    use flui_painting::styling::Color;
+    use flui_painting::typography::{FontStyle, TextDecoration, TextStyle};
+    let (allocations, style) = crate::foreign_image::allocations_during(|| {
+        let base = TextStyle::new()
+            .with_color(Color::RED)
+            .with_font_size(14.0)
+            .with_font_weight(FontWeight::BOLD)
+            .with_font_style(FontStyle::Italic)
+            .with_letter_spacing(0.5)
+            .with_height(1.4)
+            .with_word_spacing(None)
+            .with_background_color(None)
+            .with_shadows(None)
+            .with_decoration(None);
+        base.merge(&TextStyle::new().with_font_size(16.0))
+    });
+    assert_eq!(allocations, 0);
+    assert_eq!(style.font_size(), Some(16.0));
+
+    // Two styles that each set what few do share a block where one of them has all of it.
+    let role = TextStyle::new()
+        .with_font_family_fallback(["Noto Sans"])
+        .with_decoration(TextDecoration::NONE);
+    let link = TextStyle::new().with_decoration(TextDecoration::NONE);
+    let mark = TextStyle::new().with_word_spacing(2.0);
+    let underlined = TextStyle::new().with_decoration(TextDecoration::UNDERLINE);
+    for (parent, child, merges, why) in [
+        (&role, &link, 0, "the parent sets the same and more"),
+        (&link, &role, 0, "the child sets the same and more"),
+        (&role, &role, 0, "they are one"),
+        (&role, &mark, 1, "each sets what the other does not"),
+        (
+            &role,
+            &underlined,
+            1,
+            "the child overrides what the parent sets",
+        ),
+    ] {
+        let (allocations, merged) =
+            crate::foreign_image::allocations_during(|| parent.merge(child));
+        assert_eq!(allocations, merges, "{why}");
+        assert_eq!(merged.font_family_fallback(), role.font_family_fallback());
+    }
+    // As does a style given what it has.
+    let (allocations, same) = crate::foreign_image::allocations_during(|| {
+        role.clone()
+            .with_decoration(TextDecoration::NONE)
+            .with_background_color(None)
+    });
+    assert_eq!(allocations, 0);
+    assert_eq!(same, role);
+
+    // The block is one for all of them, and goes with the last.
+    let (allocations, marked) = crate::foreign_image::allocations_during(|| {
+        TextStyle::new()
+            .with_word_spacing(2.0)
+            .with_background_color(Color::RED)
+            .with_decoration(TextDecoration::UNDERLINE)
+    });
+    assert_eq!(allocations, 1, "one block");
+    drop(marked);
+    let (allocations, cleared) =
+        crate::foreign_image::allocations_during(|| mark.clone().with_word_spacing(None));
+    assert_eq!(allocations, 0, "a copy that clears its last makes no block");
+    assert_eq!(cleared, TextStyle::new());
+    let cleared = TextStyle::new()
+        .with_word_spacing(2.0)
+        .with_word_spacing(None);
+    let (allocations, _) =
+        crate::foreign_image::allocations_during(|| cleared.with_word_spacing(2.0));
+    assert_eq!(
+        allocations, 1,
+        "a style that cleared its last kept no block"
+    );
+}
+
+/// A style is compared by what it sets, whether or not a copy shares it: one that holds a NaN
+/// equals neither its copy nor another made alike.
+pub(crate) fn a_shared_style_compares_as_one_made_alike() {
+    use flui_painting::typography::TextStyle;
+    let make = || TextStyle::new().with_word_spacing(f64::NAN);
+    let style = make();
+    for other in [style.clone(), make()] {
+        assert_ne!(style, other);
+        assert!(!style.layout_affecting_eq(&other));
+    }
+}
+
+/// A style serializes as the record of its properties, whichever block keeps them.
+#[cfg(feature = "serde")]
+pub(crate) fn a_style_serializes_as_its_properties() {
+    use flui_painting::styling::Color;
+    use flui_painting::typography::{TextDecoration, TextStyle};
+    let style = TextStyle::new()
+        .with_color(Color::RED)
+        .with_font_size(14.0)
+        .with_word_spacing(2.0)
+        .with_font_family("Roboto")
+        .with_decoration(TextDecoration::UNDERLINE);
+    let value = serde_json::to_value(&style).expect("a style serializes");
+    let names: Vec<&str> = value
+        .as_object()
+        .expect("a record")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut expected = [
+        "fill",
+        "background_color",
+        "font_size",
+        "sizing",
+        "font_weight",
+        "font_style",
+        "letter_spacing",
+        "word_spacing",
+        "height",
+        "font_family",
+        "font_family_fallback",
+        "font_features",
+        "font_variations",
+        "shadows",
+        "decoration",
+    ];
+    expected.sort_unstable();
+    let mut names = names;
+    names.sort_unstable();
+    assert_eq!(names, expected);
+    assert_eq!(value["font_size"], 14.0);
+    assert_eq!(value["word_spacing"], 2.0);
+    assert!(value["height"].is_null());
+    let read: TextStyle = serde_json::from_value(value).expect("the style is read back");
+    assert_eq!(read, style);
 }
 
 /// A paragraph compares its old and new spoken text, and asks whether it has any, without
@@ -1975,4 +2302,32 @@ pub(crate) fn spoken_text_compares_without_being_built() {
     });
     assert!(equal);
     assert_eq!(allocations, 0, "comparing spoken text built it");
+}
+
+pub(crate) fn dash_pattern_is_valid_checks_odd_cycle_overflow_and_zero_dashes() {
+    use flui_painting::paint::DashPattern;
+
+    assert!(DashPattern::new(vec![10.0, 5.0], 0.0).is_valid());
+    assert!(DashPattern::new(vec![0.0, 10.0], 0.0).is_valid());
+    assert!(DashPattern::new(vec![5.0, 0.0], 0.0).is_valid());
+    assert_eq!(
+        DashPattern::new(vec![5.0, 3.0, 2.0], 0.0).cycle_length(),
+        20.0
+    );
+
+    for invalid in [
+        vec![],
+        vec![0.0, 0.0],
+        vec![-5.0, 10.0],
+        vec![f64::NAN, 10.0],
+        vec![f64::INFINITY, 10.0],
+        vec![f64::MAX, f64::MAX],
+        // Sum is finite (1.2e308), doubled odd cycle overflows f64.
+        vec![6e307, 3e307, 3e307],
+    ] {
+        assert!(
+            !DashPattern::new(invalid.clone(), 0.0).is_valid(),
+            "{invalid:?} must not be valid"
+        );
+    }
 }

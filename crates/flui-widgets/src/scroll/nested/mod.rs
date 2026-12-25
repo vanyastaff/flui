@@ -73,8 +73,8 @@ mod source;
 
 use std::rc::Rc;
 
-use flui_foundation::InputSequenceId;
 use flui_foundation::geometry::{DevicePixelRatio, Point, Vec2};
+use flui_foundation::{CreationSite, InputSequenceId};
 use flui_interaction::gesture::Velocity;
 use flui_platform::input::pointer::{DeviceId, PointerKind};
 use flui_view::prelude::StatefulView;
@@ -378,6 +378,8 @@ pub trait NestedScrollConnection {
 pub struct NestedScroll {
     connection: Rc<dyn NestedScrollConnection>,
     child: BoxedView,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl std::fmt::Debug for NestedScroll {
@@ -388,10 +390,12 @@ impl std::fmt::Debug for NestedScroll {
 
 impl NestedScroll {
     /// `connection` joins the scroll chain of the scrollables in `child`.
+    #[track_caller]
     pub fn new(connection: Rc<dyn NestedScrollConnection>, child: impl IntoView) -> Self {
         Self {
             connection,
             child: child.into_view().boxed(),
+            site: CreationSite::here(),
         }
     }
 }

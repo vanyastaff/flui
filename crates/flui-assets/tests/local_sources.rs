@@ -191,6 +191,42 @@ fn an_image_in_memory_is_charged_its_encoded_bytes() {
     }
 }
 
+/// A kept gain-mapped image is charged its map's samples beside its base's
+/// pixels: a budget one byte short of base, map and encoded bytes keeps nothing.
+fn a_gain_mapped_image_is_charged_its_map() {
+    use flui_painting::paint::{
+        GainMapChannels, GainMapMetadata, GainMapPixels, Image, ImageRange,
+    };
+    use flui_painting::styling::Color;
+    use flui_painting::testing::{GainMapForm, gain_mapped_jpeg};
+
+    let base = Image::solid_color(8, 8, Color::rgba(100, 120, 140, 255));
+    let map = GainMapPixels::try_new(8, 8, GainMapChannels::Three, vec![200; 8 * 8 * 4])
+        .expect("a sample a pixel");
+    let bytes = gain_mapped_jpeg(
+        &base,
+        &map,
+        &GainMapMetadata::new(0.0, 2.0),
+        GainMapForm::Iso21496,
+    );
+    let charge = 8 * 8 * 4 + 8 * 8 * 4 + bytes.len();
+    for (budget, kept) in [(charge, true), (charge - 1, false)] {
+        let cache = ImageCache::new(flui_assets::ImageCacheConfig::default().budget(budget));
+        let source = ImageSource::memory(EncodedImage::new(bytes.clone()));
+        let loaded = block_on(cache.load(&source, &ImageRequest::full(), &LoadServices::new()))
+            .expect("decodes");
+        assert!(
+            matches!(loaded.pixels.range(), ImageRange::GainMapped(_)),
+            "the map is kept"
+        );
+        assert_eq!(
+            cache.get(&source, &ImageRequest::full()).is_some(),
+            kept,
+            "budget {budget} of {charge}"
+        );
+    }
+}
+
 /// Images in memory and in local files load through the cache and are
 /// shared by every equal source.
 #[test]
@@ -209,6 +245,10 @@ fn local_sources_load_through_the_cache() {
         (
             "memory is charged its encoded bytes",
             an_image_in_memory_is_charged_its_encoded_bytes,
+        ),
+        (
+            "a gain-mapped image is charged its map",
+            a_gain_mapped_image_is_charged_its_map,
         ),
         ("refused files", a_file_the_reader_refuses_keeps_its_kind),
     ]);

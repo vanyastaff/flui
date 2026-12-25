@@ -36,7 +36,8 @@
 //!
 //! A claim's lifetime is the owner-map lifetime: taken when
 //! `register_global_key` inserts into the local map (mount), released when
-//! `unregister_global_key` removes from it (unmount/finalize) — tag-checked,
+//! the last element that holds the key is unmounted, which is when
+//! `unregister_global_key` removes it from the map: tag-checked,
 //! so a stale release from an owner that no longer holds the claim is a
 //! traced no-op rather than a corruption of whoever holds it now (see
 //! [`GlobalKeyScope::take_claim`]). An **inactive** element (soft-removed,
@@ -60,7 +61,10 @@ use std::{
 
 use flui_foundation::{ElementId, ViewKey};
 
-use super::{GlobalKeyRegistry, global_key_registry::OwnedGlobalKey};
+use super::{
+    GlobalKeyRegistry,
+    global_key_registry::{OwnedGlobalKey, Released},
+};
 
 /// Identifies one [`BuildOwner`](super::BuildOwner) for `GlobalKeyScope`
 /// claim tagging.
@@ -576,20 +580,57 @@ pub(crate) fn claim_and_register(
 /// Release `key` from the owner's local registry and, tag-checked, from
 /// `scope` (when installed).
 ///
-/// The sole two call sites are [`BuildOwner::unregister_global_key`](super::BuildOwner::unregister_global_key)
-/// and [`ElementOwner::unregister_global_key`](super::ElementOwner::unregister_global_key).
-/// A `None` scope means `claim_and_register` was never called for this
-/// owner (nothing was ever claimed), so there is nothing to release beyond
-/// the local map.
+/// Every element that claimed the key loses it: this is
+/// [`BuildOwner::unregister_global_key`](super::BuildOwner::unregister_global_key).
+/// An element that leaves the tree takes back its own claim alone
+/// ([`release_claim`]).
 pub(crate) fn release_and_unregister(
     scope: Option<&GlobalKeyScope>,
     owner: OwnerTag,
     key: &dyn ViewKey,
     local: &mut GlobalKeyRegistry,
 ) {
-    let local_key = local.take_registration(key);
+    let local_key = local
+        .take_registration(key)
+        .map(|(_, local_key, identity)| (local_key, identity));
+    release_scope_claim(scope, owner, key, local_key);
+}
+
+/// Take back the claim of `element` on `key`
+/// ([`GlobalKeyRegistry::release`]), and this owner's claim in `scope` with it
+/// where no element of the owner holds the key any more.
+///
+/// The sole call site is
+/// [`ElementOwner::unregister_global_key`](super::ElementOwner::unregister_global_key).
+pub(crate) fn release_claim(
+    scope: Option<&GlobalKeyScope>,
+    owner: OwnerTag,
+    key: &dyn ViewKey,
+    element: ElementId,
+    local: &mut GlobalKeyRegistry,
+) {
+    let local_key = match local.release(key, element) {
+        Released::Kept => return,
+        Released::Withdrawn(local_key, identity) => Some((local_key, identity)),
+        Released::Absent => None,
+    };
+    release_scope_claim(scope, owner, key, local_key);
+}
+
+/// The scope's half of a registration that left the local registry as
+/// `local_key`, or that had no entry there.
+///
+/// A `None` scope means `claim_and_register` was never called for this
+/// owner (nothing was ever claimed), so there is nothing to release beyond
+/// the local map.
+fn release_scope_claim(
+    scope: Option<&GlobalKeyScope>,
+    owner: OwnerTag,
+    key: &dyn ViewKey,
+    local_key: Option<(OwnedGlobalKey, ClaimIdentity)>,
+) {
     let scope_key = scope.and_then(|scope| {
-        if let Some((_, _, identity)) = &local_key {
+        if let Some((_, identity)) = &local_key {
             (identity.owner == owner)
                 .then(|| scope.take_identity(identity))
                 .flatten()

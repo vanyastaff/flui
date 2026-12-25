@@ -21,7 +21,7 @@ use flui_material::{
     Scaffold, ScaffoldMessenger, ScaffoldMessengerHandle, ScaffoldMessengerScope, SnackBar,
     SnackBarAction, SnackBarClosedReason, Theme, ThemeData,
 };
-use flui_objects::RenderPhysicalShape;
+use flui_objects::RenderPhysicalModel;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::GestureOptions;
 use flui_sdk::animation::MotionOverride;
@@ -124,13 +124,13 @@ fn mount_with_scaffolds(scaffolds: Vec<Scaffold>) -> (Tester, ScaffoldMessengerH
     (t, handle)
 }
 
-/// The window bounds of every mounted snack bar's own `Material`: a `RenderPhysicalShape` at
+/// The window bounds of every mounted snack bar's own `Material`: a `RenderPhysicalModel` at
 /// elevation `6.0`, distinctive among this tree's other surfaces (`Scaffold`'s own root
 /// `Material` and every button's have elevation `0.0`), so they say whether a snack bar is
 /// mounted, how many, and where, without downcasting to `SnackBarPresenter`.
 fn snack_bar_materials(t: &mut Tester) -> Vec<Rect> {
     t.frame()
-        .read_all::<RenderPhysicalShape, f64>(RenderPhysicalShape::elevation)
+        .read_all::<RenderPhysicalModel, f64>(RenderPhysicalModel::elevation)
         .into_iter()
         .filter(|(_, elevation)| *elevation == SNACK_BAR_ELEVATION)
         .map(|(surface, _)| surface.rect().expect("a laid-out snack bar"))

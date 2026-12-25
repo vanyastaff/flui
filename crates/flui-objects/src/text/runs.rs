@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::Rect;
+use flui_foundation::geometry::{Offset, Rect};
 use flui_painting::text_boundaries::word_starts;
 use flui_painting::typography::{TextCharacter, TextLineLayout, TextLineRun};
 use flui_semantics::{MAX_RUN_CHARACTERS, TextRun, TextRunError, TextRunParts};
@@ -22,75 +22,86 @@ struct Piece {
     right: f64,
 }
 
-/// `text`'s runs as `lines` lay it out in `direction`, shifted left by
-/// `scroll_x`. An empty line publishes one empty run, bounded by
-/// `empty_rect` of the line's start and the line itself, where the caret on
-/// it sits. No run crosses a byte of `cuts` (sorted), such as a link's
-/// edge.
+/// Lines of a text as one layout describes them: counted from their own first
+/// byte, line and top.
+#[derive(Clone, Copy)]
+pub(crate) struct LaidLines<'a> {
+    /// The text the lines hold.
+    pub(crate) text: &'a str,
+    pub(crate) lines: &'a [TextLineLayout],
+    /// The byte of the whole text that `text` starts at.
+    pub(crate) start: usize,
+    /// The line of the whole text that `lines` start at.
+    pub(crate) first_line: usize,
+}
+
+/// Adds the runs of `laid`, laid out in `direction`, to `runs`, moved back by what
+/// their text is scrolled by, `scroll`. An empty line publishes one empty run,
+/// bounded by `empty_rect` of its start in the whole text and the line itself,
+/// where the caret on it sits. No run crosses a byte of `cuts` (sorted, of the
+/// whole text), such as a link's edge.
 pub(crate) fn text_runs(
-    text: &str,
-    lines: &[TextLineLayout],
+    runs: &mut Vec<TextRun>,
+    laid: LaidLines<'_>,
     direction: TextDirection,
-    scroll_x: f64,
+    scroll: Offset,
     empty_rect: impl Fn(usize, &TextLineLayout) -> Rect,
     cuts: &[usize],
-) -> Result<Vec<TextRun>, TextRunError> {
-    let words: Vec<usize> = word_starts(text).collect();
-    let mut runs = Vec::new();
-    for (line, layout) in lines.iter().enumerate() {
+) -> Result<(), TextRunError> {
+    let words: Vec<usize> = word_starts(laid.text).collect();
+    for (line, layout) in (laid.first_line..).zip(laid.lines) {
         if layout.runs.is_empty() {
+            let start = laid.start + layout.start;
+            let rect = empty_rect(start, layout);
             runs.push(TextRun::try_new(TextRunParts::new(
-                "",
-                layout.start,
-                line,
-                direction,
-                empty_rect(layout.start, layout),
+                "", start, line, direction, rect,
             ))?);
         }
         for run in &layout.runs {
-            let pieces = pieces(text, run);
-            for chunk in groups(&pieces, cuts) {
+            let pieces = pieces(laid.text, run);
+            for chunk in groups(&pieces, laid.start, cuts) {
                 runs.push(text_run(
-                    text,
+                    laid,
                     chunk,
                     line,
                     run.direction,
                     (layout.top, layout.bottom),
-                    scroll_x,
+                    scroll,
                     &words,
                 )?);
             }
         }
     }
-    Ok(runs)
+    Ok(())
 }
 
-/// `pieces` cut into runs of at most [`MAX_RUN_CHARACTERS`] characters and
-/// at every byte of `cuts` (sorted), so no run crosses one.
-fn groups<'a>(pieces: &'a [Piece], cuts: &[usize]) -> Vec<&'a [Piece]> {
+/// `pieces`, of a text that starts at byte `start` of the whole one, cut into runs
+/// of at most [`MAX_RUN_CHARACTERS`] characters and at every byte of `cuts`
+/// (sorted), so no run crosses one.
+fn groups<'a>(pieces: &'a [Piece], start: usize, cuts: &[usize]) -> Vec<&'a [Piece]> {
     let mut groups = Vec::new();
-    let mut start = 0;
+    let mut from = 0;
     for (index, piece) in pieces.iter().enumerate() {
-        let full = index - start == MAX_RUN_CHARACTERS;
-        let cut = index > start && cuts.binary_search(&piece.range.start).is_ok();
+        let full = index - from == MAX_RUN_CHARACTERS;
+        let cut = index > from && cuts.binary_search(&(start + piece.range.start)).is_ok();
         if full || cut {
-            groups.push(&pieces[start..index]);
-            start = index;
+            groups.push(&pieces[from..index]);
+            from = index;
         }
     }
-    if start < pieces.len() {
-        groups.push(&pieces[start..]);
+    if from < pieces.len() {
+        groups.push(&pieces[from..]);
     }
     groups
 }
 /// The run of `pieces`, contiguous and in logical order, on `line`.
 fn text_run(
-    text: &str,
+    laid: LaidLines<'_>,
     pieces: &[Piece],
     line: usize,
     direction: TextDirection,
     (top, bottom): (f64, f64),
-    scroll_x: f64,
+    scroll: Offset,
     words: &[usize],
 ) -> Result<TextRun, TextRunError> {
     let start = pieces.first().map_or(0, |piece| piece.range.start);
@@ -103,8 +114,9 @@ fn text_run(
         .iter()
         .map(|piece| piece.right)
         .fold(f64::NEG_INFINITY, f64::max);
-    let rect = Rect::from_ltrb(left - scroll_x, top, right - scroll_x, bottom);
-    let mut parts = TextRunParts::new(&text[start..end], start, line, direction, rect);
+    let rect = Rect::from_ltrb(left, top, right, bottom).translate_offset(-scroll);
+    let text = &laid.text[start..end];
+    let mut parts = TextRunParts::new(text, laid.start + start, line, direction, rect);
     for (index, piece) in pieces.iter().enumerate() {
         parts.character_lengths.push(
             u8::try_from(piece.range.len()).expect("BUG: pieces are cut to at most u8::MAX bytes"),

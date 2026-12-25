@@ -1,4 +1,4 @@
-//! [`BlurSigma`], the bounded Gaussian blur sigma a text or inset box shadow is drawn with (ADR-0309 §4).
+//! [`BlurSigma`], the bounded Gaussian blur sigma a text or box shadow is drawn with (ADR-0309 §4).
 
 /// The standard deviation of a Gaussian blur, in logical pixels: finite,
 /// non-negative and at most [`BlurSigma::MAX`]. Zero is sharp.
@@ -37,6 +37,15 @@ impl BlurSigma {
             return Some(Self::ZERO);
         }
         Self::try_new((radius * 0.577_35 + 0.5).min(f64::from(Self::MAX.0)))
+    }
+
+    /// How far past the edge of what it blurs it draws, in logical pixels.
+    #[must_use]
+    pub fn reach(self) -> f64 {
+        if self == Self::ZERO {
+            return 0.0;
+        }
+        3.0 * f64::from(self.0) + 1.0
     }
 
     /// The sigma in logical pixels.

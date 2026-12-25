@@ -238,8 +238,14 @@ fn sleep_and_wake_reach_the_host_once_each() {
     hosted(
         |_| SessionEndAnswer::Proceed,
         |host| {
-            host.send(WM_POWERBROADCAST, PBT_APMSUSPEND as usize, 0);
-            host.send(WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC as usize, 0);
+            // Twice each: the receiver subscribed to what the system also
+            // announces to every window.
+            for event in [PBT_APMSUSPEND, PBT_APMSUSPEND] {
+                host.send(WM_POWERBROADCAST, event as usize, 0);
+            }
+            for event in [PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMEAUTOMATIC] {
+                host.send(WM_POWERBROADCAST, event as usize, 0);
+            }
             // Sent after the automatic resume when the user caused it: not a second wake.
             host.send(WM_POWERBROADCAST, PBT_APMRESUMESUSPEND as usize, 0);
             assert_eq!(host.notices(), [SystemNotice::Sleep, SystemNotice::Wake]);

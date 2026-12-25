@@ -1,19 +1,20 @@
-//! The X11 platform's windows: the table the loop reaches them through, opening a window and routing the server's events to it.
+//! The X11 platform's windows: the roster the loop reaches them through, opening a window and routing
+//! the server's events to it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use flui_foundation::panic::FirstPanic;
+use flui_platform::capability::{ForwardToken, WayBack};
 use flui_platform::{
     Brightness, WindowGeometry, WindowHandler, WindowId, WindowIdMint, WindowMode, WindowOptions,
     WindowState,
 };
-use rustc_hash::FxHashMap;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::Event;
+use x11rb::protocol::present::CompleteNotifyEvent;
 use x11rb::protocol::xproto::{
     self, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask,
     PropMode, WindowClass,
@@ -21,37 +22,36 @@ use x11rb::protocol::xproto::{
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::compositing::CompositingManager;
+use super::normal_place::NormalPlace;
+use super::present_events::{Completed, PresentEvents, initialize_present};
+use super::screen::{LitScreen, initialize_screen_saver};
 use super::sync::{SyncCounters, initialize_sync};
 use super::{NativeWindow, Record, WindowAtoms, X11Window};
+use crate::executor::NativeExecutor;
 use crate::host::WindowPositions;
 use crate::host_window::HostWindow;
 use crate::owner::OpenWindowError;
 use crate::owner::OpenWindows;
+use crate::owner::frame_hold::FrameHold;
+use crate::owner::linux::LinuxPreferences;
 use crate::owner::linux::x11::{
-    InputTarget, KeyTypist, LoopWindows, PeerHeard, PeerInterest, PeerSelect, PeerWindows,
-    WindowRef, WindowScale, X11Connection, X11Loop,
+    DriverConnection, InputTarget, KeyTypist, LoopWindows, PeerHeard, PeerInterest, PeerSelect,
+    PeerWindows, WindowRef, WindowScale, X11Connection, X11Loop,
 };
 use crate::owner::wake_deadline::FrameCount;
 use crate::owner::window_delivery::WindowDelivery;
+use crate::owner::window_roster::WindowRoster;
 use crate::window::linux::class::AppClass;
-use crate::window::linux::x11::hints::WM_HINTS;
+use crate::window::linux::desktop_idle::BusyDesktop;
+use crate::window::linux::x11::client_process::{ClientProcess, NameEncoding};
+use crate::window::linux::x11::hints::wm_hints;
 use crate::window::linux::x11::placement::device_extent;
-use crate::window::linux::x11::protocols::{ClientProcess, NameEncoding};
 use crate::window::linux::x11::support::{WindowManager, WindowManagerSupport, capabilities};
 use crate::window::plan::{FrameInset, OpenPlan};
+use crate::window::screen_on::ScreenOn;
 use crate::window::state::WindowStateCell;
 
-/// The X11 windows' table: each open window by its identity, the window each
-/// X id names now, and the identities issued.
-#[derive(Default)]
-pub(super) struct WindowTable {
-    pub(super) windows: FxHashMap<WindowId, Rc<X11Window>>,
-    by_xid: FxHashMap<xproto::Window, WindowId>,
-    /// Issues the id of every window, never one twice.
-    ids: WindowIdMint,
-}
-
-/// The platform's X11 windows: what they open with and share, and the table
+/// The platform's X11 windows: what they open with and share, and the roster
 /// the loop reaches them through.
 ///
 /// Built on the thread that builds the platform, which owns the windows and
@@ -60,6 +60,8 @@ pub(super) struct WindowTable {
 pub struct X11Windows {
     positions: WindowPositions<WindowRef>,
     pub(super) connection: Arc<X11Connection>,
+    /// What a renderer presents the windows on.
+    pub(super) driver: Arc<DriverConnection>,
     /// What the platform's features hear of peers' windows, the window
     /// manager's among them, shared with the drag and the loop.
     peers: Rc<PeerWindows>,
@@ -71,10 +73,22 @@ pub struct X11Windows {
     /// The server has the SYNC extension, initialised on the connection: each
     /// window makes the counters a synchronised resize waits on.
     synchronises: bool,
+    /// The server has the Present extension, initialised on the connection:
+    /// each window hears when its frames are shown.
+    hears_presents: bool,
+    /// The server has a screen saver it suspends for a client.
+    suspends_saver: bool,
+    /// Where the desktop's session is asked for what the server does not do.
+    executor: NativeExecutor,
+    /// A window reported when a frame was shown, so the driver's completions
+    /// name frames (`WindowManagerSupport::names_presents`).
+    names_presents: Cell<bool>,
     /// The screen's compositing manager, whose coming and going changes
     /// whether a window tells a covering.
     compositing: CompositingManager,
-    pub(super) table: RefCell<WindowTable>,
+    pub(super) roster: WindowRoster<X11Window>,
+    /// Issues the id of every window, never one twice.
+    ids: WindowIdMint,
     /// A window closed since the loop last asked.
     closed: Cell<bool>,
     frames: FrameCount,
@@ -91,6 +105,7 @@ pub struct X11Windows {
     /// A window is marked and has not read itself since.
     pub(super) unread: Cell<bool>,
     pub(super) appearance: Cell<Brightness>,
+    pub(super) saves_energy: Cell<bool>,
     /// The window that had the focus last, whether or not it still has: the
     /// one a forwarded launch brings forward.
     last_focused: Cell<Option<WindowId>>,
@@ -98,8 +113,11 @@ pub struct X11Windows {
     /// window mapped comes forward at it, as the window the application
     /// shows from the reopen it was asked.
     pub(super) forwarded_activation: Cell<Option<u32>>,
+    /// What the desktop gave the application to come forward with, by a service of
+    /// its own.
+    way_back: RefCell<WayBack>,
 }
-// Owner-local (ADR-0327 §5): the table is the owner thread's alone.
+// Owner-local (ADR-0327 §5): the roster is the owner thread's alone.
 static_assertions::assert_not_impl_any!(X11Windows: Send, Sync);
 
 impl std::fmt::Debug for X11Windows {
@@ -112,16 +130,19 @@ impl X11Windows {
     /// The windows of the connection of `peers`, the table of peers' windows
     /// the platform's features share, each handing out what `positions` make,
     /// with the atoms interned on it, and each carrying `class`, the machine
-    /// `uname` names and the process (`ClientProcess`). Hears the root window's property changes from
-    /// here on (the window manager's support and the active window) and the
-    /// messages sent to its structure (a window manager announcing itself,
-    /// ICCCM §2.8), initialises the SYNC extension where the server has it,
-    /// and reads what the window manager supports.
+    /// `uname` names and the process (`ClientProcess`); `executor` serves what
+    /// they ask of the desktop's session. Hears the root window's property
+    /// changes from here on (the window manager's support and the active
+    /// window) and the messages sent to its structure (a window manager
+    /// announcing itself, ICCCM §2.8), initialises the extensions the server
+    /// has, and reads what the window manager supports.
     pub(crate) fn new(
         positions: WindowPositions<WindowRef>,
         peers: Rc<PeerWindows>,
+        driver: Arc<DriverConnection>,
         atoms: WindowAtoms,
         class: AppClass,
+        executor: NativeExecutor,
     ) -> Self {
         let connection = Arc::clone(peers.connection());
         // The root window's mask is this connection's: a feature that needs
@@ -153,8 +174,13 @@ impl X11Windows {
                 std::process::id(),
             ),
             synchronises: initialize_sync(connection.xcb()),
+            hears_presents: initialize_present(connection.xcb()),
+            suspends_saver: initialize_screen_saver(connection.xcb()),
+            executor,
+            names_presents: Cell::new(false),
             compositing,
-            table: RefCell::default(),
+            roster: WindowRoster::default(),
+            ids: WindowIdMint::new(),
             closed: Cell::new(false),
             frames: FrameCount::default(),
             frame_inset: Arc::new(FrameInset::default()),
@@ -163,13 +189,35 @@ impl X11Windows {
             support_unread: Cell::new(false),
             unread: Cell::new(false),
             appearance: Cell::new(Brightness::Light),
+            saves_energy: Cell::new(false),
             last_focused: Cell::new(None),
             forwarded_activation: Cell::new(None),
+            way_back: RefCell::default(),
             connection,
+            driver,
             peers,
         };
         windows.read_support();
         windows
+    }
+
+    /// The server time a window comes forward at now, where the user chose
+    /// something of the application's outside its windows a moment ago; once for each
+    /// choice.
+    pub(super) fn take_forward(&self) -> Option<u32> {
+        match self.way_back.borrow().take_forward(Instant::now())? {
+            ForwardToken::X11Time(time) => Some(time),
+            _ => None,
+        }
+    }
+
+    /// Ask for the screen to stay on, for one window.
+    pub(super) fn light_screen(&self) -> LitScreen {
+        LitScreen::of(
+            &self.connection,
+            self.suspends_saver,
+            BusyDesktop::ask(&self.executor, self.class.name()),
+        )
     }
 
     /// Read which window manager runs and what it supports: its supporting
@@ -210,7 +258,8 @@ impl X11Windows {
         // manager's selection leaves unread (`route`).
         self.support.set(
             WindowManagerSupport::read(manager, &supported, &self.atoms.support())
-                .with_compositing(self.compositing.runs(self.connection.xcb())),
+                .with_compositing(self.compositing.runs(self.connection.xcb()))
+                .with_presents(self.names_presents.get()),
         );
     }
 
@@ -319,35 +368,19 @@ impl X11Windows {
 
     /// The next identity, never one given before.
     fn mint_id(&self) -> Result<WindowId, OpenWindowError> {
-        Ok(self.table.borrow_mut().ids.next()?)
+        Ok(self.ids.next()?)
     }
 
-    /// The window an X id names now.
+    /// The window an X id names now: the last opened, since the server gives
+    /// the id of a window it destroyed to a later one.
     fn window_of(&self, xid: xproto::Window) -> Option<Rc<X11Window>> {
-        let table = self.table.borrow();
-        let id = table.by_xid.get(&xid)?;
-        table.windows.get(id).cloned()
+        self.roster.find(|window| window.xid == xid)
     }
 
-    /// The open windows as they are now: the caller reaches each with no
-    /// borrow of the table held, since a window's handler may open or close
-    /// windows.
-    fn open_windows(&self) -> Vec<Rc<X11Window>> {
-        self.table.borrow().windows.values().cloned().collect()
-    }
-
-    /// Take a closing window out of the table.
-    pub(super) fn forget(&self, id: WindowId, xid: xproto::Window) {
-        let window = {
-            let mut table = self.table.borrow_mut();
-            if table.by_xid.get(&xid) == Some(&id) {
-                table.by_xid.remove(&xid);
-            }
-            table.windows.remove(&id)
-        };
-        if let Some(window) = window {
-            // The table's handle goes outside its borrow: the caller holds
-            // another.
+    /// Take a closing window off the roster.
+    pub(super) fn forget(&self, id: WindowId) {
+        if let Some(window) = self.roster.remove(id) {
+            // The caller holds another handle, so no handler drops here.
             drop(window);
             self.closed.set(true);
         }
@@ -411,7 +444,8 @@ impl X11Windows {
             | EventMask::EXPOSURE;
         let owner_xid = options
             .owner
-            .and_then(|owner_id| self.table.borrow().windows.get(&owner_id).map(|w| w.xid));
+            .and_then(|owner_id| self.roster.get(owner_id))
+            .map(|owner| owner.xid);
         xcb.create_window(
             x11rb::COPY_DEPTH_FROM_PARENT,
             xid,
@@ -466,19 +500,28 @@ impl X11Windows {
         let delivery = Rc::new(WindowDelivery::counting_frames(
             handler,
             input.capabilities(),
-            self.frames.counter(),
+            self.frames.clone(),
         ));
         delivery.resume_through_signal(owner.signal(), owner.turn_slot());
+        // Before the window is mapped or a renderer knows it: the first
+        // present is heard, which says how the driver numbers them.
+        let presents = PresentEvents::select(
+            xcb,
+            xid,
+            self.hears_presents,
+            delivery.presentation_reports(),
+        );
         let window = Rc::new(X11Window {
             id,
             xid,
             connection: Arc::clone(&self.connection),
+            driver: Arc::clone(&self.driver),
             atoms: self.atoms,
             windows: Rc::downgrade(self),
             delivery,
             facets,
             cell: Arc::new(WindowStateCell::new(initial)),
-            redraw: Arc::new(AtomicBool::new(false)),
+            asked: Arc::default(),
             exposed: Cell::new(false),
             doorbell: owner.doorbell().clone(),
             displays: Arc::clone(owner.displays()),
@@ -496,13 +539,9 @@ impl X11Windows {
                 shown: options.visible,
                 reveal_pending: plan.hidden_until_first_frame,
                 minimize_on_map: false,
-                outer_to_fit: plan
-                    .normal_geometry
-                    .filter(|_| plan.unmapped_until_shown())
-                    .map(WindowGeometry::size),
                 obscured: false,
                 mode: opens_in,
-                normal_geometry: plan.normal_geometry,
+                normal: NormalPlace::new(plan.normal_geometry),
                 content: None,
                 focus_told: false,
                 bounds: None,
@@ -512,16 +551,21 @@ impl X11Windows {
                 hints_rescaled: false,
                 resize_increments: None,
                 aspect_ratio: None,
+                asks_attention: false,
             }),
             unread: Cell::new(false),
             unannounced: Cell::new(false),
+            screen_on: ScreenOn::default(),
             closed: Cell::new(false),
             chrome: RefCell::default(),
             counters: self
                 .synchronises
                 .then(|| SyncCounters::create(xcb))
                 .flatten(),
+            presents,
+            mapped: Cell::new(false),
             resize_sync: RefCell::default(),
+            room_wait: RefCell::default(),
             native: Cell::new(NativeWindow::Live),
         });
         owner.notices().mark_stale_on_wake(&window.cell);
@@ -530,14 +574,18 @@ impl X11Windows {
             .publish_through_owner(&window, X11Window::publish_at_the_turns_read);
 
         window.write_properties(position, &self.class, &self.process);
+        if let Some(icon) = &options.icon
+            && let Err(error) = window.write_icon(Some(icon))
+        {
+            tracing::warn!(%error, "an X11 window opens without its icon");
+        }
         if opens_in != WindowMode::Normal {
             window.seed_mode(opens_in);
         }
-        {
-            let mut table = self.table.borrow_mut();
-            table.windows.insert(id, Rc::clone(&window));
-            table.by_xid.insert(xid, id);
-        }
+        self.roster
+            .add(id, Rc::clone(&window))
+            .map_err(drop)
+            .expect("BUG: a window's id is minted once");
         let target = InputTarget {
             window: window.window_ref(),
             delivery: Rc::clone(&window.delivery),
@@ -610,6 +658,10 @@ impl X11Windows {
             self.mark_all();
             return;
         }
+        if let Event::PresentCompleteNotify(completed) = event {
+            self.present_completed(completed);
+            return;
+        }
         let xid = match event {
             Event::Expose(event) => event.window,
             Event::ConfigureNotify(event) => event.window,
@@ -631,9 +683,34 @@ impl X11Windows {
         }
     }
 
+    /// The server completed a present of a window: a resize that waited for it
+    /// is answered. The first one that says when a frame was shown tells every
+    /// window that its driver's completions do.
+    fn present_completed(&self, completed: &CompleteNotifyEvent) {
+        let Some(window) = self.window_of(completed.window) else {
+            return;
+        };
+        // The completion may be of the present a frame sent before has become.
+        window.follow_sent_frame();
+        match (window.presents).completed(self.connection.xcb(), completed, window.mapped.get()) {
+            Completed::Nothing => {}
+            Completed::Taken { present, reported } => {
+                window.present_shown(present);
+                if reported && !self.names_presents.replace(true) {
+                    self.support.set(self.support.get().with_presents(true));
+                    self.mark_all();
+                }
+            }
+            Completed::NamesNoFrame => {
+                window.presents_untold();
+                window.mark_stale();
+            }
+        }
+    }
+
     /// Every window may differ from its snapshot.
     fn mark_all(&self) {
-        for window in self.table.borrow().windows.values() {
+        for window in self.roster.walk() {
             window.mark_stale();
         }
     }
@@ -713,7 +790,7 @@ impl X11Window {
                 self.xid,
                 AtomEnum::WM_HINTS,
                 AtomEnum::WM_HINTS,
-                &WM_HINTS,
+                &wm_hints(false),
             ),
             xcb.change_property32(
                 PropMode::REPLACE,
@@ -757,7 +834,7 @@ impl X11Window {
 
 impl OpenWindows for X11Windows {
     fn is_empty(&self) -> bool {
-        self.table.borrow().windows.is_empty()
+        self.roster.is_empty()
     }
 }
 
@@ -771,18 +848,21 @@ impl LoopWindows for X11Windows {
     }
 
     fn read_stale(&self) {
+        self.driver.settle();
         // Read now if no window asked for it in this turn.
         let _: WindowManagerSupport = self.support();
-        self.mark_waits_over(Instant::now());
+        let now = Instant::now();
+        self.follow_resizes(now);
+        self.mark_waits_over(now);
         if !self.unread.take() {
             return;
         }
-        // Each window follows its state with no borrow of the table held:
+        // Each window follows its state with the roster free:
         // its handler hears `state_changed`, and may open or close windows.
         // One handler's panic leaves the other windows read, and the first
         // goes on after the last.
         let mut failure = FirstPanic::new();
-        for window in self.open_windows() {
+        for window in self.roster.walk() {
             // The handle goes inside the containment too: it is the last one
             // of a window a handler closed meanwhile, and letting go of that
             // window lets go of its handler.
@@ -795,8 +875,12 @@ impl LoopWindows for X11Windows {
         failure.resume();
     }
 
-    fn mode_deadline(&self) -> Option<Instant> {
+    fn wait_deadline(&self) -> Option<Instant> {
         self.earliest_mode_deadline()
+            .into_iter()
+            .chain(self.earliest_resize_deadline())
+            .chain(self.earliest_held_frame(Instant::now()))
+            .min()
     }
 
     fn chrome_event(&self, event: &Event) -> bool {
@@ -813,28 +897,28 @@ impl LoopWindows for X11Windows {
     /// One handler's panic leaves the other windows their frames, and the
     /// first goes on after the last.
     fn deliver_frames(&self) {
-        // As `read_stale` read it earlier in the turn: no request and no
-        // `tracing` here, outside every window's containment.
-        let paced = self.support.get().paces_frames;
         let mut failure = FirstPanic::new();
-        for window in self.open_windows() {
+        for window in self.roster.walk() {
             // The handle goes inside the containment: it may be the last one
             // of a window its handler closed.
-            failure.contain(move || window.deliver_frame(paced));
+            failure.contain(move || window.deliver_frame());
         }
         failure.resume();
     }
 
     fn wants_frame(&self) -> bool {
-        self.table
-            .borrow()
-            .windows
-            .values()
-            .any(|window| window.redraw.load(Ordering::Acquire))
+        let now = Instant::now();
+        self.roster
+            .find(|window| window.asked_frame(now) == Some(FrameHold::Free))
+            .is_some()
+    }
+
+    fn frame_hold(&self) -> Option<FrameHold> {
+        self.first_frame_hold(Instant::now())
     }
 
     fn redraw_for_deadline(&self) {
-        for window in self.open_windows() {
+        for window in self.roster.walk() {
             window.mark_redraw();
         }
     }
@@ -847,7 +931,10 @@ impl LoopWindows for X11Windows {
         self.mark_all();
     }
 
-    fn observe_appearance(&self, appearance: Brightness) {
+    fn observe_preferences(&self, preferences: &dyn LinuxPreferences) {
+        // The next frame of each window goes by it.
+        self.saves_energy.set(preferences.saves_energy());
+        let appearance = preferences.appearance();
         let changed = self.appearance.replace(appearance) != appearance;
         if changed {
             self.mark_all();
@@ -859,25 +946,22 @@ impl LoopWindows for X11Windows {
     }
 
     fn release(&self) {
-        // Each window is let go of with no borrow of the table held: its
-        // handler drops with it.
-        let windows: Vec<_> = {
-            let mut table = self.table.borrow_mut();
-            table.by_xid.clear();
-            table.windows.drain().map(|(_, window)| window).collect()
-        };
-        for window in windows {
+        for window in self.roster.take_all() {
             window.release();
         }
     }
 
     fn shows_any(&self) -> bool {
-        self.open_windows().iter().any(|window| window.shown())
+        self.roster.find(X11Window::shown).is_some()
+    }
+
+    fn keep_way_back(&self, way_back: WayBack) {
+        self.way_back.replace(way_back);
     }
 
     /// The window that had the focus last comes forward, the one the
     /// runner routes the launch's links to; once it closed or was hidden,
-    /// any shown one. Activating a window not mapped yet would not bring it
+    /// the shown one opened last. Activating a window not mapped yet would not bring it
     /// forward: with none mapped, the time waits for the next window mapped,
     /// the one the application shows from the reopen it was asked, or the
     /// one waiting for its first frame.
@@ -885,14 +969,12 @@ impl LoopWindows for X11Windows {
         let time = token
             .and_then(crate::owner::linux::single_instance::startup_time)
             .unwrap_or(x11rb::CURRENT_TIME);
-        let windows = self.open_windows();
-        let open = |window: &&Rc<X11Window>| window.shown();
-        let last = self.last_focused.get();
-        let window = windows
-            .iter()
-            .filter(open)
-            .find(|window| Some(window.id) == last)
-            .or_else(|| windows.iter().find(open));
+        let window = self
+            .last_focused
+            .get()
+            .and_then(|last| self.roster.get(last))
+            .filter(|window| window.shown())
+            .or_else(|| self.roster.find(X11Window::shown));
         match window {
             Some(window) if !window.unmapped() => window.activate_at(time),
             _ => self.forwarded_activation.set(Some(time)),

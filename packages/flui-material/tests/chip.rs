@@ -26,10 +26,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_material::{Chip, Theme, ThemeData};
-use flui_objects::{RenderDecoratedBox, RenderParagraph, RenderPhysicalShape};
+use flui_objects::{RenderDecoratedBox, RenderParagraph, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::tree::outline;
 use flui_protocol::wire::{ActionName, Role};
+use flui_rendering::layout::Mounted;
 use flui_sdk::geometry::Size;
 use flui_sdk::widgets::Text;
 use flui_testing::fixture::Constrain;
@@ -57,7 +58,7 @@ fn themed(child: impl flui_sdk::view::IntoView) -> Constrain {
 /// the chip's well fills.
 fn container_size(t: &mut Tester) -> Size {
     t.frame()
-        .only::<RenderPhysicalShape>()
+        .only::<RenderPhysicalModel>()
         .expect("Chip/FilterChip must compose one Material surface")
         .size
         .expect("the surface is laid out")
@@ -109,7 +110,7 @@ pub fn a_right_to_left_chip_puts_its_delete_icon_on_the_left() {
         // through `RenderDecoratedBox`.
         let avatar = t
             .frame()
-            .render_all::<RenderDecoratedBox>()
+            .render_all::<Mounted<RenderDecoratedBox>>()
             .into_iter()
             .find_map(|geometry| geometry.rect().filter(|rect| rect.width() == 18.0))
             .expect("the avatar is laid out");
@@ -360,7 +361,7 @@ pub fn a_chip_is_its_own_node_and_disabled_only_when_it_says_so() {
                 let chip = find::text("Tag");
                 let node = t.read(&chip);
                 let tree = t.snapshot();
-                let shown = outline(&tree.roots);
+                let shown = outline(&tree.nodes);
                 assert_ne!(
                     node.role,
                     Role::Toolbar,
@@ -493,7 +494,7 @@ pub fn a_chip_names_its_delete_button_from_the_localizations() {
                 chip
             };
             let mut t = Tester::mount_in(themed(view), TestWindow::default());
-            let shown = outline(&t.snapshot().roots);
+            let shown = outline(&t.snapshot().nodes);
             assert!(
                 t.try_read(&find::button(other)).is_err(),
                 "{case}: no delete button is named {other:?}\n{shown}"

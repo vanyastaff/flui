@@ -731,7 +731,8 @@ secrets in diagnostics) are decided by the records the table cites.
 - **One monotonic timeline** for input, frames and presentation: `EventTime` carries all three.
 - **Presentation feedback reaches the frame clock**, from the source each OS has: DXGI frame
   statistics on Windows, `addPresentedHandler` on Apple platforms, `wp_presentation_time` on
-  Wayland; Android shows a frame through the Vulkan swap chain, whose time is `VK_GOOGLE_display_timing`
+  Wayland, the Present extension's completions on X11; Android shows a frame through the Vulkan swap
+  chain, whose time is `VK_GOOGLE_display_timing`
   (its frame timelines name when a frame is due, not that it was shown). A host whose report the
   code cannot read yet answers `NotYetOnThisHost` ([No presentation feedback](../gaps.md#no-presentation-feedback)).
   The Web has no presentation time

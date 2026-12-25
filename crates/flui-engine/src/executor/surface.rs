@@ -31,29 +31,7 @@
 
 use flui_foundation::geometry::DeviceSize;
 
-/// Whether a window slot has a surface to present to. An offscreen slot's
-/// target is always attached.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SurfaceState {
-    /// The slot has an attached surface.
-    Attached,
-    /// The slot dropped its surface: the owner makes a new one with its
-    /// [`SurfaceFactory`](crate::SurfaceFactory) and sends it in a
-    /// [`RasterCommand::Restore`](super::RasterCommand::Restore). Until one
-    /// is restored the slot's frames settle not shown.
-    NeedsRestore,
-    /// The owner sent a surface the executor has not answered yet: the
-    /// owner sends no other until it does.
-    Restoring,
-    /// The newest surface the owner sent was rejected, and the slot has
-    /// none: a frame has nowhere to go until the owner sends another.
-    Rejected,
-    /// The owner released the surface (the platform took the window's
-    /// surface away): the slot wants none until the owner restores one when
-    /// the platform gives the window back, and its frames settle not shown.
-    Released,
-}
+pub use crate::surface::SurfaceState;
 
 /// The newest size a slot was sent, and the backend's answer to it.
 #[non_exhaustive]

@@ -5,9 +5,8 @@ use flui_view::LifecycleContext;
 use std::rc::Rc;
 
 use flui_animation::{Animation, ProxyAnimation};
-use flui_foundation::TextDirection;
-use flui_layer::TransformTrack;
-use flui_objects::{TransformMotion, TranslationFraction};
+use flui_foundation::{CreationSite, TextDirection};
+use flui_objects::{TransformMotion, TranslationFraction, ValueTrack};
 use flui_view::prelude::{BuildContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
 
@@ -48,14 +47,17 @@ pub struct SlideTransition {
     position: std::rc::Rc<dyn Animation<TranslationFraction>>,
     transform_hit_tests: bool,
     text_direction: Option<TextDirection>,
-    /// The whole motion over `position`, in fractions of the child's size, that the raster
-    /// side draws (ADR-0439 §2); set by a widget that lowers its run to a track.
-    track: Option<TransformTrack>,
+    /// The whole motion the raster side draws in place of `position` (ADR-0439 §2), in
+    /// fractions of the child's size; set by a widget that lowers its run to a track.
+    track: Option<ValueTrack>,
     child: Child,
+    #[view(site)]
+    site: CreationSite,
 }
 
 impl SlideTransition {
     /// A slide driven by `position`, with no child yet.
+    #[track_caller]
     pub fn new(position: std::rc::Rc<dyn Animation<TranslationFraction>>) -> Self {
         Self {
             position,
@@ -63,6 +65,7 @@ impl SlideTransition {
             text_direction: None,
             track: None,
             child: Child::empty(),
+            site: CreationSite::here(),
         }
     }
 
@@ -80,9 +83,9 @@ impl SlideTransition {
         self
     }
 
-    /// States the whole motion over `position` as a track the raster side draws, for a
+    /// States the whole motion as a track the raster side draws, for a
     /// widget that holds `position` at its run's target (`RenderAnimatedTransform::set_track`).
-    pub(crate) fn track(mut self, track: Option<TransformTrack>) -> Self {
+    pub(crate) fn track(mut self, track: Option<ValueTrack>) -> Self {
         self.track = track;
         self
     }

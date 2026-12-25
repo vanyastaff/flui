@@ -17,6 +17,11 @@ use super::*;
 
 type Shared = Arc<CrossThreadMutex<Option<TextureRegistration>>>;
 
+/// The first byte of a frame's RGBA8 pixels: the shade a test frame is filled with.
+fn first_byte(frame: &Image) -> u8 {
+    frame.content().pixel_bytes().expect("a frame is pixels")[0]
+}
+
 /// Registers a texture when mounted, shares the registration with the test
 /// and shows the texture; dropping its state retires it.
 #[derive(Clone)]
@@ -257,7 +262,7 @@ fn taking_sink(
                 .take_updates()
                 .frames
                 .iter()
-                .map(|(id, image)| (*id, image.data()[0]))
+                .map(|(id, image)| (*id, first_byte(image)))
                 .collect()
         } else {
             Vec::new()
@@ -365,7 +370,7 @@ pub(crate) fn a_hidden_texture_repaints_nothing() {
         .expect("primary presentation");
     let frames = registry.take_updates().frames;
     assert_eq!(frames.len(), 1, "the newest frame waits, one per texture");
-    assert_eq!(frames[0].1.data()[0], 3);
+    assert_eq!(first_byte(&frames[0].1), 3);
 }
 
 /// A frame fed while the previous one is submitted, after the raster side
@@ -385,7 +390,7 @@ pub(crate) fn a_frame_fed_during_a_submit_is_still_owed() {
                 .take_updates()
                 .frames
                 .iter()
-                .map(|(id, image)| (*id, image.data()[0]))
+                .map(|(id, image)| (*id, first_byte(image)))
                 .collect();
             seen.borrow_mut().push(Seen {
                 version: publication.scene.id(),
@@ -443,7 +448,7 @@ pub(crate) fn a_refused_window_costs_no_texture_frame() {
         .expect("primary presentation");
     let frames = registry.take_updates().frames;
     assert_eq!(frames.len(), 1, "the newest frame waits, one per texture");
-    assert_eq!(frames[0].1.data()[0], 3);
+    assert_eq!(first_byte(&frames[0].1), 3);
 }
 
 /// A window that shows the version it refused takes texture frames again:

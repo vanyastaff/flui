@@ -7,7 +7,9 @@ use std::time::Duration;
 use flui_driver::coordinates::{DevicePoint, to_device};
 use flui_driver::lane::pacing;
 use flui_driver::lane::walk::{self, Properties, Provider, ProviderError};
-use flui_driver::lane::windows::activity::{self, LANE_TAG, MouseMotion, Observed};
+use flui_driver::lane::windows::activity::{
+    LANE_TAG, LaneDevices, LaneKeys, MouseMotion, Observed, Sender, lone_arrival,
+};
 use flui_driver::lane::windows::contacts::{Contacts, Frame, Phase, PointerKind};
 use flui_driver::lane::windows::held::{HeldButtons, HeldKeys, KeyInput, Keystroke, MASK};
 use flui_driver::lane::windows::keys::{self, KeyName, Modifier, TextStroke, VirtualKey};
@@ -21,8 +23,12 @@ use flui_driver::protocol::error::ErrorCode;
 use flui_driver::protocol::geometry::{LogicalPoint, LogicalSize};
 use flui_driver::protocol::semantics::SemanticsRole;
 use flui_driver::protocol::session::Isolation;
-use flui_driver::protocol::tree::{ElementId, Node, OUTLINE_TEXT_LIMIT, Tree, normalized_outline};
+use flui_driver::protocol::tree::{
+    ElementId, Node, OUTLINE_TEXT_LIMIT, Preorder, normalized_outline,
+};
 use flui_driver::protocol::wire::Role;
+
+use crate::trees::{named, root, top, window_of, window_of_leaves};
 
 fn virtual_key(code: u16, extended: bool) -> KeyName {
     KeyName::Virtual {
@@ -1042,7 +1048,7 @@ fn the_release_of_everything_names_what_every_part_still_holds() {
             .move_to(pointer, kind, point(10, 10), |f| os.take(f))
             .expect("a placement");
         contacts
-            .down(pointer, kind, |f| os.take(f))
+            .down(pointer, kind, point(10, 10), |f| os.take(f))
             .expect("a press");
     }
     let mut refusing = Injected {
@@ -1115,7 +1121,7 @@ fn the_release_of_everything_names_what_every_part_still_holds() {
     let mut pen = Contacts::new();
     pen.move_to("p", PointerKind::Pen, point(1, 1), |f| os.take(f))
         .expect("in range");
-    pen.down("p", PointerKind::Pen, |f| os.take(f))
+    pen.down("p", PointerKind::Pen, point(1, 1), |f| os.take(f))
         .expect("a pen press");
     let in_range = pen.release_all(|f| match f.contacts.first().map(|c| c.phase) {
         Some(Phase::Leave) => refused("the leave"),
@@ -1215,7 +1221,7 @@ fn a_panicking_part_of_the_release_still_lets_the_others_go() {
             .move_to("a", PointerKind::Touch, point(10, 10), |f| os.take(f))
             .expect("a placement");
         contacts
-            .down("a", PointerKind::Touch, |f| os.take(f))
+            .down("a", PointerKind::Touch, point(10, 10), |f| os.take(f))
             .expect("a press");
         let mut lifted = Injected::default();
         let (resumed, captured) = flui_testing::log_capture::capture(|| {
@@ -1341,6 +1347,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         (
             "the lane's key",
             Observed::Key {
+                key: 0x41,
                 injected: true,
                 extra: LANE_TAG,
             },
@@ -1349,6 +1356,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         (
             "a physical key",
             Observed::Key {
+                key: 0x41,
                 injected: false,
                 extra: 0,
             },
@@ -1357,6 +1365,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
         (
             "another program's key",
             Observed::Key {
+                key: 0x41,
                 injected: true,
                 extra: 7,
             },
@@ -1366,7 +1375,7 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
             "a finger on the digitizer",
             Observed::Digitizer {
                 pen: false,
-                from_device: true,
+                sender: Sender::Device,
             },
             Some("a touch"),
         ),
@@ -1374,22 +1383,121 @@ fn only_input_with_both_of_the_lanes_marks_is_its_own() {
             "a pen on the digitizer",
             Observed::Digitizer {
                 pen: true,
-                from_device: true,
+                sender: Sender::Device,
             },
             Some("a pen"),
         ),
         (
-            "the lane's synthetic device, which no device sends",
+            "raw input that names no device",
             Observed::Digitizer {
                 pen: false,
-                from_device: false,
+                sender: Sender::Unnamed,
+            },
+            None,
+        ),
+        (
+            "a pen of the lane's own",
+            Observed::Digitizer {
+                pen: true,
+                sender: Sender::Lane,
             },
             None,
         ),
     ];
     for (row, observed, expected) in rows {
-        assert_eq!(activity::foreign(*observed), *expected, "{row}");
+        let said = LaneKeys::new().foreign(*observed, false);
+        assert_eq!(said, *expected, "{row}");
     }
+}
+
+/// Raw input from the synthetic devices the lane made is its own, whichever clone of their record was
+/// told of them, and a digitizer that came meanwhile is taken for the person's.
+#[test]
+fn a_synthetic_device_is_known_by_the_handle_that_came_with_it() {
+    let made = LaneDevices::new();
+    let read_by_the_guard = made.clone();
+    assert_eq!(read_by_the_guard.sender(7), Sender::Device);
+    made.made(false, 7);
+    made.made(true, 9);
+    let senders = [7, 9, 8, 0].map(|device| read_by_the_guard.sender(device));
+    assert_eq!(
+        senders,
+        [Sender::Lane, Sender::Lane, Sender::Device, Sender::Unnamed]
+    );
+
+    let rows: [(&[isize], &[isize], Option<isize>); 5] = [
+        // The first device.
+        (&[], &[7], Some(7)),
+        // One beside a digitizer.
+        (&[3], &[3, 7], Some(7)),
+        // Nothing came.
+        (&[3], &[3], None),
+        // A digitizer came with it.
+        (&[3], &[3, 5, 7], None),
+        // A digitizer left meanwhile.
+        (&[3, 4], &[4, 7], Some(7)),
+    ];
+    for (before, after, expected) in rows {
+        assert_eq!(
+            lone_arrival(before, after),
+            expected,
+            "{before:?} then {after:?}"
+        );
+    }
+}
+
+/// A screen reader sends on the keys it took: those the lane sent, and no others. Its word that it
+/// runs outlives one that was killed, so another program's key still ends the run.
+#[test]
+fn a_key_a_screen_reader_sends_on_is_not_the_persons() {
+    const PRESSED: Option<&str> = Some("a key press");
+    /// Keys at both ends of the set's two halves, but for 0xFF, which is NVDA's own.
+    const SENT: [u8; 4] = [0x00, 0x7F, 0x80, 0xFE];
+    const NOT_SENT: [u8; 4] = [0x01, 0x7E, 0x81, 0xFD];
+    let key = |key, injected, extra| Observed::Key {
+        key,
+        injected,
+        extra,
+    };
+    let mut keys = LaneKeys::new();
+    for sent in SENT {
+        assert_eq!(
+            keys.foreign(key(sent, true, 0), true),
+            PRESSED,
+            "{sent:#x} before the lane sent it"
+        );
+        assert_eq!(keys.foreign(key(sent, true, LANE_TAG), true), None);
+    }
+    for sent in SENT {
+        assert_eq!(keys.foreign(key(sent, true, 0), true), None, "{sent:#x}");
+        assert_eq!(
+            keys.foreign(key(sent, true, 0), false),
+            PRESSED,
+            "{sent:#x} with no screen reader"
+        );
+        assert_eq!(
+            keys.foreign(key(sent, false, LANE_TAG), true),
+            PRESSED,
+            "{sent:#x} from a device"
+        );
+    }
+    for other in NOT_SENT {
+        assert_eq!(
+            keys.foreign(key(other, true, 0), true),
+            PRESSED,
+            "{other:#x}"
+        );
+    }
+    let click = Observed::Mouse {
+        motion: MouseMotion::Button,
+        injected: true,
+        extra: 0,
+    };
+    assert_eq!(keys.foreign(click, true), Some("a mouse button"));
+    // What NVDA presses beside a chord whose modifiers mean something by themselves.
+    assert_eq!(LaneKeys::new().foreign(key(0xFF, true, 0), true), None);
+    assert_eq!(LaneKeys::new().foreign(key(0xFF, true, 0), false), PRESSED);
+    assert_eq!(LaneKeys::new().foreign(key(0xFF, false, 0), true), PRESSED);
 }
 
 fn point(x: i32, y: i32) -> DevicePoint {
@@ -1437,17 +1545,17 @@ fn touch_and_pen_frames_carry_every_contact_and_their_phases() {
         .expect("a placement");
     assert!(
         os.frames.is_empty(),
-        "a touch that is not down only places itself"
+        "a touch that is not down is nothing to Windows"
     );
     contacts
-        .down("a", PointerKind::Touch, |f| os.take(f))
+        .down("a", PointerKind::Touch, point(10, 10), |f| os.take(f))
         .expect("a touch press");
     assert_eq!(os.last_contacts(), [(0, Phase::Down, true)]);
     contacts
         .move_to("b", PointerKind::Touch, point(50, 10), |f| os.take(f))
         .expect("a placement");
     contacts
-        .down("b", PointerKind::Touch, |f| os.take(f))
+        .down("b", PointerKind::Touch, point(50, 10), |f| os.take(f))
         .expect("a second press");
     assert_eq!(
         os.last_contacts(),
@@ -1469,7 +1577,7 @@ fn touch_and_pen_frames_carry_every_contact_and_their_phases() {
         .move_to("c", PointerKind::Touch, point(90, 10), |f| os.take(f))
         .expect("a placement");
     contacts
-        .down("c", PointerKind::Touch, |f| os.take(f))
+        .down("c", PointerKind::Touch, point(90, 10), |f| os.take(f))
         .expect("a third press");
     assert!(os.last_contacts().contains(&(0, Phase::Down, false)));
     assert!(
@@ -1480,9 +1588,10 @@ fn touch_and_pen_frames_carry_every_contact_and_their_phases() {
     );
     assert!(
         contacts
-            .down("never-moved", PointerKind::Touch, |f| os.take(f))
+            .down("out-of-range", PointerKind::Pen, point(5, 5), |f| os
+                .take(f))
             .is_err(),
-        "a press with no position is refused"
+        "a pen presses only from in range"
     );
 
     contacts
@@ -1490,7 +1599,7 @@ fn touch_and_pen_frames_carry_every_contact_and_their_phases() {
         .expect("a pen in range hovers");
     assert_eq!(os.last_contacts(), [(0, Phase::Hover, true)]);
     contacts
-        .down("pen", PointerKind::Pen, |f| os.take(f))
+        .down("pen", PointerKind::Pen, point(5, 5), |f| os.take(f))
         .expect("a pen press");
     assert_eq!(os.last_contacts(), [(0, Phase::Down, true)]);
 
@@ -1523,13 +1632,13 @@ fn touch_and_pen_frames_carry_every_contact_and_their_phases() {
         let id = format!("f{finger}");
         many.move_to(&id, PointerKind::Touch, point(finger, 0), |f| os.take(f))
             .expect("a placement");
-        many.down(&id, PointerKind::Touch, |f| os.take(f))
+        many.down(&id, PointerKind::Touch, point(finger, 0), |f| os.take(f))
             .expect("ten fingers fit");
     }
     many.move_to("f10", PointerKind::Touch, point(10, 0), |f| os.take(f))
         .expect("a placement");
     assert!(
-        many.down("f10", PointerKind::Touch, |f| os.take(f))
+        many.down("f10", PointerKind::Touch, point(10, 0), |f| os.take(f))
             .is_err(),
         "an eleventh contact is refused"
     );
@@ -1547,7 +1656,7 @@ fn a_contact_is_held_only_once_windows_took_it() {
     os.refuse = true;
     assert!(
         contacts
-            .down("a", PointerKind::Touch, |f| os.take(f))
+            .down("a", PointerKind::Touch, point(10, 10), |f| os.take(f))
             .is_err()
     );
     os.refuse = false;
@@ -1561,7 +1670,7 @@ fn a_contact_is_held_only_once_windows_took_it() {
         .move_to("a", PointerKind::Touch, point(10, 10), |f| os.take(f))
         .expect("a placement");
     contacts
-        .down("a", PointerKind::Touch, |f| os.take(f))
+        .down("a", PointerKind::Touch, point(10, 10), |f| os.take(f))
         .expect("a press");
     os.refuse = true;
     assert!(
@@ -1583,7 +1692,7 @@ fn a_contact_is_held_only_once_windows_took_it() {
     let mut os = Injected::default();
     pen.move_to("p", PointerKind::Pen, point(1, 1), |f| os.take(f))
         .expect("in range");
-    pen.down("p", PointerKind::Pen, |f| os.take(f))
+    pen.down("p", PointerKind::Pen, point(1, 1), |f| os.take(f))
         .expect("a pen press");
     let mut refusing = Injected {
         refuse: true,
@@ -1612,7 +1721,7 @@ fn the_primary_contact_is_the_first_down_and_stays_so() {
             .move_to(id, PointerKind::Touch, point(x, 0), |f| os.take(f))
             .expect("a placement");
         contacts
-            .down(id, PointerKind::Touch, |f| os.take(f))
+            .down(id, PointerKind::Touch, point(x, 0), |f| os.take(f))
             .expect("a press");
     };
     press(&mut contacts, &mut os, "a", 0);
@@ -1706,9 +1815,9 @@ fn an_absolute_move_lands_on_the_pixel_it_names() {
     assert_eq!(screen::normalized(0, 0, 0), None);
 }
 
-fn node(id: u64, role: Role, name: &str) -> Node {
+fn node(id: u32, role: Role, name: &str) -> Node {
     let mut node = Node::new(
-        ElementId::from_u64(id).expect("a nonzero handle"),
+        ElementId::nth(id).expect("a nonzero handle"),
         role,
         "native",
     );
@@ -1718,33 +1827,34 @@ fn node(id: u64, role: Role, name: &str) -> Node {
 
 #[test]
 fn the_projection_drops_what_one_backend_reports_and_names_the_differences() {
-    let mut app_root = node(1, Role::Window, "the app");
+    let app_root = node(1, Role::Window, "the app");
     let mut like = node(2, Role::Button, "Like");
     like.identifier = Some("like".into());
     like.focused = true;
     let mut likes = node(3, Role::Label, "Likes");
     likes.value = Some("1".into());
-    app_root.children = vec![like, likes.clone()];
+    let app = window_of_leaves(app_root, [like, likes.clone()]);
 
-    let mut os_root = node(10, Role::Window, "flui-driver scenario");
-    let mut title = node(11, Role::TitleBar, "flui-driver scenario");
-    title.children = vec![node(12, Role::Button, "Close")];
+    let os_root = node(10, Role::Window, "flui-driver scenario");
+    let title = Preorder::under(
+        node(11, Role::TitleBar, "flui-driver scenario"),
+        [Preorder::leaf(node(12, Role::Button, "Close"))],
+    );
     let mut os_like = node(13, Role::Button, "Like");
     os_like.automation_id = Some("like".into());
     os_like.class_name = Some("FluiWindow".into());
     let mut os_likes = likes;
-    os_likes.id = ElementId::from_u64(14).expect("a nonzero handle");
+    os_likes.id = ElementId::nth(14).expect("a nonzero handle");
     // The native host publishes the announcer's live regions, which a read reports as
     // announcements, not nodes.
     let mut announcer = node(15, Role::Label, "");
     announcer.name = None;
     announcer.automation_id = Some("flui:announcer:polite".into());
-    os_root.children = vec![title, os_like, os_likes, announcer];
+    let leaves = [os_like, os_likes, announcer].map(Preorder::leaf);
+    let os = window_of(os_root, [title].into_iter().chain(leaves));
 
-    let app = Tree::new(vec![app_root], false);
-    let os = Tree::new(vec![os_root], false);
     assert_eq!(
-        normalized_outline(&app.roots),
+        normalized_outline(&app.nodes),
         "- button \"Like\" [identifier=\"like\"]\n- label \"Likes\" [value=\"1\"]\n"
     );
     let projection = Projection::of(&app, &os);
@@ -1752,7 +1862,7 @@ fn the_projection_drops_what_one_backend_reports_and_names_the_differences() {
     assert_eq!(projection.differences(), []);
 
     let mut renamed = os;
-    renamed.roots[0].children[1].name = Some("Liked".into());
+    named(&mut renamed, "like").name = Some("Liked".into());
     let differs = Projection::of(&app, &renamed);
     assert!(!differs.is_equal());
     assert_eq!(
@@ -1770,14 +1880,9 @@ fn the_projection_drops_what_one_backend_reports_and_names_the_differences() {
 fn a_long_text_is_cut_at_the_same_place_on_both_sides() {
     let long: String = "é".repeat(OUTLINE_TEXT_LIMIT + 500);
     let cut: String = long.chars().take(OUTLINE_TEXT_LIMIT).collect();
-    let mut app_root = node(1, Role::Window, "app");
-    app_root.children = vec![node(2, Role::Label, &long)];
-    let mut os_root = node(10, Role::Window, "os");
-    os_root.children = vec![node(11, Role::Label, &cut)];
-    let projection = Projection::of(
-        &Tree::new(vec![app_root], false),
-        &Tree::new(vec![os_root], false),
-    );
+    let app = window_of_leaves(node(1, Role::Window, "app"), [node(2, Role::Label, &long)]);
+    let os = window_of_leaves(node(10, Role::Window, "os"), [node(11, Role::Label, &cut)]);
+    let projection = Projection::of(&app, &os);
     assert!(projection.is_equal(), "{:?}", projection.differences());
 }
 
@@ -1889,10 +1994,10 @@ fn the_walk_reads_the_window_and_leaves_a_gone_element_out() {
     tree.gone = Some(4);
     let read = walk::read(&mut tree, &0, UIA_TIMEOUT).expect("the window reads");
     assert!(read.truncated, "a gap is a short read");
-    let items = &read.roots[0].children[1];
+    let items = top(&read)[1];
     assert!(items.children_unread, "{items:?}");
-    assert!(!read.roots[0].children_unread);
-    let outline = normalized_outline(&read.roots);
+    assert!(!root(&read).children_unread);
+    let outline = normalized_outline(&read.nodes);
     assert_eq!(
         outline,
         "- button \"Like\" [identifier=\"like\"]\n- list \"items\"\n  - list_item \"first\"\n  \
@@ -1928,20 +2033,20 @@ fn an_element_gone_mid_walk_cuts_its_level_short() {
     tree.sibling_gone = Some(3);
     let read = walk::read(&mut tree, &0, UIA_TIMEOUT).expect("the window reads");
     assert!(read.truncated);
-    let items = &read.roots[0].children[1];
-    assert_eq!(items.children.len(), 1, "{items:?}");
+    let items = top(&read)[1];
+    assert_eq!(items.children().count(), 1, "{items:?}");
     assert!(
         items.children_unread,
         "the first item went away before its next sibling was asked"
     );
-    assert!(!read.roots[0].children_unread);
+    assert!(!root(&read).children_unread);
 
     let mut tree = fake_window();
     tree.children_gone = Some(2);
     let read = walk::read(&mut tree, &0, UIA_TIMEOUT).expect("the window reads");
     assert!(read.truncated);
-    let items = &read.roots[0].children[1];
-    assert!(items.children.is_empty(), "{items:?}");
+    let items = top(&read)[1];
+    assert!(items.children().next().is_none(), "{items:?}");
     assert!(
         items.children_unread,
         "the list went away before its first item was asked"

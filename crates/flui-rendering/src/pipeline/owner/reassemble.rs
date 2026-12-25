@@ -8,8 +8,8 @@ use crate::parent_data::ParentData;
 use super::PipelineOwner;
 
 impl PipelineOwner {
-    /// Reassemble every render object in the tree and mark layout, compositing
-    /// bits, paint, and semantics dirty.
+    /// Reassemble every render object in the tree and mark layout,
+    /// paint, and semantics dirty.
     ///
     /// Called when a UI runtime reassembles: to a reloaded image's version, or on its
     /// own reassemble command. Preserves render object identity (same `RenderId`,
@@ -29,12 +29,9 @@ impl PipelineOwner {
     /// its lifted poison and keeps no hook from running. The first panic is raised when the
     /// last of them has returned.
     ///
-    /// All four marks are made: layout, compositing bits, paint and
-    /// semantics, plus a child walk. A hot reload can change code that affects
-    /// compositing or semantics without touching layout or paint, so omitting
-    /// those two marks would leave the changed behaviour invisible until
-    /// something else dirtied those phases — the mark-and-skip divergence this
-    /// method exists to avoid.
+    /// Every mark is made: layout, paint and semantics, plus a child walk. A hot reload can
+    /// change code that affects semantics without touching layout or paint, so omitting that
+    /// mark would leave the changed behaviour invisible until something else dirtied that phase.
     ///
     /// `mark_needs_semantics` remains gated on semantics being enabled
     /// ([`PipelineOwner::semantics_enabled`]); marking is a no-op when
@@ -52,6 +49,9 @@ impl PipelineOwner {
         // before it wakes, so one of them that panics leaves nothing undone and keeps
         // nothing later from running; the first panic is raised at the end.
         let mut first = FirstPanic::new();
+        // The reload may have replaced the code whose paint panicked, and every node is
+        // marked for paint below, so each one paints again (ADR-0478 §3).
+        self.paint_poison.clear();
 
         for &id in &ids {
             let depth = self
@@ -68,7 +68,6 @@ impl PipelineOwner {
                 node.mark_layout_flag();
             }
             first.contain(|| self.add_node_needing_layout(id, depth));
-            first.contain(|| self.mark_needs_compositing_bits_update(id));
             first.contain(|| self.mark_needs_paint(id));
             first.contain(|| self.mark_needs_semantics(id));
         }
@@ -106,7 +105,7 @@ impl PipelineOwner {
 
     /// Moves the render object at `id` behind the vtable this image compiled for `R`, so that
     /// every call through the tree runs this image's code (ADR-0394 §2), and marks it for layout
-    /// (which repaints it), compositing bits and semantics, which that code may answer differently.
+    /// (which repaints it) and semantics, which that code may answer differently.
     ///
     /// Returns whether it moved: `false` when `id` is stale, holds another type or one of `R`'s
     /// `TypeId` whose size or alignment differs from `R`'s here, in which case nothing changed.
@@ -126,9 +125,7 @@ impl PipelineOwner {
         if moved {
             self.apply_render_update_impact(
                 id,
-                crate::RenderUpdateImpact::LAYOUT
-                    | crate::RenderUpdateImpact::COMPOSITING_BITS
-                    | crate::RenderUpdateImpact::SEMANTICS,
+                crate::RenderUpdateImpact::LAYOUT | crate::RenderUpdateImpact::SEMANTICS,
             );
         }
         moved

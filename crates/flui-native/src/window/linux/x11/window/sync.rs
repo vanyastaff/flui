@@ -6,7 +6,7 @@ use x11rb::protocol::sync::{self as xsync, ConnectionExt as _};
 
 /// The two XSync counters a window names in `_NET_WM_SYNC_REQUEST_COUNTER`,
 /// in that order: the one a window manager without frame synchronisation
-/// waits on, and the extended one (`protocols`).
+/// waits on, and the extended one (`resize_sync`).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SyncCounters {
     pub(super) basic: xsync::Counter,

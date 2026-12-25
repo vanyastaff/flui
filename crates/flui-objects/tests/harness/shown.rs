@@ -28,6 +28,10 @@
 //! children: its paint, hit testing, semantics visit and actual baseline read
 //! it. Its shared row is driven by a [`FirstThatFitsKeeper`] over three such
 //! children, `target` in the one it shows.
+//!
+//! `RenderSingleChildViewport` is an overflow box with no clip to set and a semantics clip of its
+//! own, so its shared row is driven by a [`SingleChildViewportKeeper`], and what it adds to an
+//! overflow box is in `single_child_viewport.rs`.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -38,7 +42,7 @@ use std::time::Duration;
 use flui_animation::{
     ConstantAnimation, MotionSpec, ProxyAnimation, SharedCurve, SpringDescription, curves,
 };
-use flui_foundation::geometry::{Axis, Matrix4, Offset, Point, RRect, Rect, RelativeRect, Size};
+use flui_foundation::geometry::{Axis, Offset, Point, RRect, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, RenderId};
 use flui_objects::{
@@ -46,11 +50,12 @@ use flui_objects::{
     HeaderFrameRecord, HeaderPrototypes, RenderAlign, RenderAnimatedInset, RenderAnimatedSize,
     RenderClipRect, RenderColoredBox, RenderConstrainedBox, RenderConstraintsTransformBox,
     RenderFirstThatFits, RenderFittedBox, RenderGrid, RenderIgnorePointer, RenderIndexedStack,
-    RenderInputRegion, RenderPinnedHeaderSliver, RenderSemanticsAnnotations, RenderSizedBox,
-    RenderSliverCarousel, RenderSliverClip, RenderSliverClipRRect, RenderSliverFixedExtentList,
-    RenderSliverGrid, RenderSliverList, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
-    RenderSliverVariedExtentList, RenderStack, RenderToolbarItems, RenderTreeSliver,
-    RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle, ToolbarItemsSplit, TrackSize,
+    RenderInputRegion, RenderPinnedHeaderSliver, RenderSemanticsAnnotations,
+    RenderSingleChildViewport, RenderSizedBox, RenderSliverCarousel, RenderSliverClip,
+    RenderSliverClipRRect, RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList,
+    RenderSliverResizingHeader, RenderSliverToBoxAdapter, RenderSliverVariedExtentList,
+    RenderStack, RenderToolbarItems, RenderToolbarPages, RenderTreeSliver, RenderViewport,
+    RenderWrap, SizeMotion, SizeMotionHandle, ToolbarItemsSplit, ToolbarPagesReport, TrackSize,
     TreeIndentation,
 };
 use flui_painting::paint::Clip;
@@ -62,6 +67,7 @@ use flui_rendering::delegates::{
     SliverGridDelegate, SliverGridDelegateWithFixedCrossAxisCount, SliverGridLayout,
 };
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::{
     BoxParentData, SliverMultiBoxAdaptorParentData, StackParentData,
 };
@@ -72,11 +78,11 @@ use flui_rendering::testing::{
 use flui_rendering::traits::{RenderBox, RenderSliver, TextBaseline};
 use flui_rendering::view::ScrollPosition;
 use flui_rendering::{RenderError, RenderResult};
-use flui_semantics::{SemanticsAction, SemanticsConfiguration};
+use flui_semantics::{SemanticsAction, SemanticsActionHandler, SemanticsConfiguration};
 
 use super::{
-    LazySliver, announced_labels, code_of, labelled, names_whole_identifier, records_a_clip,
-    tree_sliver, varied_extent, viewport_with_scroll,
+    LazySliver, annotated, announced_labels, code_of, labelled, names_whole_identifier,
+    records_a_clip, tree_sliver, varied_extent, viewport_with_scroll,
 };
 
 // ============================================================================
@@ -98,8 +104,8 @@ const EXCLUSION: InputRegionKind = InputRegionKind::SystemGestureExclusion;
 /// the leaf labelled `label` for hit testing: one child seen by paint, hits,
 /// semantics and regions.
 fn seen_child(label: &'static str, leaf: TreeNode) -> TreeNode {
-    box_node(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
-        .child(box_node(RenderInputRegion::new(EXCLUSION)).child(leaf.label(label)))
+    annotated(RenderSemanticsAnnotations::from_configuration(labelled(label)).with_container(true))
+        .child(box_node(Mounted::new(RenderInputRegion::new(EXCLUSION))).child(leaf.label(label)))
 }
 
 /// A [`seen_child`] of the content stack, positioned at `at`'s top left.
@@ -451,17 +457,6 @@ fn mount(host: Host, subject: TreeNode) -> FrameRun {
         .run_frame()
 }
 
-fn map_rect(transform: &Matrix4, rect: Rect) -> Rect {
-    let (left, top) = transform.transform_point(rect.left(), rect.top());
-    let (right, bottom) = transform.transform_point(rect.right(), rect.bottom());
-    Rect::from_ltrb(
-        left.min(right),
-        top.min(bottom),
-        left.max(right),
-        top.max(bottom),
-    )
-}
-
 /// One published semantics node: its label, its rectangle in the root's
 /// coordinates, and whether it is hidden.
 type Published = (String, Rect, bool);
@@ -471,28 +466,27 @@ fn published(run: &FrameRun) -> Vec<Published> {
     fn walk(
         owner: &flui_semantics::SemanticsOwner,
         id: flui_foundation::SemanticsId,
-        to_root: Matrix4,
         out: &mut Vec<Published>,
     ) {
         let node = owner.get(id).expect("rooted semantics node");
-        let to_root = node
-            .transform()
-            .map_or(to_root, |transform| to_root * *transform);
         if let Some(label) = node.label() {
             out.push((
                 label.to_owned(),
-                map_rect(&to_root, node.rect()),
+                owner
+                    .tree()
+                    .window_rect(id)
+                    .expect("a live node has a rect"),
                 node.config().is_hidden(),
             ));
         }
         for &child in node.children() {
-            walk(owner, child, to_root, out);
+            walk(owner, child, out);
         }
     }
     let owner = run.owner().semantics_owner().expect("semantics enabled");
     let mut out = Vec::new();
     if let Some(root) = owner.root() {
-        walk(owner, root, Matrix4::IDENTITY, &mut out);
+        walk(owner, root, &mut out);
     }
     out
 }
@@ -827,6 +821,58 @@ pub(super) fn harness_first_that_fits_hits_and_publishes_a_child_only_where_it_p
 }
 
 // ============================================================================
+// The viewport over one box
+// ============================================================================
+
+/// `RenderSingleChildViewport` as the shared row drives it: an overflow box whose clip is no
+/// property of it, unscrolled over the content the overflow boxes hold.
+#[derive(Clone, Copy)]
+struct SingleChildViewportKeeper;
+
+impl Keeper for SingleChildViewportKeeper {
+    fn name(self) -> &'static str {
+        "single_child_viewport"
+    }
+
+    fn label(self) -> &'static str {
+        "box"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        mount(host, subject)
+    }
+
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        let id = run.id("box");
+        run.owner()
+            .render_object::<RenderSingleChildViewport>(id)
+            .expect("the keeper is a viewport over one box")
+            .describe_approximate_paint_clip(0, run.box_geometry(id))
+    }
+
+    fn shown_clip(self, _run: &FrameRun, target: Rect) -> Option<Rect> {
+        assert_eq!(target, TARGET, "target lies where the content puts it");
+        Some(BOX)
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        remove_the_child(run);
+    }
+}
+
+pub(super) fn harness_single_child_viewport_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderSingleChildViewport>(
+        SingleChildViewportKeeper,
+        || {
+            tight_box(
+                box_node(RenderSingleChildViewport::new(AxisDirection::TopToBottom))
+                    .child(content(leaf_of(TARGET))),
+            )
+        },
+    );
+}
+
+// ============================================================================
 // The toolbar items layout
 // ============================================================================
 
@@ -893,6 +939,68 @@ pub(super) fn harness_toolbar_items_hits_and_publishes_a_child_only_where_it_pai
     hits_and_publishes_a_child_only_where_it_paints::<RenderToolbarItems>(
         ToolbarItemsKeeper,
         toolbar_items,
+    );
+}
+
+/// `RenderToolbarPages` as the shared row drives it: a middle page in a 100x100 tight box, whose
+/// back button (60 wide) and next button `target` (60 wide) alone pass the width, so `target`
+/// lies at `(60, 0)..(120, 100)` and is clipped to `BOX`.
+#[derive(Clone, Copy)]
+struct ToolbarPagesKeeper;
+
+const PAGES_CHILDREN: [&str; 6] = ["back", "item0", "item1", "item2", "item3", "next"];
+
+impl Keeper for ToolbarPagesKeeper {
+    fn name(self) -> &'static str {
+        "toolbar_pages"
+    }
+
+    fn label(self) -> &'static str {
+        "box"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        let run = mount(host, subject);
+        let size = run.box_geometry(run.id("box"));
+        assert_eq!(size, BOX.size(), "toolbar_pages {host:?}: the box's size");
+        run
+    }
+
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        let id = run.id("box");
+        run.owner()
+            .render_object::<RenderToolbarPages>(id)
+            .expect("the keeper is a toolbar pages layout")
+            .describe_approximate_paint_clip(5, run.box_geometry(id))
+    }
+
+    fn shown_clip(self, _run: &FrameRun, _target: Rect) -> Option<Rect> {
+        Some(BOX)
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        for label in PAGES_CHILDREN {
+            let id = run.id(label);
+            assert!(run.owner_mut().remove_render_object(id) > 0);
+        }
+    }
+}
+
+fn toolbar_pages() -> TreeNode {
+    let wide = |width: f64| leaf_of(Rect::from_ltrb(0.0, 0.0, width, 20.0));
+    let [back, item0, item1, item2, item3, next] = PAGES_CHILDREN;
+    let mut toolbar = box_node(RenderToolbarPages::new(ToolbarPagesReport::new()).with_page(1))
+        .child(wide(60.0).label(back));
+    for item in [item0, item1, item2, item3] {
+        toolbar = toolbar.child(wide(50.0).label(item));
+    }
+    tight_box(toolbar.child(seen_child("target", wide(60.0)).label(next)))
+}
+
+pub(super) fn harness_toolbar_pages_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderToolbarPages>(
+        ToolbarPagesKeeper,
+        toolbar_pages,
     );
 }
 
@@ -1296,10 +1404,9 @@ impl SliverClipKeeper {
     /// clip around `target`, and a filler, scrolled by [`CLIP_SCROLL`].
     fn shows() -> TreeNode {
         let header = sliver_node(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new())).child(
-            box_node(RenderIgnorePointer::new(true)).child(box_node(RenderSizedBox::new(
-                Some(CLIPPED_ITEM.width()),
-                Some(PINNED_HEADER),
-            ))),
+            box_node(Mounted::new(RenderIgnorePointer::new(true))).child(box_node(
+                RenderSizedBox::new(Some(CLIPPED_ITEM.width()), Some(PINNED_HEADER)),
+            )),
         );
         let clip = sliver_node(RenderSliverClipRRect::new())
             .label("clip")
@@ -1537,21 +1644,13 @@ pub(super) fn harness_a_carousel_paints_its_largest_mask_last() {
     );
 }
 
-/// A grid delegate whose layout has no column: `SliverGridLayout`'s offsets
-/// divide by the column count, so the grid's own layout panics.
+/// A grid delegate that panics, so the grid's own layout does.
 #[derive(Debug)]
-struct NoColumns;
+struct PanickingDelegate;
 
-impl SliverGridDelegate for NoColumns {
+impl SliverGridDelegate for PanickingDelegate {
     fn layout(&self, _constraints: SliverConstraints) -> SliverGridLayout {
-        SliverGridLayout {
-            cross_axis_count: 0,
-            main_axis_stride: 50.0,
-            cross_axis_stride: 50.0,
-            child_main_axis_extent: 50.0,
-            child_cross_axis_extent: 50.0,
-            reverse_cross_axis: false,
-        }
+        panic!("deliberate test failure in the grid delegate")
     }
 
     fn should_relayout(&self, _old_delegate: &dyn SliverGridDelegate) -> bool {
@@ -1564,7 +1663,7 @@ impl SliverGridDelegate for NoColumns {
 /// succeeds, and the frame that contains a panic publishes nothing. The
 /// failing child is laid out after `target`, which the last good layout
 /// showed and the failed one laid out again. Only the grid's own layout can
-/// panic through its public API, by a delegate with no column; a child whose
+/// panic through its public API, by a delegate that panics; a child whose
 /// layout panics is contained by the walk, which hands the sliver a stand-in.
 /// A later pass that skips the poisoned grid serves the viewport the grid's
 /// last committed geometry: the sliver after it keeps its place, and the band
@@ -1665,7 +1764,7 @@ pub(super) fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
             let after = run.id("after");
             let after_at = rect_in_root(&run, "after");
             run.update::<RenderSliverGrid>(id, |grid| {
-                let _impact = grid.set_grid_delegate(Rc::new(NoColumns));
+                let _impact = grid.set_grid_delegate(Rc::new(PanickingDelegate));
             });
             let _frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
             shows_nothing(&run, "after a layout that panics");
@@ -2138,8 +2237,11 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
         // A scrollable answers `ScrollIntoView` above its viewport, which
         // keeps a laid-out row past the cache addressable.
         let mut revealing = SemanticsConfiguration::new();
-        revealing.add_action(SemanticsAction::ScrollIntoView, Rc::new(|_| {}));
-        let scrollable = box_node(RenderSemanticsAnnotations::from_configuration(revealing))
+        revealing.add_action(
+            SemanticsAction::ScrollIntoView,
+            SemanticsActionHandler::new(|_| {}),
+        );
+        let scrollable = annotated(RenderSemanticsAnnotations::from_configuration(revealing))
             .child(viewport_with_scroll(0.0, sliver.mount(count, pins)));
         let mut run = RenderTester::mount(scrollable)
             .with_size(Size::new(300.0, 100.0))
@@ -2403,7 +2505,7 @@ pub(super) fn harness_overflow_clip_publishes_what_a_clip_rect_publishes() {
             );
             let reference = mount(
                 host,
-                box_node(RenderClipRect::new(Clip::HardEdge))
+                box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
                     .child((object.over)(Clip::None, content(leaf_of(TARGET)))),
             );
             assert_eq!(

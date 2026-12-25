@@ -5,8 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_platform::text::store::{
-    CompositionEnd, LockGrant, LockOutcome, LockTiming, SelectionUi, TextStore, TextStoreHost,
-    TextStoreHostError,
+    CompositionEnd, SelectionUi, TextStore, TextStoreHost, TextStoreHostError,
 };
 use flui_platform::{Unsupported, UnsupportedReason};
 
@@ -143,14 +142,14 @@ impl TextStoreHost for RecordingTextStoreHost {
         if !focused {
             return Err(TextStoreHostError::NotFocused);
         }
-        let grant = LockGrant::read_write(|session| {
+        let committed = store.edit_now(|session| {
             if session.composition().is_some() {
                 let _ = session.set_composition(None);
             }
         });
-        Ok(match store.request_lock(grant, LockTiming::Sync) {
-            Ok(LockOutcome::Granted) => CompositionEnd::Committed,
-            _ => CompositionEnd::Abandoned,
+        Ok(match committed {
+            Ok(()) => CompositionEnd::Committed,
+            Err(_) => CompositionEnd::Abandoned,
         })
     }
 

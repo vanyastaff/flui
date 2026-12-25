@@ -2,6 +2,9 @@
 
 - **Status:** Accepted (2026-09-03)
 - **Date:** 2026-09-03
+- **Revised:** 2026-12-23 (§2 and §5: a lazy child's render object is created by its first build and not
+  by its mount, [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md);
+  an element without a render id is a normal state)
 - **Related:** [ADR-0050](ADR-0050-global-key-identity-and-frame-reservations.md) (GlobalKey identity and the duplicate verdict), [ADR-0051](ADR-0051-anchor-stationary-scroll-correction.md), [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md), [ADR-0053](ADR-0053-one-lazy-child-lifecycle-for-multi-box-slivers.md); issue #530
 
 *A lazy sliver's resident children are reconciled against a changed data
@@ -57,37 +60,40 @@ laid out.
    matches at all). A move out of the band without the callback loses state,
    as in Flutter; that limit is documented on the API.
 2. **Relocation is one tree operation** (`ElementTree::relocate_sparse_child`):
-   the slot is written first, the inherited `sliver_slot` is re-derived down the
-   composite chain, then the render descendants are re-stamped in place — so a
-   later `set_state` inside a moved item mounts its render child under the new
-   index. The band walk's uniqueness `debug_assert!` guards the invariant.
+   the slot is written first, then the render descendants are re-stamped in
+   place. A render object created later inside a moved item reads the slot from
+   the tree (`ElementTree::render_place`), so it takes the new index. The band
+   walk's uniqueness `debug_assert!` guards the invariant.
 3. **The wrapper's key is salted** (`SaltedKey`): equal only to another salt of
    an equal item key, hashed apart, never `is_global_key`. A delegate's
    `find_index_by_key` sees the item's own key through `SaltedKey::unsalt`.
-4. **Per-item recovery** (`build_item_or_error`): every builder call — for a
+4. **Per-item recovery** (`build_item_or_report`): every builder call (for a
    requested index, for a reconciled index, and the `find_index_by_key`
-   callback — runs under `catch_unwind`; a panic yields the registered error
+   callback) runs contained; a panic yields the registered error
    view for that index only, unkeyed (so it can never claim a user's keyed
-   item), updating in place while the panic persists. `ErrorView` is a render
+   item), updating in place while the panic persists. A list inside an error
+   view gets none: the panic goes on and the error view leaves (ADR-0494).
+   `ErrorView` is a render
    view over `RenderErrorBox`, which fills a bounded axis and takes a finite
    fallback row on an unbounded one (Flutter's `100000 × 100000` would swallow
    a scroll extent), paints the message in debug builds only, and reports it to
    diagnostics in every build.
 5. **The boundary covers the item's mount and update, not just its builder.**
-   `build_item_or_error` sees only the call that produces the *view*; the
-   panic an item can still throw is in its own `View::create_render_object`
-   (which `ElementTree::insert` reaches through `RenderBehavior::on_mount`) or
-   `update_render_object` (through `on_update`). Both call sites in
-   `SparseChildren` bound them the same way and substitute the same error view
-   at the same index.
+   `build_item_or_report` sees only the call that produces the *view*; the
+   panics an item can still throw are in its own `View::create_element`, which
+   `ElementTree::insert` calls, and in the hooks its update and its builds run
+   (`create_render_object` and `update_render_object` among them, ADR-0494).
+   Both call sites in `SparseChildren` bound the mount and the update, the
+   build pass bounds a build (`replace_failed_resident`), and all of them
+   substitute the same error view at the same index.
 
-   Recovery differs by what the failure left behind, which is why
-   `ElementTree::insert_reporting_child` reports an `InsertedChild` rather
-   than a bare id. A **minted** node — the ordinary fresh mount — is in the
-   slab and parented but announced nowhere: `insert` emits the `Mount` event,
-   registers the `GlobalKey` and applies ancestor parent-data only *after*
-   `mount`, and never writes the parent's `child_ids` at all. So the report is
-   the only handle to it, and `discard_unannounced` retires it — a
+   What the failure left in the tree is the insert's to take out again
+   (`ElementTree::withdraw_insert`), so its caller has nothing to undo, and it
+   differs by how the child got there (`InsertedChild`). A **minted** node, the
+   ordinary fresh mount, is in the slab and parented but announced nowhere:
+   `insert` emits the `Mount` event and tells the observer as its last step,
+   and never writes the parent's `child_ids` at all. `discard_unannounced`
+   retires it: a
    `remove_finalized` with the unmount observation suppressed, since
    announcing the removal of a node no observer saw mount would break
    ADR-0040's causal ordering. A **retaken** one differs in every respect: the
@@ -109,11 +115,10 @@ laid out.
    reports, and substitutes nothing — so a single bad item takes its
    neighbours with it, while a bad *builder* one line away is recovered per
    item by `_createErrorWidget`. FLUI gives both stages the same per-item
-   containment. What it does not claim to make recoverable is a panic from
-   inside `on_mount`'s `with_mut` (render-tree adoption, the sliver-index
-   stamp): those are FLUI-internal `BUG:` paths, and one would strand a render
-   node. The user-code case this exists for cannot reach them —
-   `create_render_object` runs before that `with_mut`.
+   containment. A panic from the insertion of the created object into the render
+   tree (a `BUG:` path, the object's own `attach`, or the wake of the host the
+   insertion sends) is contained with `create_render_object`: the insertion takes
+   the node out again before the panic leaves it.
 
 6. **A losing list forgets a grafted child** (`ChildManager::forget_child`,
    driven from the active `GlobalKey` retake): its bookkeeping drops the
@@ -130,9 +135,9 @@ laid out.
 - `RenderErrorBox` joins the render-object catalog (harness-tested).
   `ErrorElement` and `ElementKind::Error` are gone: an error view is an
   ordinary render element. A render element mounted without a `PipelineOwner`
-  (a render-less unit-test tree) now treats `update` as a no-op; the two
-  half-states (owner without render id, render id without owner) stay `BUG:`
-  panics.
+  (a render-less unit-test tree) treats `update` as a no-op, and so does one
+  that has not been built yet, whose first build creates the render object from
+  the view it holds then. A render id without an owner is a `BUG:` panic.
 - **Recorded divergences.** `_replaceMovedChildren` (Flutter: `SliverList`
   only) is effectively always on: a moved keyed resident's old index is rebuilt
   because every keyed resident's index is; the extra build is evicted by the

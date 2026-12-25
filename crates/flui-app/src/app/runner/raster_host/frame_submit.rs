@@ -36,6 +36,7 @@ impl RasterHost {
         };
         if let Some(slot) = placed.slots.get_mut(&address) {
             slot.last_counters = None;
+            slot.last_fault = None;
         }
         // A dead executor takes no frame (ADR-0305 §9): the frame is finished
         // as far as the window can tell, and commits, so input and the agent
@@ -51,6 +52,7 @@ impl RasterHost {
             }
             return SubmitVerdict::NoPresent;
         }
+        Self::flush_programs_for_slot(placed, &self.programs, address, &mut self.deferred_panic);
         let Some(generation) = Self::configure(placed, address, surface) else {
             // Past the device's limit, a retry is refused the same way.
             // Otherwise (a zero size, no surface yet) nothing is drawn until
@@ -93,8 +95,12 @@ impl RasterHost {
         }
         let shown = publication.scene.id();
         let cadence = publication.cadence;
+        let keep_image = slot.owes_kept_image();
         let mut snapshot =
             SceneSnapshot::from_version(stamp, publication.base, damage, publication.scene);
+        if keep_image {
+            snapshot = snapshot.keep_image(true);
+        }
         // The cadence the presentation stated with the frame: the executor samples the frame's
         // tracks on it and draws them again at each later tick (ADR-0439 §3).
         if let Some(cadence) = cadence {
@@ -104,6 +110,12 @@ impl RasterHost {
             snapshot = snapshot.textures(updates);
         }
         let id = slot.slot;
+        // Told before the thread can present the frame. One the send refuses is
+        // over with the wake, which leaves none on the thread.
+        let threaded = placed.executor.inline().is_none();
+        if threaded {
+            slot.surface_target.frame_sent_notify(stamp);
+        }
         let receipt = match placed
             .sender
             .send(RasterCommand::Frame { slot: id, snapshot })
@@ -119,13 +131,16 @@ impl RasterHost {
                 return SubmitVerdict::Failed;
             }
         };
+        if keep_image {
+            slot.kept_image_submitted(epoch);
+        }
         let frame = PendingFrame {
             epoch,
             shown,
             key,
             tainted: false,
         };
-        if placed.executor.inline().is_none() {
+        if threaded {
             return Self::queue(placed, address, frame, receipt);
         }
         // The turn runs code that is not ours; its settlements are drained
@@ -141,6 +156,8 @@ impl RasterHost {
             .find(|settlement| settlement.epoch == epoch);
         let settled = settled_outcome.map(|settlement| settlement.status);
         let counters = settled_outcome.and_then(|settlement| settlement.counters);
+        let fault = settled_outcome.and_then(|settlement| settlement.fault);
+        let grant = settled_outcome.and_then(|settlement| settlement.grant);
         let Some(verdict) = Self::settle_one(placed, address, frame, settled, turned) else {
             let slot = placed
                 .slots
@@ -153,6 +170,25 @@ impl RasterHost {
         };
         if let Some(slot) = placed.slots.get_mut(&address) {
             slot.last_counters = counters;
+            slot.last_fault = fault;
+            if grant.is_some() {
+                slot.present_grant = grant;
+            }
+        }
+        Self::drain_snapshots_for(
+            placed,
+            address,
+            &mut self.snapshot_deliveries,
+            &mut self.snapshot_redraws,
+        );
+        if verdict == SubmitVerdict::Presented {
+            Self::after_presented_for_snapshots(
+                placed,
+                address,
+                epoch,
+                &mut self.snapshot_deliveries,
+                &mut self.snapshot_redraws,
+            );
         }
         verdict
     }
@@ -174,15 +210,14 @@ impl RasterHost {
         let verdict = match receipt {
             SendOutcome::Replaced(replaced) => {
                 // The replacement inherits the replaced frame's taint, as it
-                // inherits its damage.
-                if slot
-                    .pending
-                    .iter()
-                    .any(|held| held.epoch == replaced && held.tainted)
-                {
-                    frame.tainted = true;
+                // inherits its damage, and presents in its place.
+                if let Some(at) = slot.pending.iter().position(|held| held.epoch == replaced) {
+                    let held = slot.pending.remove(at);
+                    frame.tainted |= held.tainted;
+                    let ended = FrameStamp::new(address, replaced, held.key.generation);
+                    let ended = flui_platform::SettledFrames::Undrawn(ended);
+                    slot.surface_target.frames_settled_notify(ended);
                 }
-                slot.pending.retain(|held| held.epoch != replaced);
                 SubmitVerdict::QueuedReplacing(replaced)
             }
             SendOutcome::Accepted | SendOutcome::Configured(_) | SendOutcome::Unconfigured => {
@@ -344,6 +379,7 @@ impl RasterHost {
         // base either (after a panicked render, whose next frame the executor
         // draws in full anyway, that costs one more full frame).
         let mut torn = false;
+        let mut presented: Option<FrameEpoch> = None;
         for settlement in &settlements {
             torn |= settlement.panicked;
             let Some(slot) = placed.slots.get_mut(&address) else {
@@ -364,6 +400,9 @@ impl RasterHost {
                 continue;
             };
             let frame = slot.pending.remove(at);
+            if settlement.grant.is_some() {
+                slot.present_grant = settlement.grant;
+            }
             let forget = frame.tainted || torn;
             let verdict = Self::settle_one(
                 placed,
@@ -386,9 +425,13 @@ impl RasterHost {
             } else {
                 verdict
             };
+            if verdict == SubmitVerdict::Presented {
+                presented = presented.max(Some(settlement.epoch));
+            }
             into.push(
                 flui_runtime::sink::FrameSettlement::new(address, settlement.epoch, verdict)
-                    .counters(settlement.counters),
+                    .counters(settlement.counters)
+                    .fault(settlement.fault),
             );
         }
         // A dead executor's frames still held never settle, or settle only
@@ -417,11 +460,66 @@ impl RasterHost {
         if panicked && let Some(slot) = placed.slots.get_mut(&address) {
             slot.base.forget();
         }
+        Self::drain_snapshots_for(
+            placed,
+            address,
+            &mut self.snapshot_deliveries,
+            &mut self.snapshot_redraws,
+        );
+        if let Some(presented) = presented {
+            Self::after_presented_for_snapshots(
+                placed,
+                address,
+                presented,
+                &mut self.snapshot_deliveries,
+                &mut self.snapshot_redraws,
+            );
+        }
         placed.settlements = settlements;
     }
 
+    /// Drain late GPU fault answers for already-settled frames of `address`'s
+    /// slot into `into` (browser WebGPU error scopes, ADR-0460 §1, §2).
+    ///
+    /// On an inline executor, turns the executor first when late scope answers
+    /// are waiting so ready events move into the slot's record before the
+    /// drain; when a fault drained, forgets the slot's base so the recovery
+    /// frame draws in full.
+    pub(crate) fn drain_late_faults(
+        &mut self,
+        address: PresentationAddress,
+        into: &mut Vec<flui_engine::executor::LateFrameFault>,
+    ) {
+        let Some(placed) = self.placed.as_mut() else {
+            return;
+        };
+        if placed.executor.inline().is_some() && placed.sender.has_pending_late_answers() {
+            let _turned = Self::turn_for(placed, address);
+        }
+        let Some(id) = placed.slots.get(&address).map(|slot| slot.slot) else {
+            return;
+        };
+        let before = into.len();
+        let _drained = placed.sender.drain_late_faults(id, into);
+        if into.len() == before {
+            return;
+        }
+        let is_inline = placed.executor.inline().is_some();
+        let painters = placed.sender.device().painter_epoch;
+        let failure = (!is_inline)
+            .then(|| placed.sender.take_failure(id))
+            .flatten();
+        if let Some(slot) = placed.slots.get_mut(&address) {
+            slot.base.forget();
+            if failure.is_some() {
+                let _turned = Self::hold_slot_failure(slot, failure, FirstPanic::new(), painters);
+            }
+        }
+    }
+
     /// Move the GPU times the executor holds for `address`'s slot into
-    /// `into` (ADR-0388); a window with no slot has none.
+    /// `into` (ADR-0388), and tell the window of them
+    /// (`SurfaceTarget::frame_gpu_time_notify`); a window with no slot has none.
     pub(super) fn drain_gpu_times(
         &self,
         address: PresentationAddress,
@@ -431,7 +529,24 @@ impl RasterHost {
             return;
         };
         if let Some(slot) = placed.slots.get(&address) {
+            let held = into.len();
             let _drained = placed.sender.drain_gpu_times(slot.slot, into);
+            for time in &into[held..] {
+                slot.surface_target.frame_gpu_time_notify(*time);
+            }
+        }
+    }
+
+    /// The ticks `address`'s window drew its motion tracks at, over every slot it had.
+    pub(super) fn track_ticks(
+        &self,
+        address: PresentationAddress,
+    ) -> Option<flui_layer::TrackTicks> {
+        let placed = self.placed.as_ref();
+        let slot = placed.and_then(|placed| Some((placed.slots.get(&address)?, &placed.sender)));
+        match slot {
+            Some((slot, sender)) => Some(slot.track_ticks(sender)),
+            None => self.carried.get(&address).map(|carried| carried.ticks),
         }
     }
 
@@ -446,6 +561,15 @@ impl RasterHost {
         placed.sender.take_track_settled(slot.slot)
     }
 
+    /// Take the executor's report that a tick of `address`'s scene could not be drawn, so its
+    /// tracks move on with the window's next frame alone (ADR-0439 §3), once.
+    pub(super) fn take_tracks_cut(&self, address: PresentationAddress) -> bool {
+        self.placed.as_ref().is_some_and(|placed| {
+            let slot = placed.slots.get(&address);
+            slot.is_some_and(|slot| placed.sender.take_tracks_cut(slot.slot))
+        })
+    }
+
     /// Take the raster counters of `address`'s last inline frame, if any.
     pub(super) fn take_last_counters(
         &mut self,
@@ -456,6 +580,53 @@ impl RasterHost {
             .slots
             .get_mut(&address)?
             .last_counters
+            .take()
+    }
+
+    /// What `address`'s last presented frame was presented with (ADR-0462
+    /// §3); `None` for a window with no slot or that presented no frame yet.
+    pub(crate) fn present_grant(
+        &self,
+        address: PresentationAddress,
+    ) -> Option<flui_engine::PresentGrant> {
+        self.placed.as_ref()?.slots.get(&address)?.present_grant
+    }
+
+    /// Whether the host paces `address`'s frames by the refresh period
+    /// (ADR-0462 §2): the display paces its surface and its last frame
+    /// presented in a mode whose present does not wait for the refresh
+    /// (`Mailbox`, `Immediate`). A compositor-paced window is paced by the
+    /// compositor's frame callback, and a window that presented nothing yet
+    /// by its present, as under `Fifo`.
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(crate) fn paces_by_refresh(&self, address: PresentationAddress) -> bool {
+        let Some(slot) = self
+            .placed
+            .as_ref()
+            .and_then(|placed| placed.slots.get(&address))
+        else {
+            return false;
+        };
+        slot.pacing == flui_platform::FramePacing::Display
+            && slot
+                .present_grant
+                .is_some_and(|grant| !grant.mode.waits_for_refresh())
+    }
+
+    /// What the GPU refused of `address`'s last inline frame, taken once.
+    pub(super) fn take_last_fault(
+        &mut self,
+        address: PresentationAddress,
+    ) -> Option<flui_foundation::GpuFault> {
+        self.placed
+            .as_mut()?
+            .slots
+            .get_mut(&address)?
+            .last_fault
             .take()
     }
 
@@ -518,7 +689,10 @@ impl RasterHost {
     /// a raster thread: every frame it delivered has presented or never will,
     /// which its host is told (`SurfaceTarget::frames_settled_notify`).
     #[cfg_attr(
-        any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+        any(
+            target_arch = "wasm32",
+            all(not(test), any(target_os = "android", target_os = "ios"))
+        ),
         expect(dead_code, reason = "only the desktop loop turns a raster thread")
     )]
     pub(crate) fn settled_target(

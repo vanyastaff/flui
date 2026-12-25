@@ -17,11 +17,17 @@ use std::{
 use flui_foundation::RenderId;
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::inspect::{SnapshotError, SnapshotNode, SnapshotQuery};
+use flui_foundation::panic::FirstPanic;
 
 use flui_layer::LayerLink;
 use flui_scheduler::PostFrameHandle;
 
-use super::{LeaderWatch, LeaderWatches, PipelineOwner};
+use crate::protocol::Protocol;
+use crate::storage::RenderNode;
+use crate::traits::RenderObject;
+
+use super::removed_nodes::RemovedNodes;
+use super::{InsertedRenderObject, LeaderWatch, LeaderWatches, PipelineOwner};
 
 /// Owner-local shared handle to one presentation's [`PipelineOwner`].
 ///
@@ -361,48 +367,95 @@ impl PipelineCell {
         Some(impact)
     }
 
+    /// [`PipelineOwner::insert`] on this owner, which answers a panic of the
+    /// visual-update callback beside the id.
+    ///
+    /// # Panics
+    ///
+    /// Resumes a panic of the render object's `attach`. The node has left the
+    /// tree by then, and is dropped outside this cell's borrow, as a removed
+    /// one is.
+    pub fn insert<P>(&self, render_object: Box<dyn RenderObject<P>>) -> InsertedRenderObject
+    where
+        P: Protocol,
+        RenderNode: From<Box<dyn RenderObject<P>>>,
+    {
+        self.with_mut(|owner| owner.try_insert_node(render_object.into()))
+            .unwrap_or_else(|removed| removed.refuse())
+    }
+
+    /// [`PipelineOwner::insert_child_render_object`] on this owner, which
+    /// answers a panic of the visual-update callback beside the id.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::insert`].
+    #[must_use = "`None` means the parent is gone and the render object was dropped"]
+    pub fn insert_child_render_object<P>(
+        &self,
+        parent: RenderId,
+        render_object: Box<dyn RenderObject<P>>,
+    ) -> Option<InsertedRenderObject>
+    where
+        P: Protocol,
+        RenderNode: From<Box<dyn RenderObject<P>>>,
+    {
+        self.with_mut(|owner| owner.try_insert_child_node(parent, render_object.into()))
+            .unwrap_or_else(|removed| removed.refuse())
+    }
+
     /// Removes the render subtree rooted at `id` and drops the removed render
     /// objects outside this cell's borrow, so their `Drop` implementations
     /// (and any delegates they own) can read the pipeline cleanly.
     #[must_use]
     pub fn remove_render_object(&self, id: flui_foundation::RenderId) -> usize {
-        let mut removed_nodes = self.with_mut(|owner| owner.take_removed_render_object(id));
-        let count = removed_nodes.len();
-        removed_nodes.clear();
-        if removed_nodes.capacity() > 0 {
-            self.with_mut(|owner| owner.restore_removed_nodes_buffer(removed_nodes));
-        }
+        let removed = self.with_mut(|owner| owner.take_removed_render_object(id));
+        let count = removed.count();
+        self.destroy(removed);
         count
+    }
+
+    /// Drops the nodes of a removal outside this cell's borrow and gives the
+    /// owner their buffer back.
+    fn destroy(&self, removed: RemovedNodes) {
+        let room = removed.destroy();
+        if room.capacity() > 0 {
+            self.with_mut(|owner| owner.keep_removal_room(room));
+        }
     }
 
     /// Runs `f`, during which every
     /// [`remove_render_object`](PipelineOwner::remove_render_object) of a
     /// child of `parent` on this owner removes its subtree but leaves the
-    /// stale id in `parent`'s child list; when `f` returns, that list is
+    /// stale id in `parent`'s child list; once `f` ends, that list is
     /// compacted once and `parent` marked. A reconcile that drops `k` of a
     /// parent's `n` children pays `O(n + k)` for the list instead of `O(k·n)`.
     /// A removal under any other parent writes its list at once.
     ///
-    /// Until `f` returns `parent`'s list may name a removed node, which a
+    /// Until `f` ends `parent`'s list may name a removed node, which a
     /// walk of the list must skip (`RenderTree::get` misses it). A batch for
     /// the same parent nests, and the outermost compacts; one for another
     /// parent while a batch is open, or one opened while the owner is checked
-    /// out (a build during layout), runs `f` unbatched. If `f` unwinds, the
-    /// batch stays open and the next
-    /// [`layout_pass`](PipelineOwner::layout_pass) closes it first, so no
-    /// frame lays out a list that names a removed node: correctness needs no
-    /// destructor.
+    /// out (a build during layout), runs `f` unbatched.
+    ///
+    /// # Panics
+    ///
+    /// Resumes a panic of `f` after the batch has ended, so what `f` removed
+    /// before it is compacted, marked and woken for.
     pub fn with_batched_removals<R>(&self, parent: RenderId, f: impl FnOnce() -> R) -> R {
         let opened = self
             .0
             .owner
             .try_borrow_mut()
             .is_ok_and(|mut owner| owner.begin_removal_batch(parent));
-        let result = f();
-        if opened {
-            self.with_mut(PipelineOwner::end_removal_batch);
+        if !opened {
+            return f();
         }
-        result
+        let mut first = FirstPanic::new();
+        let result = first.contain(f);
+        first.contain(|| self.with_mut(PipelineOwner::end_removal_batch));
+        first.resume();
+        result.expect("BUG: a batch that did not finish holds its panic")
     }
 
     /// Runs `f`, the unmount of a subtree of elements whose render objects on
@@ -411,15 +464,14 @@ impl PipelineCell {
     /// member whose parent is a member leaves it in place, and the parent's
     /// removal takes it out with the rest of its subtree: a row of `k` render
     /// nodes leaves the tree once, not `k` times. When `f` returns, any member
-    /// still in the tree is removed, and `members` is handed back empty with
-    /// its capacity, for the next teardown to fill.
+    /// still in the tree is removed.
     ///
     /// Each member's own element must unmount within `f`, deepest first, so
     /// a member's parent is removed after the member's element let it go. A
     /// teardown opened while one is open, or while the owner is checked out,
     /// runs `f` without one. If `f` unwinds, the teardown closes without
     /// removing: the members left belong to elements that did not finish.
-    pub fn with_teardown<R>(&self, members: &mut Vec<RenderId>, f: impl FnOnce() -> R) -> R {
+    pub fn with_teardown<R>(&self, members: &[RenderId], f: impl FnOnce() -> R) -> R {
         /// Closes the teardown on an unwind; after `end_teardown` it finds
         /// none open.
         struct Abandon<'c>(&'c PipelineCell);
@@ -431,20 +483,19 @@ impl PipelineCell {
             }
         }
 
-        let lent = std::mem::take(members);
-        let opened = match self.0.owner.try_borrow_mut() {
-            Ok(mut owner) => owner.begin_teardown(lent),
-            Err(_) => Err(lent),
-        };
-        if let Err(unopened) = opened {
-            *members = unopened;
-            members.clear();
+        let opened = self
+            .0
+            .owner
+            .try_borrow_mut()
+            .is_ok_and(|mut owner| owner.begin_teardown(members));
+        if !opened {
             return f();
         }
         let abandon = Abandon(self);
         let result = f();
-        *members = self.with_mut(PipelineOwner::end_teardown);
+        let removed = self.with_mut(PipelineOwner::end_teardown);
         drop(abandon);
+        self.destroy(removed);
         result
     }
 
@@ -460,7 +511,7 @@ impl PipelineCell {
     }
 
     /// Runs one frame of the owner: layout of whatever is dirty,
-    /// compositing, paint and semantics
+    /// paint and semantics
     /// ([`PipelineOwner::run_frame`]). The owner stays in this cell
     /// on every exit: success, error, and a panic that unwinds out of a phase
     /// (a `tracing` subscriber, a visual-update callback), which resumes only
@@ -510,7 +561,7 @@ impl PipelineCell {
     }
 
     /// Drains the dirty channel and lays out whatever is dirty, without
-    /// compositing, painting or assembling semantics: one pass of the
+    /// painting or assembling semantics: one pass of the
     /// build-during-layout fixpoint (ADR-0017). As with [`Self::run_frame`],
     /// the owner stays in this cell on every exit, an unwind included.
     ///
@@ -676,7 +727,7 @@ mod tests {
     // `BuildOwner::run_frame_with_layout_builders` uses
     // (`flui-view/src/owner/layout_builder.rs`) is `PipelineCell::run_layout`
     // then `PipelineCell::run_frame`, both running the owner in place (layout
-    // -> compositing -> paint -> semantics, every node entered for real inside
+    // -> paint -> semantics, every node entered for real inside
     // `layout_dirty_root`), so miri interprets the whole frame through the
     // checkout seam, not just the raw `layout_dirty_root` call the older
     // `subtree_arena` walks use.
