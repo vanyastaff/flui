@@ -11,8 +11,8 @@
 
 ### Changed
 
-- **`flui-painting`**: `TextStyle::fill`, a `TextFill`, takes the place of `TextStyle::color`. A literal writes
-  `fill: Some(TextFill::Color(color))`, `with_color` is as it was, and a reader of one colour asks `TextFill::flat`.
+- **`flui-painting`**: `TextStyle::fill`, a `TextFill`, takes the place of `TextStyle::color`. `with_color` is
+  as it was, and a reader of one colour asks `TextFill::flat`.
   With the `serde` feature a style is written with `fill` too, and a `color` written before is not read.
 - **`flui-painting`**: `DrawOp::Paragraph` carries a `GlyphFill` where it carried a colour, `ShapedRun::fill` takes the
   place of `ShapedRun::color`, and `glyphs::PlacedGlyph` has no `color`: a glyph has the fill of its run.

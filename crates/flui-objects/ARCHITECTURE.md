@@ -141,6 +141,9 @@ unchanged text geometry.
 
 ### A paragraph's links are parts of its hit and nodes of their own
 
+A paragraph keeps its links and its selection in one `Interaction`, made by the first setter
+that gives it one, since most text has neither.
+
 A span's link and cursor cover its children unless a child sets its own.
 `RenderParagraph` cuts its text into runs where either changes and answers a
 pointer from the layout it committed, so it follows the text scale (ADR-0183):

@@ -18,10 +18,7 @@ const SIZE: f64 = 32.0;
 const EPS: f64 = 1e-3;
 
 fn style() -> TextStyle {
-    TextStyle {
-        font_size: Some(SIZE),
-        ..TextStyle::default()
-    }
+    TextStyle::new().with_font_size(SIZE)
 }
 
 fn painter(text: &str, direction: TextDirection) -> TextPainter {
@@ -568,11 +565,9 @@ pub(crate) fn a_lam_alef_ligature_is_one_glyph_and_two_caret_stops() {
         .expect("the probe face loads");
     // Alef, lam, alef, seen, meem: bytes 0, 2, 4, 6 and 8.
     let text = "\u{0627}\u{0644}\u{0627}\u{0633}\u{0645}";
-    let style = TextStyle {
-        font_family: Some("FLUI Probe Arabic".into()),
-        font_size: Some(SIZE),
-        ..TextStyle::default()
-    };
+    let style = TextStyle::new()
+        .with_font_family("FLUI Probe Arabic")
+        .with_font_size(SIZE);
     let mut painter = TextPainter::new()
         .with_text(TextSpan::styled(text, style))
         .with_text_direction(TextDirection::Rtl);

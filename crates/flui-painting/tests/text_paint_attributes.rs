@@ -102,15 +102,10 @@ pub(crate) fn span_shadows_and_backgrounds_reach_the_display_list() {
     let fonts = FontCollection::new();
     let near = Shadow::new(Color::RED, Offset::new(2.0, 3.0), 4.0);
     let sharp = Shadow::new(Color::BLUE, Offset::new(-1.0, 0.0), 0.0);
-    let cast = TextStyle {
-        background_color: Some(Color::YELLOW),
-        shadows: Some([near, sharp].into()),
-        ..base()
-    };
-    let paint_only = TextStyle {
-        background_color: Some(Color::GREEN),
-        ..base()
-    };
+    let cast = base()
+        .with_background_color(Color::YELLOW)
+        .with_shadows(Arc::<[_]>::from([near, sharp]));
+    let paint_only = base().with_background_color(Color::GREEN);
     let text = TextSpan::new("")
         .with_child(TextSpan::styled("AB", cast))
         .with_child(TextSpan::styled("CD", paint_only))
@@ -191,10 +186,7 @@ pub(crate) fn span_shadows_and_backgrounds_reach_the_display_list() {
 pub(crate) fn a_shadow_only_change_repaints_without_relayout() {
     let fonts = FontCollection::new();
     let red = Shadow::new(Color::RED, Offset::new(1.0, 1.0), 2.0);
-    let yellow = TextStyle {
-        background_color: Some(Color::YELLOW),
-        ..base()
-    };
+    let yellow = base().with_background_color(Color::YELLOW);
     let root = |style: TextStyle| TextSpan::styled("Shadow", style);
     let child =
         |style: TextStyle| TextSpan::new("Text ").with_child(TextSpan::styled("Shadow", style));
@@ -254,13 +246,7 @@ pub(crate) fn refused_shadows_are_dropped_and_the_rest_painted() {
         Shadow::new(Color::GREEN, at, 1e9),
         Shadow::new(Color::BLUE, at, 2.0),
     ];
-    let text = TextSpan::styled(
-        "Refused",
-        TextStyle {
-            shadows: Some(list.into()),
-            ..base()
-        },
-    );
+    let text = TextSpan::styled("Refused", base().with_shadows(Arc::<[_]>::from(list)));
     let painter = laid_out(&fonts, TextPainter::new().with_text(text), 400.0);
     let recorded = painted(&painter);
     assert_eq!(
@@ -411,11 +397,9 @@ pub(crate) fn synthetic_bold_adds_the_weight_the_face_lacks() {
         .register_font(include_bytes!("../assets/fonts/probe-variable-wght.ttf"))
         .expect("the generated variable face loads");
     let added = |family: Option<&str>, text: &str, weight: FontWeight| -> Vec<u16> {
-        let style = TextStyle {
-            font_family: family.map(Into::into),
-            font_weight: Some(weight),
-            ..base()
-        };
+        let style = base()
+            .with_font_family_or_inherit(family.map(Into::into))
+            .with_font_weight(weight);
         let painter = laid_out(
             &fonts,
             TextPainter::new().with_text(TextSpan::styled(text, style)),
@@ -462,11 +446,7 @@ pub(crate) fn synthetic_bold_advances_each_cluster_by_its_growth() {
     let span = |text: &str, weight: FontWeight, spacing: Option<f64>| {
         TextSpan::styled(
             text,
-            TextStyle {
-                font_weight: Some(weight),
-                letter_spacing: spacing,
-                ..base()
-            },
+            base().with_font_weight(weight).with_letter_spacing(spacing),
         )
     };
     let width = |spans: Vec<TextSpan>| {
@@ -531,11 +511,9 @@ pub(crate) fn synthetic_bold_advances_each_cluster_by_its_growth() {
         "the bold's advance keeps the fi ligature"
     );
     let no_liga = TextSpan::with_children(vec![TextSpan::new("fi")]).with_style(
-        TextStyle {
-            font_weight: Some(FontWeight::W700),
-            ..base()
-        }
-        .with_font_feature(FontFeature::disable(OpenTypeTag::new(*b"liga"))),
+        base()
+            .with_font_weight(FontWeight::W700)
+            .with_font_feature(FontFeature::disable(OpenTypeTag::new(*b"liga"))),
     );
     let painter = laid_out(&fonts, TextPainter::new().with_text(no_liga), f64::INFINITY);
     assert_eq!(
@@ -551,13 +529,8 @@ pub(crate) fn synthetic_bold_advances_each_cluster_by_its_growth() {
     // spacing of children that set none.
     let rooted = |weight: FontWeight| {
         width(vec![
-            TextSpan::with_children(vec![TextSpan::new("Ham"), TextSpan::new("burg")]).with_style(
-                TextStyle {
-                    font_weight: Some(weight),
-                    letter_spacing: Some(1.5),
-                    ..base()
-                },
-            ),
+            TextSpan::with_children(vec![TextSpan::new("Ham"), TextSpan::new("burg")])
+                .with_style(base().with_font_weight(weight).with_letter_spacing(1.5)),
         ])
     };
     let measured = rooted(FontWeight::W700) - rooted(FontWeight::W400);
@@ -617,11 +590,9 @@ pub(crate) fn a_face_with_no_css_weight_class_is_not_emboldened() {
     fonts
         .register_font(bytes)
         .expect("the probe face with a patched weight class loads");
-    let style = TextStyle {
-        font_family: Some("FLUI Probe Sans".into()),
-        font_weight: Some(FontWeight::W700),
-        ..base()
-    };
+    let style = base()
+        .with_font_family("FLUI Probe Sans")
+        .with_font_weight(FontWeight::W700);
     let painter = laid_out(
         &fonts,
         TextPainter::new().with_text(TextSpan::styled("A", style)),

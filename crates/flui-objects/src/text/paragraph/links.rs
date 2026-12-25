@@ -186,7 +186,7 @@ pub(super) struct SpanRun {
 }
 
 /// A paragraph's text, cut where its link or its cursor changes.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct SpanRuns {
     runs: Vec<SpanRun>,
     link_count: usize,
@@ -195,6 +195,14 @@ pub(super) struct SpanRuns {
 }
 
 impl SpanRuns {
+    /// Those of a text without a link, a cursor or an accessibility override.
+    pub(super) const NONE: Self = Self {
+        runs: Vec::new(),
+        link_count: 0,
+        override_count: 0,
+        has_cursor: false,
+    };
+
     /// The runs of `text`, which a paragraph shapes as its plain text; none
     /// when no span sets a link, a cursor or an accessibility override, as
     /// for most text.
@@ -205,7 +213,7 @@ impl SpanRuns {
                 || span.semantics_label.is_some()
                 || span.children.iter().any(interactive)
         }
-        let mut runs = Self::default();
+        let mut runs = Self::NONE;
         if let InlineSpan::Text(root) = text
             && interactive(root)
         {

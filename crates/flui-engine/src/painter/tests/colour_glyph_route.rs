@@ -336,12 +336,10 @@ fn a_resting_colour_glyph_is_culled_by_the_box_its_image_lies_in() {
         (
             "variable COLR at its heaviest",
             colrv1_variable_font(),
-            TextStyle {
-                font_variations: vec![FontVariation::new(OpenTypeTag::new(*b"wght"), 900.0)].into(),
-                ..TextStyle::new()
-                    .with_font_size(16.5)
-                    .with_font_family("ColrVariable")
-            },
+            TextStyle::new()
+                .with_font_size(16.5)
+                .with_font_family("ColrVariable")
+                .with_font_variations(vec![FontVariation::new(OpenTypeTag::new(*b"wght"), 900.0)]),
             4.0,
             Point::new(2.0, 8.0),
         ),

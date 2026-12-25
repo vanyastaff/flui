@@ -788,10 +788,7 @@ pub(crate) fn a_text_states_its_ink_where_its_lines_tell_it() {
     };
     let styled = |style| TextSpan::styled(words, style);
     let plain = TextStyle::new;
-    let on_red = TextStyle {
-        background_color: Some(Color::RED),
-        ..plain()
-    };
+    let on_red = plain().with_background_color(Color::RED);
     let underlined = plain().with_decoration(TextDecoration::UNDERLINE);
     let (whole, ellipsis) = (TextOverflow::Visible, TextOverflow::Ellipsis);
     let low = styled(plain().with_height(0.3));

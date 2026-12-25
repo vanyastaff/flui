@@ -138,10 +138,7 @@ pub(crate) fn an_underline_lies_where_the_font_puts_it() {
     let fonts = FontCollection::new();
     let painter = painter_of(
         &fonts,
-        middle_span(TextStyle {
-            fill: Some(TextFill::Color(Color::BLUE)),
-            ..decorated(TextDecoration::UNDERLINE)
-        }),
+        middle_span(decorated(TextDecoration::UNDERLINE).with_color(Color::BLUE)),
     );
     let at = Offset::new(10.0, 20.0);
     let list = record(&painter, at);
@@ -325,10 +322,7 @@ pub(crate) fn a_decoration_only_change_repaints_without_relayout() {
     let mut painter = painter_of(&fonts, middle_span(style()));
     let measured = text_paragraph(&record(&painter, Offset::ZERO));
     for decoration in steps {
-        let child = TextStyle {
-            decoration,
-            ..style()
-        };
+        let child = style().with_decoration(decoration);
         let answer = painter.set_text(Some(middle_span(child).into()));
         assert_eq!(answer, Invalidation::Paint, "{decoration:?} is paint only");
         assert!(painter.has_layout(), "{decoration:?} keeps the layout");
@@ -371,10 +365,7 @@ pub(crate) fn a_decoration_takes_its_glyphs_colour_unless_it_names_one() {
     for (glyphs, decoration, wanted) in rows {
         let painter = painter_of(
             &fonts,
-            middle_span(TextStyle {
-                fill: glyphs.map(TextFill::Color),
-                ..decorated(decoration)
-            }),
+            middle_span(decorated(decoration).with_fill(glyphs.map(TextFill::Color))),
         );
         let colors = drawn(&record(&painter, Offset::ZERO))
             .into_iter()
@@ -396,10 +387,7 @@ pub(crate) fn a_decoration_takes_its_glyphs_colour_unless_it_names_one() {
 /// every span inherits, and back to the colour the text was shaped with.
 pub(crate) fn a_recoloured_decoration_takes_its_glyphs_new_colour() {
     let fonts = FontCollection::new();
-    let underlined = |color: Color| TextStyle {
-        fill: Some(TextFill::Color(color)),
-        ..decorated(TextDecoration::UNDERLINE)
-    };
+    let underlined = |color: Color| decorated(TextDecoration::UNDERLINE).with_color(color);
     let own = |color: Color| middle_span(underlined(color));
     let inherited = |color: Color| TextSpan::styled("abcdef", underlined(color));
     let cases: [(&str, &dyn Fn(Color) -> TextSpan); 2] = [
@@ -570,7 +558,7 @@ pub(crate) fn decorations_interpolate_their_colour_and_thickness() {
     );
     let mid = from
         .lerp_to(&to, 0.5)
-        .decoration
+        .decoration()
         .expect("both ends decorate");
     assert_eq!(
         mid.color,
@@ -579,8 +567,8 @@ pub(crate) fn decorations_interpolate_their_colour_and_thickness() {
     );
     assert!(close(f64::from(mid.thickness.get()), 2.0), "{mid:?}");
     let other = TextStyle::new().with_decoration(TextDecoration::LINE_THROUGH);
-    assert_eq!(from.lerp_to(&other, 0.4).decoration, from.decoration);
-    assert_eq!(from.lerp_to(&other, 0.6).decoration, other.decoration);
+    assert_eq!(from.lerp_to(&other, 0.4).decoration(), from.decoration());
+    assert_eq!(from.lerp_to(&other, 0.6).decoration(), other.decoration());
 }
 
 /// A pattern is placed step by step from its stretch's start, so text

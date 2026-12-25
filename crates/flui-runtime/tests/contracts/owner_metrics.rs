@@ -1220,10 +1220,9 @@ fn bold_text_changes_the_painted_glyphs() {
             let mut reference = flui_painting::TextPainter::new()
                 .with_text(TextSpan::styled(
                     "AA",
-                    TextStyle {
-                        font_variations: [FontVariation::new(OpenTypeTag::WEIGHT, expected)].into(),
-                        ..style.clone()
-                    },
+                    style
+                        .clone()
+                        .with_font_variations([FontVariation::new(OpenTypeTag::WEIGHT, expected)]),
                 ))
                 .with_text_direction(TextDirection::Ltr);
             reference

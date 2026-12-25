@@ -1948,12 +1948,10 @@ fn font_change_failure_case(
     }
 
     let spec = || {
-        let style = TextStyle {
-            font_family: Some("FLUI Probe Mono".into()),
-            font_weight: Some(FontWeight::W100),
-            font_size: Some(20.0),
-            ..TextStyle::default()
-        };
+        let style = TextStyle::new()
+            .with_font_family("FLUI Probe Mono")
+            .with_font_weight(FontWeight::W100)
+            .with_font_size(20.0);
         box_node(RenderFlex::column())
             .child(
                 box_node(RenderParagraph::new(

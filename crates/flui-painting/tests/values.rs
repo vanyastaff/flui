@@ -1082,10 +1082,7 @@ pub(crate) fn a_font_weight_is_any_css_weight() {
         let parsed = FontWeight::try_new(weight).expect("a CSS weight");
         assert_eq!(parsed.value(), weight);
     }
-    let weighted = |weight: FontWeight| TextStyle {
-        font_weight: Some(weight),
-        ..TextStyle::default()
-    };
+    let weighted = |weight: FontWeight| TextStyle::new().with_font_weight(weight);
     let (normal, black) = (weighted(FontWeight::NORMAL), weighted(FontWeight::W900));
     for (t, expected) in [
         (0.3, 550),
@@ -1096,7 +1093,7 @@ pub(crate) fn a_font_weight_is_any_css_weight() {
     ] {
         let weight = normal
             .lerp_to(&black, t)
-            .font_weight
+            .font_weight()
             .expect("both ends weigh");
         assert_eq!(weight.value(), expected, "weight at t = {t}");
     }
@@ -1494,60 +1491,55 @@ pub(crate) fn rsuperellipse_paths_preserve_split_bounds_and_degenerate_corners()
 /// else switches; a style set on one end only switches at `t = 0.5`.
 pub(crate) fn text_styles_interpolate_magnitudes_and_switch_the_rest() {
     use flui_foundation::geometry::Lerp;
-    use flui_painting::typography::{TextFill, TextStyle};
-    let start = TextStyle {
-        font_size: Some(10.0),
-        font_weight: Some(FontWeight::W400),
-        letter_spacing: Some(0.0),
-        font_family: Some("Start".into()),
-        fill: Some(TextFill::Color(Color::rgb(0, 0, 0))),
-        ..TextStyle::default()
-    };
-    let end = TextStyle {
-        font_size: Some(20.0),
-        font_weight: Some(FontWeight::W700),
-        letter_spacing: Some(2.0),
-        height: Some(1.5),
-        font_family: Some("End".into()),
-        fill: Some(TextFill::Color(Color::rgb(0, 0, 0))),
-        ..TextStyle::default()
-    };
+    use flui_painting::typography::{FontFamilyName, TextStyle};
+    let start = TextStyle::new()
+        .with_font_size(10.0)
+        .with_font_weight(FontWeight::W400)
+        .with_letter_spacing(0.0)
+        .with_font_family("Start")
+        .with_color(Color::rgb(0, 0, 0));
+    let end = TextStyle::new()
+        .with_font_size(20.0)
+        .with_font_weight(FontWeight::W700)
+        .with_letter_spacing(2.0)
+        .with_height(1.5)
+        .with_font_family("End")
+        .with_color(Color::rgb(0, 0, 0));
     let half = start.lerp_to(&end, 0.5);
-    assert_eq!(half.font_size, Some(15.0));
-    assert_eq!(half.letter_spacing, Some(1.0));
+    assert_eq!(half.font_size(), Some(15.0));
+    assert_eq!(half.letter_spacing(), Some(1.0));
     // The weight between the ends, not the nearest hundred.
-    assert_eq!(half.font_weight.map(FontWeight::value), Some(550));
-    assert_eq!(half.font_family.as_deref(), Some("End"));
-    assert_eq!(half.height, Some(1.5), "one-sided switches at 0.5");
+    assert_eq!(half.font_weight().map(FontWeight::value), Some(550));
+    assert_eq!(half.font_family().map(FontFamilyName::as_str), Some("End"));
+    assert_eq!(half.height(), Some(1.5), "one-sided switches at 0.5");
     let early = start.lerp_to(&end, 0.25);
-    assert_eq!(early.font_family.as_deref(), Some("Start"));
-    assert_eq!(early.height, None);
-    assert_eq!(early.font_weight.map(FontWeight::value), Some(475));
+    assert_eq!(
+        early.font_family().map(FontFamilyName::as_str),
+        Some("Start")
+    );
+    assert_eq!(early.height(), None);
+    assert_eq!(early.font_weight().map(FontWeight::value), Some(475));
     let overshoot = start.lerp_to(&end, -2.0);
-    let large = |size: f64| TextStyle {
-        font_size: Some(size),
-        ..TextStyle::default()
-    };
+    let large = |size: f64| TextStyle::new().with_font_size(size);
     let max = f64::from(f32::MAX);
     let beyond = large(max / 2.0)
         .lerp_to(&large(max), 1.5)
-        .font_size
+        .font_size()
         .expect("a size");
     assert!(
         (beyond as f32).is_finite(),
         "an overshoot stays inside the shaper's f32 range, got {beyond}"
     );
-    let size = overshoot.font_size.expect("a size");
+    let size = overshoot.font_size().expect("a size");
     assert!(
         size > 0.0 && (size as f32) > 0.0,
         "a font size stays positive for the shaper, got {size}"
     );
-    let wide = |spacing: f64| TextStyle {
-        letter_spacing: Some(spacing),
-        ..TextStyle::default()
-    };
+    let wide = |spacing: f64| TextStyle::new().with_letter_spacing(spacing);
     assert_eq!(
-        wide(f64::MAX).lerp_to(&wide(-f64::MAX), 0.5).letter_spacing,
+        wide(f64::MAX)
+            .lerp_to(&wide(-f64::MAX), 0.5)
+            .letter_spacing(),
         Some(0.0),
         "finite magnitudes keep a finite midpoint"
     );
@@ -1828,15 +1820,12 @@ pub(crate) fn lerp_endpoints_keep_a_gradient_fallback_and_an_image_blend() {
 pub(crate) fn a_style_copy_and_merge_share_its_font_lists() {
     use flui_painting::styling::{Color, Shadow};
     use flui_painting::typography::{FontFeature, FontVariation, OpenTypeTag, TextStyle};
-    let named = TextStyle {
-        font_family: Some("Roboto".into()),
-        font_family_fallback: ["Noto Sans", "sans-serif"].into(),
-        ..TextStyle::default()
-    };
-    let family = |style: &TextStyle| {
-        std::sync::Arc::as_ptr(style.font_family.as_ref().expect("a family").as_arc())
-    };
-    let fallback = |style: &TextStyle| style.font_family_fallback.as_slice().as_ptr();
+    let named = TextStyle::new()
+        .with_font_family("Roboto")
+        .with_font_family_fallback(["Noto Sans", "sans-serif"]);
+    let family =
+        |style: &TextStyle| std::sync::Arc::as_ptr(style.font_family().expect("a family").as_arc());
+    let fallback = |style: &TextStyle| style.font_family_fallback().as_slice().as_ptr();
 
     let copy = named.clone();
     assert_eq!(family(&copy), family(&named), "a copy shares the family");
@@ -1853,10 +1842,10 @@ pub(crate) fn a_style_copy_and_merge_share_its_font_lists() {
         "a merge inheriting the family shares it"
     );
     assert_eq!(fallback(&inherited), fallback(&named));
-    assert_eq!(inherited.font_size, Some(12.0));
+    assert_eq!(inherited.font_size(), Some(12.0));
 
     assert!(
-        TextStyle::default().font_family_fallback.is_empty(),
+        TextStyle::default().font_family_fallback().is_empty(),
         "no fallback is the empty list"
     );
 
@@ -1874,13 +1863,369 @@ pub(crate) fn a_style_copy_and_merge_share_its_font_lists() {
         allocations, 0,
         "copying and merging a style copied its lists"
     );
-    assert_eq!(copy.font_variations, set.font_variations);
-    assert_eq!(copy.font_features.as_ptr(), set.font_features.as_ptr());
-    assert_eq!(copy.shadows, set.shadows);
+    assert_eq!(copy.font_variations(), set.font_variations());
+    assert_eq!(copy.font_features().as_ptr(), set.font_features().as_ptr());
+    assert_eq!(copy.shadows(), set.shadows());
     assert_eq!(
-        copy.font_variations.as_slice(),
+        copy.font_variations().as_slice(),
         [FontVariation::new(OpenTypeTag::new(*b"wght"), 500.0)]
     );
+}
+
+/// Every property of a style: what its accessor reads once it is set, and that setting it moves
+/// no other; what a later value makes of it, over the first and in a merge; and that it is
+/// inherited again once cleared.
+pub(crate) fn a_style_property_is_set_replaced_inherited_and_cleared() {
+    use flui_foundation::{TextScaleProfile, TextSizingIntent};
+    use flui_painting::styling::{Color, Shadow};
+    use flui_painting::typography::{
+        FontFamilyName, FontFeature, FontStyle, FontVariation, OpenTypeTag, SharedSlice,
+        TextDecoration, TextFill, TextStyle,
+    };
+
+    struct Property {
+        name: &'static str,
+        read: fn(&TextStyle) -> String,
+        set: fn(TextStyle) -> TextStyle,
+        reads: String,
+        replace: fn(TextStyle) -> TextStyle,
+        clear: fn(TextStyle) -> TextStyle,
+    }
+    fn property<V: std::fmt::Debug>(
+        name: &'static str,
+        read: fn(&TextStyle) -> String,
+        (set, value): (fn(TextStyle) -> TextStyle, V),
+        replace: fn(TextStyle) -> TextStyle,
+        clear: fn(TextStyle) -> TextStyle,
+    ) -> Property {
+        Property {
+            name,
+            read,
+            set,
+            reads: format!("{value:?}"),
+            replace,
+            clear,
+        }
+    }
+    let shadow = Shadow::new(Color::BLACK, Offset::new(1.0, 1.0), 2.0);
+    let small_caps = FontFeature::enable(OpenTypeTag::new(*b"smcp"));
+    let weight = FontVariation::new(OpenTypeTag::new(*b"wght"), 500.0);
+    let properties = [
+        property(
+            "fill",
+            |style| format!("{:?}", style.fill()),
+            (
+                |style| style.with_color(Color::RED),
+                Some(TextFill::Color(Color::RED)),
+            ),
+            |style| style.with_color(Color::BLUE),
+            |style| style.with_fill(None),
+        ),
+        property(
+            "background_color",
+            |style| format!("{:?}", style.background_color()),
+            (
+                |style| style.with_background_color(Color::GREEN),
+                Some(Color::GREEN),
+            ),
+            |style| style.with_background_color(Color::BLUE),
+            |style| style.with_background_color(None),
+        ),
+        property(
+            "font_size",
+            |style| format!("{:?}", style.font_size()),
+            (|style| style.with_font_size(12.0), Some(12.0)),
+            // A size a shaper refuses is still a set one, whatever its bits.
+            |style| style.with_font_size(f64::from_bits(0xFFFE_696E_6865_7269)),
+            |style| style.with_font_size(None),
+        ),
+        property(
+            "sizing",
+            |style| format!("{:?}", style.sizing()),
+            (
+                |style| style.with_sizing(TextSizingIntent::Fixed),
+                Some(TextSizingIntent::Fixed),
+            ),
+            |style| style.with_sizing(TextSizingIntent::Profile(TextScaleProfile::Body)),
+            |style| style.with_sizing(None),
+        ),
+        property(
+            "font_weight",
+            |style| format!("{:?}", style.font_weight()),
+            (
+                |style| style.with_font_weight(FontWeight::BOLD),
+                Some(FontWeight::BOLD),
+            ),
+            |style| style.with_font_weight(FontWeight::NORMAL),
+            |style| style.with_font_weight(None),
+        ),
+        property(
+            "font_style",
+            |style| format!("{:?}", style.font_style()),
+            (
+                |style| style.with_font_style(FontStyle::Italic),
+                Some(FontStyle::Italic),
+            ),
+            |style| style.with_font_style(FontStyle::Normal),
+            |style| style.with_font_style(None),
+        ),
+        property(
+            "letter_spacing",
+            |style| format!("{:?}", style.letter_spacing()),
+            (|style| style.with_letter_spacing(1.0), Some(1.0)),
+            |style| style.with_letter_spacing(-0.0),
+            |style| style.with_letter_spacing(None),
+        ),
+        property(
+            "word_spacing",
+            |style| format!("{:?}", style.word_spacing()),
+            (|style| style.with_word_spacing(3.0), Some(3.0)),
+            |style| style.with_word_spacing(0.0),
+            |style| style.with_word_spacing(None),
+        ),
+        property(
+            "height",
+            |style| format!("{:?}", style.height()),
+            (|style| style.with_height(1.5), Some(1.5)),
+            |style| style.with_height(f64::INFINITY),
+            |style| style.with_height(None),
+        ),
+        property(
+            "font_family",
+            |style| format!("{:?}", style.font_family().map(|family| &**family)),
+            (|style| style.with_font_family("Roboto"), Some("Roboto")),
+            |style| style.with_font_family("Inter"),
+            |style| style.with_font_family_or_inherit(None),
+        ),
+        property(
+            "font_family_fallback",
+            |style| {
+                let families = style.font_family_fallback().iter();
+                format!(
+                    "{:?}",
+                    families.map(FontFamilyName::as_str).collect::<Vec<_>>()
+                )
+            },
+            (
+                |style| style.with_font_family_fallback(["Noto Sans"]),
+                ["Noto Sans"],
+            ),
+            |style| style.with_font_family_fallback(["sans-serif"]),
+            |style| style.with_font_family_fallback(SharedSlice::new()),
+        ),
+        property(
+            "font_features",
+            |style| format!("{:?}", style.font_features().as_slice()),
+            (
+                |style| style.with_font_features([FontFeature::enable(OpenTypeTag::new(*b"smcp"))]),
+                [small_caps],
+            ),
+            |style| style.with_font_features([FontFeature::enable(OpenTypeTag::new(*b"tnum"))]),
+            |style| style.with_font_features(SharedSlice::new()),
+        ),
+        property(
+            "font_variations",
+            |style| format!("{:?}", style.font_variations().as_slice()),
+            (
+                |style| {
+                    style.with_font_variations([FontVariation::new(
+                        OpenTypeTag::new(*b"wght"),
+                        500.0,
+                    )])
+                },
+                [weight],
+            ),
+            |style| {
+                style.with_font_variations([FontVariation::new(OpenTypeTag::new(*b"wght"), 600.0)])
+            },
+            |style| style.with_font_variations(SharedSlice::new()),
+        ),
+        property(
+            "shadows",
+            |style| format!("{:?}", style.shadows()),
+            (
+                |style| style.with_shadow(Shadow::new(Color::BLACK, Offset::new(1.0, 1.0), 2.0)),
+                Some([shadow]),
+            ),
+            |style| style.with_shadows(std::sync::Arc::from([])),
+            |style| style.with_shadows(None),
+        ),
+        property(
+            "decoration",
+            |style| format!("{:?}", style.decoration()),
+            (
+                |style| style.with_decoration(TextDecoration::UNDERLINE),
+                Some(TextDecoration::UNDERLINE),
+            ),
+            |style| style.with_decoration(TextDecoration::NONE),
+            |style| style.with_decoration(None),
+        ),
+    ];
+
+    // A NaN is unequal to itself, so the styles are compared as they read.
+    let read = |style: &TextStyle| -> Vec<(&str, String)> {
+        let read = |property: &Property| (property.name, (property.read)(style));
+        properties.iter().map(read).collect()
+    };
+    let bare = TextStyle::new();
+    // A parent that sets every property, no two of them to one value, so a swap shows.
+    let full = properties
+        .iter()
+        .fold(bare.clone(), |style, property| (property.set)(style));
+    for (at, property) in properties.iter().enumerate() {
+        let name = property.name;
+        let first = (property.set)(bare.clone());
+        let mut expected = read(&bare);
+        expected[at].1.clone_from(&property.reads);
+        assert_eq!(read(&first), expected, "{name} is set, and nothing else");
+
+        let second = (property.replace)(bare.clone());
+        let replaced = (property.read)(&second);
+        assert_ne!(replaced, (property.read)(&bare), "{name} is set to another");
+        assert_ne!(replaced, property.reads, "{name} is set to another");
+        let mut expected = read(&full);
+        expected[at].1 = replaced;
+        assert_eq!(
+            read(&(property.replace)(full.clone())),
+            expected,
+            "{name} replaced"
+        );
+        assert_eq!(read(&full.merge(&second)), expected, "{name} of the child");
+        assert_eq!(full.merge(&bare), full, "{name} inherited");
+        assert_eq!(bare.merge(&first), first, "{name} over nothing");
+        assert_eq!((property.clear)(first), bare, "{name} cleared is inherited");
+        expected[at] = read(&bare).swap_remove(at);
+        assert_eq!(
+            read(&(property.clear)(full.clone())),
+            expected,
+            "{name} alone is cleared"
+        );
+    }
+}
+
+/// The styles most text has are values: setting, clearing, copying and merging them asks nothing
+/// of the heap.
+pub(crate) fn a_common_style_allocates_nothing() {
+    use flui_painting::styling::Color;
+    use flui_painting::typography::{FontStyle, TextDecoration, TextStyle};
+    let (allocations, style) = crate::foreign_image::allocations_during(|| {
+        let base = TextStyle::new()
+            .with_color(Color::RED)
+            .with_font_size(14.0)
+            .with_font_weight(FontWeight::BOLD)
+            .with_font_style(FontStyle::Italic)
+            .with_letter_spacing(0.5)
+            .with_height(1.4)
+            .with_word_spacing(None)
+            .with_background_color(None)
+            .with_shadows(None)
+            .with_decoration(None);
+        base.merge(&TextStyle::new().with_font_size(16.0))
+    });
+    assert_eq!(allocations, 0);
+    assert_eq!(style.font_size(), Some(16.0));
+
+    // Two styles that each set what few do share a block where one of them has all of it.
+    let role = TextStyle::new()
+        .with_font_family_fallback(["Noto Sans"])
+        .with_decoration(TextDecoration::NONE);
+    let link = TextStyle::new().with_decoration(TextDecoration::NONE);
+    let mark = TextStyle::new().with_word_spacing(2.0);
+    let underlined = TextStyle::new().with_decoration(TextDecoration::UNDERLINE);
+    for (parent, child, merges, why) in [
+        (&role, &link, 0, "the parent sets the same and more"),
+        (&link, &role, 0, "the child sets the same and more"),
+        (&role, &role, 0, "they are one"),
+        (&role, &mark, 1, "each sets what the other does not"),
+        (
+            &role,
+            &underlined,
+            1,
+            "the child overrides what the parent sets",
+        ),
+    ] {
+        let (allocations, merged) =
+            crate::foreign_image::allocations_during(|| parent.merge(child));
+        assert_eq!(allocations, merges, "{why}");
+        assert_eq!(merged.font_family_fallback(), role.font_family_fallback());
+    }
+    // As does a style given what it has.
+    let (allocations, same) = crate::foreign_image::allocations_during(|| {
+        role.clone()
+            .with_decoration(TextDecoration::NONE)
+            .with_background_color(None)
+    });
+    assert_eq!(allocations, 0);
+    assert_eq!(same, role);
+
+    // The block is one for all of them, and goes with the last.
+    let (allocations, marked) = crate::foreign_image::allocations_during(|| {
+        TextStyle::new()
+            .with_word_spacing(2.0)
+            .with_background_color(Color::RED)
+            .with_decoration(TextDecoration::UNDERLINE)
+    });
+    assert_eq!(allocations, 1, "one block");
+    drop(marked);
+    let (allocations, cleared) =
+        crate::foreign_image::allocations_during(|| mark.clone().with_word_spacing(None));
+    assert_eq!(allocations, 0, "a copy that clears its last makes no block");
+    assert_eq!(cleared, TextStyle::new());
+    let cleared = TextStyle::new()
+        .with_word_spacing(2.0)
+        .with_word_spacing(None);
+    let (allocations, _) =
+        crate::foreign_image::allocations_during(|| cleared.with_word_spacing(2.0));
+    assert_eq!(
+        allocations, 1,
+        "a style that cleared its last kept no block"
+    );
+}
+
+/// A style serializes as the record of its properties, whichever block keeps them.
+#[cfg(feature = "serde")]
+pub(crate) fn a_style_serializes_as_its_properties() {
+    use flui_painting::styling::Color;
+    use flui_painting::typography::{TextDecoration, TextStyle};
+    let style = TextStyle::new()
+        .with_color(Color::RED)
+        .with_font_size(14.0)
+        .with_word_spacing(2.0)
+        .with_font_family("Roboto")
+        .with_decoration(TextDecoration::UNDERLINE);
+    let value = serde_json::to_value(&style).expect("a style serializes");
+    let names: Vec<&str> = value
+        .as_object()
+        .expect("a record")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut expected = [
+        "fill",
+        "background_color",
+        "font_size",
+        "sizing",
+        "font_weight",
+        "font_style",
+        "letter_spacing",
+        "word_spacing",
+        "height",
+        "font_family",
+        "font_family_fallback",
+        "font_features",
+        "font_variations",
+        "shadows",
+        "decoration",
+    ];
+    expected.sort_unstable();
+    let mut names = names;
+    names.sort_unstable();
+    assert_eq!(names, expected);
+    assert_eq!(value["font_size"], 14.0);
+    assert_eq!(value["word_spacing"], 2.0);
+    assert!(value["height"].is_null());
+    let read: TextStyle = serde_json::from_value(value).expect("the style is read back");
+    assert_eq!(read, style);
 }
 
 /// A paragraph compares its old and new spoken text, and asks whether it has any, without

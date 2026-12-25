@@ -45,12 +45,10 @@ fn show_probe_text(
     family: &str,
     weight: flui_painting::typography::FontWeight,
 ) {
-    let style = flui_painting::typography::TextStyle {
-        font_family: Some(family.into()),
-        font_weight: Some(weight),
-        font_size: Some(20.0),
-        ..flui_painting::typography::TextStyle::default()
-    };
+    let style = flui_painting::typography::TextStyle::default()
+        .with_font_family(family)
+        .with_font_weight(weight)
+        .with_font_size(20.0);
     ui_runtime
         .enter(|ui_runtime| {
             ui_runtime.attach_root_widget(

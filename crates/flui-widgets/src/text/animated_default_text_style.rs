@@ -23,7 +23,7 @@ use crate::{AnimatedLerp, DefaultTextStyle};
 /// use std::time::Duration;
 ///
 /// let title = AnimatedDefaultTextStyle::new(
-///     TextStyle { font_size: Some(24.0), ..TextStyle::default() },
+///     TextStyle::new().with_font_size(24.0),
 ///     Text::new("Inbox"),
 /// )
 /// .duration(Duration::from_millis(200));

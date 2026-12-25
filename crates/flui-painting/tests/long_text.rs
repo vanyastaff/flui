@@ -1291,7 +1291,7 @@ pub(crate) fn blocks_are_painted_as_one_paragraph() {
         .with_shadow(shadow(100, 30.0))
         .with_shadow(shadow(200, -30.0))
         .with_decoration(TextDecoration::UNDERLINE);
-    setting.style.background_color = Some(Color::rgb(0, 200, 0));
+    setting.style = setting.style.with_background_color(Color::rgb(0, 200, 0));
     let mut context = TextContext::new(&FontCollection::new());
     let one = as_one(&text, &setting, &mut context);
     // Painted first in a style that shapes alike and draws none of it: what a

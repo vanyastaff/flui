@@ -35,10 +35,9 @@ use crate::Directionality;
 /// # use flui_widgets::prelude::*;
 /// # use flui_painting::typography::{FontWeight, TextSpan, TextStyle};
 /// let _ = RichText::new(
-///     TextSpan::new("Hello, ").with_child(TextSpan::new("world").with_style(TextStyle {
-///         font_weight: Some(FontWeight::BOLD),
-///         ..Default::default()
-///     })),
+///     TextSpan::new("Hello, ").with_child(
+///         TextSpan::new("world").with_style(TextStyle::new().with_font_weight(FontWeight::BOLD)),
+///     ),
 /// );
 /// ```
 #[derive(Clone, Debug)]
@@ -158,7 +157,7 @@ impl RenderView for RichText {
     type RenderObject = RenderParagraph;
 
     fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> RenderParagraph {
-        // Configured in place: a paragraph is over a kilobyte, and each builder method moves it.
+        // Configured in place: each builder method moves the paragraph.
         let mut paragraph = RenderParagraph::new(self.text.clone(), self.resolved_direction(ctx));
         let _: RenderUpdateImpact = self.configure(&mut paragraph);
         paragraph

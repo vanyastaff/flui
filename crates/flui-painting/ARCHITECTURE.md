@@ -364,7 +364,9 @@ a new paragraph from the measured layout, and none shapes or breaks a line
 which can be drawn there: one that cannot is the flat colour of its fill
 ([ADR-0509](../../docs/adr/ADR-0509-a-text-is-filled-with-a-colour-or-a-gradient-and-the-glyph-pipeline-draws-both.md)).
 `describe_spans` prints the fill a
-span paints with. `TextStyle::layout_affecting_eq` and
+span paints with. A `TextStyle` holds inline what most styles set and keeps the rest (`RareFields`)
+behind one shared pointer; its fields are private, so where a property is kept is its own
+affair. `TextStyle::layout_affecting_eq` and
 `TextSpan::layout_affecting_eq` destructure every field with no `..`, so a new
 field is classified as shaping or not before it compiles;
 `every_style_and_span_field_is_classified_by_what_the_shaped_paragraph_holds` checks

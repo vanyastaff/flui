@@ -429,11 +429,9 @@ pub(crate) fn words_a_line_edge_reshapes_lay_out_what_a_fresh_one_does() {
     // `A` after a space a fifth more.
     const PROBE_EDGE: &[u8] = include_bytes!("../assets/fonts/probe-kern-past-space.ttf");
     let text = "Ao Bo Ao oB Ao AB Bo Ao";
-    let style = TextStyle {
-        font_family: Some("FLUI Probe Edge".into()),
-        font_size: Some(20.0),
-        ..TextStyle::default()
-    };
+    let style = TextStyle::new()
+        .with_font_family("FLUI Probe Edge")
+        .with_font_size(20.0);
     let fonts = fonts();
     fonts
         .register_font(PROBE_EDGE)
@@ -1317,10 +1315,7 @@ pub(crate) fn a_measuring_canvas_learns_the_extent_a_drawing_has() {
         ),
         (
             "highlighted",
-            styled(TextStyle {
-                background_color: Some(Color::GREEN),
-                ..TextStyle::new()
-            }),
+            styled(TextStyle::new().with_background_color(Color::GREEN)),
         ),
     ]);
     type Placed = fn(&mut Canvas);

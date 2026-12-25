@@ -31,7 +31,7 @@ fn shown_box(size: Size) -> Rect<f64> {
 ///
 /// ```
 /// use flui_objects::{RenderColoredBox, RenderMask};
-/// use flui_rendering::testing::{RenderReads, RenderTester, box_node};
+/// use flui_rendering::testing::{Probe, RenderReads, RenderTester, box_node};
 ///
 /// let run = RenderTester::mount(
 ///     box_node(RenderMask::new())
@@ -39,7 +39,8 @@ fn shown_box(size: Size) -> Rect<f64> {
 ///         .child(box_node(RenderColoredBox::blue(10.0, 10.0)).label("mask")),
 /// )
 /// .run_frame();
-/// assert_eq!(run.geometry("mask").size.width, 40.0);
+/// let mask = run.geometry::<RenderColoredBox>(run.id("mask")).expect("one mask");
+/// assert_eq!(mask.size.map(|size| size.width), Some(40.0));
 /// ```
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RenderMask {

@@ -29,10 +29,10 @@ impl ViewState<AuthoredText> for AuthoredTextState {
     }
 
     fn build(&self, view: &AuthoredText, _: &dyn BuildContext) -> impl IntoView {
-        flui_widgets::Text::new("measured").style(flui_painting::typography::TextStyle {
-            font_size: Some(f64::from_bits(view.font_size.load(Ordering::SeqCst))),
-            ..Default::default()
-        })
+        flui_widgets::Text::new("measured").style(
+            flui_painting::typography::TextStyle::new()
+                .with_font_size(f64::from_bits(view.font_size.load(Ordering::SeqCst))),
+        )
     }
 }
 
@@ -290,12 +290,8 @@ impl ViewState<TextFrameCompletion> for TextFrameCompletionState {
                 text_sizing: view.sizing.borrow().clone(),
                 ..Default::default()
             },
-            flui_widgets::Text::new("awaiting captured text sizes").style(
-                flui_painting::typography::TextStyle {
-                    font_size: Some(16.0),
-                    ..Default::default()
-                },
-            ),
+            flui_widgets::Text::new("awaiting captured text sizes")
+                .style(flui_painting::typography::TextStyle::new().with_font_size(16.0)),
         )
     }
 }

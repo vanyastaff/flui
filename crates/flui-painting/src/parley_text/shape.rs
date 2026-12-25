@@ -10,7 +10,7 @@ use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 
-use super::caret::PlacedLine;
+use super::caret::PlacedLines;
 use super::glyph_fills::GlyphFills;
 use super::line_ends::{Lines, lines_reach};
 use super::once_bool::OnceBool;
@@ -161,12 +161,9 @@ pub struct ParagraphLayout {
     /// break left out) when lines are dropped that no ellipsis stands for.
     /// Caret and hit queries never reach past it.
     pub(super) kept_text: usize,
-    /// The kept lines' clusters where they are painted, for the caret
-    /// queries; built on the first one.
-    pub(super) placed: OnceLock<Box<[PlacedLine]>>,
-    /// The kept lines by run and grapheme, for `TextPainter::line_layouts`;
-    /// built on the first query.
-    pub(super) line_layouts: OnceLock<Box<[crate::typography::TextLineLayout]>>,
+    /// Where the kept lines and their clusters are painted, for the caret queries; built on the
+    /// first one, which most text never gets.
+    pub(super) placed: OnceLock<Box<PlacedLines>>,
     /// The widths that break the lines it has now.
     stable_widths: StableWidths,
     /// The lines, where they were counted and the shaping's layout has others.
@@ -381,7 +378,6 @@ impl ParagraphLayout {
     fn forget_lines(&mut self) {
         self.stands_as_lent = false;
         self.placed = OnceLock::new();
-        self.line_layouts = OnceLock::new();
     }
 
     /// The width a painting of the lines holds: the box's where it places
@@ -674,7 +670,6 @@ impl ParagraphLayout {
             stands_as_lent: false,
             kept_text: self.kept_text,
             placed: OnceLock::new(),
-            line_layouts: OnceLock::new(),
             stable_widths: self.stable_widths,
             counted: self
                 .counted
@@ -869,7 +864,7 @@ fn summed_height(line_heights: impl Iterator<Item = f32>) -> f32 {
 /// after it.
 fn set_one_line_box(paragraph: &ParagraphSpec<'_>) -> bool {
     let height = |style: Option<&TextStyle>| {
-        let of = |style: Option<&TextStyle>| style.and_then(|style| style.height);
+        let of = |style: Option<&TextStyle>| style.and_then(TextStyle::height);
         of(style).or_else(|| of(paragraph.default_style))
     };
     let laid_out_alike = |one: Option<&TextStyle>, other: Option<&TextStyle>| match (one, other) {
@@ -1081,7 +1076,7 @@ impl Shaping {
 /// Whether some of `paragraph` is set closer than its font sets it.
 fn sets_closer(paragraph: &ParagraphSpec<'_>) -> bool {
     let closer = |style: &TextStyle| {
-        [style.letter_spacing, style.word_spacing]
+        [style.letter_spacing(), style.word_spacing()]
             .into_iter()
             .flatten()
             .any(|spacing| spacing < 0.0)
@@ -1111,7 +1106,7 @@ fn validate_request(paragraph: &ParagraphSpec<'_>) -> Result<(), TextLayoutError
     }
     let default_size = paragraph
         .default_style
-        .and_then(|style| style.font_size)
+        .and_then(TextStyle::font_size)
         .unwrap_or(f64::from(paragraph.font_size));
     for style in paragraph.default_style.into_iter().chain(
         paragraph
@@ -1119,12 +1114,12 @@ fn validate_request(paragraph: &ParagraphSpec<'_>) -> Result<(), TextLayoutError
             .iter()
             .filter_map(|(_, style)| style.as_ref()),
     ) {
-        let size = crate::text_layout::error::font_size(style.font_size.unwrap_or(default_size))?;
+        let size = crate::text_layout::error::font_size(style.font_size().unwrap_or(default_size))?;
         #[expect(
             clippy::cast_possible_truncation,
             reason = "check the backend representation"
         )]
-        if let Some(height) = style.height {
+        if let Some(height) = style.height() {
             let relative = height as f32;
             let resolved = relative * size;
             if relative < 0.0 || !relative.is_finite() || !resolved.is_finite() {
@@ -1139,7 +1134,7 @@ fn validate_request(paragraph: &ParagraphSpec<'_>) -> Result<(), TextLayoutError
             clippy::cast_possible_truncation,
             reason = "check the backend representation"
         )]
-        for spacing in [style.letter_spacing, style.word_spacing]
+        for spacing in [style.letter_spacing(), style.word_spacing()]
             .into_iter()
             .flatten()
         {
@@ -1419,7 +1414,6 @@ impl TextContext {
             stands_as_lent: false,
             kept_text: kept.text,
             placed: OnceLock::new(),
-            line_layouts: OnceLock::new(),
             stable_widths: kept.stable_widths,
             counted: None,
             read: OnceLock::new(),
@@ -1525,8 +1519,8 @@ impl TextContext {
             .into_iter()
             .chain(spans.iter().filter_map(|(_, style)| style.as_ref()))
         {
-            let listed = style.font_family_fallback.iter();
-            for name in style.font_family.iter().chain(listed) {
+            let listed = style.font_family_fallback().iter();
+            for name in style.font_family().into_iter().chain(listed) {
                 let name = &**name;
                 self.fonts.report_missing_icon_face(name, || {
                     holds_exactly(&mut self.font_ctx.collection, name)
@@ -1780,8 +1774,8 @@ fn bold_advances(
                     continue;
                 }
                 let authored = style
-                    .and_then(|style| style.letter_spacing)
-                    .or_else(|| default.and_then(|style| style.letter_spacing));
+                    .and_then(TextStyle::letter_spacing)
+                    .or_else(|| default.and_then(TextStyle::letter_spacing));
                 #[expect(
                     clippy::cast_possible_truncation,
                     reason = "Parley's letter spacing is f32, as the span's own is pushed"
@@ -1790,7 +1784,7 @@ fn bold_advances(
                 // Parley's own test for spacing that switches the ligatures off.
                 let features = (own.abs() < f32::EPSILON).then(|| {
                     let own_features = style
-                        .filter(|style| !style.font_features.is_empty())
+                        .filter(|style| !style.font_features().is_empty())
                         .or(default)
                         .map_or_default(font_features);
                     LIGATURES_ON.into_iter().chain(own_features).collect()
@@ -1812,8 +1806,8 @@ fn bold_advances(
 fn span_weight(style: Option<&TextStyle>, default: Option<&TextStyle>, adjustment: i32) -> f32 {
     adjusted_weight(style, default, adjustment).unwrap_or_else(|| {
         style
-            .and_then(|style| style.font_weight)
-            .or_else(|| default.and_then(|style| style.font_weight))
+            .and_then(TextStyle::font_weight)
+            .or_else(|| default.and_then(TextStyle::font_weight))
             .map_or(400.0, |weight| f32::from(weight.value()))
     })
 }
@@ -1849,15 +1843,13 @@ fn shaped_span(
         family,
         weight: adjusted_weight(style, default, adjustment).unwrap_or_else(|| {
             style
-                .and_then(|style| style.font_weight)
+                .and_then(TextStyle::font_weight)
                 .map_or(400.0, |weight| f32::from(weight.value()))
         }),
         italic: style
-            .and_then(|style| style.font_style)
+            .and_then(TextStyle::font_style)
             .is_some_and(|font_style| font_style == FontStyle::Italic),
-        size: style
-            .and_then(|style| style.font_size)
-            .map(|size| size as f32),
+        size: style.and_then(TextStyle::font_size).map(|size| size as f32),
     }
 }
 
@@ -1867,8 +1859,8 @@ fn families_of<'a, 'c>(
     collection: &'c mut Collection,
     style: Option<&'a TextStyle>,
 ) -> impl Iterator<Item = Family<'a>> + use<'a, 'c> {
-    let requested = style.and_then(|style| style.font_family.as_ref());
-    let fallback = style.map(|style| style.font_family_fallback.as_slice());
+    let requested = style.and_then(TextStyle::font_family);
+    let fallback = style.map(|style| style.font_family_fallback().as_slice());
     resolve_families(requested, fallback.unwrap_or_default(), |name| {
         holds_exactly(collection, name)
     })
@@ -1970,21 +1962,21 @@ fn adjusted_weight(
     let variations = style
         .filter(|style| {
             style
-                .font_variations
+                .font_variations()
                 .iter()
                 .any(|variation| (variation.value as f32).is_finite())
         })
         .or(default);
     let axis = variations.and_then(|style| {
-        style.font_variations.iter().rev().find_map(|variation| {
+        style.font_variations().iter().rev().find_map(|variation| {
             let value = variation.value as f32;
             (variation.axis == OpenTypeTag::WEIGHT && value.is_finite()).then_some(f64::from(value))
         })
     });
     let authored = axis.unwrap_or_else(|| {
         style
-            .and_then(|style| style.font_weight)
-            .or_else(|| default.and_then(|style| style.font_weight))
+            .and_then(TextStyle::font_weight)
+            .or_else(|| default.and_then(TextStyle::font_weight))
             .map_or(400.0, |weight| f64::from(weight.value()))
     });
     Some((authored + f64::from(adjustment)).clamp(1.0, 1000.0) as f32)
@@ -2088,29 +2080,29 @@ fn properties(
     properties: &mut Vec<StyleProperty<'static, Unpainted>>,
 ) {
     let adjusted = adjusted_weight(Some(style), default, adjustment);
-    if style.font_family.is_some() || !style.font_family_fallback.is_empty() {
+    if style.font_family().is_some() || !style.font_family_fallback().is_empty() {
         properties.push(family(collection, Some(style)));
     }
     if let Some(weight) = adjusted {
         properties.push(StyleProperty::FontWeight(FontWeight::new(weight)));
-    } else if let Some(weight) = style.font_weight {
+    } else if let Some(weight) = style.font_weight() {
         properties.push(StyleProperty::FontWeight(FontWeight::new(f32::from(
             weight.value(),
         ))));
     }
-    if let Some(font_style) = style.font_style {
+    if let Some(font_style) = style.font_style() {
         properties.push(StyleProperty::FontStyle(match font_style {
             FontStyle::Normal => ParleyFontStyle::Normal,
             FontStyle::Italic => ParleyFontStyle::Italic,
         }));
     }
-    if let Some(size) = style.font_size {
+    if let Some(size) = style.font_size() {
         properties.push(StyleProperty::FontSize(size as f32));
     }
-    if let Some(spacing) = style.letter_spacing {
+    if let Some(spacing) = style.letter_spacing() {
         properties.push(StyleProperty::LetterSpacing(spacing as f32));
     }
-    if let Some(spacing) = style.word_spacing {
+    if let Some(spacing) = style.word_spacing() {
         properties.push(StyleProperty::WordSpacing(spacing as f32));
     }
     let features = font_features(style);
@@ -2120,7 +2112,7 @@ fn properties(
         ))));
     }
     let variations: Vec<_> = style
-        .font_variations
+        .font_variations()
         .iter()
         .filter_map(|variation| {
             let value = variation.value as f32;
@@ -2140,7 +2132,7 @@ fn properties(
             Cow::Owned(variations),
         )));
     }
-    if let Some(height) = style.height {
+    if let Some(height) = style.height() {
         properties.push(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
             height as f32,
         )));
@@ -2150,7 +2142,7 @@ fn properties(
 /// The OpenType features `style` sets, as Parley takes them.
 fn font_features(style: &TextStyle) -> Vec<FontFeature> {
     style
-        .font_features
+        .font_features()
         .iter()
         .map(|feature| FontFeature::new(Tag::from_bytes(feature.tag.to_bytes()), feature.value))
         .collect()
@@ -2251,10 +2243,7 @@ mod tests {
             .expect("the icon face loads");
         assert!(fonts.holds("Material Icons"), "the icon family is held");
         let width = |family: &str| {
-            let style = TextStyle {
-                font_family: Some(family.into()),
-                ..TextStyle::default()
-            };
+            let style = TextStyle::new().with_font_family(family);
             let spans: Vec<(String, Option<TextStyle>)> = vec![("Привет".to_owned(), Some(style))];
             TextContext::new(&fonts)
                 .shape(&ParagraphSpec {

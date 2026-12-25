@@ -2618,11 +2618,7 @@ fn harness_icon_resolves_square_and_optional_glyph_together() {
     ];
     for (intent, sizing, expected) in cases {
         for glyph in [None, Some('A')] {
-            let style = flui_painting::typography::TextStyle {
-                font_size: Some(77.0),
-                sizing: intent,
-                ..Default::default()
-            };
+            let style = TextStyle::new().with_font_size(77.0).with_sizing(intent);
             let run = RenderTester::mount(box_node(
                 RenderIcon::new(20.0, glyph, style).with_text_sizing(Some(sizing.clone())),
             ))
@@ -20468,6 +20464,42 @@ fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations
     assert!(
         extra_bytes < copy,
         "repainting selection + handle leaders on a 16 KiB RenderParagraph must not copy to_plain_text() Strings: with={with_selection:?} vs without={without_selection:?} (extra={extra_bytes})"
+    );
+}
+
+/// A page holds a paragraph for every text on it, and most have neither a link nor a selection:
+/// told so by a view, a paragraph keeps nothing for them.
+#[test]
+fn a_paragraph_without_links_or_a_selection_keeps_nothing_for_them() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    let mut paragraph = RenderParagraph::new(TextSpan::new("Paid"), TextDirection::Ltr);
+    let (heap, impact) = HeapCounts::during(|| {
+        paragraph.set_shown_links_listener(None);
+        paragraph.set_link_routes(Vec::new())
+            | paragraph.set_link_focus(None)
+            | paragraph.set_selectable(None)
+            | paragraph.set_selection(None)
+            | paragraph.set_selection_color(paragraph.selection_color())
+            | paragraph.set_selection_handles(None, None)
+    });
+    assert_eq!(heap.allocations, 0);
+    assert_eq!(impact, flui_rendering::RenderUpdateImpact::NONE);
+
+    let other = TextSpan::new("Due");
+    let plain = HeapCounts::during(|| paragraph.set_text(other.clone())).0;
+    let mut selected = RenderParagraph::new(TextSpan::new("Paid"), TextDirection::Ltr);
+    let (heap, impact) = HeapCounts::during(|| selected.set_selection(Some(0..2)));
+    assert_eq!(heap.allocations, 1, "a selection makes room for itself");
+    assert_eq!(impact, flui_rendering::RenderUpdateImpact::PAINT);
+    assert_eq!(selected.selection(), Some(0..2));
+    // Another text is another set of links, which the paragraph with a selection reads in place.
+    let kept = HeapCounts::during(|| selected.set_text(other.clone())).0;
+    assert_eq!(kept.allocations, plain.allocations);
+    assert_eq!(
+        selected.selection(),
+        Some(0..2),
+        "a selection outlives a change of the text"
     );
 }
 

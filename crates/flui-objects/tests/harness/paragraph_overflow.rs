@@ -190,10 +190,7 @@ pub(super) fn harness_paragraph_clips_the_blanks_that_show() {
     let word = natural(&TextSpan::new("word"));
     let most = Size::new(word.width + 1.0, 200.0);
     let text = |fill: Option<Color>| {
-        let style = TextStyle {
-            background_color: fill,
-            ..TextStyle::default()
-        };
+        let style = TextStyle::new().with_background_color(fill);
         TextSpan::styled("word      next", style)
     };
     for overflow in [TextOverflow::Visible, TextOverflow::Clip] {

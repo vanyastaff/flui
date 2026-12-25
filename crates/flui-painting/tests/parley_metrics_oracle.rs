@@ -107,13 +107,11 @@ fn parley_metrics_round_to_todays_baseline() {
                 .flat_map(move |weight| COSMIC.into_iter().map(move |row| (family, weight, row)))
         })
     {
-        let style = TextStyle {
-            font_family: family.map(Into::into),
-            font_weight: Some(weight),
-            font_size: Some(size),
-            height,
-            ..TextStyle::default()
-        };
+        let style = TextStyle::new()
+            .with_font_family_or_inherit(family.map(Into::into))
+            .with_font_weight(weight)
+            .with_font_size(size)
+            .with_height(height);
         let mut painter = TextPainter::new()
             .with_text(TextSpan::styled(TEXT, style))
             .with_text_direction(TextDirection::Ltr);
@@ -267,10 +265,7 @@ fn a_hard_break_between_wrapped_lines() {
 }
 
 fn spaced() -> TextStyle {
-    TextStyle {
-        letter_spacing: Some(10.0),
-        ..TextStyle::default()
-    }
+    TextStyle::new().with_letter_spacing(10.0)
 }
 
 /// Letter spacing on a style that sets no size applies at the default size.
@@ -288,10 +283,7 @@ fn scaled_letter_spacing_without_a_size() {
 
 /// A line height on a style that sets no size is a multiple of the default.
 fn line_height_without_a_size() {
-    let style = TextStyle {
-        height: Some(2.0),
-        ..TextStyle::default()
-    };
+    let style = TextStyle::new().with_height(2.0);
     assert_measures_what_it_paints(painter("A", style), f64::INFINITY);
 }
 

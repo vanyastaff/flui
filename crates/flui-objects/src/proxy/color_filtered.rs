@@ -24,7 +24,8 @@ use flui_rendering::{
 ///
 /// ```
 /// use flui_objects::RenderColorFiltered;
-/// use flui_painting::paint::{BlendMode, Color, ColorFilter};
+/// use flui_painting::paint::{BlendMode, ColorFilter};
+/// use flui_painting::styling::Color;
 ///
 /// let tint = ColorFilter::mode(Color::BLUE, BlendMode::SrcIn);
 /// assert_eq!(RenderColorFiltered::new(tint).filter(), &tint);

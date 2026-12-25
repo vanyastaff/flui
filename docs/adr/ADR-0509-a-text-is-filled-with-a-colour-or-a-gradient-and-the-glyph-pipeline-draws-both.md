@@ -93,7 +93,7 @@ impl From<Gradient> for TextFill;
 Text::new("Aurora").style(TextStyle::new().with_gradient(LinearGradient::horizontal(colors)))
 ```
 
-`TextStyle::fill: Option<TextFill>` takes the place of `color`. `None` inherits, and a span's own fill replaces
+A style's `fill`, set by `with_fill`, takes the place of `color`. Unset, it inherits, and a span's own fill replaces
 its parent's whole, a gradient under a colour and a colour under a gradient alike. `with_color` stays and
 `with_gradient` joins it. The gradient is `styling::Gradient`, the one a `BoxDecoration` takes, its places given as
 alignments, so one value fills a button and its label.
@@ -226,15 +226,15 @@ lines, and a run names its fill by the same place, so a run's record is 36 bytes
   measured offset for.
 - Good, because a text under a rotation, a zoom, a clip or an opacity is filled right by the machinery it has.
 - Good, because a moving highlight over a whole text collects no glyph.
-- Bad, because `TextStyle::color` goes: a literal that set it sets `fill`, a reader asks `TextFill::flat`, and a
+- Bad, because `TextStyle::color` goes: a reader asks `TextStyle::fill` and `TextFill::flat`, and a
   serialized style that names `color` is read without a fill.
 - Bad, because a segment with a gradient text is drawn in painter's order without the early depth pass, as one with
   a radial gradient is (ADR-0427 §3).
 - Neutral, because a text with an outline is not decided here: the distance field of ADR-0430 holds four texels
   of a 48-pixel em, which bounds a stroke it could draw to about a twelfth of the font's size.
-- Neutral, because a fill is a word longer than a colour: `TextStyle::shadows` gives the word back as an
-  `Option<Arc<[Shadow]>>`, so a style stays at 224 bytes, which the compiler holds. The dashboard of 3 000 orders
-  keeps 32 000 of them. A painted paragraph stays at the 384 bytes it had.
+- Neutral, because a fill is a word longer than a colour in every style: a `TextStyle` is 80 bytes with it, which
+  the compiler holds, since the properties few styles set are behind one shared pointer. The dashboard of 3 000
+  orders keeps 32 000 styles. A painted paragraph stays at the 384 bytes it had.
 
 ### Confirmation
 

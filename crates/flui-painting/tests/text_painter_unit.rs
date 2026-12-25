@@ -76,12 +76,10 @@ fn feature_probe(features: Vec<FontFeature>) {
         .register_font(include_bytes!("../assets/fonts/probe-arabic-ligature.ttf"))
         .expect("the generated Arabic face loads");
     let text = "\u{0627}\u{0644}\u{0627}\u{0633}\u{0645}";
-    let style = TextStyle {
-        font_family: Some("FLUI Probe Arabic".into()),
-        font_size: Some(32.0),
-        font_features: features.into(),
-        ..TextStyle::default()
-    };
+    let style = TextStyle::new()
+        .with_font_family("FLUI Probe Arabic")
+        .with_font_size(32.0)
+        .with_font_features(features);
     let painter = styled_probe(&fonts, text, style);
     let paragraph = painted_style_paragraph(&painter);
     let glyphs: Vec<_> = paragraph
@@ -133,12 +131,10 @@ fn weighted_variation_coords(
     let painter = styled_probe(
         &fonts,
         "AA",
-        TextStyle {
-            font_family: Some("FLUI Probe Variable".into()),
-            font_weight: weight,
-            font_variations: variations.into(),
-            ..TextStyle::default()
-        },
+        TextStyle::new()
+            .with_font_family("FLUI Probe Variable")
+            .with_font_weight(weight)
+            .with_font_variations(variations),
     );
     let paragraph = painted_style_paragraph(&painter);
     assert_eq!(paragraph.size(), painter.size());
@@ -394,12 +390,10 @@ pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights()
         let mut painter = styled_probe(
             &fonts,
             "AA",
-            TextStyle {
-                font_family: Some("FLUI Probe Variable".into()),
-                font_weight: Some(weight),
-                font_variations: axes.into(),
-                ..TextStyle::default()
-            },
+            TextStyle::new()
+                .with_font_family("FLUI Probe Variable")
+                .with_font_weight(weight)
+                .with_font_variations(axes),
         );
         let authored = coords(&painter);
         let mut resolved = variation_coords(vec![FontVariation::new(
@@ -608,31 +602,18 @@ pub(crate) fn an_empty_paragraph_measures_a_line_of_its_style() {
     fonts
         .register_font(PROBE_MONO)
         .expect("the probe face loads");
-    let probe = |size: f64| TextStyle {
-        font_family: Some("FLUI Probe Mono".into()),
-        font_weight: Some(FontWeight::W100),
-        font_size: Some(size),
-        ..TextStyle::default()
+    let probe = |size: f64| {
+        TextStyle::new()
+            .with_font_family("FLUI Probe Mono")
+            .with_font_weight(FontWeight::W100)
+            .with_font_size(size)
     };
     let rows = [
-        TextStyle {
-            font_size: Some(14.0),
-            ..TextStyle::default()
-        },
-        TextStyle {
-            font_size: Some(32.0),
-            ..TextStyle::default()
-        },
-        TextStyle {
-            font_size: Some(14.0),
-            height: Some(2.0),
-            ..TextStyle::default()
-        },
+        TextStyle::new().with_font_size(14.0),
+        TextStyle::new().with_font_size(32.0),
+        TextStyle::new().with_font_size(14.0).with_height(2.0),
         probe(20.0),
-        TextStyle {
-            height: Some(2.0),
-            ..probe(20.0)
-        },
+        probe(20.0).with_height(2.0),
     ];
     let mut failures = Vec::new();
     for style in rows {
@@ -681,12 +662,10 @@ pub(crate) mod parley_measurement {
     /// four em where it is registered; elsewhere the family falls back to
     /// Roboto, whose `A` is narrower.
     fn probe_style() -> TextStyle {
-        TextStyle {
-            font_family: Some("FLUI Probe Mono".into()),
-            font_weight: Some(FontWeight::W100),
-            font_size: Some(SIZE),
-            ..TextStyle::default()
-        }
+        TextStyle::new()
+            .with_font_family("FLUI Probe Mono")
+            .with_font_weight(FontWeight::W100)
+            .with_font_size(SIZE)
     }
 
     fn probe_painter() -> TextPainter {
@@ -781,11 +760,9 @@ pub(crate) mod parley_measurement {
             ("AAAA".to_owned(), Some(probe_style())),
             ("AA".to_owned(), Some(probe_style())),
         ];
-        let unused_root = TextStyle {
-            font_family: Some("FLUI Absent Serif".into()),
-            font_size: Some(SIZE * 3.0),
-            ..TextStyle::default()
-        };
+        let unused_root = TextStyle::new()
+            .with_font_family("FLUI Absent Serif")
+            .with_font_size(SIZE * 3.0);
         for (root, label) in [
             (None, "no root style"),
             (Some(&unused_root), "a root no span uses"),
@@ -940,10 +917,7 @@ fn a_recolor_asks_the_heap_only_for_what_the_layout_keeps() {
         "the painting contracts count allocations"
     );
     let fonts = FontCollection::new();
-    let filled_style = TextStyle {
-        background_color: Some(Color::BLACK),
-        ..TextStyle::default()
-    };
+    let filled_style = TextStyle::new().with_background_color(Color::BLACK);
     let plain = |color| TextSpan::styled("aaaa bbbb", TextStyle::default().with_color(color));
     let filled = |color| TextSpan::styled("aaaa bbbb", filled_style.clone().with_color(color));
     let two_spans = |color| plain(color).with_child(TextSpan::new(" cccc"));

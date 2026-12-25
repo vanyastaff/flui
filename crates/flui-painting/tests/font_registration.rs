@@ -24,11 +24,9 @@ const PROBE_MONO: &[u8] = include_bytes!("../assets/fonts/probe-mono-100.ttf");
 /// it resolves to sans-serif, after it to the monospace probe.
 fn probe_painter(text: &str) -> TextPainter {
     // The probe ships a single face at weight 100.
-    let style = TextStyle {
-        font_family: Some("FLUI Probe Mono".into()),
-        font_weight: Some(FontWeight::W100),
-        ..TextStyle::default()
-    };
+    let style = TextStyle::new()
+        .with_font_family("FLUI Probe Mono")
+        .with_font_weight(FontWeight::W100);
     TextPainter::new()
         .with_text(TextSpan::new(text).with_style(style))
         .with_text_direction(TextDirection::Ltr)
@@ -137,11 +135,11 @@ fn every_run_names_the_face_its_text_is_set_in() {
         fonts.register_font(face).expect("the probe face loads");
     }
     let set_in = |family: &'static str, weight: FontWeight| {
-        TextSpan::new("AAAA ").with_style(TextStyle {
-            font_family: Some(family.into()),
-            font_weight: Some(weight),
-            ..TextStyle::default()
-        })
+        TextSpan::new("AAAA ").with_style(
+            TextStyle::new()
+                .with_font_family(family)
+                .with_font_weight(weight),
+        )
     };
     let mono = || set_in("FLUI Probe Mono", FontWeight::W100);
     let text = TextSpan::new("")
@@ -178,10 +176,10 @@ fn a_listed_family_supplies_the_letters_those_before_it_lack() {
     for face in [PROBE_MONO, PROBE_ARABIC] {
         fonts.register_font(face).expect("the probe face loads");
     }
-    let style = |family: Option<&'static str>, listed: &[&'static str]| TextStyle {
-        font_family: family.map(Into::into),
-        font_family_fallback: listed.iter().copied().collect(),
-        ..TextStyle::default()
+    let style = |family: Option<&'static str>, listed: &[&'static str]| {
+        TextStyle::new()
+            .with_font_family_or_inherit(family.map(Into::into))
+            .with_font_family_fallback(listed)
     };
     let faces = |text: TextSpan| {
         let mut painter = TextPainter::new()
@@ -236,12 +234,10 @@ fn the_first_family_gives_the_line_of_a_listed_face() {
         .register_font(PROBE_ARABIC)
         .expect("the probe face loads");
     let line = |family: &'static str, listed: &[&'static str], text: &str| {
-        let style = TextStyle {
-            font_family: Some(family.into()),
-            font_family_fallback: listed.iter().copied().collect(),
-            font_size: Some(100.0),
-            ..TextStyle::default()
-        };
+        let style = TextStyle::new()
+            .with_font_family(family)
+            .with_font_family_fallback(listed)
+            .with_font_size(100.0);
         let mut painter = TextPainter::new()
             .with_text(TextSpan::new(text).with_style(style))
             .with_text_direction(TextDirection::Ltr);
@@ -280,11 +276,9 @@ fn families_that_add_no_face_ask_the_heap_for_nothing() {
         .expect("the probe face loads");
     let mut context = TextContext::new(&fonts);
     let mut asked = |listed: &[&'static str]| {
-        let style = TextStyle {
-            font_family: Some("sans-serif".into()),
-            font_family_fallback: listed.iter().copied().collect(),
-            ..TextStyle::default()
-        };
+        let style = TextStyle::new()
+            .with_font_family("sans-serif")
+            .with_font_family_fallback(listed);
         let mut least = u64::MAX;
         for text in ["cab", "bag", "fab"] {
             let mut painter = TextPainter::new()
@@ -305,11 +299,9 @@ fn families_that_add_no_face_ask_the_heap_for_nothing() {
 
 /// The faces `fonts` paints `AAAA` in, styled `FLUI Probe Mono` at `weight`.
 fn probe_faces(fonts: &FontCollection, weight: FontWeight) -> Vec<FaceKey> {
-    let style = TextStyle {
-        font_family: Some("FLUI Probe Mono".into()),
-        font_weight: Some(weight),
-        ..TextStyle::default()
-    };
+    let style = TextStyle::new()
+        .with_font_family("FLUI Probe Mono")
+        .with_font_weight(weight);
     let mut painter = TextPainter::new()
         .with_text(TextSpan::new("AAAA").with_style(style))
         .with_text_direction(TextDirection::Ltr);
@@ -682,11 +674,13 @@ fn lay_out_in_families(fonts: &FontCollection, families: &[&'static str], text: 
     let (first, listed) = families.split_first().expect("a style names a family");
     let mut context = TextContext::new(fonts);
     let mut painter = TextPainter::new()
-        .with_text(TextSpan::new(text).with_style(TextStyle {
-            font_family: Some((*first).into()),
-            font_family_fallback: listed.iter().copied().collect(),
-            ..TextStyle::default()
-        }))
+        .with_text(
+            TextSpan::new(text).with_style(
+                TextStyle::new()
+                    .with_font_family(*first)
+                    .with_font_family_fallback(listed),
+            ),
+        )
         .with_text_direction(TextDirection::Ltr);
     painter
         .layout(&mut context, 0.0, WIDTH)

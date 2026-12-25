@@ -476,10 +476,7 @@ pub(crate) fn each_word_has_the_fill_of_its_own() {
             if is_gradient || expected.last() != Some(&painted) {
                 expected.push(painted);
             }
-            let style = TextStyle {
-                fill,
-                ..TextStyle::new()
-            };
+            let style = TextStyle::new().with_fill(fill);
             parent = parent.with_child(TextSpan::styled(word, style));
         }
         parent
@@ -735,7 +732,7 @@ pub(crate) fn fills_are_interpolated() {
     }
     // A gradient of a text's own, and no fill before it: it is there from the half on.
     let filled = TextStyle::new().with_gradient(red_to_blue());
-    assert_eq!(TextStyle::new().lerp_to(&filled, 0.5).fill, filled.fill);
+    assert_eq!(TextStyle::new().lerp_to(&filled, 0.5).fill(), filled.fill());
     assert_eq!(
         Gradient::from(red_to_blue()).ramp(),
         &ColorRamp::from([red, blue])

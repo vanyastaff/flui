@@ -376,7 +376,7 @@ impl MenuStyle {
     /// a label vanish on the menu's.
     #[must_use]
     pub fn label(mut self, style: TextStyle) -> Self {
-        self.label = if style.fill.is_some() {
+        self.label = if style.fill().is_some() {
             style
         } else {
             style.with_color(MENU_LABEL)

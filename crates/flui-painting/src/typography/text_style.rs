@@ -1,12 +1,22 @@
 //! Text styling types.
 
+use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::num::NonZeroU16;
 use std::sync::Arc;
+
+use flui_foundation::TextSizingIntent;
 
 use crate::styling::{Color, Gradient, Shadow};
 use crate::typography::{
     FontFamilyName, FontFeature, FontVariation, SharedSlice, TextDecoration, TextFill,
 };
+
+mod packed;
+#[cfg(feature = "serde")]
+mod serialized;
+
+use packed::{Rare, RareFields, StyleNumber};
 
 /// The thickness of glyphs, on the CSS Fonts 4 scale of 1 to 1000.
 ///
@@ -203,64 +213,53 @@ impl StrutStyle {
     }
 }
 
-#[derive(Default, Clone, Debug, PartialEq)]
 /// Visual and layout styling to apply to a span of text.
 ///
-/// All fields are optional; unset fields inherit from an enclosing style
-/// via `merge`. Use `layout_affecting_eq` to compare only the fields that
-/// influence glyph shaping and layout.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+/// Every property is set or inherited: an accessor answers `None`, or an empty list, for one that
+/// is inherited, and [`merge`](Self::merge) lays one style over another. A `with_*` method that
+/// takes an `Option` inherits the property again with `None`. Use
+/// [`layout_affecting_eq`](Self::layout_affecting_eq) to compare only what moves a glyph.
+///
+/// A copy allocates nothing: a style is copied wherever it is inherited or resolved, and a
+/// page holds tens of thousands of them. A merge allocates once where the properties
+/// few styles set (a background, word spacing, fallback families, font features or variations,
+/// shadows, a decoration) come out as neither of its two styles has them.
+///
+/// ```
+/// use flui_painting::styling::Color;
+/// use flui_painting::typography::{FontWeight, TextStyle};
+///
+/// let title = TextStyle::new()
+///     .with_font_size(22.0)
+///     .with_font_weight(FontWeight::W600);
+/// let warning = title.merge(&TextStyle::new().with_color(Color::rgb(200, 30, 30)));
+/// assert_eq!(warning.font_size(), Some(22.0));
+/// assert_eq!(warning.with_font_size(None).font_size(), None);
+/// ```
+#[derive(Default, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(
+        from = "serialized::TextStyleFields",
+        into = "serialized::TextStyleFields"
+    )
+)]
 pub struct TextStyle {
-    /// What the glyphs are painted with, and a decoration that names no colour. A gradient is
-    /// laid over the box of the text the style is set for, its descendants included
-    /// (ADR-0509 §2). `None` inherits; a fill replaces an inherited one whole.
-    pub fill: Option<TextFill>,
-    /// The colour filled behind the span: one rectangle per line box of its
-    /// text, painted under its shadows and glyphs (ADR-0309).
-    pub background_color: Option<Color>,
-    /// Font size.
-    pub font_size: Option<f64>,
-    /// Numeric growth intent; absent values inherit independently of size.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub sizing: Option<flui_foundation::TextSizingIntent>,
-    /// Font weight.
-    pub font_weight: Option<FontWeight>,
-    /// Font style.
-    pub font_style: Option<FontStyle>,
-    /// Letter spacing.
-    pub letter_spacing: Option<f64>,
-    /// Word spacing.
-    pub word_spacing: Option<f64>,
-    /// Line height multiplier.
-    pub height: Option<f64>,
-    /// Font family name.
-    pub font_family: Option<FontFamilyName>,
-    /// The families a character `font_family` lacks is looked for in, in order. Each is a
-    /// family the collection holds, spelled as its font names it, or a generic such as
-    /// `sans-serif`; one it does not hold is passed over. What none of them has comes from the
-    /// platform's own fallback faces. A style that names no `font_family` is set in sans-serif
-    /// first.
-    pub font_family_fallback: SharedSlice<FontFamilyName>,
-    /// Font features.
-    pub font_features: SharedSlice<FontFeature>,
-    /// Font variations.
-    pub font_variations: SharedSlice<FontVariation>,
-    /// The shadows the span's glyphs cast, painted in list order under the
-    /// glyphs: each is the glyphs' silhouette in the shadow's colour, moved
-    /// by its offset and blurred by its blur radius (ADR-0309). `None`
-    /// inherits the enclosing style's; an empty list casts none.
-    /// A bare `Arc` and not a [`SharedSlice`], which an `Option` makes a word longer.
-    pub shadows: Option<Arc<[Shadow]>>,
-    /// The lines drawn along the span's text, where its font puts them
-    /// (ADR-0310). `None` inherits the enclosing style's;
-    /// [`TextDecoration::NONE`] draws none.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub decoration: Option<TextDecoration>,
+    fill: Option<TextFill>,
+    font_family: Option<FontFamilyName>,
+    font_size: StyleNumber,
+    letter_spacing: StyleNumber,
+    height: StyleNumber,
+    sizing: Option<TextSizingIntent>,
+    font_weight: Option<FontWeight>,
+    font_style: Option<FontStyle>,
+    rare: Rare,
 }
 
-// A style is copied wherever it is inherited, merged or resolved, and a page holds tens of
-// thousands of them: a field that grows it costs memory in every text that has no use for it.
-const _: () = assert!(size_of::<TextStyle>() <= 224);
+// Every text holds two styles, its view's and its span's. What few styles set goes into
+// `RareFields`.
+const _: () = assert!(size_of::<TextStyle>() <= 80);
 
 impl TextStyle {
     /// Creates a new text style.
@@ -285,75 +284,279 @@ impl TextStyle {
             font_weight,
             font_style,
             letter_spacing,
-            word_spacing,
             height,
             font_family,
-            font_family_fallback,
-            font_features,
-            font_variations,
+            rare,
             // Paint only: `GlyphFills` holds it beside the kept layout.
             fill: _,
-            // Paint only: `SpanPaint::of` reads them over the kept layout.
-            background_color: _,
-            shadows: _,
-            decoration: _,
         } = self;
+        let rare_eq = || {
+            let RareFields {
+                word_spacing,
+                font_family_fallback,
+                font_features,
+                font_variations,
+                // Paint only: `SpanPaint::of` reads them over the kept layout.
+                background_color: _,
+                shadows: _,
+                decoration: _,
+            } = rare.get();
+            let other = other.rare.get();
+            *word_spacing == other.word_spacing
+                && *font_family_fallback == other.font_family_fallback
+                && *font_features == other.font_features
+                && *font_variations == other.font_variations
+        };
         *font_size == other.font_size
             && *sizing == other.sizing
             && *font_weight == other.font_weight
             && *font_style == other.font_style
             && *letter_spacing == other.letter_spacing
-            && *word_spacing == other.word_spacing
             && *height == other.height
             && *font_family == other.font_family
-            && *font_family_fallback == other.font_family_fallback
-            && *font_features == other.font_features
-            && *font_variations == other.font_variations
+            && (rare.is_shared_with(&other.rare) || rare_eq())
+    }
+
+    /// Hashes what [`layout_affecting_eq`](Self::layout_affecting_eq) compares, without
+    /// allocating.
+    pub(crate) fn hash_layout_affecting(style: Option<&Self>, hasher: &mut impl Hasher) {
+        /// Zeros of either sign are equal, so they hash alike.
+        fn number(hasher: &mut impl Hasher, number: Option<f64>) {
+            number
+                .map(|number| if number == 0.0 { 0 } else { number.to_bits() })
+                .hash(hasher);
+        }
+        let Some(style) = style else {
+            hasher.write_u8(0);
+            return;
+        };
+        hasher.write_u8(1);
+        let Self {
+            font_size,
+            sizing,
+            font_weight,
+            font_style,
+            letter_spacing,
+            height,
+            font_family,
+            rare,
+            fill: _,
+        } = style;
+        let RareFields {
+            word_spacing,
+            font_family_fallback,
+            font_features,
+            font_variations,
+            background_color: _,
+            shadows: _,
+            decoration: _,
+        } = rare.get();
+        font_family.as_deref().hash(hasher);
+        hasher.write_usize(font_family_fallback.len());
+        for fallback in font_family_fallback {
+            fallback.as_str().hash(hasher);
+        }
+        number(hasher, font_size.get());
+        sizing.hash(hasher);
+        hasher.write_u16(font_weight.map_or(u16::MAX, FontWeight::value));
+        hasher.write_u8(font_style.map_or(u8::MAX, |style| style as u8));
+        number(hasher, letter_spacing.get());
+        number(hasher, word_spacing.get());
+        number(hasher, height.get());
+        hasher.write_usize(font_features.len());
+        for feature in font_features {
+            hasher.write(&feature.tag.to_bytes());
+            hasher.write_u16(feature.value);
+        }
+        hasher.write_usize(font_variations.len());
+        for variation in font_variations {
+            hasher.write(&variation.axis.to_bytes());
+            number(hasher, Some(variation.value));
+        }
+    }
+
+    /// What the style holds beside itself, in bytes, its gradient left out.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let family = self.font_family.as_deref().map_or(0, str::len);
+        family + self.rare.heap_bytes()
+    }
+
+    /// What the glyphs are painted with, and a decoration that names no colour. A gradient is
+    /// laid over the box of the text the style is set for, its descendants included
+    /// (ADR-0509 §2). A fill replaces an inherited one whole.
+    #[inline]
+    #[must_use]
+    pub fn fill(&self) -> Option<&TextFill> {
+        self.fill.as_ref()
+    }
+
+    /// The colour filled behind the span: one rectangle per line box of its
+    /// text, painted under its shadows and glyphs (ADR-0309).
+    #[inline]
+    #[must_use]
+    pub fn background_color(&self) -> Option<Color> {
+        self.rare.get().background_color
+    }
+
+    /// The font size, in logical pixels.
+    #[inline]
+    #[must_use]
+    pub fn font_size(&self) -> Option<f64> {
+        self.font_size.get()
+    }
+
+    /// The numeric growth intent; inherited independently of the size.
+    #[inline]
+    #[must_use]
+    pub fn sizing(&self) -> Option<TextSizingIntent> {
+        self.sizing
+    }
+
+    /// The font weight.
+    #[inline]
+    #[must_use]
+    pub fn font_weight(&self) -> Option<FontWeight> {
+        self.font_weight
+    }
+
+    /// The font style.
+    #[inline]
+    #[must_use]
+    pub fn font_style(&self) -> Option<FontStyle> {
+        self.font_style
+    }
+
+    /// The space added between letters, in logical pixels.
+    #[inline]
+    #[must_use]
+    pub fn letter_spacing(&self) -> Option<f64> {
+        self.letter_spacing.get()
+    }
+
+    /// The space added between words, in logical pixels.
+    #[inline]
+    #[must_use]
+    pub fn word_spacing(&self) -> Option<f64> {
+        self.rare.get().word_spacing.get()
+    }
+
+    /// The line height, as a multiple of the font size.
+    #[inline]
+    #[must_use]
+    pub fn height(&self) -> Option<f64> {
+        self.height.get()
+    }
+
+    /// The font family.
+    #[inline]
+    #[must_use]
+    pub fn font_family(&self) -> Option<&FontFamilyName> {
+        self.font_family.as_ref()
+    }
+
+    /// The families a character [`font_family`](Self::font_family) lacks is looked for in, in
+    /// order. Each is a family the collection holds, spelled as its font names it, or a generic
+    /// such as `sans-serif`; one it does not hold is passed over. What none of them has comes from
+    /// the platform's own fallback faces. A style that names no `font_family` is set in sans-serif
+    /// first.
+    #[inline]
+    #[must_use]
+    pub fn font_family_fallback(&self) -> &SharedSlice<FontFamilyName> {
+        &self.rare.get().font_family_fallback
+    }
+
+    /// The OpenType features.
+    #[inline]
+    #[must_use]
+    pub fn font_features(&self) -> &SharedSlice<FontFeature> {
+        &self.rare.get().font_features
+    }
+
+    /// The variable font axes.
+    #[inline]
+    #[must_use]
+    pub fn font_variations(&self) -> &SharedSlice<FontVariation> {
+        &self.rare.get().font_variations
+    }
+
+    /// The shadows the span's glyphs cast, painted in list order under the
+    /// glyphs: each is the glyphs' silhouette in the shadow's colour, moved
+    /// by its offset and blurred by its blur radius (ADR-0309). An empty list
+    /// casts none, whatever the enclosing style's does.
+    #[inline]
+    #[must_use]
+    pub fn shadows(&self) -> Option<&Arc<[Shadow]>> {
+        self.rare.get().shadows.as_ref()
+    }
+
+    /// The lines drawn along the span's text, where its font puts them
+    /// (ADR-0310). [`TextDecoration::NONE`] draws none, whatever the enclosing
+    /// style's does.
+    #[inline]
+    #[must_use]
+    pub fn decoration(&self) -> Option<TextDecoration> {
+        self.rare.get().decoration
     }
 
     /// Fills the text with one colour.
     #[inline]
     #[must_use]
-    pub fn with_color(mut self, color: Color) -> Self {
-        self.fill = Some(TextFill::Color(color));
-        self
+    pub fn with_color(self, color: Color) -> Self {
+        self.with_fill(TextFill::Color(color))
     }
 
     /// Fills the text with a gradient, laid over the box of the text this style is set for.
     #[must_use]
-    pub fn with_gradient(mut self, gradient: impl Into<Gradient>) -> Self {
-        self.fill = Some(TextFill::Gradient(Arc::new(gradient.into())));
+    pub fn with_gradient(self, gradient: impl Into<Gradient>) -> Self {
+        self.with_fill(TextFill::Gradient(Arc::new(gradient.into())))
+    }
+
+    /// Sets what the glyphs are painted with.
+    #[inline]
+    #[must_use]
+    pub fn with_fill(mut self, fill: impl Into<Option<TextFill>>) -> Self {
+        self.fill = fill.into();
         self
     }
 
-    /// Sets the font size.
+    /// Sets the colour filled behind the text.
     #[inline]
     #[must_use]
-    pub fn with_font_size(mut self, font_size: f64) -> Self {
-        self.font_size = Some(font_size);
+    pub fn with_background_color(mut self, color: impl Into<Option<Color>>) -> Self {
+        let color = color.into();
+        self.rare.change(|rare| rare.background_color = color);
+        self
+    }
+
+    /// Sets the font size, in logical pixels.
+    #[inline]
+    #[must_use]
+    pub fn with_font_size(mut self, font_size: impl Into<Option<f64>>) -> Self {
+        self.font_size = StyleNumber::from(font_size.into());
         self
     }
 
     /// Sets numeric growth intent without selecting a font or authored size.
+    #[inline]
     #[must_use]
-    pub fn with_sizing(mut self, sizing: flui_foundation::TextSizingIntent) -> Self {
-        self.sizing = Some(sizing);
+    pub fn with_sizing(mut self, sizing: impl Into<Option<TextSizingIntent>>) -> Self {
+        self.sizing = sizing.into();
         self
     }
 
     /// Sets the font weight.
     #[inline]
     #[must_use]
-    pub fn with_font_weight(mut self, font_weight: FontWeight) -> Self {
-        self.font_weight = Some(font_weight);
+    pub fn with_font_weight(mut self, font_weight: impl Into<Option<FontWeight>>) -> Self {
+        self.font_weight = font_weight.into();
         self
     }
 
     /// Sets the font style.
     #[inline]
     #[must_use]
-    pub fn with_font_style(mut self, font_style: FontStyle) -> Self {
-        self.font_style = Some(font_style);
+    pub fn with_font_style(mut self, font_style: impl Into<Option<FontStyle>>) -> Self {
+        self.font_style = font_style.into();
         self
     }
 
@@ -365,52 +568,106 @@ impl TextStyle {
         self
     }
 
-    /// Sets the letter spacing.
+    /// Sets the font family, or inherits it again with `None`.
     #[inline]
     #[must_use]
-    pub fn with_letter_spacing(mut self, letter_spacing: f64) -> Self {
-        self.letter_spacing = Some(letter_spacing);
+    pub fn with_font_family_or_inherit(mut self, font_family: Option<FontFamilyName>) -> Self {
+        self.font_family = font_family;
         self
     }
 
-    /// Sets the word spacing.
+    /// Replaces the families looked in after [`font_family`](Self::font_family).
     #[inline]
     #[must_use]
-    pub fn with_word_spacing(mut self, word_spacing: f64) -> Self {
-        self.word_spacing = Some(word_spacing);
+    pub fn with_font_family_fallback(
+        mut self,
+        families: impl Into<SharedSlice<FontFamilyName>>,
+    ) -> Self {
+        let families = families.into();
+        self.rare
+            .change(|rare| rare.font_family_fallback = families);
         self
     }
 
-    /// Sets the line height.
+    /// Sets the space added between letters, in logical pixels.
     #[inline]
     #[must_use]
-    pub fn with_height(mut self, height: f64) -> Self {
-        self.height = Some(height);
+    pub fn with_letter_spacing(mut self, letter_spacing: impl Into<Option<f64>>) -> Self {
+        self.letter_spacing = StyleNumber::from(letter_spacing.into());
+        self
+    }
+
+    /// Sets the space added between words, in logical pixels.
+    #[inline]
+    #[must_use]
+    pub fn with_word_spacing(mut self, word_spacing: impl Into<Option<f64>>) -> Self {
+        let word_spacing = word_spacing.into();
+        self.rare.change(|rare| {
+            rare.word_spacing = StyleNumber::from(word_spacing);
+        });
+        self
+    }
+
+    /// Sets the line height, as a multiple of the font size.
+    #[inline]
+    #[must_use]
+    pub fn with_height(mut self, height: impl Into<Option<f64>>) -> Self {
+        self.height = StyleNumber::from(height.into());
         self
     }
 
     /// Adds a font feature.
     #[inline]
     #[must_use]
-    pub fn with_font_feature(mut self, feature: FontFeature) -> Self {
-        self.font_features = self.font_features.with(feature);
+    pub fn with_font_feature(self, feature: FontFeature) -> Self {
+        let font_features = self.font_features().with(feature);
+        self.with_font_features(font_features)
+    }
+
+    /// Replaces the font features.
+    #[inline]
+    #[must_use]
+    pub fn with_font_features(mut self, features: impl Into<SharedSlice<FontFeature>>) -> Self {
+        let features = features.into();
+        self.rare.change(|rare| rare.font_features = features);
         self
     }
 
     /// Adds a font variation.
     #[inline]
     #[must_use]
-    pub fn with_font_variation(mut self, variation: FontVariation) -> Self {
-        self.font_variations = self.font_variations.with(variation);
+    pub fn with_font_variation(self, variation: FontVariation) -> Self {
+        let font_variations = self.font_variations().with(variation);
+        self.with_font_variations(font_variations)
+    }
+
+    /// Replaces the font variations.
+    #[inline]
+    #[must_use]
+    pub fn with_font_variations(
+        mut self,
+        variations: impl Into<SharedSlice<FontVariation>>,
+    ) -> Self {
+        let variations = variations.into();
+        self.rare.change(|rare| rare.font_variations = variations);
         self
     }
 
     /// Adds a shadow after the ones the style already casts.
     #[inline]
     #[must_use]
-    pub fn with_shadow(mut self, shadow: Shadow) -> Self {
-        let cast = self.shadows.take().unwrap_or_default();
-        self.shadows = Some(cast.iter().copied().chain([shadow]).collect());
+    pub fn with_shadow(self, shadow: Shadow) -> Self {
+        let cast = self.shadows().map_or(&[][..], |cast| &cast[..]);
+        let cast = cast.iter().copied().chain([shadow]).collect::<Arc<[_]>>();
+        self.with_shadows(cast)
+    }
+
+    /// Replaces the shadows; an empty list casts none, whatever is inherited.
+    #[inline]
+    #[must_use]
+    pub fn with_shadows(mut self, shadows: impl Into<Option<Arc<[Shadow]>>>) -> Self {
+        let shadows = shadows.into();
+        self.rare.change(|rare| rare.shadows = shadows);
         self
     }
 
@@ -418,8 +675,9 @@ impl TextStyle {
     /// an inherited decoration.
     #[inline]
     #[must_use]
-    pub fn with_decoration(mut self, decoration: TextDecoration) -> Self {
-        self.decoration = Some(decoration);
+    pub fn with_decoration(mut self, decoration: impl Into<Option<TextDecoration>>) -> Self {
+        let decoration = decoration.into();
+        self.rare.change(|rare| rare.decoration = decoration);
         self
     }
 
@@ -428,36 +686,110 @@ impl TextStyle {
     #[must_use]
     pub fn merge(&self, other: &TextStyle) -> Self {
         Self {
-            fill: other.fill.clone().or_else(|| self.fill.clone()),
-            background_color: other.background_color.or(self.background_color),
+            fill: other.fill.as_ref().or(self.fill.as_ref()).cloned(),
+            font_family: other
+                .font_family
+                .as_ref()
+                .or(self.font_family.as_ref())
+                .cloned(),
             font_size: other.font_size.or(self.font_size),
+            letter_spacing: other.letter_spacing.or(self.letter_spacing),
+            height: other.height.or(self.height),
             sizing: other.sizing.or(self.sizing),
             font_weight: other.font_weight.or(self.font_weight),
             font_style: other.font_style.or(self.font_style),
-            letter_spacing: other.letter_spacing.or(self.letter_spacing),
-            word_spacing: other.word_spacing.or(self.word_spacing),
-            height: other.height.or(self.height),
-            font_family: other
-                .font_family
-                .clone()
-                .or_else(|| self.font_family.clone()),
-            font_family_fallback: if other.font_family_fallback.is_empty() {
-                self.font_family_fallback.clone()
-            } else {
-                other.font_family_fallback.clone()
-            },
-            font_features: if other.font_features.is_empty() {
-                self.font_features.clone()
-            } else {
-                other.font_features.clone()
-            },
-            font_variations: if other.font_variations.is_empty() {
-                self.font_variations.clone()
-            } else {
-                other.font_variations.clone()
-            },
-            shadows: other.shadows.clone().or_else(|| self.shadows.clone()),
-            decoration: other.decoration.or(self.decoration),
+            rare: other.rare.or(&self.rare),
+        }
+    }
+}
+
+impl fmt::Debug for TextStyle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            fill,
+            font_family,
+            font_size,
+            letter_spacing,
+            height,
+            sizing,
+            font_weight,
+            font_style,
+            rare,
+        } = self;
+        let RareFields {
+            background_color,
+            word_spacing,
+            font_family_fallback,
+            font_features,
+            font_variations,
+            shadows,
+            decoration,
+        } = rare.get();
+        f.debug_struct("TextStyle")
+            .field("fill", fill)
+            .field("background_color", background_color)
+            .field("font_size", &font_size.get())
+            .field("sizing", sizing)
+            .field("font_weight", font_weight)
+            .field("font_style", font_style)
+            .field("letter_spacing", &letter_spacing.get())
+            .field("word_spacing", &word_spacing.get())
+            .field("height", &height.get())
+            .field("font_family", font_family)
+            .field("font_family_fallback", font_family_fallback)
+            .field("font_features", font_features)
+            .field("font_variations", font_variations)
+            .field("shadows", shadows)
+            .field("decoration", decoration)
+            .finish()
+    }
+}
+
+/// What a style paints, as opposed to the geometry it shapes
+/// (ADR-0309), read by [`SpanPaint::of`]: the twin of [`TextStyle::layout_affecting_eq`]. Both name
+/// every field, so a field added to `TextStyle` does not compile until it
+/// is classified there and, if it paints, painted here.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SpanPaint<'a> {
+    /// What the glyphs are painted with.
+    pub(crate) fill: Option<&'a TextFill>,
+    /// The colour filled behind the span's line boxes.
+    pub(crate) background: Option<Color>,
+    /// The shadows the span's glyphs cast; `None` inherits.
+    pub(crate) shadows: Option<&'a [Shadow]>,
+    /// The lines drawn along the span's text (ADR-0310); `None` inherits.
+    pub(crate) decoration: Option<TextDecoration>,
+}
+
+impl<'a> SpanPaint<'a> {
+    /// What `style` paints. Every field is named, as in [`TextStyle::layout_affecting_eq`].
+    pub(crate) fn of(style: &'a TextStyle) -> Self {
+        let TextStyle {
+            fill,
+            rare,
+            // Shaped: `layout_affecting_eq` compares the rest.
+            font_family: _,
+            font_size: _,
+            letter_spacing: _,
+            height: _,
+            sizing: _,
+            font_weight: _,
+            font_style: _,
+        } = style;
+        let RareFields {
+            background_color,
+            shadows,
+            decoration,
+            word_spacing: _,
+            font_family_fallback: _,
+            font_features: _,
+            font_variations: _,
+        } = rare.get();
+        Self {
+            fill: fill.as_ref(),
+            background: *background_color,
+            shadows: shadows.as_deref(),
+            decoration: *decoration,
         }
     }
 }
