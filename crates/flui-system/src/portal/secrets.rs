@@ -253,7 +253,15 @@ impl<'a> Service<'a> {
             .body()
             .deserialize::<(Vec<OwnedObjectPath>, OwnedObjectPath)>()
             .map_err(failed)?;
-        if self.answer_to(&prompt).await?.is_some() || !unlocked.is_empty() {
+        // What the user agreed to may still open nothing, which the service
+        // says by an empty list.
+        let is_open = match self.answer_to(&prompt).await? {
+            Some(answer) => {
+                Vec::<OwnedObjectPath>::try_from(answer).map_or(true, |opened| !opened.is_empty())
+            }
+            None => !unlocked.is_empty(),
+        };
+        if is_open {
             Ok(())
         } else {
             Err(SecretError::Locked)

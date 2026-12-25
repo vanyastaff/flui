@@ -497,6 +497,10 @@ pub trait Platform: sealed::Sealed + 'static {
     /// scheme, host and port) on the web, whose own address is how a page
     /// is opened; `None` on every other platform.
     fn page_origin(&self) -> Option<String>;
+
+    /// Whether the desktop reaches the application through this process
+    /// ([`OwnerPlatform::answers_the_desktop`](crate::OwnerPlatform::answers_the_desktop)).
+    fn answers_the_desktop(&self) -> bool;
 }
 
 // A platform stays on the thread that made it: another thread reaches it through its
@@ -721,5 +725,9 @@ impl<H: Host> Platform for HostPlatform<H> {
 
     fn page_origin(&self) -> Option<String> {
         self.owner.page_origin()
+    }
+
+    fn answers_the_desktop(&self) -> bool {
+        self.owner.answers_the_desktop()
     }
 }

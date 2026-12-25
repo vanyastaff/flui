@@ -18,9 +18,8 @@ use flui_runtime::{sink::SubmitVerdict, testing::ScriptedSink, ui_runtime::UiRun
 
 use super::super::host::OwnerHostClearGuard;
 use super::super::owner_dispatch::{
-    DispatchError, PresentationDispatcher, RuntimeEvent, RuntimeTask, close_this_window,
-    dispatch_platform_frame, dispatch_platform_ui_runtime, prepare_replacement_ui_runtime,
-    teardown_platform_ui_runtime,
+    DispatchError, PresentationDispatcher, RuntimeTask, close_this_window, dispatch_platform_frame,
+    dispatch_platform_ui_runtime, prepare_replacement_ui_runtime, teardown_platform_ui_runtime,
 };
 use super::super::window_install::WindowInstall;
 use super::{FrameDriver, FrameRegistration, TestFrameDriver};
@@ -2215,6 +2214,8 @@ fn a_desktop_windows_grant_reaches_the_application_through_its_handle() {
     not(any(target_os = "android", target_os = "ios"))
 ))]
 fn a_window_s_text_follows_the_stripes_of_its_display_and_the_user_s_wish() {
+    use super::super::owner_dispatch::RuntimeEvent;
+
     use flui_engine::testing::SlotCall;
     use flui_platform::{
         DisplayKey, DisplayPixels, DisplayRegistry, SubpixelOrder, SystemPreferences,

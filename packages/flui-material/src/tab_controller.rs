@@ -282,7 +282,8 @@ impl Shared {
             }
             Change::Animate => pager_motion(&self.motion.borrow()),
         };
-        pager.animate_to_page(index, duration, curve);
+        // The index is committed either way; a pager that is building stays where it is.
+        let _ = pager.animate_to_page(index, duration, curve);
         // A pager before its first layout or with a collapsed viewport moves
         // its page without publishing pixels.
         self.position_listeners.notify_listeners();

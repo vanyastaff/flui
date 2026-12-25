@@ -1510,9 +1510,13 @@ impl ViewState<PageButtons> for PageButtonsState {
             .on_pressed(move |_ctx| {
                 let curve = flui_animation::SharedCurve::new(flui_animation::curves::EASE_IN_OUT);
                 if forward {
-                    pager.next_page(Duration::from_millis(300), curve);
+                    pager
+                        .next_page(Duration::from_millis(300), curve)
+                        .expect("no build runs");
                 } else {
-                    pager.previous_page(Duration::from_millis(300), curve);
+                    pager
+                        .previous_page(Duration::from_millis(300), curve)
+                        .expect("no build runs");
                 }
             })
             .boxed()

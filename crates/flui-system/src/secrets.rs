@@ -41,6 +41,8 @@ use flui_platform::capability::{
 };
 use flui_platform::{SystemFailure, Unsupported};
 
+use crate::stored_name;
+
 mod bytes;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod lane;
@@ -79,7 +81,7 @@ pub struct InvalidSecretName(&'static str);
 
 impl SecretName {
     /// The longest name, in bytes.
-    pub const MAX_LEN: usize = 64;
+    pub const MAX_LEN: usize = stored_name::MAX_LEN;
 
     /// The name `name`, checked where the constant is compiled.
     ///
@@ -96,7 +98,7 @@ impl SecretName {
     /// compile error.
     #[must_use]
     pub const fn from_static(name: &'static str) -> Self {
-        if let Err(InvalidSecretName(reason)) = validate(name.as_bytes()) {
+        if let Err(reason) = stored_name::check(name.as_bytes()) {
             panic!("{}", reason);
         }
         Self(Cow::Borrowed(name))
@@ -116,7 +118,7 @@ impl SecretName {
     /// The first rule `name` breaks.
     pub fn try_new(name: impl Into<String>) -> Result<Self, InvalidSecretName> {
         let name = name.into();
-        validate(name.as_bytes())?;
+        stored_name::check(name.as_bytes()).map_err(InvalidSecretName)?;
         Ok(Self(Cow::Owned(name)))
     }
 
@@ -125,32 +127,6 @@ impl SecretName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-}
-
-const fn validate(name: &[u8]) -> Result<(), InvalidSecretName> {
-    if name.is_empty() {
-        return Err(InvalidSecretName("a secret's name must not be empty"));
-    }
-    if name.len() > SecretName::MAX_LEN {
-        return Err(InvalidSecretName(
-            "a secret's name must be at most 64 bytes",
-        ));
-    }
-    if !matches!(name[0], b'a'..=b'z' | b'0'..=b'9') {
-        return Err(InvalidSecretName(
-            "a secret's name must start with a lower-case ASCII letter or a digit",
-        ));
-    }
-    let mut index = 1;
-    while index < name.len() {
-        if !matches!(name[index], b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-') {
-            return Err(InvalidSecretName(
-                "a secret's name may hold only lower-case ASCII letters, digits, `.`, `_` and `-`",
-            ));
-        }
-        index += 1;
-    }
-    Ok(())
 }
 
 /// Why a request to the store gave no answer.

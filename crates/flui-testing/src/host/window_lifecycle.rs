@@ -355,8 +355,29 @@ impl HeadlessHost {
 
     /// Set the URL schemes and associated domains the application declares,
     /// which [`open_url`](Self::open_url) admits; a fresh host declares none.
+    /// Before a widget acquires a service that opens the application's links,
+    /// such as its notifications.
     pub fn set_open_declarations(&self, declarations: flui_view::navigation::OpenDeclarations) {
         self.ui_runtime().set_open_declarations(declarations);
+        self.app_links
+            .declare(declarations, &self.primary.window.host_bridge);
+    }
+
+    /// Every link of the application one of its services opened (a pressed
+    /// notification), in order. Each opens in the primary window at the next
+    /// [`pump`](Self::pump).
+    #[must_use]
+    pub fn opened_app_links(&self) -> Vec<String> {
+        self.app_links.opened()
+    }
+
+    /// Open what the application's services opened since the last turn.
+    pub(super) fn open_app_links(&self) {
+        for link in self.app_links.take_waiting() {
+            if let Err(refused) = self.open_url(self.primary_window(), &link) {
+                tracing::warn!(%refused, "a link of the application opened nothing");
+            }
+        }
     }
 
     /// Run as a page of `origin` (`https://app.example.com`), as the web
@@ -370,7 +391,10 @@ impl HeadlessHost {
         &self,
         origin: &str,
     ) -> Result<(), flui_view::navigation::OpenUrlRefused> {
-        self.ui_runtime().set_page_origin(origin)
+        self.ui_runtime().set_page_origin(origin)?;
+        self.app_links
+            .set_page_origin(origin, &self.primary.window.host_bridge);
+        Ok(())
     }
 
     /// Attach assistive technology to `window`; see

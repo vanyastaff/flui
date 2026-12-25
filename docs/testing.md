@@ -1983,6 +1983,11 @@ runner has no user and so takes injected input, and `macos_desktop::` on the Mac
 job. A hosted Mac grants what a step starts Accessibility, Input Monitoring and Screen Recording; on a Mac
 without one of them a run that needs it prints `CANNOT_VERIFY` and names the permission.
 `x11_desktop::` runs in the full lane's `test` job.
+Its Chrome lane, `chrome_browser::`, runs in a real Chrome in three of the jobs: all of it in `web`, on
+a page built from `examples/scenario_page.rs`, and all but that page's scenario in `nvda` and on the Mac
+of `desktop`. By hand the page is `flui build web --example scenario_page --output <directory>`, and
+`FLUI_WEB_INPUT_BUNDLE` names the directory; `FLUI_REQUIRE_CHROME=1` makes a missing Chrome or page a
+failure.
 No pull request starts the workflow: its hosted Macs and Windows machines are few, and
 every open pull request waits for the same ones. The owner starts a lane on a branch where a
 change needs it before the merge: Actions, "Nightly platforms", "Run workflow", with `lane` a job

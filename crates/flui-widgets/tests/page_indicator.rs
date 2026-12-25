@@ -15,7 +15,7 @@ use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
-    ColoredBox, Column, Directionality, Expanded, PageController, PageIndicator,
+    ActionOutcome, ColoredBox, Column, Directionality, Expanded, PageController, PageIndicator,
     PageIndicatorStyle, PageIndicatorStyleError, PageView, SizedBox,
 };
 
@@ -293,6 +293,51 @@ fn the_controlled_indicator_turns_pages_by_tap_and_step_within_the_ends() {
     assert_eq!(controller.page(), Some(0.0));
 }
 
+/// A step asked for while a turn is under way goes on from the page the turn goes to, and past the
+/// last such page it is not performed.
+#[test]
+fn a_step_during_a_turn_goes_on_from_where_the_turn_goes() {
+    let controller = PageController::new();
+    let mut laid = mount(pager(&controller, 4));
+    let node = indicator_node(&laid);
+    let step = |laid: &LaidOut, action| {
+        laid.invoke_semantics_action(ActionRequest {
+            action,
+            target_tree: TreeId::ROOT,
+            target_node: node,
+            data: None,
+        })
+        .expect("the request resolves")
+    };
+    let steps = std::array::from_fn(|_| step(&laid, Action::Increment));
+    settle(&mut laid);
+    assert_eq!(controller.page(), Some(3.0), "three pages to go on by");
+    assert_eq!(
+        steps,
+        [
+            ActionOutcome::Performed,
+            ActionOutcome::Performed,
+            ActionOutcome::Performed,
+            ActionOutcome::NotPerformed,
+        ]
+    );
+
+    step(&laid, Action::Decrement);
+    laid.pump_for(Duration::from_millis(16));
+    laid.pump_for(Duration::from_millis(48));
+    let midway = controller.page().expect("laid out");
+    assert!(
+        midway > 2.5 && midway < 3.0,
+        "premise: the turn is under way"
+    );
+    step(&laid, Action::Decrement);
+    settle(&mut laid);
+    assert_eq!(
+        controller.page(),
+        Some(1.0),
+        "a step during the turn before"
+    );
+}
 #[test]
 fn before_the_first_layout_the_indicator_shows_and_turns_from_the_initial_page() {
     let controller = PageController::with_params(3, flui_widgets::ViewportFraction::FULL);

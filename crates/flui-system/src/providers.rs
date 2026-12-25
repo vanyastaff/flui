@@ -16,6 +16,7 @@ use crate::autostart::AutostartCapability;
 use crate::dialog::{FileDialogCapability, MessageBoxCapability};
 use crate::grant::GrantCapability;
 use crate::jump_list::JumpListCapability;
+use crate::notifications::NotificationCapability;
 use crate::os::OsCapability;
 use crate::secrets::SecretCapability;
 use crate::share::ShareCapability;
@@ -73,6 +74,7 @@ pub(crate) struct Providers {
     pub(crate) os: Provision<OsCapability>,
     pub(crate) grants: Provision<GrantCapability>,
     pub(crate) secrets: Provision<SecretCapability>,
+    pub(crate) notifications: Provision<NotificationCapability>,
 }
 
 impl Providers {
@@ -92,6 +94,7 @@ impl Providers {
             os,
             grants,
             secrets,
+            notifications,
         } = self;
         launcher.register(registrar);
         file_dialogs.register(registrar);
@@ -105,5 +108,6 @@ impl Providers {
         os.register(registrar);
         grants.register(registrar);
         secrets.register(registrar);
+        notifications.register(registrar);
     }
 }

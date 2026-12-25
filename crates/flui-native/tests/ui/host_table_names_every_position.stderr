@@ -7,9 +7,9 @@ error[E0046]: not all trait items implemented, missing: `page_origin`
    = help: implement the missing item: `fn page_origin(&self) -> Option<String> { todo!() }`
 
 error[E0046]: not all trait items implemented, missing: `Storage`
-  --> tests/ui/host_table_names_every_position.rs:35:1
+  --> tests/ui/host_table_names_every_position.rs:39:1
    |
-35 | impl Host for WithoutStorage {
+39 | impl Host for WithoutStorage {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `Storage` in implementation
    |
    = help: implement the missing item: `type Storage = /* Type */;`

@@ -39,6 +39,7 @@ the place of a request past its deadline; on Linux it is the portal's.
 | Jump list | `JumpList` | `JumpListBackend` | `Completion` |
 | The OS | `Os` | `OsBackend` | a value |
 | Secrets | `Secrets` | `SecretBackend` | `Completion` |
+| Notifications | `Notifications` | `NotificationBackend` | `Completion` |
 
 The rules every backend relies on live in the handle, so the scripted doubles and every platform
 have them:
@@ -85,7 +86,7 @@ have them:
 An application's few small secrets (a token, a password, a key), each at most
 `SecretBytes::MAX_LEN` (64 KiB) under a `SecretName`, kept by the system under a key of the user's.
 
-- **One lane a UI runtime** (`secrets::lane`) serves every platform: requests are asked of the store
+- **One lane a UI runtime** (`lane`, `secrets::lane`) serves every platform: requests are asked of the store
   one at a time, in the order they were made and off the owner thread, so a read after a write reads
   what was written wherever the application runs. The lane holds one off-owner place while it has
   work, and refuses the request past `MAX_WAITING`. A system's part is a `SecretStore` of three
@@ -126,6 +127,35 @@ The files of Windows and Android are one store (`secrets::sealed`), which replac
 and takes a system's key as a `Seal`. A `Seal` binds the secret's name, so a file copied over
 another's does not open. A desktop application without an id is refused `NotDeclared`: its secrets
 would lie among another's.
+
+## Notifications (`notifications`)
+
+A `Notification` says a title and a body and names a link of the application for itself and for each
+button; a press opens the link as the system opens one
+([ADR-0532](../../docs/adr/ADR-0532-a-press-on-a-notification-is-a-link-of-the-application.md)). It is
+known by a `NotificationId`: one posted under the id of another takes its place, and a later run of the
+application withdraws what an earlier one posted, a page's reload excepted.
+
+- **The system hears the requests in the order they were made.** They go through a lane of their own
+  (`notifications::lane`), Windows' on a thread and the portal's on the portal's executor, so a
+  notification posted twice and withdrawn is down, and one place serves them all.
+- **What cannot come back is refused.** The runner says whether the application's links reach it
+  (`ProviderContext::app_links`): not where it declares no scheme, and not in a Linux process that does
+  not own the name the desktop calls. The host answers that last one
+  (`OwnerPlatform::answers_the_desktop`). A press that finds sixteen links waiting for the application's
+  turn leaves its notification up, where the system lets the process decide (the Web).
+- **Who the user sees.** Linux and a packaged Windows application are named by their desktop entry and
+  their manifest. An unpackaged one is known by its id, under which the provider writes the
+  application's name to the user's registry (`Software\Classes\AppUserModelId`); the run an uninstaller
+  makes (`--flui-unregister-associations`) deletes it.
+- **What the user turned off.** Windows and a browser say so, and a post answers `Denied`. The portal
+  says nothing, so a post there answers that the desktop took it.
+
+| Platform | How a press comes back | After the application ended |
+|----------|------------------------|----------------------------|
+| Windows | Windows opens the link, and the running instance takes it over | starts it |
+| Linux | the desktop calls `ActivateAction` of the application's bus name, which `flui-native` serves | starts it where a bus service of the name is installed, as in a Flatpak `flui build` makes |
+| Web | the browser calls a function of the page, which opens the link with `AppLinks` | nothing |
 
 ## Windows (`win32`)
 

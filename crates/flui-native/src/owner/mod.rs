@@ -388,6 +388,15 @@ impl OwnerPlatform {
         self.platform.page_origin()
     }
 
+    /// Whether the desktop reaches the application through this process, or
+    /// starts one that it reaches. Only a Linux desktop may not: it calls the
+    /// application's name on the session bus, which this process does not own
+    /// when it runs beside another instance or could not claim it.
+    #[must_use]
+    pub fn answers_the_desktop(&self) -> bool {
+        self.platform.answers_the_desktop()
+    }
+
     /// Where the application `app` keeps its data on this platform.
     ///
     /// Every host but Android and headless answers with a store under the

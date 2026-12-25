@@ -126,6 +126,8 @@ pub(crate) struct ScrollableHooks {
     /// scrollable now: a programmatic request then waits in the command slot
     /// until the pass returns (ADR-0209 §3).
     pub(crate) in_pass: Box<dyn Fn() -> bool>,
+    /// The offset the run the scrollable drives takes the position to, if it knows one.
+    pub(crate) heading: Box<dyn Fn() -> Option<f64>>,
     /// The build phase of the UI runtime the scrollable builds in: while it
     /// builds, `jump_to` and `animate_to` refuse (ADR-0074 §5.2).
     pub(crate) build_phase: flui_foundation::BuildPhase,
@@ -277,6 +279,24 @@ impl ScrollController {
     /// re-enter the controller and replace them.
     fn hooks(&self) -> Option<Rc<ScrollableHooks>> {
         self.hooks.borrow().clone()
+    }
+
+    /// The offset the position is on its way to: what a command that waits asks for, the target of
+    /// the run under way, or the offset it is at. A fling, whose end its physics finds, counts as
+    /// being where it is.
+    pub(super) fn heading(&self) -> f64 {
+        let asked = match &self.pending_command.borrow().pending {
+            Some(
+                PendingScrollCommand::AnimateTo { target_pixels, .. }
+                | PendingScrollCommand::JumpTo { target_pixels },
+            ) => Some(*target_pixels),
+            Some(PendingScrollCommand::Cancel) | None => None,
+        };
+        asked
+            .or_else(|| (self.hooks()?.heading)())
+            .map_or(self.pixels(), |target| {
+                target.clamp(self.min_scroll_extent(), self.max_scroll_extent())
+            })
     }
 
     /// The wheel handling of the scrollable this controller is attached to:
@@ -828,6 +848,7 @@ mod tests {
                 }),
                 jump: Box::new(|_| false),
                 in_pass: Box::new(|| false),
+                heading: Box::new(|| None),
                 build_phase: flui_foundation::BuildPhase::new(),
                 wheel: Rc::default(),
             }));

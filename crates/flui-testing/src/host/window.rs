@@ -56,6 +56,8 @@ pub struct HeadlessWindow {
     /// The application's assets its widgets read (ADR-0384 §5): none
     /// unless the test names them.
     pub(super) assets: flui_platform::assets::AssetBundle,
+    /// What the host offers the application's providers beside the window.
+    pub(super) host_bridge: flui_platform::capability::HostBridge,
     pub(super) display: Cell<Option<DisplayId>>,
     /// Whether the platform lets the window run, as the test last reported it.
     pub(super) execution: Cell<flui_platform::WindowExecutionState>,
@@ -334,6 +336,7 @@ impl HeadlessWindow {
             assets: flui_platform::assets::AssetBundle::new(Arc::new(
                 flui_platform::testing::MemoryAssets::new(),
             )),
+            host_bridge: flui_platform::capability::HostBridge::new(),
             display: Cell::new(None),
             execution: Cell::new(flui_platform::WindowExecutionState::Running),
             occluded: Cell::new(false),

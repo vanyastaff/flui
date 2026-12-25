@@ -353,6 +353,17 @@ impl OpenDeclarations {
             })
         }
     }
+
+    /// Whether `url` reaches the application by itself, whoever opens it: one
+    /// of `page_origin`, or of a scheme the application declared. A web link
+    /// of an associated domain is admitted and yet does not, since a desktop
+    /// opens it in the browser.
+    #[must_use]
+    pub fn owns(&self, url: &OpenedUrl, page_origin: Option<&OpenedUrl>) -> bool {
+        let is_the_pages = page_origin.is_some_and(|origin| origin.same_origin(url));
+        let is_web = matches!(url.scheme(), "http" | "https");
+        is_the_pages || (!is_web && self.admit(url, None).is_ok())
+    }
 }
 
 /// Why a URL the platform opened was not applied. The stack is unchanged.

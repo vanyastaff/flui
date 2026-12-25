@@ -80,9 +80,13 @@ fn replace(folder: &Path, file: &Path, sealed: &[u8]) -> io::Result<()> {
 /// Remove `file` of `folder` and what a write of it that never ended left.
 fn forget(folder: &Path, file: &Path) -> io::Result<()> {
     let unfinished = beside(file, "");
+    // The names alone: the folder's own path need not be text.
+    let name = |path: &Path| path.file_name()?.to_str().map(str::to_owned);
+    let unfinished = name(&unfinished);
     let is_unfinished = |path: &Path| {
-        path.to_str()
-            .zip(unfinished.to_str())
+        name(path)
+            .as_deref()
+            .zip(unfinished.as_deref())
             .and_then(|(path, unfinished)| path.strip_prefix(unfinished))
             .is_some_and(|mark| {
                 mark.len() == MARK_LEN && mark.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -96,7 +100,11 @@ fn forget(folder: &Path, file: &Path) -> io::Result<()> {
     for entry in entries {
         let path = entry?.path();
         if path == file || is_unfinished(&path) {
-            fs::remove_file(&path)?;
+            match fs::remove_file(&path) {
+                // Another process of the application was first.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                removed => removed?,
+            }
         }
     }
     kept(folder)

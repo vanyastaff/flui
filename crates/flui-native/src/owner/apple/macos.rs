@@ -407,6 +407,10 @@ impl host::Launch for MacOSLoop {
         None
     }
 
+    fn answers_the_desktop(&self) -> bool {
+        true
+    }
+
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {
         host::environment_launch_value(key)
     }

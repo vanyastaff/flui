@@ -104,6 +104,7 @@ mod uikit {
             user_dirs: Provision::provided(|ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(UserDirs::new(AppleUserDirs::new(OffOwner::of(ctx)), ctx))
             }),
+            notifications: Provision::Refused(UnsupportedReason::NotYetOnThisHost),
             secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
                 // The system tells one application's items from another's.
                 Ok::<_, Unsupported>(Secrets::new(

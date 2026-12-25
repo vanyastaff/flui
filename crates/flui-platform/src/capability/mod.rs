@@ -24,6 +24,7 @@
 //! owner turn through a `Completion` (ADR-0154 §10).
 
 mod activity_result;
+mod app_links;
 mod completion;
 mod main_thread;
 mod owner;
@@ -41,6 +42,7 @@ pub use activity_result::{
     ResultMint, ResultOutcome, ResultRefused, ResultRequest, ResultTicket, ResultTicketHold,
     ResultToken, ResultTokenMint,
 };
+pub use app_links::{AppLinkRefused, AppLinkRoute, AppLinks, WaitingLinks};
 pub use completion::{Abandoned, Completion, CompletionSource, Resolved, Resolver};
 /// How a handle contains the backend code it calls: a capability crate
 /// depends on this contract alone (ADR-0154 §1), and the code a handle does
@@ -55,7 +57,7 @@ pub use window_ref::WindowRef;
 
 use std::rc::Rc;
 
-use crate::Unsupported;
+use crate::{Unsupported, UnsupportedReason};
 
 /// A platform capability: a marker type whose [`Handle`](Self::Handle) a
 /// widget acquires through the seam.
@@ -199,12 +201,31 @@ impl<'a> ProviderContext<'a> {
         self.window.clone()
     }
 
+    /// Opens the application's own links in it, for a service that shows
+    /// something of the application's outside its windows.
+    ///
+    /// # Errors
+    ///
+    /// Why no link would reach the application:
+    /// [`NotDeclared`](UnsupportedReason::NotDeclared) for one that declares
+    /// no link of its own.
+    pub fn app_links(&self) -> Result<AppLinks, UnsupportedReason> {
+        self.host.app_links()
+    }
+
     /// The application's id (ADR-0351), which a desktop portal attributes
     /// requests to and a shell matches the desktop entry by; `None` for an
     /// application that declares none, and for a host that names none.
     #[must_use]
     pub fn app_id(&self) -> Option<flui_foundation::AppId> {
         self.host.app_id()
+    }
+
+    /// The name the application goes by with its user; `None` where no
+    /// application runs, as in a test of one provider.
+    #[must_use]
+    pub fn app_name(&self) -> Option<String> {
+        self.host.app_name()
     }
 }
 

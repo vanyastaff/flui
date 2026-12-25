@@ -90,6 +90,7 @@ fn the_portal_on_a_bus_answers_every_service_as_the_linux_plugin_does() {
         same::<flui_system::os::OsCapability>(&on_bus),
         same::<GrantCapability>(&on_bus),
         same::<SecretCapability>(&on_bus),
+        same::<flui_system::notifications::NotificationCapability>(&on_bus),
     ];
     for (service, on_bus, platform) in answers {
         assert_eq!(on_bus, platform, "{service}");
@@ -842,4 +843,80 @@ fn a_runtime_that_ends_closes_the_sessions_its_portal_still_holds() {
     }
     assert_eq!(portal.sessions_closed(), [session]);
     drop(binding);
+}
+
+/// A press on the desktop's notification, or on a button of it, asks the
+/// application for the action that opens a link, with the link; the desktop
+/// hears the requests in the order they were made.
+#[test]
+fn a_notification_names_the_applications_own_action_and_its_link() {
+    use flui_system::notifications::{Notification, NotificationCapability, NotificationId};
+    use flui_view::navigation::OpenDeclarations;
+
+    const CHAT: NotificationId = NotificationId::from_static("chat-7");
+    let portal = StandIn::serve();
+    let plugin = portal.plugin().app_id("dev.flui.Notes");
+    let mut host = HeadlessHost::with_plugin(HeadlessWindow::new(10, 10), &plugin);
+    host.set_open_declarations(OpenDeclarations::new().url_schemes(&["notes"]));
+    let notifications =
+        crate::acquire_on::<NotificationCapability>(&mut host).expect("the portal shows them");
+    let first = notifications.post(
+        &CHAT,
+        Notification::new("Ada", "notes:///7")
+            .body("Hello")
+            .button("Read", "notes:///7/read"),
+    );
+    let bare = notifications.post(&CHAT, Notification::new("Bob", "notes:///8"));
+    let withdrawn = notifications.withdraw(&CHAT);
+    for answer in [withdrawn, bare, first] {
+        assert_eq!(settle(&mut host, answer), Ok(Ok(())));
+    }
+    let calls: Vec<_> = portal
+        .calls()
+        .into_iter()
+        .filter(|call| !matches!(call, Call::Register { .. }))
+        .collect();
+    let [
+        Call::Notify { id, shown },
+        Call::Notify { shown: bare, .. },
+        Call::Withdraw { id: gone },
+    ] = calls.as_slice()
+    else {
+        panic!("{calls:?}");
+    };
+    // More at once than a runtime runs pieces of work: each waits its turn.
+    let many: Vec<_> = (0..20)
+        .map(|_| notifications.post(&CHAT, Notification::new("Ada", "notes:///7")))
+        .collect();
+    for posted in many {
+        assert_eq!(settle(&mut host, posted), Ok(Ok(())));
+    }
+    assert_eq!((id.as_str(), gone.as_str()), ("chat-7", "chat-7"));
+    let keys = |shown: &[(String, String)]| -> Vec<String> {
+        shown.iter().map(|(key, _)| key.clone()).collect()
+    };
+    let always = ["default-action", "default-action-target", "title"];
+    assert_eq!(keys(bare), always);
+    assert_eq!(
+        keys(shown),
+        [
+            "body",
+            "buttons",
+            "default-action",
+            "default-action-target",
+            "title"
+        ]
+    );
+    let of = |key: &str| {
+        let (_, value) = shown.iter().find(|(shown, _)| shown == key).expect("shown");
+        value.as_str()
+    };
+    assert!(of("default-action").contains("app.open-link"), "{shown:?}");
+    assert!(
+        of("default-action-target").contains("notes:///7\""),
+        "{shown:?}"
+    );
+    for part in ["Read", "app.open-link", "notes:///7/read"] {
+        assert!(of("buttons").contains(part), "{shown:?}");
+    }
 }

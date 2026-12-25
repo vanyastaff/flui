@@ -171,6 +171,11 @@ pub trait Launch {
 
     /// [`Platform::page_origin`]: `None` but on the web.
     fn page_origin(&self) -> Option<String>;
+
+    /// [`OwnerPlatform::answers_the_desktop`](crate::OwnerPlatform::answers_the_desktop):
+    /// `true` but on Linux, where a process does while it is its application's
+    /// one instance.
+    fn answers_the_desktop(&self) -> bool;
 }
 
 /// The window position: opening windows, and what is known of them before

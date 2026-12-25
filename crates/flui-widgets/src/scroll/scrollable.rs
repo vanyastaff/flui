@@ -682,7 +682,8 @@ impl ScrollableState {
         let fling = self.fling_controller.controller().clone();
         // A jump is a programmatic step through the owner's chain, and
         // waits while a pass of that chain runs.
-        let (jump_owner, pass_owner) = (Rc::clone(&self.owner), Rc::clone(&self.owner));
+        let [jump_owner, pass_owner, heading_owner] =
+            std::array::from_fn(|_| Rc::clone(&self.owner));
         let hooks = Rc::new(ScrollableHooks {
             stop: Box::new(move || {
                 let _ = fling.stop();
@@ -691,6 +692,7 @@ impl ScrollableState {
                 let owner = jump_owner.borrow().clone();
                 owner.is_some_and(|owner| owner.jump(target))
             }),
+            heading: Box::new(move || heading_owner.borrow().as_ref()?.heading()),
             build_phase: self.build_phase.clone(),
             wheel: Rc::clone(&self.wheel_port),
             in_pass: Box::new(move || {

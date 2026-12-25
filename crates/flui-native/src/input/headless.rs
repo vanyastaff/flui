@@ -39,6 +39,15 @@ impl<H: Host<Loop = HeadlessLoop>> HostPlatform<H> {
         self
     }
 
+    /// Run beside another instance of the application, whose name the desktop
+    /// calls ([`OwnerPlatform::answers_the_desktop`](crate::OwnerPlatform::answers_the_desktop)).
+    #[must_use]
+    pub fn beside_another_instance(self) -> Self {
+        self.owner()
+            .with_state(|state| state.answers_the_desktop = false);
+        self
+    }
+
     /// A handle that attaches and removes simulated input devices, valid
     /// across [`Platform::run`](crate::Platform::run). Each change reaches every open window as a
     /// device event and a capability change, in order with its other input;

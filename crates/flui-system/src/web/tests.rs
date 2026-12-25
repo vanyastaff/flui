@@ -2417,3 +2417,165 @@ async fn the_web_providers_keep_the_system_services_contract() {
         "no row asked the browser to share"
     );
 }
+
+/// A stand-in for the browser's `Notification`: what was made is on its
+/// `made`, `press` and a close call the handlers as the browser does, and
+/// `answer` is what the user says when asked.
+fn stand_in_notification(permission: &str, answer: &str) -> JsValue {
+    js_sys::Function::new_with_args(
+        "permission, answer",
+        "return class Notification {
+            static permission = permission;
+            static made = [];
+            static async requestPermission() { this.permission = answer; return answer; }
+            constructor(title, options) {
+                Object.assign(this, { title, tag: options.tag, body: options.body, open: true });
+                Notification.made.push(this);
+            }
+            press() { this.onclick({ target: this }); }
+            close() { if (this.open) { this.open = false; this.onclose({ target: this }); } }
+        }",
+    )
+    .call2(&JsValue::NULL, &permission.into(), &answer.into())
+    .expect("the class is made")
+}
+
+/// The links of a page whose application declares `myapp`, and what was
+/// opened.
+#[derive(Clone, Default)]
+struct PageLinks(Arc<CrossThreadMutex<flui_platform::capability::WaitingLinks>>);
+
+impl flui_platform::capability::AppLinkRoute for PageLinks {
+    fn admits(&self, link: &str) -> bool {
+        link.starts_with("myapp:")
+    }
+
+    fn open(&self, link: String) -> Result<(), flui_platform::capability::AppLinkRefused> {
+        self.0.lock().push(link)
+    }
+}
+
+/// The user is asked, a press opens the link in the page and closes the
+/// notification, and one is taken down by its id, the last posted under it.
+#[wasm_bindgen_test]
+async fn a_page_shows_notifications_and_a_press_opens_the_link() {
+    use crate::notifications::{
+        Notification, NotificationError, NotificationId, NotificationPermission, Notifications,
+    };
+    const CHAT: NotificationId = NotificationId::from_static("chat");
+
+    let owner = TestOwner::new();
+    let window = CanvasWindow::new(&owner);
+    let links = PageLinks::default();
+    owner
+        .bridge
+        .route_app_links(Ok(flui_platform::capability::AppLinks::new(links.clone())));
+    let class = stand_in_notification("default", "granted");
+    let view: JsValue = web_sys::window().expect("the test runs in a page").into();
+    let _class = Replaced::new(&view, "Notification", &class);
+    let ctx = owner.ctx(&window.window);
+    let notifications = Notifications::try_new(
+        super::notifications::WebNotifications::try_new(window.page(true), &ctx)
+            .expect("the browser has them"),
+        &ctx,
+    )
+    .expect("the application declares a scheme");
+    let made = |index: u32| {
+        Array::from(&Reflect::get(&class, &"made".into()).expect("a property")).get(index)
+    };
+    let of = |made: &JsValue, name: &str| Reflect::get(made, &name.into()).expect("a property");
+    let post = async |title: &str| {
+        let posted = landed(notifications.post(
+            &CHAT,
+            Notification::new(title, format!("myapp:///{title}")).body("text"),
+        ));
+        owner.until_landed(&posted).await;
+        posted.take()
+    };
+
+    assert_eq!(
+        post("early").await,
+        Some(Ok(Err(NotificationError::Denied)))
+    );
+    let said = landed(notifications.permission());
+    owner.until_landed(&said).await;
+    assert_eq!(said.take(), Some(Ok(Ok(NotificationPermission::NotAsked))));
+    let said = landed(notifications.ask());
+    owner.until_landed(&said).await;
+    assert_eq!(said.take(), Some(Ok(Ok(NotificationPermission::Granted))));
+
+    assert_eq!(post("one").await, Some(Ok(Ok(()))));
+    let one = made(0);
+    assert_eq!(of(&one, "title").as_string().as_deref(), Some("one"));
+    assert_eq!(of(&one, "tag").as_string().as_deref(), Some("chat"));
+    assert_eq!(of(&one, "body").as_string().as_deref(), Some("text"));
+    let press = || {
+        let _ = of(&one, "press")
+            .unchecked_into::<js_sys::Function>()
+            .call0(&one);
+        links.0.lock().take().into_iter().collect::<Vec<_>>()
+    };
+    while links.0.lock().push(String::from("myapp:///waits")).is_ok() {}
+    assert!(!press().contains(&String::from("myapp:///one")));
+    assert_eq!(of(&one, "open"), JsValue::TRUE, "it waits for a next press");
+    assert_eq!(press(), ["myapp:///one"]);
+    assert_eq!(of(&one, "open"), JsValue::FALSE, "a pressed one closes");
+
+    // The browser closes the one that is replaced after the new one is shown.
+    assert_eq!(post("two").await, Some(Ok(Ok(()))));
+    assert_eq!(post("three").await, Some(Ok(Ok(()))));
+    let (two, three) = (made(1), made(2));
+    let _ = of(&two, "close")
+        .unchecked_into::<js_sys::Function>()
+        .call0(&two);
+    let withdrawn = landed(notifications.withdraw(&CHAT));
+    owner.until_landed(&withdrawn).await;
+    assert_eq!(withdrawn.take(), Some(Ok(Ok(()))));
+    assert_eq!(of(&three, "open"), JsValue::FALSE);
+}
+
+/// A browser without notifications refuses the handle, and one that shows
+/// them only through a service worker refuses the post.
+#[wasm_bindgen_test]
+async fn a_browser_that_shows_no_notifications_says_so() {
+    use crate::notifications::{
+        Notification, NotificationCapability, NotificationError, NotificationId, Notifications,
+    };
+
+    let refusal = Unsupported::of::<NotificationCapability>(UnsupportedReason::NotOnThisDevice);
+    let owner = TestOwner::new();
+    let window = CanvasWindow::new(&owner);
+    owner
+        .bridge
+        .route_app_links(Ok(flui_platform::capability::AppLinks::new(
+            PageLinks::default(),
+        )));
+    let ctx = owner.ctx(&window.window);
+    let view: JsValue = web_sys::window().expect("the test runs in a page").into();
+    {
+        let _none = Replaced::new(&view, "Notification", &JsValue::UNDEFINED);
+        let refused = super::notifications::WebNotifications::try_new(window.page(true), &ctx);
+        assert_eq!(refused.err(), Some(refusal));
+    }
+    let class = js_sys::Function::new_no_args(
+        "return class { static permission = 'granted'; constructor() { throw new TypeError(); } }",
+    )
+    .call0(&JsValue::NULL)
+    .expect("the class is made");
+    let _class = Replaced::new(&view, "Notification", &class);
+    let notifications = Notifications::try_new(
+        super::notifications::WebNotifications::try_new(window.page(true), &ctx)
+            .expect("the browser has the class"),
+        &ctx,
+    )
+    .expect("the application declares a scheme");
+    let posted = landed(notifications.post(
+        &NotificationId::from_static("chat"),
+        Notification::new("one", "myapp:///"),
+    ));
+    owner.until_landed(&posted).await;
+    assert_eq!(
+        posted.take(),
+        Some(Ok(Err(NotificationError::Unsupported(refusal))))
+    );
+}
