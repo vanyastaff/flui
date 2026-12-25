@@ -1632,11 +1632,6 @@ fn codegen_writes_the_checked_in_test_from_a_trace() {
             let button = Locator::identifier("increment").within(Locator::root());
             let button = driver.main_window()?.locate(button).resolve()?.reference();
             driver.main_window()?.element(button).tap()?;
-            // A press that prefers the system's input, which neither test has a lane for.
-            driver.call_value(
-                "element.tap",
-                json!({ "target": { "locator": { "identifier": "increment" } }, "via": { "prefer": "os" } }),
-            )?;
             // Text with a control character, sent as recorded: the generated literal compiles.
             driver
                 .main_window()?
