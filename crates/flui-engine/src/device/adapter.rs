@@ -1,20 +1,16 @@
-//! Shared adapter/device acquisition policy for the production GPU stacks.
+//! What the engine asks of an adapter and of its device.
 //!
-//! Every production `request_adapter`/`request_device` in this crate follows
-//! the same policy; before this module, each site restated it inline and each
-//! wgpu API migration (most recently wgpu 30 adding `apply_limit_buckets`)
-//! had to touch all of them. The policy now lives here once:
-//!
-//! - `trusted_adapter_options`: the `RequestAdapterOptions` used everywhere.
+//! - `trusted_adapter_options`: the options of every production adapter
+//!   request, so an option wgpu adds is decided once.
 //! - `adapter_for` and `device_on`: the adapter a
 //!   probed backend attempt asks for and its capability-negotiated device,
 //!   which the GPU probe and the context's device rebuild both take.
 //! - `required_features` and `negotiated_limits`: what that device asks
 //!   for, read from the adapter's [`GpuCapabilities`].
 //!
-//! `HeadlessRenderer` and the offscreen contexts deliberately do not use the
-//! negotiated device: capture wants wgpu's default (downlevel-friendly)
-//! device instead.
+//! `HeadlessRenderer` and the offscreen contexts ask for a device of their own
+//! (`recipe::offscreen_device`): a capture wants wgpu's default,
+//! downlevel-friendly limits.
 
 use crate::{
     device::{domain::MAX_PREPARED_OBJECTS, report::LimitReduction},
@@ -96,7 +92,7 @@ impl GpuCapabilities {
 
 /// The one `RequestAdapterOptions` policy for this engine.
 ///
-/// `apply_limit_buckets` is wgpu 30's anti-fingerprinting knob, for embedders
+/// `apply_limit_buckets` is wgpu's anti-fingerprinting knob, for embedders
 /// that expose a GPU to untrusted content (a browser). `false` — this engine's
 /// callers ARE the trusted application, and bucketing would round the
 /// adapter's real limits down to a coarse tier the pipelines would then have

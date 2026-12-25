@@ -1,11 +1,9 @@
-use std::path::PathBuf;
+use std::path::Path;
 use std::str::FromStr as _;
 
 use cargo_platform::Cfg;
 
-#[cfg(unix)]
-use super::BuildDirs;
-use super::{CargoRustflags, Remap, RustflagsSource, SourcePathRemap};
+use super::{CargoRustflags, RustflagsSource, release_rustflags};
 
 const TRIPLE: &str = "x86_64-unknown-linux-gnu";
 
@@ -179,40 +177,23 @@ fn the_target_cfgs_are_asked_only_for_a_cfg_table() {
     assert_eq!(source, RustflagsSource::Build);
 }
 
-fn remap() -> SourcePathRemap {
-    SourcePathRemap {
-        remaps: vec![
-            Remap {
-                from: PathBuf::from(
-                    "/home/me/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f",
-                ),
-                to: String::new(),
-            },
-            Remap {
-                from: PathBuf::from("/home/me/code with space/dep/"),
-                to: "dep-0.1.0/".into(),
-            },
-        ],
-    }
+/// Two flags a command adds, one of them holding a space.
+const ADDED: [&str; 2] = ["-Cprofile-use=/home/me/code with space/p", "-Cb"];
+
+fn added() -> Vec<String> {
+    ADDED.map(str::to_owned).to_vec()
 }
 
-#[cfg(unix)]
-const FLAGS: [&str; 2] = [
-    "--remap-path-prefix=/home/me/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/=",
-    "--remap-path-prefix=/home/me/code with space/dep/=dep-0.1.0/",
-];
-
-/// The rewrites join the author's flags in the source cargo reads them from,
-/// after them, and a path with a space stays one flag.
-#[cfg(unix)]
+/// Added flags join the author's in the source cargo reads them from, after
+/// them, and a path with a space stays one flag.
 #[test]
-fn the_rewrites_join_the_authors_flags() {
+fn added_flags_join_the_authors() {
     let encoded = |flags: &[&str]| CargoRustflags {
         args: Vec::new(),
         env: vec![("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))],
     };
     let config = |key: &str| {
-        let array = FLAGS.map(|flag| format!("{flag:?}")).join(", ");
+        let array = ADDED.map(|flag| format!("{flag:?}")).join(", ");
         CargoRustflags {
             args: vec!["--config".into(), format!("{key}=[{array}]")],
             env: Vec::new(),
@@ -221,12 +202,12 @@ fn the_rewrites_join_the_authors_flags() {
     let cases = [
         (
             RustflagsSource::Encoded("-Ca\x1f-Cb=c d".into()),
-            encoded(&["-Ca", "-Cb=c d", FLAGS[0], FLAGS[1]]),
+            encoded(&["-Ca", "-Cb=c d", ADDED[0], ADDED[1]]),
         ),
-        (RustflagsSource::Encoded(String::new()), encoded(&FLAGS)),
+        (RustflagsSource::Encoded(String::new()), encoded(&ADDED)),
         (
             RustflagsSource::Plain("  -Ca   -Cb ".into()),
-            encoded(&["-Ca", "-Cb", FLAGS[0], FLAGS[1]]),
+            encoded(&["-Ca", "-Cb", ADDED[0], ADDED[1]]),
         ),
         (
             RustflagsSource::Target(TRIPLE.into()),
@@ -235,12 +216,12 @@ fn the_rewrites_join_the_authors_flags() {
         (RustflagsSource::Build, config("build.rustflags")),
         (
             RustflagsSource::Configured(vec!["-Ca".into(), "-Cb".into()]),
-            encoded(&["-Ca", "-Cb", FLAGS[0], FLAGS[1]]),
+            encoded(&["-Ca", "-Cb", ADDED[0], ADDED[1]]),
         ),
     ];
     let mut failures = Vec::new();
     for (source, expected) in cases {
-        let found = remap().onto(&source, &[]);
+        let found = source.joined(&added());
         if found != expected {
             failures.push(format!("{source:?}: {found:?}\n  expected {expected:?}"));
         }
@@ -252,96 +233,49 @@ fn the_rewrites_join_the_authors_flags() {
 /// Windows path's backslashes included.
 #[test]
 fn a_config_value_parses_back_to_the_flags() {
-    let windows = SourcePathRemap {
-        remaps: vec![Remap {
-            from: PathBuf::from(
-                r"C:\Users\me\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f",
-            ),
-            to: String::new(),
-        }],
-    };
-    for remap in [remap(), windows] {
-        let CargoRustflags { args, .. } = remap.onto(&RustflagsSource::Build, &[]);
+    let windows = vec![r"-Cprofile-use=C:\Users\me\p".to_owned()];
+    for flags in [added(), windows] {
+        let CargoRustflags { args, .. } = RustflagsSource::Build.joined(&flags);
         let [flag, value] = args.as_slice() else {
             panic!("one --config: {args:?}");
         };
         assert_eq!(flag, "--config");
         let parsed: toml::Table = value.parse().expect("the value is TOML");
-        let flags: Vec<String> = parsed["build"]["rustflags"]
+        let found: Vec<&str> = parsed["build"]["rustflags"]
             .as_array()
             .expect("an array")
             .iter()
-            .map(|flag| flag.as_str().expect("a string").to_owned())
+            .map(|flag| flag.as_str().expect("a string"))
             .collect();
-        assert_eq!(flags, remap.flags());
+        assert_eq!(found, flags);
     }
 }
 
-/// No rewrite gives cargo nothing: the author's flags stay where they are.
+/// No added flag gives cargo nothing: the author's stay where they are.
 #[test]
-fn no_rewrite_adds_nothing() {
-    let none = SourcePathRemap::default();
+fn no_added_flag_adds_nothing() {
     for source in [
         RustflagsSource::Encoded("-Ca".into()),
         RustflagsSource::Plain("-Ca".into()),
         RustflagsSource::Build,
     ] {
-        assert_eq!(none.onto(&source, &[]), CargoRustflags::default());
+        assert_eq!(source.joined(&[]), CargoRustflags::default());
     }
 }
 
-/// A cargo home and a target directory inside the workspace, a path
-/// dependency elsewhere, a package of the workspace and one of a registry, and
-/// a build directory that is the target directory: each directory gets its
-/// one rewrite, after every directory that holds it.
-#[cfg(unix)]
+/// A release build with no flag of its own leaves the author's flags to cargo
+/// and only trims the paths.
 #[test]
-fn each_directory_is_rewritten_after_the_directories_that_hold_it() {
-    let path = PathBuf::from;
-    let registry = path("/work/app/.cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f");
-    let remap = SourcePathRemap::of_dirs(BuildDirs {
-        root: path("/work/app"),
-        target: path("/work/app/target"),
-        build: Some(path("/work/app/target")),
-        packages: vec![
-            (path("/work/app"), "app-0.1.0".into()),
-            (path("/work/app/crates/member"), "member-0.1.0".into()),
-            (registry.join("serde-1.0.0"), "serde-1.0.0".into()),
-            (path("/work/elsewhere/far-dep"), "far-dep-0.3.1".into()),
-            (path("/work/elsewhere/far-dep"), "far-dep-0.3.1".into()),
-        ],
-        registries: vec![registry.clone()],
-        git_checkouts: Some(path("/work/app/.cargo-home/git/checkouts")),
-    });
+fn a_release_build_trims_paths_and_leaves_the_authors_flags() {
+    let given = release_rustflags(Path::new("."), TRIPLE, &[]).expect("no source is read");
     assert_eq!(
-        remap.flags(),
-        [
-            "--remap-path-prefix=/work/app/=".to_owned(),
-            "--remap-path-prefix=/work/app/target/=target/".to_owned(),
-            "--remap-path-prefix=/work/elsewhere/far-dep/=far-dep-0.3.1/".to_owned(),
-            "--remap-path-prefix=/work/app/.cargo-home/git/checkouts/=git/".to_owned(),
-            format!("--remap-path-prefix={}/=", registry.display()),
-        ],
-    );
-}
-
-/// A build directory apart from the target directory gets its own rewrite.
-#[cfg(unix)]
-#[test]
-fn a_separate_build_directory_is_rewritten() {
-    let path = PathBuf::from;
-    let remap = SourcePathRemap::of_dirs(BuildDirs {
-        root: path("/work/app"),
-        target: path("/work/app/target"),
-        build: Some(path("/scratch/build-dir")),
-        ..BuildDirs::default()
-    });
-    assert_eq!(
-        remap.flags(),
-        [
-            "--remap-path-prefix=/scratch/build-dir/=build/",
-            "--remap-path-prefix=/work/app/=",
-            "--remap-path-prefix=/work/app/target/=target/",
-        ],
+        given,
+        CargoRustflags {
+            args: vec![
+                "--config".into(),
+                "profile.release.trim-paths=\"object\"".into(),
+            ],
+            env: Vec::new(),
+        }
     );
 }

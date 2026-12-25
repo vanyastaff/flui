@@ -11,13 +11,13 @@ use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::{DisplayColor, SettledFrames, SubpixelOrder};
 
 use super::{
-    DeviceRequestId, DeviceWaker, GpuFrameTime, ScopeEvent, SlotFrameWaker, SlotId,
+    GpuFrameTime, ScopeEvent, SlotFrameWaker, SlotId,
     command::{SlotConfig, SlotTarget},
     snapshot::{SnapshotAnswer, SnapshotOutcome, SnapshotRefusal, SnapshotTicket, SnapshotWaker},
 };
 use crate::{
     FrameLatency, PendingSurface,
-    device::{DeviceReport, GpuDevice},
+    device::{DeviceReport, DeviceRequestId, DeviceWaker, GpuDevice},
     error::{Error, Result},
     executor::{FontReset, PresentOutcome},
 };

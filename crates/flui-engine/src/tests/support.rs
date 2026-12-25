@@ -67,7 +67,7 @@ pub(crate) fn shaped_paragraph(fonts: &FontCollection, text: TextSpan) -> Arc<Sh
 
 /// Requests the low-power test adapter every GPU suite uses.
 ///
-/// `apply_limit_buckets: false` — wgpu 30's anti-fingerprinting knob is for
+/// `apply_limit_buckets` is off: wgpu's anti-fingerprinting knob is for
 /// embedders exposing a GPU to untrusted content; tests want the adapter's
 /// real limits. Same answer as the production sites in
 /// [`crate::device::adapter::trusted_adapter_options`].
