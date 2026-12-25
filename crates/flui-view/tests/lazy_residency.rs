@@ -1,0 +1,329 @@
+//! Which children a lazy host keeps: those its region holds, and those a lease holds outside it,
+//! wherever the data moves them, until the lease ends.
+
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use flui_foundation::ValueKey;
+use flui_foundation::ViewKey;
+use flui_view::testing::lazy_page::LazyPage;
+use flui_view::testing::lazy_window::{LazyWindow, lazy_window};
+use flui_view::{BoxedView, ViewExt};
+
+use crate::lazy_rows::{Adapter, Leases, Row, datum_at, numbered, rows};
+
+/// A sliver that commits `window` over a row for each datum of `data`, keyed by it, which finds a
+/// moved row through its key.
+fn keyed(window: LazyWindow, data: &[usize], leases: &Leases) -> BoxedView {
+    let positions = data.to_vec();
+    lazy_window(window, data.len(), rows(data, true, leases))
+        .find_index_by_key(move |key: &dyn ViewKey| {
+            positions
+                .iter()
+                .position(|&datum| ValueKey::new(datum).key_eq(key))
+        })
+        .boxed()
+}
+
+/// The same without keys.
+fn unkeyed(window: LazyWindow, data: &[usize], leases: &Leases) -> BoxedView {
+    lazy_window(window, data.len(), rows(data, false, leases)).boxed()
+}
+
+/// The keys the host last named as pinned outside its region.
+fn pinned(page: &LazyPage) -> Vec<usize> {
+    page.window(0, |window| window.pinned().to_vec())
+}
+
+/// A held row outside the region shows the data its index has now, like a row inside it.
+#[test]
+fn a_held_child_outside_the_region_is_updated_by_a_reconcile() {
+    let leases = Leases::default();
+    let list = |window, data: &[usize]| vec![unkeyed(window, data, &leases)];
+    let mut page = LazyPage::new(list(LazyWindow::new(0..3), &[10, 11, 12, 13, 14, 15]));
+    page.frame();
+    let (_, held) = page.residents(0)[0];
+    let _lease = leases.hold(10);
+
+    page.show(list(LazyWindow::new(3..5), &[90, 91, 92, 93, 94, 95]));
+    page.frame();
+
+    assert_eq!(page.rows(0), [0, 3, 4], "the held row stays, alone");
+    assert_eq!(page.residents(0)[0].1, held);
+    assert_eq!(datum_at(&page, held), 90);
+}
+
+/// Two rows that take each other's index both keep their elements: neither overwrites the other.
+#[test]
+fn two_keyed_children_moved_onto_each_other_are_swapped() {
+    let leases = Leases::default();
+    let list = |data: &[usize]| vec![keyed(LazyWindow::new(0..3), data, &leases)];
+    let mut page = LazyPage::new(list(&[10, 11, 12]));
+    page.frame();
+    let before = page.residents(0);
+
+    page.show(list(&[11, 10, 12]));
+    page.frame();
+
+    let after = page.residents(0);
+    assert_eq!(after, [(0, before[1].1), (1, before[0].1), before[2]]);
+    let shown: Vec<usize> = after.iter().map(|&(_, row)| datum_at(&page, row)).collect();
+    assert_eq!(shown, [11, 10, 12]);
+}
+
+/// A lease follows its row: the row stays, at the index its item has now, and leaves with the
+/// lease from there.
+#[test]
+fn a_held_child_that_moved_is_held_at_its_new_key() {
+    let leases = Leases::default();
+    let list = |data: &[usize]| vec![keyed(LazyWindow::new(4..6), data, &leases)];
+    let mut page = LazyPage::new(vec![keyed(
+        LazyWindow::new(0..3),
+        &[10, 11, 12, 13, 14, 15],
+        &leases,
+    )]);
+    page.frame();
+    let (_, held) = page.residents(0)[0];
+    let lease = leases.hold(10);
+    page.show(list(&[10, 11, 12, 13, 14, 15]));
+    page.frame();
+    assert_eq!(page.rows(0), [0, 4, 5]);
+
+    page.show(list(&[8, 9, 10, 11, 12, 13]));
+    page.frame();
+    assert_eq!(page.rows(0), [2, 4, 5]);
+    assert_eq!(page.residents(0)[0].1, held);
+    assert_eq!(datum_at(&page, held), 10);
+
+    drop(lease);
+    page.frame();
+    assert_eq!(page.rows(0), [4, 5]);
+}
+
+/// A row whose item moved out of the region follows it only while something holds it.
+#[test]
+fn a_keyed_child_moved_outside_the_region_stays_only_under_a_lease() {
+    for holds in [true, false] {
+        let leases = Leases::default();
+        let list = |data: &[usize]| vec![keyed(LazyWindow::new(0..3), data, &leases)];
+        let mut page = LazyPage::new(list(&[10, 11, 12, 13, 14, 15]));
+        page.frame();
+        let (_, moved) = page.residents(0)[1];
+        let _lease = holds.then(|| leases.hold(11));
+
+        page.show(list(&[10, 12, 13, 14, 15, 11]));
+        page.frame();
+
+        if holds {
+            assert_eq!(page.rows(0), [0, 1, 2, 5]);
+            assert_eq!(page.residents(0)[3].1, moved);
+        } else {
+            assert_eq!(page.rows(0), [0, 1, 2]);
+            assert!(page.tree.get(moved).is_none(), "nothing held the row");
+        }
+    }
+}
+
+/// The host names a pinned row by the index it has after the data moved, not the one it was pinned
+/// at.
+#[test]
+fn the_pinned_keys_follow_a_pinned_child_that_moved() {
+    let leases = Leases::default();
+    let mut page = LazyPage::new(vec![keyed(
+        LazyWindow::new(0..3),
+        &[10, 11, 12, 13, 14, 15],
+        &leases,
+    )]);
+    page.frame();
+    let pin = leases.pin(10);
+    let list = |data: &[usize]| vec![keyed(LazyWindow::new(4..6), data, &leases)];
+    page.show(list(&[10, 11, 12, 13, 14, 15]));
+    page.frame();
+    assert_eq!(pinned(&page), [0]);
+
+    page.show(list(&[8, 9, 10, 11, 12, 13]));
+    page.frame();
+    assert_eq!(pinned(&page), [2]);
+
+    drop(pin);
+    page.frame();
+    assert_eq!(pinned(&page), [0; 0]);
+    assert_eq!(page.rows(0), [4, 5]);
+}
+
+/// The region's own walk lays a pinned row inside it out, so the host does not name it as well.
+#[test]
+fn a_pinned_child_inside_the_region_is_not_among_the_pinned_keys() {
+    let leases = Leases::default();
+    let data = [10, 11, 12, 13, 14, 15];
+    let list = |window| vec![unkeyed(window, &data, &leases)];
+    let mut page = LazyPage::new(list(LazyWindow::new(0..3).keeping(5)));
+    page.frame();
+    let _pins = [leases.pin(10), leases.pin(12), leases.pin(15)];
+    page.frame();
+    assert_eq!(pinned(&page), [0; 0], "each lies in the region");
+
+    page.show(list(LazyWindow::new(1..4)));
+    page.frame();
+    assert_eq!(page.rows(0), [0, 1, 2, 3, 5]);
+    assert_eq!(pinned(&page), [0, 5], "two lie outside it now");
+}
+
+/// A key the region keeps outside its run is built because the region holds it, and leaves when
+/// the region holds it no more. No lease is part of it.
+#[test]
+fn a_kept_key_is_built_and_kept_by_the_region_alone() {
+    let builder = numbered();
+    let list = |window| vec![lazy_window(window, 9, Rc::clone(&builder)).boxed()];
+    let mut page = LazyPage::new(list(LazyWindow::new(4..6).keeping(1)));
+    page.frame();
+    assert_eq!(page.rows(0), [1, 4, 5]);
+    let (_, kept) = page.residents(0)[0];
+
+    page.show(list(LazyWindow::new(5..7).keeping(1)));
+    page.frame();
+    assert_eq!(page.rows(0), [1, 5, 6]);
+    assert_eq!(page.residents(0)[0].1, kept);
+
+    page.show(list(LazyWindow::new(5..7)));
+    page.frame();
+    assert_eq!(page.rows(0), [5, 6]);
+    assert!(page.tree.get(kept).is_none());
+}
+
+/// The end of the last lease is enough: the next frame lays the host out, though nothing scrolled
+/// and nothing rebuilt, and the row it parked leaves with its render object.
+#[test]
+fn releasing_the_last_hold_lays_its_host_out_and_the_child_leaves() {
+    let leases = Leases::default();
+    let data = [10, 11, 12, 13, 14, 15];
+    let list = |window| vec![unkeyed(window, &data, &leases)];
+    let mut page = LazyPage::new(list(LazyWindow::new(0..3)));
+    page.frame();
+    let (_, held) = page.residents(0)[0];
+    let lease = leases.hold(10);
+    page.show(list(LazyWindow::new(3..5)));
+    page.frame();
+    assert_eq!(page.rows(0), [0, 3, 4], "the row is parked");
+    let render = page.render_id(held).expect("a render object");
+
+    drop(lease);
+    page.frame();
+
+    assert_eq!(page.rows(0), [3, 4]);
+    assert!(page.tree.get(held).is_none());
+    let attached = page
+        .pipeline
+        .with(|pipeline| pipeline.render_tree().get(render).is_some());
+    assert!(!attached, "its render object left too");
+}
+
+/// The layouts the sliver at `place` has had, after one pass.
+fn layouts(page: &mut LazyPage, place: usize) -> usize {
+    page.layout();
+    page.window(place, |window| window.layouts())
+}
+
+/// A holder that drops one of its leases holds still, so no layout is owed.
+#[test]
+fn a_release_that_leaves_its_holder_holding_marks_nothing() {
+    let leases = Leases::default();
+    let list = unkeyed(LazyWindow::new(0..3), &[10, 11, 12], &leases);
+    let mut page = LazyPage::new(vec![list]);
+    page.frame();
+    let [first, second] = [leases.hold(10), leases.hold(10)];
+    let settled = layouts(&mut page, 0);
+
+    drop(first);
+    assert_eq!(layouts(&mut page, 0), settled, "one lease is left");
+    drop(second);
+    assert_eq!(layouts(&mut page, 0), settled + 1, "the last one ended");
+}
+
+/// A host is laid out for a lease from its first build on: no service has to come first.
+#[test]
+fn a_host_watches_from_its_mount_and_not_from_a_service() {
+    let leases = Leases::default();
+    let holder = Row {
+        datum: 70,
+        leases: leases.clone(),
+        ..Row::default()
+    };
+    let mut page = LazyPage::new(vec![
+        lazy_window(LazyWindow::new(0..0), 3, numbered()).boxed(),
+        Adapter {
+            child: holder.boxed(),
+        }
+        .boxed(),
+    ]);
+    let settled = layouts(&mut page, 0);
+
+    let _pin = leases.pin(70);
+
+    assert_eq!(layouts(&mut page, 0), settled + 1);
+}
+
+/// However many leases end between two services, each host is marked once for all of them; the
+/// first to end after the next service began marks each again.
+#[test]
+fn many_releases_between_two_services_mark_each_host_once() {
+    const HOLDERS: usize = 200;
+    const HOSTS: usize = 2;
+    /// The wakes a page of holders causes as it unmounts, and those of a release after it.
+    fn wakes_of(holds: bool) -> (usize, usize) {
+        let leases = Leases::default();
+        let row = |datum| Row {
+            datum,
+            leases: leases.clone(),
+            ..Row::default()
+        };
+        let adapter = |datum| {
+            Adapter {
+                child: row(datum).boxed(),
+            }
+            .boxed()
+        };
+        let hosts =
+            || (0..HOSTS).map(|_| lazy_window(LazyWindow::new(0..2), 2, numbered()).boxed());
+        let staying = || std::iter::once(adapter(HOLDERS));
+        let mut page = LazyPage::new(
+            hosts()
+                .chain(staying())
+                .chain((0..HOLDERS).map(adapter))
+                .collect(),
+        );
+        page.frame();
+        let late = leases.hold(HOLDERS);
+        // They outlive their holders: the unmount of a holder ends its leases.
+        let held: Vec<_> = (0..HOLDERS)
+            .filter(|_| holds)
+            .map(|datum| leases.hold(datum))
+            .collect();
+
+        let wakes = Arc::new(AtomicUsize::new(0));
+        page.pipeline.with_mut(|pipeline| {
+            let wakes = Arc::clone(&wakes);
+            pipeline.set_on_need_visual_update(move || {
+                wakes.fetch_add(1, Ordering::Relaxed);
+            });
+        });
+        page.show(hosts().chain(staying()).collect());
+        page.frame();
+        let unmounting = wakes.swap(0, Ordering::Relaxed);
+        drop(held);
+
+        page.frame();
+        wakes.store(0, Ordering::Relaxed);
+        drop(late);
+        (unmounting, wakes.load(Ordering::Relaxed))
+    }
+    let (with_leases, late) = wakes_of(true);
+    let (without, _) = wakes_of(false);
+    assert_eq!(
+        with_leases,
+        without + HOSTS,
+        "one mark a host for {HOLDERS}"
+    );
+    assert_eq!(late, HOSTS, "a later release marks each host again");
+}

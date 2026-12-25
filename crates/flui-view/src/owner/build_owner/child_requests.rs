@@ -328,3 +328,35 @@ fn mark_hosts_for_layout(pipeline: &PipelineCell, hosts: &[RenderId], failure: &
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use crate::testing::lazy_page::LazyPage;
+    use crate::testing::lazy_window::{LazyWindow, lazy_window};
+    use crate::view::{ErrorView, ViewExt};
+
+    /// A service that finds no manager for a host takes nothing from it: the demand waits, owed,
+    /// and is met by the first service after the manager registers.
+    #[test]
+    fn a_host_without_a_manager_keeps_its_demand_until_one_registers() {
+        let row = Rc::new(|_| Some(ErrorView::new("a row").boxed()));
+        let mut page = LazyPage::new(vec![lazy_window(LazyWindow::new(0..3), 3, row).boxed()]);
+        page.layout();
+        let managers = page.owner.child_manager_registry.take();
+        assert_eq!(managers.len(), 1);
+
+        for _ in 0..2 {
+            assert!(!page.service());
+            assert_eq!(page.rows(0), [0; 0]);
+            assert_eq!(page.wanted(0), Some(vec![0, 1, 2]));
+            assert!(page.is_owed(0));
+        }
+
+        page.owner.child_manager_registry.replace(managers);
+        assert!(page.service());
+        assert_eq!(page.rows(0), [0, 1, 2]);
+        assert!(!page.is_owed(0));
+    }
+}

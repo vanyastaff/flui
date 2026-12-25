@@ -31,6 +31,7 @@
 // drop it before the scenario's assertions run.
 #![deny(let_underscore_drop)]
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Waker};
@@ -44,16 +45,18 @@ use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
 use flui_testing::FrameReport;
 use flui_testing::heap::{CountingAllocator, HeapCounts};
-use flui_testing::perf::{Baselines, Cost, Held};
+use flui_testing::perf::{Baselines, Cost, Held, measure};
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved};
 use flui_testing::widgets::SharedSignal;
 use flui_view::__runtime::{FlushHost, OwnerNotify};
-use flui_view::element::ElementKind;
+use flui_view::element::{ElementKind, ItemBuilder};
 use flui_view::persist::Revision;
+use flui_view::testing::lazy_page::LazyPage;
+use flui_view::testing::lazy_window::{LazyWindow, lazy_window};
 use flui_view::{
-    BoxedView, BuildContext, BuildContextExt as _, InheritedView, IntoView, LifecycleContext,
-    Provided, ProvidedValue, RenderObjectContext, RenderView, Signal, StatefulView, StatelessView,
-    View, ViewExt as _, ViewState,
+    BoxedView, BuildContext, BuildContextExt as _, InheritedView, IntoView, KeepAliveHandle,
+    KeepAliveLease, LifecycleContext, Provided, ProvidedValue, RenderObjectContext, RenderView,
+    Signal, StatefulView, StatelessView, View, ViewExt as _, ViewState,
 };
 
 #[global_allocator]
@@ -67,6 +70,7 @@ const SCENARIOS: &[&str] = &[
     "equal_write_small",
     "inherited_change_large",
     "inherited_change_small",
+    "lazy_list_settled_pass",
     "mount_1000_rows",
     "published_change_large",
     "published_change_small",
@@ -810,4 +814,98 @@ fn rebuilding_element_with_unchanged_signal_dependencies_asks_the_heap_for_nothi
         many_counts.allocations, one_counts.allocations,
         "rebuilding an element with 9 unchanged signal dependencies must allocate no more than 1 signal: many={many_counts:?} vs one={one_counts:?}"
     );
+}
+
+/// The rows a settled list has; past them its builder declines.
+const LAZY_ROWS: usize = 24;
+
+/// A lazy row that lends the test the capability to hold it.
+#[derive(Clone)]
+struct HeldRow {
+    handles: Rc<RefCell<Vec<KeepAliveHandle>>>,
+}
+
+impl StatefulView for HeldRow {
+    type State = HeldRowState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> HeldRowState {
+        self.handles.borrow_mut().push(ctx.keep_alive_handle());
+        HeldRowState
+    }
+}
+
+struct HeldRowState;
+
+impl ViewState<HeldRow> for HeldRowState {
+    fn build(&self, _view: &HeldRow, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf.boxed()
+    }
+}
+
+impl View for HeldRow {
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::stateful(self)
+    }
+}
+
+/// A page of one lazy list whose window stands at rows 8 to 24, with three leases on the rows
+/// before it, one of them a pin, and `declined` more rows asked for that the builder has not.
+fn settled_lazy_page(declined: usize) -> (LazyPage, Vec<KeepAliveLease>) {
+    let handles = Rc::new(RefCell::new(Vec::new()));
+    let row = HeldRow {
+        handles: Rc::clone(&handles),
+    };
+    let builder: ItemBuilder<usize> =
+        Rc::new(move |index| (index < LAZY_ROWS).then(|| row.clone().boxed()));
+    let list = |window| {
+        let count = LAZY_ROWS + declined;
+        vec![lazy_window(window, count, Rc::clone(&builder)).boxed()]
+    };
+    let mut page = LazyPage::new(list(LazyWindow::new(0..8)));
+    page.frame();
+    let leases = {
+        let handles = handles.borrow();
+        vec![handles[0].hold(), handles[2].hold(), handles[4].pin()]
+    };
+    page.show(list(LazyWindow::new(8..LAZY_ROWS + declined)));
+    page.frame();
+    let window: Vec<usize> = (8..LAZY_ROWS).collect();
+    assert_eq!(page.rows(0), [&[0, 2, 4], &window[..]].concat());
+    // The first passes over a window size every buffer.
+    for _ in 0..4 {
+        settled_lazy_pass(&mut page);
+    }
+    (page, leases)
+}
+
+/// A layout pass of the list and the service that takes what it states.
+fn settled_lazy_pass(page: &mut LazyPage) {
+    page.mark_needs_layout(0);
+    page.layout();
+    assert!(page.is_owed(0), "the pass stated a demand");
+    assert!(!page.service(), "nothing changed");
+    assert!(!page.is_owed(0));
+}
+
+/// A pass of a lazy list that changes no child, and the service that follows it, ask the heap for
+/// nothing, with leases held outside the window and with rows the builder declined in it.
+#[test]
+fn a_settled_lazy_pass_allocates_nothing() {
+    for declined in [0, 5] {
+        let (mut page, _leases) = settled_lazy_page(declined);
+        let (heap, ()) = HeapCounts::during(|| settled_lazy_pass(&mut page));
+        assert_eq!(
+            (heap.allocations, heap.reallocations),
+            (0, 0),
+            "with {declined} rows declined: {heap:?}"
+        );
+    }
+}
+
+/// The cost of that pass, held to its file.
+#[test]
+fn perf_a_settled_lazy_pass_is_free() {
+    let (mut page, _leases) = settled_lazy_page(5);
+    let ((), cost) = measure(|| settled_lazy_pass(&mut page));
+    let _held = baselines().hold_measured("lazy_list_settled_pass", &[], &cost);
 }
