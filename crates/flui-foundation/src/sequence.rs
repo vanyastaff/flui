@@ -65,7 +65,7 @@ mod sealed {
 
 /// An identity an [`IdMint`] can issue. Sealed: each implementor is an id
 /// whose only source is a mint — no `Default`, no conversion from a number
-/// (`ListenerId`, `FrameCallbackId`, `PressId`, `InputSequenceId`), an id a
+/// (`ListenerId`, `FrameCallbackId`, `PressId`, `PopupId`, `InputSequenceId`), an id a
 /// private wire representation names back (`DragSessionId`), or the raw
 /// `NonZeroU64` or `NonZeroU32` issue for an identity type defined above this crate, whose
 /// owner keeps its constructor private.
@@ -211,6 +211,13 @@ minted_ids! {
     ///
     /// `tests/ui/press_id_is_minted.rs` pins the diagnostic (`tests/compiler_guards.rs`).
     PressId;
+
+    /// The identity of one popup a window shows on a surface of its own past its
+    /// edge, from its opening to its disposal (ADR-0536 §1), minted by the UI
+    /// runtime whose window shows it. The scene, the host and the runtime name the
+    /// popup by it, so a report of a popup that is gone reaches none opened
+    /// since.
+    PopupId;
 }
 
 /// An owner-local issuer of identities that never reissues one.

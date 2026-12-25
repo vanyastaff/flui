@@ -4,7 +4,8 @@ use rustc_hash::FxHashSet;
 use std::num::NonZeroU64;
 
 use flui_foundation::{
-    AtomicIdMint, FrameCallbackId, IdExhausted, IdMint, InputSequenceId, ListenerId, PressId,
+    AtomicIdMint, FrameCallbackId, IdExhausted, IdMint, InputSequenceId, ListenerId, PopupId,
+    PressId,
 };
 
 #[test]
@@ -135,6 +136,9 @@ fn listener_and_scheduler_ids_span_the_full_64_bit_space() {
     let press_mint = AtomicIdMint::<PressId>::starting_after(u64::MAX - 1);
     assert_eq!(press_mint.next().expect("one id remains").get(), u64::MAX);
     assert_eq!(press_mint.next(), Err(IdExhausted));
+    let popup_mint = IdMint::<PopupId>::starting_after(u64::MAX - 1);
+    assert_eq!(popup_mint.next().expect("one id remains").get(), u64::MAX);
+    assert_eq!(popup_mint.next(), Err(IdExhausted));
 }
 
 #[test]

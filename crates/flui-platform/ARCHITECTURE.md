@@ -78,7 +78,8 @@ this one path (ADR-0151 §9).
   `flui-sdk` re-export only under `unstable-input`, ADR-0210 §9, while
   `HapticFeedback` is at the root), `assets`, `capability`, `executor`,
   `file` (`read_bounded`, the one reader of local files for content), `http`, `launch`, `menu`,
-  `popup` (where a popup goes beside its anchor, for the overlay and the hosts, ADR-0536 §1) and
+  `popup` (where a popup goes beside its anchor, where a window says it may go and what the
+  window is asked of it, ADR-0536 §1–§3, defined in the `window` area) and
   `sandbox`. The UTF-16 offset types live in
   `text::store::utf16` beside the conversions that take them. The areas
   import in one direction (`lib.rs` names the edges): `window` names `input`,
@@ -287,6 +288,14 @@ this one path (ADR-0151 §9).
   when is not its matter: `KeepScreenOn` is a switch, and the holds that add up to it, and the
   rule that a window nobody sees keeps no screen on, are `WindowHandle::keep_screen_on`'s in
   `flui-view`, once for every host.
+- **A window says where its popups may go, and shows the newest request of each (ADR-0536 §2, §3).**
+  `WindowState::popup_area` is `PopupArea::Screen` where the window knows its place among the
+  monitors (`WorkAreas::around` turns their work areas into the logical pixels of the window's
+  content, at the window's scale), `Compositor` where the window system places a popup itself, and
+  `Inside` where `popups` is absent, which `WindowState::hold_popup_area` holds in every snapshot published. `WindowCommand::Popup` is
+  admitted against `popups`; a page with no area or a place that is not finite is refused at
+  admission. A window ignores a `PopupShow` whose `PopupGeneration` is no newer than the one
+  its popup shows, and a hidden or minimized window keeps no request for later. A popup is no snapshot fact.
 - **A window is opened with its handler (ADR-0254 §4).** `WindowHandler` has
   one required method per obligation (`input`, `state_changed`,
   `frame_requested`, `close_requested`, `closed`, `surface_changed`) and no

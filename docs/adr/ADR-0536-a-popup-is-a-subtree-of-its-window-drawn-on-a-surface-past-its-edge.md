@@ -119,7 +119,8 @@ hands placement to the system.
    memory and direction included, in the same layout. After layout, the runtime turns each anchored
    popup that is new, or whose anchor, requested size or placement changed, into a
    `WindowCommand::Popup(PopupCommand::Show(PopupShow))` for its window, before paint: the `PopupId`, a
-   generation the route counts up, the rectangle placed, the anchor, the placement, the requested size
+   generation the route counts up, the page's size, its corner where the frame placed it (none under
+   `Compositor`), the anchor, the placement, the reading direction
    and the stamp of item 8. A host answers nothing that the frame waits for; the frame paints the page
    at its place. The page is drawn at the window's scale on every monitor, so its size in device pixels
    is what the area said it may be.
