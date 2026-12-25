@@ -470,9 +470,11 @@ fn wip_repeated_paragraphs() {
             let bytes: usize = all.iter().map(|(_, (len, _))| len).sum();
             let unique_bytes: usize = unique.values().map(|(len, _)| len).sum();
             println!(
-                "DUP {page} {rows}: {} paragraphs, {} unique; {bytes} bytes, {unique_bytes} unique",
+                "DUP {page} {rows}: {} paragraphs, {} unique; {bytes} bytes, {unique_bytes} unique; shaped with the cache: {} paragraphs, {} bytes",
                 all.len(),
-                unique.len()
+                unique.len(),
+                unique.values().map(|(_, count)| count.min(&2)).sum::<usize>(),
+                unique.values().map(|(len, count)| len * count.min(&2)).sum::<usize>()
             );
         }
         t.finish();
