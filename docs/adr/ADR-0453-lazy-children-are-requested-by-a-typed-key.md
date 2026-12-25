@@ -629,16 +629,22 @@ One service pass of the build owner, around them:
 4. Build the subtrees of the children just mounted (`:336-338`), mark each host that answered
    `Worked` for layout, and finalize, as on `main`.
 
-### §4 A child's key has one source and two mirrors
+### §4 A child's key has one source and one mirror
 
-The source is the child's entry in `LazyChildren<K>`. `main` writes the index in five places;
-this section leaves two copies, each with one writer, and one table derived per pass.
+The source is the child's entry in `LazyChildren<K>`. `main` writes the index in four places (the
+context table). This section leaves the source, one mirror with one writer, and one table derived
+per pass. No element holds a copy, as ADR-0494 decides for every place: "the place comes from the
+tree when it is needed", and "an element keeps no copy".
 
 ```rust
 // crates/flui-rendering/src/parent_data/lazy_slot.rs
 
 /// The position a lazy host gave a child, carried down to the child's render object.
-#[non_exhaustive]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "one variant for each implementation of the sealed `LazyKey`: a match that names \
+              every key stops compiling when a key is added, which is the reader it has to reach"
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LazySlot {
     Index(SliverSlot),
@@ -646,6 +652,12 @@ pub enum LazySlot {
 }
 
 const _: () = assert!(size_of::<Option<LazySlot>>() == 3 * size_of::<usize>());
+
+impl LazySlot {
+    /// Writes the position into the parent data of a lazy child: in place when the data is of
+    /// this slot's kind, and as new data of that kind otherwise.
+    pub fn stamp(self, data: &mut ParentDataSlot<'_>);
+}
 
 /// The slot `data` carries, when it is the parent data of a lazy child.
 pub fn lazy_slot_of(data: &dyn ParentData) -> Option<LazySlot>;
@@ -656,6 +668,12 @@ pub trait LazyParentData: ParentData {
     fn key(&self) -> Self::Key;
 }
 
+// crates/flui-view/src/view/view.rs, on `ElementBase`
+
+/// The position of `child`, a direct child of this element, when the element hosts lazy
+/// children and `child` is a resident. Default `None`.
+fn lazy_slot_of(&self, child: ElementId) -> Option<LazySlot>;
+
 // crates/flui-view/src/tree/element_tree/
 
 /// Where a child goes under its parent.
@@ -665,29 +683,57 @@ pub(crate) enum ChildPlace {
     /// The position a lazy host gives. The child's tree slot is 0.
     Lazy(LazySlot),
 }
+
+/// In `RenderPlace` (`render_place.rs`), in place of `sliver_slot`: the lazy host the walk
+/// stopped at and its direct child the walk came through.
+pub(crate) lazy_child: Option<LazyChildOf>, // { host: ElementId, child: ElementId }
 ```
 
 | Copy | Writer | Read by |
 |---|---|---|
-| `LazySlot` on the child element and on each element under it down to and including the first render element (`CoreState::sliver_slot` on `main`, renamed `lazy_slot`) | the host, when it mounts the child, when a reconcile moves it to another key and when it replaces a failed resident; the tree's ancestry walk for the elements under the child | render adoption, which stamps the parent data; the order of a host's render children; a descendant that looks for the lazy child it lives in; the inspector |
-| The key in the render child's parent data (`SliverMultiBoxAdaptorParentData::index` and `semantic_index`, and `CellParentData::cell` of the two-axis viewport) | `stamp_lazy_slot`, the one function that writes parent data from a `LazySlot` (`stamp_sliver_slot` on `main`, `behavior_commons.rs:97-120`), called by render adoption, by the relocation of §5 and by the order of a host's render children | the render object's layout, paint and hit test; the order of a host's render children, through `lazy_slot_of` |
+| The key in the render child's parent data (`SliverMultiBoxAdaptorParentData::index` and `semantic_index`, and `CellParentData::cell` of the two-axis viewport) | `LazySlot::stamp`, the one function that writes parent data from a position. It is in flui-rendering, beside `lazy_slot_of` and the two parent-data types, and replaces `stamp_sliver_slot` of flui-view (`crates/flui-view/src/element/behavior_commons.rs:97-120`). It is called when a render object is created under a lazy child, when a child moves to another key, and when a subtree arrives under a host | the render object's layout, paint and hit test; the order of a host's render children and the semantics of a lazy child, both through `lazy_slot_of` |
 | `KeySlots<K>`, the render object's table from a key to the slot of its child (`LogicalSlotMap` on `main`) | rebuilt from the parent data at the start of every layout pass | that pass |
 
-The element mirror is refreshed by every operation that changes the source:
+**The match on a slot is in one crate, and it is exhaustive (the stronger of the two shapes).**
+`LazySlot` closes with the sealed set of keys, so it carries the `#[expect]` ADR-0329 asks of a
+closed public enum, and `stamp`, `lazy_slot_of` and `of_slot` are the only functions that match
+on it, all in flui-rendering. flui-view passes a slot on and never looks inside one. Marked
+`#[non_exhaustive]`, the enum would force a wildcard arm on any match outside its crate, and a
+wildcard arm is a key the compiler lets a reader forget. A third key type then fails to compile
+in the three functions that must learn it and nowhere else.
 
-| Operation on the map | What it writes |
-|---|---|
-| A child is mounted at a key | `lazy_slot` of the child from `ChildPlace::Lazy`, and of each element under it as it mounts, by the rule below |
-| A reconcile moves a child to another key | `lazy_slot` of the child, then the ancestry walk under it, then the stamp of its render descendants, in one tree operation (ADR-0052 item 2) |
-| A failed resident is replaced | the replacement mounts at the slot `resident_slot(failed)` answered |
-| A child is evicted, forgotten or retired with its host | nothing: the element is removed, and its entry with it |
-| A keyed child is grafted into the host from elsewhere (a GlobalKey retake) | `lazy_slot` of the grafted element from `ChildPlace::Lazy`, then the walk |
-| A resident is grafted out of the host | the host forgets it (`forget_child`), and the graft writes its slot at its new parent: what that parent hands down, or what another host states |
+**How a position reaches the mirror.** Every write has the source in hand or asks the source:
 
-**The rule of inheritance** is one function of the tree, where `main` has it as a trait method of
-every element (`unified.rs:220-232`). An element whose parent hosts lazy children keeps the
-`lazy_slot` its host wrote. Any other element takes `None` when its parent is a render element
-and its parent's `lazy_slot` otherwise.
+| Operation | Who knows the position | What it writes |
+|---|---|---|
+| A render object is created under a resident, in the first build that follows the service (ADR-0494; `crates/flui-view/src/element/render_custody.rs:175-177`, `:204-206`) | the walk for a place names the host and its direct child, and the host answers `lazy_slot_of(child)` from the map | `LazySlot::stamp` on the new render object |
+| A reconcile moves a child to another key (§5) | the manager, which writes the map's entry | `LazySlot::stamp` on each first render descendant of the child, then the reorder of the host's render children, in one tree operation (ADR-0052 item 2) |
+| A failed resident is replaced | the manager answers `resident_slot(failed)` before the failed subtree goes | the replacement mounts at `ChildPlace::Lazy(slot)` and is seated in the map; its render object is created by its first build, the first row |
+| A keyed child is grafted into the host (a GlobalKey retake inside a service) | the manager, which hands `ChildPlace::Lazy(slot)` to the mount; `RetakeDestination` holds it | `LazySlot::stamp` on the render objects the subtree brings, from the value |
+| A subtree is grafted under an element inside a resident | the walk for a place and the host, as in the first row | the same stamp |
+| A child is evicted, forgotten or retired with its host | nobody | nothing: the element and its render objects are removed |
+| A resident is grafted out of the host | the host forgets it (`forget_child`, `crates/flui-view/src/owner/element_owner.rs:823-844`) | its render objects take the parent data of their new parent |
+
+**A question outside a service, a value inside one.** The manager is mutably borrowed for the
+whole of its `service`, which is when its children mount and update, and an update of a resident
+asks for the place of its render object (`crates/flui-view/src/tree/element_tree.rs:347`,
+`mounting.rs:681-691`). On `main` the host element answers that walk from a copy its behaviour
+keeps so that no borrow is needed (`sliver_adaptor.rs:955-962`). Here the walk for a place does
+not ask: it records the host and the child, which the parent-data lookup of an update does not
+read. The two readers that stamp ask `lazy_slot_of` afterwards, and each runs with no service of
+that host on the stack:
+
+- a creation runs in a first build, and the build owner builds the children a service mounted
+  after every service of the pass returned (`child_requests.rs:336-338`). An update inside a
+  service reconciles no descendant: `ElementBase::update` has no tree to mount into;
+- a relocation under an element inside a resident runs in a rebuild of that element.
+
+Inside a service the manager holds the position and hands it down by value: the rows of the
+table above where the manager knows the position. A `lazy_slot_of` that finds its manager
+borrowed is a `BUG:` that names the host: the readers above are the whole list, and a new one
+is written against this paragraph. The map is read by child in two more places on `main`, both
+outside a service, and they stay: the walk of a host's owned children
+(`crates/flui-view/src/tree/element_tree/removal.rs:117-131`) and `forget_sparse_child`.
 
 **The tree slot stops being a position (option 21).** On `main` a lazy child is mounted at the
 tree slot equal to its index. A `CellIndex` does not fit a `usize` slot, so a tree slot that
@@ -697,54 +743,54 @@ this replacement:
 
 | Reader on `main` | What it reads | Replacement |
 |---|---|---|
-| The mount, `mounting.rs:400-419` | `parent.child_sliver_slot(slot)` | `insert`, `mount_or_substitute` and `update_or_substitute` take a `ChildPlace`. The host passes `Lazy(slot)`, where the slot of an index is `LazySlot::Index` of the semantic mapping's answer; a reconcile of listed children passes `Dense`, and the child's `lazy_slot` is then the rule of inheritance |
-| The ancestry walk, `render_children.rs:499-542`, run after a relocation (`:479`), after both arms of the retake (`global_key_retake.rs:248`, `:462`) and under a changed inherited scope (`inherited_scope.rs:213`) | `parent.child_sliver_slot(node.slot)` for every element of the subtree, the residents of a host inside it included | the rule of inheritance. A resident of a host inside the subtree keeps its slot, and the root keeps the one its caller wrote before the walk |
-| `relocate_sparse_child(id, new_slot)`, `render_children.rs:468-483` | writes the tree slot, then the walk | `relocate_lazy_child(id, LazySlot)` writes the child's `lazy_slot`, runs the walk and marks the host for the reorder |
-| The GlobalKey retake, `global_key_retake.rs:213-227` and `:425-442` | `new_parent.child_sliver_slot(new_slot)` | `RetakeDestination` holds a `ChildPlace`. Only a host's own mount builds a destination under that host, with `Lazy(slot)`; any other destination is `Dense` and takes the rule of inheritance |
-| The order of a host's render children, `render_children.rs:207-246` | the arriving elements' `parent.child_sliver_slot(node.slot)`, and the other children's `SliverMultiBoxAdaptorParentData::index` by a downcast, sorted by `(index, RenderId)` | the arriving elements' own `lazy_slot`, and the other children's `lazy_slot_of(parent data)`, sorted by `(LazySlot, RenderId)`. The order is `LazySlot`'s `Ord`: by index, or by row and then column. No downcast names one parent-data type, so a table's children are ordered as a list's are |
-| The stamp, `sparse_children.rs:929-957` | `host.sliver_slot_for_child(index)`, the semantic mapping the behaviour keeps | the manager composes the `LazySlot` it hands to the mount. `SemanticSetMapping` moves from the behaviour to the manager, beside the builder it arrives with: the behaviour held it only because the tree asked the element while the manager was borrowed (`sliver_adaptor.rs:957-965`) |
-| The replacement of a failed resident, `build_pass.rs:221-229`, `:475-477` and `sparse_children.rs:763-796`, `:993-1009` | the failed element's tree slot as the index: `holds_resident(index, failed)`, `tree.insert(.., index)`, `replace_resident(index, ..)` | `resident_slot(failed)`, read from the map before the failed subtree is removed, is the check that it is a resident and the place of the replacement; `replace_resident(failed, replacement)` finds the entry by element. The manager is not borrowed there: the rebuild drain is not a service (`sparse_children.rs:771-777` borrows it on `main`) |
-| `RecoveredAt::Substituted { slot }`, `recovered_panic.rs:182-196`, `:443` | the tree slot | the variant gains `lazy_slot: Option<LazySlot>`; `slot` is 0 for a lazy child |
-| `RecoveredAt::LazyDelegate { index: Option<usize> }`, `recovered_panic.rs:203-209` | the index the builder was called with | `slot: Option<LazySlot>`, the position the builder was called with |
-| The reconcile event and the observer's `ElementMounted`, `mounting.rs:495-511`; `ElementMoved`, `global_key_retake.rs:310-330`, `:517-535` | the tree slot | 0 for a lazy child. `flui-foundation`, which defines the observer's events, is below `flui-rendering` and cannot name a `LazySlot` |
-| The inspector, `inspect.rs:107` | the tree slot | it prints `lazy_slot` beside `slot` when the element has one |
+| The walk for a place, `render_place.rs:46-48` | `element.sliver_slot_for_child(node.slot())` of the host | it records `LazyChildOf { host, child }`. The slot is asked by the readers that stamp, below |
+| The creation of a render object, `render_custody.rs:175-177`, `:204-206` | `place.sliver_slot` | `host.lazy_slot_of(child)` and `LazySlot::stamp` |
+| The order of a host's render children after a relocation, `render_children.rs:204-246` | the arriving elements' `render_place(..).sliver_slot`, and the other children's `SliverMultiBoxAdaptorParentData::index` by a downcast, sorted by `(index, RenderId)` | the arriving elements' slot, from the destination's `ChildPlace::Lazy` or from `lazy_slot_of`, and the other children's `lazy_slot_of(parent data)`, sorted by `(LazySlot, RenderId)`. The order is `LazySlot`'s `Ord`: by index, or by row and then column. No downcast names one parent-data type, so a table's children are ordered as a list's are |
+| The mount, `sparse_children.rs:656-696` (`:675-683`), and `mounting.rs:240-250` | the index, passed as the tree slot | `insert`, `mount_or_substitute` and `update_or_substitute` take a `ChildPlace`. The host passes `Lazy(slot)`, and a reconcile of listed children passes `Dense` |
+| `relocate_sparse_child(id, new_slot)`, `render_children.rs:457-466` | writes the tree slot | `relocate_lazy_child(id, LazySlot)` stamps the child's first render descendants and marks the host for the reorder; it writes no element |
+| The GlobalKey retake, `global_key_retake.rs:114-119`, `:219`, `:323` | `RetakeDestination::slot`, the index | `RetakeDestination` holds a `ChildPlace`. Only a host's own mount builds a destination under that host, with `Lazy(slot)`; any other destination is `Dense` |
+| The stamp of a moved child, `sparse_children.rs:968-990` | `host.sliver_slot_for_child(index)`, the semantic mapping the behaviour keeps | the manager composes the `LazySlot` it hands to the mount and to the stamp. `SemanticSetMapping` moves from the behaviour to the manager, beside the builder it arrives with: the behaviour held it only because the tree asked the element while the manager was borrowed |
+| The replacement of a failed resident, `crates/flui-view/src/owner/build_owner/build_pass.rs:263-271`, `:558-560` and `sparse_children.rs:765-828`, `:1026-1042` | the failed element's tree slot as the index: `holds_resident(index, failed)`, `tree.insert(.., index)`, `seat_resident(index, ..)` | `resident_slot(failed)`, read from the map before the failed subtree is removed, is the check that it is a resident and the place of the replacement: `forget_child(failed)`, the removal, `tree.insert(.., ChildPlace::Lazy(slot))`, `seat_resident(slot, replacement)`, the order `main` has (`:797-808`). `holds_resident` goes |
+| A lazy child's place in its semantic set, `crates/flui-rendering/src/pipeline/owner/semantics.rs:1738-1742`, and the record of a kept subtree, `semantics/kept.rs:159`, `:209`, `:229` (ADR-0483) | `SliverMultiBoxAdaptorParentData::semantic_index` by a downcast | `lazy_slot_of(parent data)`. The kept record holds the `Option<LazySlot>` and compares it whole, so a cell that moved to another row is not kept as the cell it was |
+| `RecoveredAt::Substituted { slot }`, `crates/flui-view/src/owner/recovered_panic.rs:181-195`, `:442-452` | the tree slot | the variant gains `lazy_slot: Option<LazySlot>`; `slot` is 0 for a lazy child |
+| `RecoveredAt::LazyDelegate { index: Option<usize> }`, `recovered_panic.rs:202-209` | the index the builder was called with | `slot: Option<LazySlot>`, the position the builder was called with |
+| The reconcile event and the observer's `ElementMounted`, `mounting.rs:657-674`; `ElementMoved`, `global_key_retake.rs:380-387`, `:408-414` | the tree slot | 0 for a lazy child. flui-foundation, which defines the observer's events, is below flui-rendering and cannot name a `LazySlot`, so its documentation says what the number is: `crates/flui-foundation/src/observe.rs:34` ("Slot index under `parent`"), `:81` ("Its slot under `parent` after the move") and `:71-72` ("the element's parent/slot edge") gain "0 for a child a lazy host builds on demand, whose position is the host's" |
+| The replay of the mounted tree to a late observer, `element_tree.rs:268-294` | `node.slot()` at `:285-290`, for the children it reaches through `child_ids` at `:292` | it walks a host's owned children too, as the removal walk does (`removal.rs:117-131`), and replays each resident with slot 0, in key order, as the live event reports it. On `main` it reaches no resident: a lazy host's `child_ids` is empty, so an observer attached to a running tree lacks every lazy child that one attached at the start has |
+| The inspector, `crates/flui-view/src/inspect.rs:119` | the tree slot | it prints the host's `lazy_slot_of` beside `slot` for a resident |
+| `Harness::children_of`, `crates/flui-testing/src/widgets/harness.rs:462-473` | sorts the children of a parent by `node.slot()` | under a lazy host every slot is 0 and that order is the order of ids. It sorts by `(lazy_slot_of(child), node.slot())` of the parent, which is the position under a host and the slot elsewhere |
 
-Three expectations read the tree slot as the index and change with it:
-`crates/flui-view/tests/lazy_update_containment.rs:152-160` (a helper that sorts residents by
-`node.slot()`) and `:256` (`slot: PANICKING_INDEX`), and
-`crates/flui-view/src/element/sparse_children/reconcile_tests.rs:334` (`assert_eq!(slot, 1)`).
-Each reads `lazy_slot` in its place. The old expectation was not wrong: it read a copy this
-record removes.
+Two expectations read the tree slot as the index and change with it:
+`crates/flui-view/tests/lazy_update_containment.rs:159` (a helper that sorts residents by
+`node.slot()`) and `:316` (`slot` equal to `PANICKING_INDEX`). Each reads the host's
+`lazy_slot_of`, and the record's `lazy_slot`, in its place. The old expectation was not wrong: it
+read a copy this record removes.
 
-**What leaves the public API** of flui-view with the tree slot:
+**What changes in the public API** of flui-view:
 
-- `ElementBase::child_sliver_slot` and `ElementBase::sliver_slot_for_child`, and
-  `ElementBehavior::sliver_slot_for_child`, are removed. Nothing replaces them for a caller
-  outside the crate: the rule of inheritance is the tree's, and a host states a position
-  through `ChildPlace`.
-- `ElementBase::sliver_slot` and `set_sliver_slot` become `lazy_slot` and `set_lazy_slot` over
-  `Option<LazySlot>`.
-- `ElementBase::hosts_sparse_children` becomes `hosts_lazy_children`, with
-  `enclosing_sparse_child` and `relocate_sparse_child` inside the crate, so no name teaches the
-  type `SparseChildren` after it is gone.
+- `ElementBase::sliver_slot_for_child(logical)` (`crates/flui-view/src/view/view.rs:731`) and
+  the behaviour's method of that name are removed; `ElementBase::lazy_slot_of(child)` takes
+  their place. A caller that held an index and asked for its slot now holds a child and asks
+  for its position.
+- `ElementBase::hosts_sparse_children` (`view.rs:742`) becomes `hosts_lazy_children`, with
+  `enclosing_sparse_child`, `relocate_sparse_child` and `forget_sparse_child` inside the crate,
+  so no name teaches the type `SparseChildren` after it is gone.
+- `ElementNode::slot()` answers 0 for a child of a lazy host, where it answered the index.
 - `SliverSlot` gains `PartialOrd` and `Ord`, by its index and then its semantic position.
 
-**A value, not a question.** The slot travels to the mount as a value because the manager is
-mutably borrowed for the whole of `service`, which is when its children mount. A mount that
-asked the host for the key would re-enter that borrow. The map is read directly only where no
-service is running: `resident_slot`, in the rebuild drain.
-
-**`CoreState` stays one type.** It is compiled once for every view (ADR-0405), so the slot it
-holds is one enum and not a type parameter. The enum grows with the sealed set of keys and is
-three words on the pinned toolchain (`rustc 1.100.0`), as `Option<SliverSlot>` is.
+**The cost of a question.** `resident_slot(child)` scans the host's buffer, at most the residents
+of one window. It is asked once for each render object created under a resident and once for
+each subtree that arrives under one, never in a settled pass, and a creation costs a build
+beside which a scan of a window's residents is small. A table of several thousand resident cells
+that mounts a thousand in one pass scans a few million entries in that pass; "Consequences" names
+it, and the cure where a measurement asks for one is a second buffer sorted by child.
 
 **`LazySlot::Cell` carries no semantic position of its own.** A list's `SliverSlot` holds one
 because a list has children that are no members of its set, separators, so a child's place in
 the set differs from its index. A table publishes a cell's row and column, which are its key:
-flui-semantics has the row (`configuration.rs:1402`, `aria-rowindex`), and the record of the
-two-axis viewport says what it publishes from the key. A table whose builder yields cells that
-are no members is the case that gives the variant a second field, and the `const` assertion is
-what says the slot then grows.
+flui-semantics has the row (`aria-rowindex`), and the record of the two-axis viewport says what
+it publishes from the key. A table whose builder yields cells that are no members is the case
+that gives the variant a second field, and the `const` assertion is what says the slot then
+grows.
 
 ### §5 State follows the item's identity, not its position
 
@@ -770,7 +816,7 @@ pub type FindKey<K> = Rc<dyn Fn(&dyn ViewKey) -> Option<K>>;
    written, and both are written into a map that held neither, so no entry is overwritten by
    the move of another (Flutter's #141101).
 4. **An insertion before a keyed child moves it.** The child is matched at its new key, its
-   `LazySlot` and its render child's parent data are rewritten in one tree operation (ADR-0052
+   entry of the map and its render child's parent data are written in one tree operation (ADR-0052
    item 2, §4), and its element, its state and its render object are the ones it had.
 5. **A lease and a pin need no update.** A keep-alive lease names the element that holds it
    (ADR-0056), and the host finds the resident that element lives in on each service, so a held
@@ -789,14 +835,14 @@ The reconcile runs before the eviction (ADR-0052), so a keyed child that moved i
 is found before the pass decides what leaves.
 
 **The names an application sees.** `FindKey<K>` is the one type of the callback, and it
-replaces the three aliases of `main`: `FindIndexByKey` in `sliver_adaptor.rs:85` and in
+replaces the three aliases of `main`: `FindIndexByKey` in `sliver_adaptor.rs:84` and in
 `crates/flui-widgets/src/scroll/sliver_list.rs:24`, and `FindIndexByKeyRef` in
-`sparse_children.rs:545`. The builder methods keep the name that says what the application
+`sparse_children.rs:569`. The builder methods keep the name that says what the application
 answers: `find_index_by_key` on `SliverMultiBoxAdaptor`, `ListView`, `GridView` and the other
-index-keyed widgets (`sliver_adaptor.rs:530`, `list_view.rs:230`, `grid_view.rs:186`), where the
+index-keyed widgets (`sliver_adaptor.rs:529`, `list_view.rs:238`, `grid_view.rs:195`), where the
 answer is an index, and `find_cell_by_key` on the two-axis view. No application edits a call.
 `LifecycleHook::LazyIndexLookup`, whose label is `find_index_by_key`
-(`recovered_panic.rs:114`, `:138`), is renamed `LazyKeyLookup` with the label `find_key`: the
+(`recovered_panic.rs:113`, `:137`), is renamed `LazyKeyLookup` with the label `find_key`: the
 record is written by code that is generic over the key.
 
 ### §6 A lease, a pin and the kept key
