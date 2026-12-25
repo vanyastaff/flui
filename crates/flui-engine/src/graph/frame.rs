@@ -423,7 +423,6 @@ impl FrameGraphBuilder<'_> {
                 width: size.0.max(1),
                 height: size.1.max(1),
                 format,
-                sample_count: 1,
             },
         )
     }
@@ -916,7 +915,7 @@ pub(crate) fn transient_bytes(graph: &RenderGraph) -> (u64, u64) {
     let (textures, schedule) = graph.textures_and_schedule();
     let bytes = |desc: &TransientTextureDesc| {
         let texel = u64::from(desc.format.block_copy_size(None).unwrap_or(4));
-        u64::from(desc.width) * u64::from(desc.height) * texel * u64::from(desc.sample_count)
+        u64::from(desc.width) * u64::from(desc.height) * texel
     };
     let mut declared = 0;
     let mut slots: SmallVec<[(usize, u64); 16]> = SmallVec::new();
@@ -970,7 +969,6 @@ mod tests {
                     width: 64,
                     height: 64,
                     format: wgpu::TextureFormat::Rgba8Unorm,
-                    sample_count: 1,
                 },
             );
             let pass = builder

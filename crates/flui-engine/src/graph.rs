@@ -14,11 +14,11 @@ pub(crate) mod transient;
 
 #[cfg(test)]
 use compile::CompileError;
-pub(crate) use compile::{CompiledPass, Schedule};
+pub(crate) use compile::Schedule;
 pub(crate) use frame::{FrameGraph, PassTarget};
 pub(crate) use node::{
-    ColorWriteDecl, DepthWriteDecl, PassId, PassKind, PassNode, TextureBacking, TextureHandle,
-    TextureNode, TransientTextureDesc,
+    ColorWriteDecl, PassId, PassKind, PassNode, TextureBacking, TextureHandle, TextureNode,
+    TransientTextureDesc,
 };
 pub(crate) use transient::TransientBindings;
 
@@ -89,7 +89,6 @@ impl RenderGraph {
             kind,
             reads: SmallVec::new(),
             color_writes: SmallVec::new(),
-            depth_write: None,
         };
         let mut builder = PassBuilder { node: &mut node };
         build(&mut builder);
@@ -149,35 +148,6 @@ impl PassBuilder<'_> {
         self.node.color_writes.push(ColorWriteDecl {
             target,
             clear_color,
-            resolve_target: None,
-        });
-        self
-    }
-
-    /// Declare an MSAA color attachment write on `msaa_target` resolving into `resolve_target`.
-    pub(crate) fn write_msaa_color(
-        &mut self,
-        msaa_target: TextureHandle,
-        resolve_target: TextureHandle,
-        clear_color: Option<wgpu::Color>,
-    ) -> &mut Self {
-        self.node.color_writes.push(ColorWriteDecl {
-            target: msaa_target,
-            clear_color,
-            resolve_target: Some(resolve_target),
-        });
-        self
-    }
-
-    /// Declare a depth attachment write on `target`.
-    pub(crate) fn write_depth(
-        &mut self,
-        target: TextureHandle,
-        clear_depth: Option<f32>,
-    ) -> &mut Self {
-        self.node.depth_write = Some(DepthWriteDecl {
-            target,
-            clear_depth,
         });
         self
     }
@@ -193,7 +163,6 @@ mod tests {
         width: 256,
         height: 256,
         format: wgpu::TextureFormat::Rgba8Unorm,
-        sample_count: 1,
     };
 
     #[test]
@@ -334,31 +303,6 @@ mod tests {
             bad_color.compile(),
             Err(CompileError::InvalidTexture(bogus))
         );
-
-        let mut bad_resolve = RenderGraph::new();
-        let msaa = bad_resolve.create_transient(
-            "msaa",
-            TransientTextureDesc {
-                sample_count: 4,
-                ..TRANSIENT_256
-            },
-        );
-        bad_resolve.add_pass("bad_resolve", PassKind::Render3d, |b| {
-            b.write_msaa_color(msaa, bogus, None);
-        });
-        assert_eq!(
-            bad_resolve.compile(),
-            Err(CompileError::InvalidTexture(bogus))
-        );
-
-        let mut bad_depth = RenderGraph::new();
-        bad_depth.add_pass("bad_depth", PassKind::Render3d, |b| {
-            b.write_depth(bogus, Some(1.0));
-        });
-        assert_eq!(
-            bad_depth.compile(),
-            Err(CompileError::InvalidTexture(bogus))
-        );
     }
 
     #[test]
@@ -371,7 +315,6 @@ mod tests {
                 width: 128,
                 height: 128,
                 format: wgpu::TextureFormat::Rgba8Unorm,
-                sample_count: 1,
             },
         );
 
@@ -408,7 +351,6 @@ mod tests {
                 width: 64,
                 height: 64,
                 format: wgpu::TextureFormat::Rgba8Unorm,
-                sample_count: 1,
             },
         );
 
@@ -439,33 +381,15 @@ mod tests {
     fn synthesizes_tbdr_discard_and_aliases_disjoint_transients() {
         let mut graph = RenderGraph::new();
         let surface = graph.import_texture("surface", true);
-        let desc = TransientTextureDesc {
-            width: 512,
-            height: 512,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            sample_count: 1,
-        };
-        let depth_desc = TransientTextureDesc {
-            width: 512,
-            height: 512,
-            format: wgpu::TextureFormat::Depth32Float,
-            sample_count: 1,
-        };
+        let t0 = graph.create_transient("filter_stage_0", TRANSIENT_256);
+        let t1 = graph.create_transient("filter_stage_1", TRANSIENT_256);
+        let t2 = graph.create_transient("filter_stage_2", TRANSIENT_256);
+        let t3 = graph.create_transient("filter_stage_3", TRANSIENT_256);
+        let unread = graph.create_transient("unread_second_output", TRANSIENT_256);
 
-        let msaa_desc = TransientTextureDesc {
-            sample_count: 4,
-            ..desc
-        };
-        let t0 = graph.create_transient("filter_stage_0", desc);
-        let t1 = graph.create_transient("filter_stage_1", desc);
-        let t2 = graph.create_transient("filter_stage_2", desc);
-        let t3 = graph.create_transient("filter_stage_3", desc);
-        let depth = graph.create_transient("scene_3d_depth", depth_desc);
-        let msaa = graph.create_transient("scene_3d_msaa", msaa_desc);
-
-        graph.add_pass("scene_3d", PassKind::Render3d, |b| {
-            b.write_msaa_color(msaa, t0, Some(wgpu::Color::TRANSPARENT))
-                .write_depth(depth, Some(1.0));
+        graph.add_pass("draw", PassKind::Render2d, |b| {
+            b.write_color(t0, Some(wgpu::Color::TRANSPARENT))
+                .write_color(unread, None);
         });
         graph.add_pass("blur_h1", PassKind::Filter, |b| {
             b.read(t0).write_color(t1, None);
@@ -482,23 +406,21 @@ mod tests {
 
         let schedule = graph.compile().expect("valid DAG");
         assert_eq!(schedule.passes.len(), 5);
-
-        let depth_att = schedule.passes[0]
-            .depth_attachment
-            .expect("depth attachment present");
-        assert_eq!(depth_att.store, wgpu::StoreOp::Discard);
-        let msaa_att = schedule.passes[0].color_attachments[0];
-        assert_eq!(msaa_att.target, msaa);
+        let stores: Vec<wgpu::StoreOp> = schedule.passes[0]
+            .color_attachments
+            .iter()
+            .map(|attachment| attachment.store)
+            .collect();
         assert_eq!(
-            msaa_att.store,
-            wgpu::StoreOp::Discard,
-            "an MSAA target resolved in its pass is not written back"
+            stores,
+            [wgpu::StoreOp::Store, wgpu::StoreOp::Discard],
+            "what a later pass reads is written back, what none reads is not"
         );
 
         let color_slots: std::collections::BTreeSet<usize> = schedule
             .transients
             .iter()
-            .filter(|i| i.texture != depth && i.texture != msaa)
+            .filter(|i| i.texture != unread)
             .map(|i| i.physical_slot)
             .collect();
         assert_eq!(
@@ -517,27 +439,6 @@ mod tests {
             b.read(a).write_color(a, None);
         });
         assert_eq!(graph.compile(), Err(CompileError::CycleDetected));
-
-        let mut resolve_loop = RenderGraph::new();
-        let out = resolve_loop.import_texture("out", true);
-        let msaa = resolve_loop.create_transient(
-            "msaa",
-            TransientTextureDesc {
-                sample_count: 4,
-                ..TRANSIENT_256
-            },
-        );
-        resolve_loop.add_pass("resolve_loop", PassKind::Render3d, |b| {
-            b.read(out).write_msaa_color(msaa, out, None);
-        });
-        assert_eq!(resolve_loop.compile(), Err(CompileError::CycleDetected));
-
-        let mut depth_loop = RenderGraph::new();
-        let depth = depth_loop.import_texture("depth", true);
-        depth_loop.add_pass("depth_loop", PassKind::Render3d, |b| {
-            b.read(depth).write_depth(depth, None);
-        });
-        assert_eq!(depth_loop.compile(), Err(CompileError::CycleDetected));
     }
 
     #[cfg(feature = "testing")]
@@ -552,7 +453,6 @@ mod tests {
             width: 256,
             height: 256,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            sample_count: 1,
         };
         let a = graph.create_transient("a", desc);
         let b = graph.create_transient("b", desc);
@@ -578,113 +478,27 @@ mod tests {
     }
 
     #[test]
-    fn msaa_resolve_initializes_transient_target_for_later_load() {
+    fn a_transient_drawn_over_is_kept_and_loaded_not_cleared() {
         let mut graph = RenderGraph::new();
         let surface = graph.import_texture("surface", true);
-        let resolved = graph.create_transient(
-            "resolved_offscreen",
-            TransientTextureDesc {
-                width: 64,
-                height: 64,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                sample_count: 1,
-            },
-        );
-        let msaa = graph.create_transient(
-            "msaa",
-            TransientTextureDesc {
-                width: 64,
-                height: 64,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                sample_count: 4,
-            },
-        );
+        let layer = graph.create_transient("layer", TRANSIENT_256);
 
-        graph.add_pass("msaa_draw", PassKind::Render3d, |p| {
-            p.write_msaa_color(msaa, resolved, Some(wgpu::Color::TRANSPARENT));
+        graph.add_pass("draw", PassKind::Render2d, |p| {
+            p.write_color(layer, Some(wgpu::Color::TRANSPARENT));
         });
         graph.add_pass("overlay", PassKind::Render2d, |p| {
-            p.write_color(resolved, None);
+            p.write_color(layer, None);
         });
         graph.add_pass("present", PassKind::Composite, |p| {
-            p.read(resolved).write_color(surface, None);
+            p.read(layer).write_color(surface, None);
         });
 
         let schedule = graph.compile().expect("compiles");
-        let overlay = schedule
-            .passes
-            .iter()
-            .find(|p| p.label == "overlay")
-            .expect("overlay pass present");
-        assert_eq!(
-            overlay.color_attachments[0].load,
-            wgpu::LoadOp::Load,
-            "overlay pass must load MSAA-resolved transient pixels, not clear them"
-        );
-        assert_eq!(overlay.color_attachments[0].store, wgpu::StoreOp::Store);
-    }
-
-    #[test]
-    fn depth_attachment_loads_after_first_pass_and_discards_on_last_touch() {
-        let mut graph = RenderGraph::new();
-        let surface = graph.import_texture("surface", true);
-        let depth = graph.create_transient(
-            "depth",
-            TransientTextureDesc {
-                width: 64,
-                height: 64,
-                format: wgpu::TextureFormat::Depth32Float,
-                sample_count: 1,
-            },
-        );
-
-        graph.add_pass("opaque", PassKind::Render3d, |p| {
-            p.write_color(surface, Some(wgpu::Color::BLACK))
-                .write_depth(depth, None);
-        });
-        graph.add_pass("translucent", PassKind::Render3d, |p| {
-            p.write_color(surface, None).write_depth(depth, None);
-        });
-
-        let schedule = graph.compile().expect("compiles");
-        let d0 = schedule.passes[0].depth_attachment.expect("opaque depth");
-        assert_eq!(d0.load, wgpu::LoadOp::Clear(1.0));
-        assert_eq!(d0.store, wgpu::StoreOp::Store);
-        let d1 = schedule.passes[1]
-            .depth_attachment
-            .expect("translucent depth");
-        assert_eq!(d1.load, wgpu::LoadOp::Load);
-        assert_eq!(d1.store, wgpu::StoreOp::Discard);
-    }
-
-    #[test]
-    fn msaa_attachment_loaded_later_is_stored_not_discarded() {
-        let mut graph = RenderGraph::new();
-        let target = graph.import_texture("target", true);
-        let msaa_desc = TransientTextureDesc {
-            width: 64,
-            height: 64,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            sample_count: 4,
+        let [draw, overlay, _present] = schedule.passes.as_slice() else {
+            panic!("no pass is dead: {:?}", schedule.passes);
         };
-        let msaa = graph.create_transient("msaa", msaa_desc);
-
-        graph.add_pass("p1", PassKind::Render3d, |p| {
-            p.write_msaa_color(msaa, target, Some(wgpu::Color::TRANSPARENT));
-        });
-        graph.add_pass("p2", PassKind::Render3d, |p| {
-            p.write_msaa_color(msaa, target, None);
-        });
-
-        let schedule = graph.compile().expect("compiles");
-        let p1 = schedule
-            .passes
-            .iter()
-            .find(|p| p.label == "p1")
-            .expect("p1 present");
-        assert!(
-            matches!(p1.color_attachments[0].store, wgpu::StoreOp::Store),
-            "msaa attachment loaded by p2 must not be discarded by p1"
-        );
+        assert_eq!(draw.color_attachments[0].store, wgpu::StoreOp::Store);
+        assert_eq!(overlay.color_attachments[0].load, wgpu::LoadOp::Load);
+        assert_eq!(overlay.color_attachments[0].store, wgpu::StoreOp::Store);
     }
 }

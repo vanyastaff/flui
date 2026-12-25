@@ -155,7 +155,7 @@ mod tests {
     fn scenes_of_a_few_sizes_make_no_target_anew() {
         let device = crate::tests::support::noop_device();
         let mut kept = KeptTargets::default();
-        let mut take = |kept: &mut KeptTargets, px, samples, frame| {
+        let take = |kept: &mut KeptTargets, px, samples, frame| {
             let _ = kept.take(&device, px, DEPTH_FORMAT, samples, frame);
         };
         for frame in 0..4 {
