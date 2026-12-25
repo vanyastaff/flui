@@ -279,7 +279,7 @@ fn a_fully_transparent_tint_with_src_in_hides_the_image() {
     );
 }
 
-/// The inversion applies after the tint, as Flutter 3.50.3's Impeller wraps a
+/// The inversion applies after the tint, as Flutter 3.50.4's Impeller wraps a
 /// paint's colour filter in its inversion. On the opaque half a green tint
 /// then the inversion reads the complement of the tinted pixel, where an
 /// inversion before the tint reads the tint of the complement: in source-in

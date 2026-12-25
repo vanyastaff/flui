@@ -862,7 +862,7 @@ pub enum ColorFilter {
     ///
     /// A blend of a colour in most modes followed by a matrix is not one
     /// matrix. An image tinted and then inverted is this filter with
-    /// [`ColorMatrix::invert`], the order Flutter 3.50.3's Impeller applies a
+    /// [`ColorMatrix::invert`], the order Flutter 3.50.4's Impeller applies a
     /// paint's `colorFilter` and its `invertColors` in
     /// (`impeller/display_list/paint.cc`, `WrapWithInvertColors` around
     /// `WrapWithGPUColorFilter`).

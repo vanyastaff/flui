@@ -723,6 +723,13 @@ pub(super) fn harness_image_draws_its_tint_then_its_inversion_as_one_filter() {
             let run = RenderTester::mount(box_node(image))
                 .with_size(Size::new(32.0, 32.0))
                 .run_frame();
+            let described = run
+                .render_snapshot()
+                .find_by_kind("RenderImage")
+                .unique()
+                .expect("one image")
+                .get::<bool>("invert_colors");
+            assert_eq!(described, Ok(inverted), "{case}: the description says it");
             let filters: Vec<Option<ColorFilter>> = run
                 .draw_list()
                 .iter()

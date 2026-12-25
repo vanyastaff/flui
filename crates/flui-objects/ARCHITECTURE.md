@@ -1494,7 +1494,7 @@ transparent, the matrix of `ColorMatrix::invert` for an inversion alone, and a
 the alpha of the region's paint, and its filter quality rides that paint
 (`FilterQuality::Low` by default). The engine filters the image's colour before
 it multiplies by the paint's colour, so the fade applies last, as Flutter
-3.50.3's Impeller draws an image whose paint has a colour filter
+3.50.4's Impeller draws an image whose paint has a colour filter
 (`Canvas::DrawImageRect` defers the texture's opacity to the filter). All are
 paint-only: a change marks paint alone and the value already held marks nothing,
 the opacity compared after it is clamped

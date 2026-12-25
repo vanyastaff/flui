@@ -220,7 +220,7 @@ impl RenderImage {
 
     /// Sets whether each pixel's red, green and blue are replaced by their
     /// complements. The inversion applies after the colour is blended and
-    /// before the opacity, as Flutter 3.50.3 applies `invertColors` after a
+    /// before the opacity, as Flutter 3.50.4 applies `invertColors` after a
     /// paint's colour filter. Paint-only.
     pub fn set_invert_colors(&mut self, invert_colors: bool) -> flui_rendering::RenderUpdateImpact {
         if self.invert_colors == invert_colors {
@@ -331,7 +331,7 @@ impl RenderImage {
     }
 
     /// The one colour filter of every drawn region: the tint, then the
-    /// inversion over its result, as Flutter 3.50.3's Impeller wraps a
+    /// inversion over its result, as Flutter 3.50.4's Impeller wraps a
     /// paint's colour filter in its inversion (`impeller/display_list/paint.cc`).
     fn color_filter(&self) -> Option<ColorFilter> {
         let invert = ColorMatrix::invert();
@@ -477,7 +477,7 @@ impl RenderBox for RenderImage {
         let size = ctx.size();
         // The engine filters the image's colour before it multiplies by the
         // paint's colour, so the tint and the inversion apply first and the
-        // opacity after them, as Flutter 3.50.3's Impeller draws an image with
+        // opacity after them, as Flutter 3.50.4's Impeller draws an image with
         // a colour filter (`Canvas::DrawImageRect` defers the opacity to the
         // filter).
         let filter = self.color_filter();

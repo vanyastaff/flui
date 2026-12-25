@@ -329,7 +329,7 @@ Option<&Paint>` the opacity and the filter quality. `Image` has a builder for ea
   setters on `RenderImage` that mark paint, and builder methods on `Image`. The default blend
   mode is source-in, as in Flutter, so a tint keeps the image's transparent pixels (#12990);
   the builder's documentation names the modes that fill them.
-- **Gated half.** `invert_colors` applies after the tint, as Flutter 3.50.3's Impeller wraps a
+- **Gated half.** `invert_colors` applies after the tint, as Flutter 3.50.4's Impeller wraps a
   paint's colour filter in its inversion (`impeller/display_list/paint.cc`). A tint in an
   arbitrary blend mode followed by an inversion is not one `Matrix`, so `flui-painting` gains
   `ColorFilter::ModeThenMatrix`, a blend and then a matrix over its result, which the image
