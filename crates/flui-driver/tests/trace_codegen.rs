@@ -1173,6 +1173,27 @@ fn codegen_sends_no_field_the_protocol_does_not_have() {
         ("element.tap", json!({ "target": later })),
         ("element.tap", json!({ "target": target, "later": 1 })),
         (
+            "element.tap",
+            json!({ "target": { "locator": { "identifier": "a" }, "later": 1 } }),
+        ),
+        (
+            "element.tap",
+            json!({ "target": { "locator": {
+                "name": { "match": "exact", "text": "Save", "later": 1 },
+            } } }),
+        ),
+        (
+            "element.tap",
+            json!({ "target": target, "via": { "prefer": "synthetic", "later": 1 } }),
+        ),
+        // A field of another kind of source than the one it is given for.
+        (
+            "input.inject",
+            json!({ "window": "w5", "actions": { "sources": [
+                { "type": "text", "text": "x", "id": "k" },
+            ] } }),
+        ),
+        (
             "wait.until",
             json!({ "window": "w5", "condition": { "appears": later["locator"] } }),
         ),
@@ -1228,7 +1249,7 @@ fn a_generated_test_asks_for_the_window_of_its_trace() {
             let test = trace::codegen(&trace, &options).expect("a test");
             assert!(test.contains(&format!("{spec},\n")), "{window}: {test}");
             assert_eq!(
-                test.contains("//! The trace does not say the size of its window"),
+                test.contains("//! The trace names no window a test can ask for"),
                 !is_named,
                 "{window}: {test}"
             );
@@ -1268,8 +1289,11 @@ fn a_test_in_memory_sends_nothing_through_the_system() {
         test.contains("element.tap (seq 2): it requires the operating system's input"),
         "{test}"
     );
-    assert!(code(&test)[0].contains("\"prefer\": \"os\""), "{test}");
-    assert!(!test.contains("with_lane"), "{test}");
+    assert_eq!(code(&test), ["t.tap(&find::id(\"save\"));"], "{test}");
+    assert!(
+        !test.contains("lane") && test.contains("//! 1 of its command(s) went through"),
+        "{test}"
+    );
     let launched = generated(&trace);
     assert!(launched.contains("Driver::with_lane"), "{launched}");
 }
@@ -1506,11 +1530,29 @@ fn a_generated_tests_name_is_one_a_function_can_have() {
             "`{name}`: {refused:?}"
         );
     }
-    let root = trace::codegen(&trace, &CodegenOptions::mounted("app", "app"));
-    assert!(
-        matches!(root, Err(Error::InvalidArgument { .. })),
-        "the view's function has the name: {root:?}"
-    );
+    let named_app = [
+        (CodegenOptions::mounted("app", "app"), false),
+        (CodegenOptions::mounted("app", "self::app"), false),
+        (CodegenOptions::new("app", "Launch::headless(app)"), false),
+        (
+            CodegenOptions::new("app", "Launch::headless(|| app())"),
+            false,
+        ),
+        (CodegenOptions::mounted("app", "shop::app"), true),
+        (CodegenOptions::mounted("app", "my_app"), true),
+        (
+            CodegenOptions::new("app", "Launch::cargo_example(\"app\")"),
+            true,
+        ),
+        (
+            CodegenOptions::new("app", "Launch::headless(shop::app)"),
+            true,
+        ),
+    ];
+    for (options, may) in named_app {
+        let test = trace::codegen(&trace, &options);
+        assert_eq!(test.is_ok(), may, "{options:?}: {test:?}");
+    }
     for name in ["_1", "tap_1", "union", "Fn", "app"] {
         let test = trace::codegen(&trace, &CodegenOptions::new(name, "x")).expect(name);
         assert!(
@@ -1590,6 +1632,11 @@ fn codegen_writes_the_checked_in_test_from_a_trace() {
             let button = Locator::identifier("increment").within(Locator::root());
             let button = driver.main_window()?.locate(button).resolve()?.reference();
             driver.main_window()?.element(button).tap()?;
+            // A press that prefers the system's input, which neither test has a lane for.
+            driver.call_value(
+                "element.tap",
+                json!({ "target": { "locator": { "identifier": "increment" } }, "via": { "prefer": "os" } }),
+            )?;
             // Text with a control character, sent as recorded: the generated literal compiles.
             driver
                 .main_window()?

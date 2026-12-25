@@ -135,7 +135,7 @@ versioned header (ADR-0215 §3).
    - The test is a scenario of the testing kit (ADR-0400 §1), `fn name<C: Connection>(t: &mut Tester<C>)`,
      run in the app a `Launch` starts, or in the test's own process on the view a function answers. What
      the `Tester` has no verb for is sent as recorded, by its name. A command that is not done to a window
-     and an input that asks for a path have no place in a scenario, and are comments.
+     and a sequence of raw input that asks for its path have no place in a scenario, and are comments.
    - A command that succeeded and a check that held become statements. A check is asserted: a wait
      by the matcher that asks the same or by its recorded condition and its end, a wait for the app to
      settle or for frames by its end, an accessibility audit by its verdict. Any other call that
@@ -145,10 +145,11 @@ versioned header (ADR-0215 §3).
      a command that failed or was not answered and a check that did not hold (each quoting the
      statement it would be when that is one line), text the trace redacted, an element or a second
      window named by a handle of the recorded run, the stop of what the test does not start,
-     parameters too deep for `serde_json::json!`.
+     parameters too deep for `serde_json::json!` or with a field this protocol does not have.
    - The header also says how many commands went through the operating system's input in the trace
      without the test asking for it, how many prefer it, which go to the app itself with no lane,
-     and how many require it, for which the test needs a lane.
+     and how many require it, for which the test needs a lane. A test in its own process has no such
+     input: a command that requires it is a comment, and any other goes to the app itself.
    - What a trace holds reaches the test only inside a literal or, escaped, inside a comment: a
      trace may come from elsewhere, and none of its text becomes code.
    - Neither codegen nor a replay reads raw coordinates when a locator is present.

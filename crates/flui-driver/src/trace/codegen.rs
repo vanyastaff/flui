@@ -112,8 +112,8 @@ impl CodegenOptions {
 /// - Any other command that does not repeat (ADR-0421 §4: an act, the start or the stop of a
 ///   recording, a span or a subscription) is sent as recorded, over the test's connection, its
 ///   strings as Rust literals and without the reading of the tree it was asked for with (`snapshot`);
-///   the test then needs `flui-driver` and `serde_json`, as the file's header says. One that asks for a
-///   path of its input, or holds a field this protocol does not have, is marked. A stop names the
+///   the test then needs `flui-driver` and `serde_json`, as the file's header says. A sequence of raw
+///   input (`input.perform_actions`) that asks for its path is marked. A stop names the
 ///   recording or the subscription the test's own start answered. One that is not to a window (a reload)
 ///   has no place in a scenario and is marked.
 /// - Any other command that repeats (it changes nothing in the app and passes or sets its hold,
@@ -131,14 +131,16 @@ impl CodegenOptions {
 /// - one that names an element by a handle the trace holds no locator for, acts in a window other
 ///   than the main one, or stops what the test does not start: these names are the run's, and the
 ///   test's run mints its own;
+/// - one with a field this protocol does not have, which would be passed over;
 /// - one not in the protocol's method table yet (a pixel check), and a session's start or end. A
 ///   replay skips the same two and lists them.
 ///
 /// The test sends its input to the app itself unless a recorded command asks for the operating
 /// system's. The header says how many commands went through it in the trace without the test asking
 /// for it, how many prefer it, which go to the app itself with no lane, and how many require it, for
-/// which the test needs a lane. It also says when the trace is of a protocol this one broke with,
-/// since a command may mean something else now.
+/// which the test needs a lane. A mounted test has no such input: a command that requires it is marked,
+/// and any other goes to the app itself. The header also says when the trace is of a protocol this one
+/// broke with, since a command may mean something else now.
 ///
 /// Locators are never resolved to coordinates or handles, so the test finds the elements again.
 /// Nothing a trace holds reaches the test but inside a literal or, escaped, inside a comment, so a
@@ -147,12 +149,14 @@ impl CodegenOptions {
 /// # Errors
 ///
 /// [`Error::InvalidArgument`] for a test name that is not a Rust identifier, or one the test's file has
-/// already ([`is_test_name`]).
+/// already ([`is_test_name`]) or that what starts the app names.
 pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     checked_name(&options.test_name)?;
-    if matches!(&options.starts, Starts::Mounted(root) if *root == options.test_name) {
+    let (Starts::Launched(start) | Starts::Mounted(start)) = &options.starts;
+    if names(start, &options.test_name) {
         return Err(Error::invalid_argument(format!(
-            "the test and the function that answers its view are both named `{}`: name the test otherwise",
+            "the test is named `{}`, and what starts its app, `{start}`, means something else by it: name \
+             the test otherwise",
             options.test_name
         )));
     }
@@ -229,23 +233,31 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
              was sent; the test does not do what they did."
         );
     }
-    if through_os > 0 {
+    let through_os_in_memory = if run.mounted {
+        through_os + prefer_os
+    } else {
+        0
+    };
+    if through_os_in_memory > 0 {
+        let _ = writeln!(
+            out,
+            "//! {through_os_in_memory} of its command(s) went through the operating system's input in the \
+             trace, or preferred it: here all go to the app itself."
+        );
+    }
+    if through_os > 0 && !run.mounted {
         let _ = writeln!(
             out,
             "//! {through_os} of its command(s) went through the operating system's input in the \
              trace, which the test does not ask for: with no lane it sends them to the app itself."
         );
     }
-    if prefer_os > 0 {
+    if prefer_os > 0 && !run.mounted {
         let _ = writeln!(
             out,
             "//! {prefer_os} of its command(s) prefer the operating system's input, as the trace's did: \
-             with no lane they go to the app itself{}.",
-            if run.mounted {
-                ""
-            } else {
-                ", so attach one with `Driver::with_lane` to send them there"
-            }
+             with no lane they go to the app itself, so attach one with `Driver::with_lane` to send \
+             them there."
         );
     }
     if need_lane > 0 {
@@ -277,7 +289,7 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     let window = window_of(trace);
     if window.is_none() {
         out.push_str(
-            "//! The trace does not say the size of its window, so the test asks for one of 800 x 600.\n",
+            "//! The trace names no window a test can ask for, so this one asks for 800 x 600.\n",
         );
     }
     if !run.mounted {
@@ -295,6 +307,21 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
 #[must_use]
 pub fn is_test_name(name: &str) -> bool {
     is_identifier(name) && !SHADOWED.contains(&name)
+}
+
+/// Whether the Rust expression or path `code` says `name` for an item of the file it stands in: by itself or
+/// in `self`, not in another path, as a method or in a string.
+fn names(code: &str, name: &str) -> bool {
+    // Outside the quotes is every other piece.
+    code.split('"').step_by(2).any(|code| {
+        code.match_indices(name).any(|(start, _)| {
+            let part_of_a_name = |c: char| c == '_' || c.is_alphanumeric();
+            let before = &code[..start];
+            let before = before.strip_suffix("self::").unwrap_or(before);
+            !before.ends_with(|c: char| part_of_a_name(c) || c == ':' || c == '.')
+                && !code[start + name.len()..].starts_with(part_of_a_name)
+        })
+    })
 }
 
 /// Refuse a test name no function of the test's file can have.
@@ -677,10 +704,23 @@ impl Run {
         {
             return Statement::LeftOut;
         }
-        if self.mounted && asked_for_os(&params) == Some(true) {
-            return marked(
-                "it requires the operating system's input, which a test with no window does not have",
-            );
+        if self.mounted {
+            match asked_for_os(&params) {
+                Some(true) => {
+                    return marked(
+                        "it requires the operating system's input, which a test with no window does \
+                         not have",
+                    );
+                }
+                // The driver falls back to the app's own input with no lane. The app, which the test asks
+                // itself, refuses the preference.
+                Some(false) => {
+                    if let Some(fields) = params.to_mut().as_object_mut() {
+                        fields.remove("via");
+                    }
+                }
+                None => {}
+            }
         }
         let matched = step
             .result
@@ -735,10 +775,8 @@ impl Run {
                  mints anew",
             );
         }
-        let mut code = Code::default();
-        if let Some(line) = by_the_tester(method, params, &mut code.uses) {
-            code.lines.push(line);
-            return Ok(code);
+        if !crate::client::is_called_by_name(method) {
+            return Err("it is not done to a window, which is all a scenario drives");
         }
         if !self
             .schema
@@ -750,13 +788,15 @@ impl Run {
                  something else",
             );
         }
+        let mut code = Code::default();
+        if let Some(line) = by_the_tester(method, params, &mut code.uses) {
+            code.lines.push(line);
+            return Ok(code);
+        }
         code = Code::default();
         if let Some(line) = waited(method, params, matched, &mut code.uses) {
             code.lines.push(line);
             return Ok(code);
-        }
-        if !crate::client::is_called_by_name(method) {
-            return Err("it is not done to a window, which is all a scenario drives");
         }
         if method == method::InputPerformActions::NAME && asks_for_a_path(params) {
             return Err("it asks for a path of its input, which the test's connection chooses");
@@ -1274,8 +1314,8 @@ fn find_code(value: &Value, uses: &mut Uses) -> Option<String> {
     Some(format!("{}{related}", code?))
 }
 
-/// Whether the builder of a locator has a call for each of `fields`: reading a locator drops a criterion it
-/// does not know, and the element found without it may be another.
+/// Whether the builder of a locator has a call for each of `fields`: a required state has none, and the element
+/// found without one of them may be another.
 fn is_written_whole(fields: &serde_json::Map<String, Value>) -> bool {
     fields.keys().all(|key| {
         matches!(
@@ -1296,9 +1336,6 @@ fn is_written_whole(fields: &serde_json::Map<String, Value>) -> bool {
 
 /// The function of `find` that makes the locator of `fields`, when one does.
 fn plain_find(fields: &serde_json::Map<String, Value>, uses: &mut Uses) -> Option<String> {
-    if !is_written_whole(fields) {
-        return None;
-    }
     let mut locator: Locator = serde_json::from_value(Value::Object(fields.clone())).ok()?;
     locator.window = None;
     let exact = |name: &Option<TextMatch>| match name {
