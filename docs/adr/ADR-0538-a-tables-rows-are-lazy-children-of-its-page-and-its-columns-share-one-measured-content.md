@@ -1,7 +1,9 @@
 # ADR-0538: A table's rows are lazy children of its page, and its columns share one measured content
 
-- **Status:** Proposed (2026-12-25)
+- **Status:** Accepted (2026-12-25)
 - **Date:** 2026-12-25
+- **Supersedes:** [ADR-0308](ADR-0308-layout-build-fixpoint-charges-only-passes-without-progress.md) §1,
+  the clause by which a pass that rebuilt nothing settles while a layout mark is pending (§3 item 3)
 - **Related:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §8 (rows are built between
   the layout passes of the frame that shows them),
   [ADR-0055](ADR-0055-table-rows-carry-identity.md) (a table row carries a key, which this record
@@ -9,13 +11,13 @@
   [ADR-0265](ADR-0265-pinned-lazy-children-and-the-focusable-list.md) (a focusable list is one Tab
   stop and pins its row, which §6 uses),
   [ADR-0308](ADR-0308-layout-build-fixpoint-charges-only-passes-without-progress.md) §1 (when a
-  frame's fixpoint settles, which §3 here changes once accepted),
+  frame's fixpoint settles, which §3 here changes),
   [ADR-0417](ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md) (what
   the shown row does when rows are inserted above it),
   [ADR-0453](ADR-0453-lazy-children-are-requested-by-a-typed-key.md) (Proposed: how a lazy child is
   requested; this record builds on the index form of `main` and holds with either),
-  [ADR-0537](https://github.com/vanyastaff/flui/pull/4580) (Proposed: the cost of removing rows that
-  were mounted)
+  [ADR-0541](https://github.com/vanyastaff/flui/pull/4580) (the cost of removing rows that were
+  mounted)
 - **Sources:** `flutter/flutter@fd84ba6d` (3.50.4), `flutter/packages@61a1f4f4`, Flutter issues
   [#134616](https://github.com/flutter/flutter/issues/134616),
   [#133170](https://github.com/flutter/flutter/issues/133170) and
@@ -332,7 +334,7 @@ band is not in the tree: a reader reaches it by scrolling the page's node or by 
   300 rows and 2.0 ms at 3 000, a filter 0.6 and 0.7 ms (medians of seven, prototype at `3d7f4bf46`, whose
   rows are four texts without the avatar and the bar of the table above, so the two sets of numbers
   are not compared).
-- Good, because removing rows (ADR-0537) and shaping their text stop being costs of a long table.
+- Good, because removing rows (ADR-0541) and shaping their text stop being costs of a long table.
 - Bad, because a cell wider than everything in the first window is cut. The application that minds
   passes its widest values.
 - Bad, because the widths depend on the rows the table first showed: a page restored at row 4 000
@@ -427,7 +429,7 @@ SwiftUI's `LazyVStack` has this shape: a stack inside a `ScrollView`.
 
 - Good, because the widths are exact.
 - Bad, because it is the work this record removes: about 40 % of the frame that mounts a page of
-  3 000 rows is text (the measurements of ADR-0537's change), and every edit of the data repeats it
+  3 000 rows is text (the measurements of ADR-0541's change), and every edit of the data repeats it
   for the rows it touches.
 
 ### 8. The rows on screen are measured for as long as the table lives
