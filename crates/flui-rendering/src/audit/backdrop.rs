@@ -559,8 +559,8 @@ impl Walk<'_> {
                 );
             }
             // The subtree is drawn on a mesh of a scene, not in this space: what it paints has
-            // no backdrop here to read (ADR-0438).
-            Layer::MeshSurface(_) => return None,
+            // no backdrop here to read (ADR-0438), and a popup's on another surface (ADR-0536 §5).
+            Layer::MeshSurface(_) | Layer::Popup(_) => return None,
             Layer::Follower(_) => {
                 let transform = self.version.follower_transform(at)?;
                 inner.transform = scope.transform * transform;

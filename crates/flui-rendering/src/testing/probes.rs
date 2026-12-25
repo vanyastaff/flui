@@ -1,5 +1,6 @@
 //! Work a pipeline does that only a test reads: the render objects it takes into its tree, the
-//! nodes its hit tests walk and the children's rects their searches read, as totals since the
+//! nodes its hit tests walk, the children's rects their searches read and the children its paints
+//! look at, as totals since the
 //! owner was made.
 //!
 //! [`PipelineCounters`](crate::pipeline::PipelineCounters) counts the phases of a frame in
@@ -37,6 +38,9 @@ pub struct PipelineProbes {
     /// ratio or the window is another. The watches are the cell's, so an owner put into a cell in
     /// place of another counts on from its total.
     pub leaders_read: u64,
+    /// Children a paint walk came to one by one, whatever it did with them. Those a paint steps over by
+    /// blocks (ADR-0490 §5) are not among them, and no other count tells the two apart.
+    pub children_looked_at: u64,
 }
 
 impl PipelineProbes {
@@ -54,6 +58,9 @@ impl PipelineProbes {
                 .hit_test_child_rects_read
                 .saturating_sub(before.hit_test_child_rects_read),
             leaders_read: self.leaders_read.saturating_sub(before.leaders_read),
+            children_looked_at: self
+                .children_looked_at
+                .saturating_sub(before.children_looked_at),
         }
     }
 }
@@ -65,6 +72,7 @@ pub(crate) struct ProbeTotals {
     render_objects_created: Cell<u64>,
     hit_test_nodes_visited: Cell<u64>,
     hit_test_child_rects_read: Cell<u64>,
+    children_looked_at: Cell<u64>,
 }
 
 impl ProbeTotals {
@@ -83,12 +91,18 @@ impl ProbeTotals {
         bump(&self.hit_test_child_rects_read);
     }
 
+    /// A paint walk came to one child of a parent.
+    pub(crate) fn child_looked_at(&self) {
+        bump(&self.children_looked_at);
+    }
+
     fn read(&self, leaders: &LeaderWatchTotals) -> PipelineProbes {
         PipelineProbes {
             render_objects_created: self.render_objects_created.get(),
             hit_test_nodes_visited: self.hit_test_nodes_visited.get(),
             hit_test_child_rects_read: self.hit_test_child_rects_read.get(),
             leaders_read: leaders.leaders_read.get(),
+            children_looked_at: self.children_looked_at.get(),
         }
     }
 }

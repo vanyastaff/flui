@@ -5,6 +5,8 @@
 //! and keep no list for it: [`PaintedChildren`] counts such a run, and writes
 //! the whole list out, that run included, at the first child that leaves it.
 
+use std::ops::Range;
+
 use smallvec::SmallVec;
 
 use crate::context::FragmentScope;
@@ -81,6 +83,18 @@ impl PaintedChildren {
         });
     }
 
+    /// Records the children in `slots` as painted here, one after another, after the ones before
+    /// them.
+    pub(super) fn paint_run(&mut self, slots: Range<usize>) {
+        if self.listed.is_none() && slots.start == self.plain && self.opacity() == 1.0 {
+            self.plain = slots.end;
+        } else {
+            for slot in slots {
+                self.paint(slot);
+            }
+        }
+    }
+
     /// Records `child` as painted after the ones before it.
     fn push(&mut self, child: PaintedChild) {
         match &mut self.listed {
@@ -155,6 +169,28 @@ mod tests {
                 expected,
                 "{painted:?} of {children}"
             );
+        }
+    }
+
+    /// A run keeps the plain order where it follows it, and is listed where it does not or stands
+    /// in a faded group.
+    #[test]
+    fn a_run_is_recorded_as_its_children_painted_in_turn() {
+        for (before, faded) in [(4, false), (4, true), (2, false)] {
+            let (mut each, mut whole) = (PaintedChildren::default(), PaintedChildren::default());
+            for order in [&mut each, &mut whole] {
+                order.paint_run(0..before);
+                if faded {
+                    order.scopes.push(0.5);
+                }
+            }
+            whole.paint_run(4..8);
+            for slot in 4..8 {
+                each.paint(slot);
+            }
+            let plain = before == 4 && !faded;
+            assert_eq!(whole.listed.is_none(), plain, "{before} {faded}");
+            assert_eq!(whole.into_order(8), each.into_order(8), "{before} {faded}");
         }
     }
 }

@@ -15,14 +15,15 @@ use std::{rc::Rc, sync::Arc, time::Instant};
 use flui_engine::{
     Error, GpuContext, HeadlessRenderer, RasterExecutor, RasterSender,
     executor::{
-        FrameOutcome, FrameStatus, RasterCommand, SendOutcome, SlotChange, SlotConfig, SlotId,
-        SlotTarget,
+        FrameOutcome, FrameStatus, RasterCommand, SendOutcome, SlotChange, SlotConfig, SlotFailure,
+        SlotId, SlotTarget,
     },
 };
 use flui_foundation::{
     FrameEpoch, FrameStamp, PresentationAddress, PresentationId, SurfaceGeneration, SystemClock,
     UiRuntimeId,
     geometry::{DeviceSize, Point, Rect},
+    panic::payload_text,
 };
 use flui_layer::{
     DamageRect, DamageRegion, FullReason, Region, Scene, SceneBuilder, SceneSnapshot,
@@ -30,7 +31,7 @@ use flui_layer::{
 use flui_painting::{Canvas, paint::Paint, styling::Color};
 use flui_platform::{DisplayConnection, SurfaceTarget};
 
-use x11::{BLANK, Picture, Window};
+use x11::{BLANK, Picture, UNWOUND, Window};
 
 /// A window the engine presents to, and the headless renderer its frames are compared with.
 struct Shown {
@@ -124,6 +125,18 @@ impl Shown {
         self.sender.drain_outcomes(self.slot, &mut settled);
         assert_eq!(settled.len(), 1, "one frame, one settlement: {settled:?}");
         settled.remove(0)
+    }
+
+    /// [`Shown::frame`] of `scene`, whose host panics once it is drawn and before it is presented.
+    fn frame_its_host_unwinds(&mut self, scene: Scene) -> FrameOutcome {
+        self.window.unwind_next_present();
+        let settled = self.frame(scene, FIRST);
+        let failure = self.sender.take_failure(self.slot);
+        let Some(SlotFailure::Panicked(payload)) = failure else {
+            panic!("a frame that unwinds is {settled:?} with the panic, not {failure:?}");
+        };
+        assert_eq!(payload_text(payload.as_ref()), Some(UNWOUND));
+        settled
     }
 
     /// The headless capture of `scene` at the window's size.
@@ -274,4 +287,59 @@ fn a_presented_frame_is_timed_on_the_gpu() {
     );
     assert!(!first.gpu.is_zero(), "{first:?}");
     assert!(first.gpu <= started.elapsed(), "{first:?}");
+}
+
+/// Enough layers one inside another that the engine refuses the frame, once it has the image it
+/// was to draw into.
+fn too_deep(size: (u16, u16)) -> Scene {
+    let mut builder = SceneBuilder::new();
+    for _ in 0..70 {
+        builder.push_opacity(0.5);
+    }
+    let mut canvas = Canvas::new();
+    let all = Rect::from_xywh(0.0, 0.0, f64::from(size.0), f64::from(size.1));
+    canvas.draw_rect(all, &Paint::fill(Color::rgb(200, 0, 0)));
+    builder.add_picture(canvas.finish());
+    for _ in 0..70 {
+        builder.pop();
+    }
+    builder.build()
+}
+
+/// A frame that fails with the image it was to draw into in hand, refused or unwound by its host,
+/// costs the window no image: more of them than a swap chain has images leave the window what it
+/// showed and present the next frame, and a window resized after such a frame is presented at its
+/// new size.
+#[test]
+fn a_window_is_presented_to_after_any_number_of_frames_that_failed() {
+    let mut size = (96, 64);
+    let Some(mut shown) = Shown::open(size) else {
+        return;
+    };
+    for next in [size, (150, 90), (64, 72)] {
+        if next != size {
+            shown.window.resize(next);
+            shown.size_slot(next);
+            size = next;
+        }
+        let good = scene(size, 0);
+        let picture = shown.capture(&good);
+        let settled = shown.frame(good, FIRST);
+        assert_eq!(settled.status, FrameStatus::Presented, "{settled:?}");
+        shown.window.shows(&picture);
+        for _ in 0..6 {
+            let settled = shown.frame(too_deep(size), FIRST);
+            assert_eq!(settled.status, FrameStatus::Failed, "{settled:?}");
+            let settled = shown.frame_its_host_unwinds(scene(size, 1));
+            assert_eq!(settled.status, FrameStatus::Retry, "{settled:?}");
+        }
+        shown.window.shows(&picture);
+        let good = scene(size, 2);
+        let picture = shown.capture(&good);
+        let settled = shown.frame(good, FIRST);
+        assert_eq!(settled.status, FrameStatus::Presented, "{settled:?}");
+        shown.window.shows(&picture);
+        let settled = shown.frame(too_deep(size), FIRST);
+        assert_eq!(settled.status, FrameStatus::Failed, "{settled:?}");
+    }
 }

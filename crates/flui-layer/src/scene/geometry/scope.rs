@@ -147,6 +147,7 @@ impl Scope {
                 | Link::Swept(Sweep::Offsets(_) | Sweep::Toward(_))
                 | Link::Extent(_)
                 | Link::Everywhere
+                | Link::Popup(_)
                 | Link::Hidden => true,
                 Link::Matrix(..) | Link::Resolved(_) | Link::Carried(_) => match links.map(link) {
                     Some(Map::Matrix(matrix)) => {
@@ -208,7 +209,7 @@ impl Scope {
                     turned,
                 }
             }
-            Link::Hidden => Self::EMPTY,
+            Link::Popup(_) | Link::Hidden => Self::EMPTY,
             Link::Swept(sweep) => Self {
                 local: self.local.swept(sweep),
                 kernel: self.kernel + sweep.loose(),
