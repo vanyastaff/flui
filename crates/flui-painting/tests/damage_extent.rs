@@ -932,6 +932,23 @@ pub(crate) fn transparent_black_predicates() {
     assert!(ColorFilter::matrix(visible).modifies_transparent_black());
     assert!(!ColorFilter::linear_to_srgb_gamma().modifies_transparent_black());
 
+    // A blend and then a matrix paints a transparent pixel when its blend does,
+    // whatever the matrix, or when its matrix lifts the alpha of the
+    // transparent black its blend left.
+    let invert = ColorMatrix::invert();
+    assert!(
+        !ColorFilter::mode_then_matrix(Color::BLUE, BlendMode::SrcIn, invert)
+            .modifies_transparent_black()
+    );
+    assert!(
+        ColorFilter::mode_then_matrix(Color::BLUE, BlendMode::Src, invert)
+            .modifies_transparent_black()
+    );
+    assert!(
+        ColorFilter::mode_then_matrix(Color::BLUE, BlendMode::SrcIn, visible)
+            .modifies_transparent_black()
+    );
+
     // An image filter answers as the colour matrix it applies, through a
     // composition too; a blur or a morphology keeps transparent transparent.
     let mut colour_only = *ColorMatrix::identity().values();

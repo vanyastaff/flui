@@ -857,6 +857,24 @@ pub enum ColorFilter {
     /// All channels are clamped to `[0, 1]` after multiplication.
     Matrix(ColorMatrix),
 
+    /// Apply [`Mode`](Self::Mode), then [`Matrix`](Self::Matrix) to its
+    /// result, in one pass.
+    ///
+    /// A blend of a colour in most modes followed by a matrix is not one
+    /// matrix. An image tinted and then inverted is this filter with
+    /// [`ColorMatrix::invert`], the order Flutter 3.50.3's Impeller applies a
+    /// paint's `colorFilter` and its `invertColors` in
+    /// (`impeller/display_list/paint.cc`, `WrapWithInvertColors` around
+    /// `WrapWithGPUColorFilter`).
+    ModeThenMatrix {
+        /// The solid filter color (SRC) of the first step.
+        color: Color,
+        /// The blend equation of the first step.
+        blend_mode: BlendMode,
+        /// The matrix applied to the blended pixel, in un-premultiplied RGBA.
+        matrix: ColorMatrix,
+    },
+
     /// Apply the IEC 61966-2-1 transfer: linear light → sRGB-encoded.
     ///
     /// RGB channels are gamma-encoded per channel; alpha is passed through
@@ -917,6 +935,10 @@ impl ColorFilter {
     /// `SrcAtop` and `Modulate`, and one or more for every other mode. A
     /// `Matrix` maps transparent black to its offset column, visible when
     /// the alpha offset is positive. The gamma transfers pass alpha through.
+    /// A `ModeThenMatrix` does when its blend does or its matrix does: a
+    /// blend that leaves transparent black hands the matrix transparent
+    /// black, and one that colours it is counted as visible whatever the
+    /// matrix then makes of it.
     #[must_use]
     pub fn modifies_transparent_black(&self) -> bool {
         match self {
@@ -924,6 +946,14 @@ impl ColorFilter {
                 !color.is_transparent() && source_reaches_a_transparent_destination(*blend_mode)
             }
             ColorFilter::Matrix(matrix) => matrix.modifies_transparent_black(),
+            ColorFilter::ModeThenMatrix {
+                color,
+                blend_mode,
+                matrix,
+            } => {
+                ColorFilter::mode(*color, *blend_mode).modifies_transparent_black()
+                    || matrix.modifies_transparent_black()
+            }
             ColorFilter::LinearToSrgbGamma | ColorFilter::SrgbToLinearGamma => false,
         }
     }
@@ -932,8 +962,8 @@ impl ColorFilter {
     /// filters with no group.
     ///
     /// The identity matrix does, and so does a `Mode` filter of a transparent colour under a mode
-    /// that keeps what a transparent source covers, or of any colour under `Dst`. The gamma
-    /// transfers never do.
+    /// that keeps what a transparent source covers, or of any colour under `Dst`. A
+    /// `ModeThenMatrix` does when both its steps do. The gamma transfers never do.
     #[must_use]
     pub fn is_identity(&self) -> bool {
         match self {
@@ -943,6 +973,14 @@ impl ColorFilter {
                         && blend_mode.keeps_destination_under_transparent_source())
             }
             ColorFilter::Matrix(matrix) => *matrix == ColorMatrix::identity(),
+            ColorFilter::ModeThenMatrix {
+                color,
+                blend_mode,
+                matrix,
+            } => {
+                ColorFilter::mode(*color, *blend_mode).is_identity()
+                    && *matrix == ColorMatrix::identity()
+            }
             ColorFilter::LinearToSrgbGamma | ColorFilter::SrgbToLinearGamma => false,
         }
     }
@@ -961,6 +999,22 @@ impl ColorFilter {
     #[must_use]
     pub const fn matrix(matrix: ColorMatrix) -> Self {
         ColorFilter::Matrix(matrix)
+    }
+
+    /// Creates a color filter that blends `color` by `blend_mode`, then
+    /// applies `matrix` to the result.
+    #[inline]
+    #[must_use]
+    pub const fn mode_then_matrix(
+        color: Color,
+        blend_mode: BlendMode,
+        matrix: ColorMatrix,
+    ) -> Self {
+        ColorFilter::ModeThenMatrix {
+            color,
+            blend_mode,
+            matrix,
+        }
     }
 
     /// Creates a color filter that converts from linear to sRGB gamma.
