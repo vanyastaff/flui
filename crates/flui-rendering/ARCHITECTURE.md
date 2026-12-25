@@ -450,12 +450,13 @@ update that stays on it patches the layer, and one that leaves it is a paint. A 
 anything else no measure answers for below one that has a length. A filter that colours transparent
 pixels shows wherever its clips do, with no ink under it.
 
-That unit follows from no map. A clip hides the same children under every pixel ratio and every transform
-above it, one across a repaint boundary, one the content records and one that is an effect, so a change of
-any of them owes no paint and drops no reach
+The unit a clip is grown by follows from no map. It hides the same children under every pixel ratio and every transform
+above it, one across a repaint boundary, one the content records and one that is an effect, so no child comes in or
+goes for a change of any of them
 (`a_map_above_a_clip_changes_none_of_the_children_it_hides`).
 
 An update of a node's effects
+that keeps their kinds and the step of a filter's reach patches the content and records nothing. One
 the content cannot be patched for (an effect comes or goes, a step is left, the node was left out) is
 served by a paint, and that
 paint records the chunks below the node again, since a transform that comes or goes moves
