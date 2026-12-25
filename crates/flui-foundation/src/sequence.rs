@@ -214,7 +214,8 @@ minted_ids! {
 
     /// The identity of one popup a window shows on a surface of its own past its
     /// edge, from its opening to its disposal (ADR-0536 §1), minted by the
-    /// window that shows it. The scene, the host and the runtime name the
+    /// window that shows it: unique among that window's popups, and only compared
+    /// there. The scene, the host and the runtime name the
     /// popup by it, so a report of a popup that is gone reaches none opened
     /// since.
     PopupId;

@@ -8,3 +8,8 @@
 - **`flui-testing`**: `HeadlessWindow::with_popups` gives a test's window an area for popups past its
   edge, `HeadlessWindow::popups` lists those it shows, and `HeadlessHost::report_popup` reports what
   became of one.
+
+### Changed
+
+- `PopupShow` holds the size, the corner, the anchor, the placement and the direction as its
+  `page: PopupPage`, beside the id and the generation.

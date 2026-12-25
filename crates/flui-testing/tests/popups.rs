@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::{Rect, Size};
 use flui_platform::popup::{
-    PlacementSide, PopupArea, PopupDismissal, PopupEvent, PopupPlacement, PopupShow, WorkAreas,
+    PlacementSide, PopupArea, PopupDismissal, PopupEvent, PopupPage, PopupPlacement, WorkAreas,
 };
 use flui_platform::{WindowExtent, WindowMode};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
@@ -59,7 +59,7 @@ fn a_window_with_a_screen_shows_popups_and_reports_of_them() {
         let extent = WindowExtent::try_new(Size::new(120.0, 80.0)).expect("an extent");
         let below = PopupPlacement::new(PlacementSide::Below);
         popup
-            .show(PopupShow::new(popup.id(), extent, anchor, below))
+            .show(PopupPage::new(extent, anchor, below))
             .expect("the window takes the request");
         popup
     };

@@ -8,7 +8,7 @@ use flui_app::Application;
 use flui_app::testing::{HeadlessPlatform, HeadlessRun};
 use flui_foundation::geometry::{Rect, Size};
 use flui_platform::popup::{
-    PlacementSide, PopupDismissal, PopupEvent, PopupGeneration, PopupPlacement, PopupShow,
+    PlacementSide, PopupDismissal, PopupEvent, PopupGeneration, PopupPage, PopupPlacement,
 };
 use flui_view::WindowHandle;
 use flui_view::prelude::*;
@@ -34,7 +34,8 @@ impl ViewState<Root> for RootState {
     }
 }
 
-/// Red-check: leave `route_popup` out of `observe_window`.
+/// Red-check: leave `route_popup` out of `observe_window`, or
+/// send no close on a dismissal.
 #[test]
 fn a_report_of_a_popup_reaches_what_opened_it() {
     let window = Rc::new(RefCell::new(None));
@@ -52,18 +53,18 @@ fn a_report_of_a_popup_reaches_what_opened_it() {
         .open_popup(move |event| log.borrow_mut().push(event))
         .expect("the window shows popups");
     let anchor = Rect::from_ltrb(10.0, 10.0, 60.0, 30.0);
+    let page = PopupPage::new(
+        flui_platform::WindowExtent::try_new(Size::new(120.0, 80.0)).expect("an extent"),
+        anchor,
+        PopupPlacement::new(PlacementSide::Below),
+    );
     popup
-        .show(PopupShow::new(
-            popup.id(),
-            flui_platform::WindowExtent::try_new(Size::new(120.0, 80.0)).expect("an extent"),
-            anchor,
-            PopupPlacement::new(PlacementSide::Below),
-        ))
+        .show(page.clone())
         .expect("the window takes the request");
     run.run_owner_turn();
     let shown = native.popups();
     assert_eq!(shown.len(), 1, "{shown:?}");
-    assert_eq!((shown[0].id, shown[0].anchor), (popup.id(), anchor));
+    assert_eq!((shown[0].id, shown[0].page.anchor), (popup.id(), anchor));
 
     let placed = PopupEvent::Placed {
         generation: PopupGeneration::FIRST,
@@ -72,7 +73,10 @@ fn a_report_of_a_popup_reaches_what_opened_it() {
     };
     let dismissed = PopupEvent::Dismissed(PopupDismissal::PressOutside);
     native.simulate_popup(popup.id(), placed);
+    // Queued behind the dismissal, which it must not undo.
+    popup.show(page).expect("the window takes the request");
     native.simulate_popup(popup.id(), dismissed);
     run.run_owner_turn();
     assert_eq!(*heard.borrow(), [placed, dismissed]);
+    assert_eq!(native.popups(), [], "the move opened it again");
 }

@@ -27,7 +27,7 @@ mod event;
 mod shown;
 
 pub use area::{PopupArea, WorkAreas};
-pub use command::{PopupCommand, PopupGeneration, PopupShow};
+pub use command::{PopupCommand, PopupGeneration, PopupPage, PopupShow};
 pub use event::{PopupDismissal, PopupEvent};
 pub use shown::ShownPopups;
 

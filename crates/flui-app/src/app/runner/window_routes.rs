@@ -141,8 +141,8 @@ struct Held {
     backs: usize,
     /// Reports of popups the route was not there for, in order: one the host
     /// makes from inside the route, and none before the route is first set,
-    /// since a popup is shown by what the presentation mounts. A host reports
-    /// at most one placement of each request and one dismissal of each popup.
+    /// since a popup is shown by what the presentation mounts. What bounds them
+    /// is how long the route is out: the one call it is running.
     popups: VecDeque<(PopupId, PopupEvent)>,
 }
 

@@ -659,12 +659,15 @@ impl WindowSource {
     }
 
     /// Close the window's handles: later calls answer closed and every
-    /// subscription is released. Idempotent.
+    /// subscription and what hears of a popup is released. Idempotent.
     pub fn close(&self) {
         self.shared.closed.set(true);
         self.states.begin_close();
         self.states.request_finish();
-        self.drain();
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        first.contain(|| self.drain());
+        self.shared.popups.release(&mut first);
+        first.resume();
     }
 }
 
@@ -673,6 +676,7 @@ impl Drop for WindowSource {
         // A drop raises no release failure: `first` discards it when it drops.
         let mut first = flui_foundation::panic::FirstPanic::new();
         self.states.release(&mut first);
+        self.shared.popups.release(&mut first);
     }
 }
 

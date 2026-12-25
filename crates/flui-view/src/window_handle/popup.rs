@@ -3,8 +3,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{IdMint, PopupId};
-use flui_platform::popup::{PopupCommand, PopupEvent, PopupGeneration, PopupShow};
+use flui_platform::popup::{PopupCommand, PopupEvent, PopupGeneration, PopupPage, PopupShow};
 use flui_platform::{AdmissionError, SubmitError, Unsupported, WindowCapability, WindowCommand};
 
 use super::{Shared, WindowHandle, WindowSource};
@@ -47,16 +48,15 @@ impl WindowPopup {
         self.entry.id
     }
 
-    /// Ask the window to show the popup as `show` says, or to move and resize
-    /// it there. The id and the generation are this popup's own, whatever
-    /// `show` carries: each request is newer than the last, and a report that
-    /// answers an older one is not heard.
+    /// Ask the window to show `page`, or to move and resize the popup to it.
+    /// Each request is newer than the last, and a report that answers an older
+    /// one is not heard.
     ///
     /// # Errors
     /// [`ShowPopupError::Dismissed`] once the window system took the popup
     /// away; [`ShowPopupError::Submit`] with what the window refuses, the
     /// popup then standing as it was asked for last.
-    pub fn show(&self, mut show: PopupShow) -> Result<(), ShowPopupError> {
+    pub fn show(&self, page: PopupPage) -> Result<(), ShowPopupError> {
         let before = self.entry.stage.get();
         let generation = match before {
             Stage::Opened => PopupGeneration::FIRST,
@@ -65,8 +65,7 @@ impl WindowPopup {
         };
         let shared = self.shared.upgrade().filter(|shared| !shared.closed.get());
         let shared = shared.ok_or(SubmitError::Closed)?;
-        show.id = self.entry.id;
-        show.generation = generation;
+        let show = PopupShow::new(self.entry.id, page).generation(generation);
         // Before the window is asked: it may answer inside the call.
         self.entry.stage.set(Stage::Asked(generation));
         shared
@@ -91,10 +90,7 @@ impl Drop for WindowPopup {
         if shared.closed.get() || !matches!(self.entry.stage.get(), Stage::Asked(_)) {
             return;
         }
-        let close = WindowCommand::Popup(PopupCommand::Close(self.entry.id));
-        if let Err(error) = shared.control.submit(close) {
-            tracing::debug!(%error, "the window was not asked to close its popup");
-        }
+        shared.close_popup(self.entry.id);
     }
 }
 
@@ -112,8 +108,10 @@ enum Stage {
 struct Entry {
     id: PopupId,
     stage: Cell<Stage>,
-    /// The owner's code: run with no borrow of the source held.
-    heard: Box<dyn Fn(PopupEvent)>,
+    /// The owner's code, run and dropped with no borrow held. It goes with the
+    /// last report it can hear, a dismissal or the window's close, so that an
+    /// owner it holds, which holds the popup, is let go of.
+    heard: RefCell<Option<Rc<dyn Fn(PopupEvent)>>>,
 }
 
 /// The popups of a window that are open.
@@ -135,6 +133,25 @@ impl Popups {
         let forgotten = at.map(|at| open.remove(at));
         drop(open);
         drop(forgotten);
+    }
+
+    /// The window closed: let go of what would hear of its popups, every one
+    /// though dropping one fails.
+    pub(super) fn release(&self, first: &mut FirstPanic) {
+        for entry in self.open.take() {
+            let heard = entry.heard.take();
+            first.contain(|| drop(heard));
+            first.contain(|| drop(entry));
+        }
+    }
+}
+
+impl Shared {
+    fn close_popup(&self, id: PopupId) {
+        let close = WindowCommand::Popup(PopupCommand::Close(id));
+        if let Err(error) = self.control.submit(close) {
+            tracing::debug!(%error, "the window was not asked to close its popup");
+        }
     }
 }
 
@@ -169,7 +186,7 @@ impl WindowHandle {
                 .next()
                 .expect("BUG: a window opens fewer than u64::MAX popups"),
             stage: Cell::new(Stage::Opened),
-            heard: Box::new(heard),
+            heard: RefCell::new(Some(Rc::new(heard))),
         });
         shared.popups.open.borrow_mut().push(Rc::clone(&entry));
         Ok(WindowPopup {
@@ -196,11 +213,19 @@ impl WindowSource {
         let Stage::Asked(last) = entry.stage.get() else {
             return;
         };
-        match event {
+        let heard = match event {
             PopupEvent::Placed { generation, .. } if generation != last => return,
-            PopupEvent::Dismissed(_) => entry.stage.set(Stage::Dismissed),
-            _ => {}
+            PopupEvent::Dismissed(_) => {
+                entry.stage.set(Stage::Dismissed);
+                // A request the window has not carried out yet would open the
+                // popup again.
+                self.shared.close_popup(id);
+                entry.heard.take()
+            }
+            _ => entry.heard.borrow().clone(),
+        };
+        if let Some(heard) = heard {
+            heard(event);
         }
-        (entry.heard)(event);
     }
 }
