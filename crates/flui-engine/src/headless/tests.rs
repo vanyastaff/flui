@@ -315,11 +315,10 @@ fn an_unwound_capture_leaves_the_next_capture_drawing() {
     );
 }
 
-/// The twin used to come from a `wgpu::Instance` of its own, which left two
-/// instances' devices on one adapter; on a Windows host tearing such a pair
-/// down blocked inside the driver about once in eight, until nextest killed
-/// the test after ten minutes. Twelve cycles make a regression near-certain
-/// to show there.
+/// A twin from a `wgpu::Instance` of its own would leave two instances' devices
+/// on one adapter, and on a Windows host tearing such a pair down blocked inside
+/// the driver about once in eight, until nextest killed the test after ten
+/// minutes. Twelve cycles make a regression near-certain to show there.
 ///
 /// The instance count is the deterministic half: the hang only shows on
 /// some hosts and some runs, but a twin built from a fresh instance makes

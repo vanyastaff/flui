@@ -205,7 +205,7 @@ pub(crate) fn required_features(capabilities: &GpuCapabilities) -> wgpu::Feature
     // Native format extensions are optional, and unavailable on WebGPU.
     features |= capabilities.features & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
 
-    // Immediates (formerly push constants): only request if adapter supports them.
+    // Immediates (push constants in Vulkan): only request if adapter supports them.
     // Some mobile GPUs (especially older Android devices) don't support this.
     if capabilities.supports_push_constants() {
         features |= wgpu::Features::IMMEDIATES;
