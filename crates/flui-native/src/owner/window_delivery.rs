@@ -1009,7 +1009,7 @@ impl WindowDelivery {
     ///
     /// `left` runs with the handler done, and is dropped with a key the closing of
     /// the window drops.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", all(test, not(target_arch = "wasm32"))))]
     pub(crate) fn dispatch_key(
         &self,
         key: flui_platform::input::keyboard::KeyEvent,
