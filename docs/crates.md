@@ -99,6 +99,7 @@ These crates compose the rendering and platform substrate largely without knowin
 | `examples/web_demo` | Web/WASM platform demo (`cdylib`) |
 | `examples/painting_demo` | Web/WASM `Canvas` painting demo through `CustomPaint` (`cdylib`) |
 | `examples/gallery` | The widget gallery: a page of stories for each widget of the three catalogs, and the test that accounts for every name a catalog root exports ([ADR-0409](adr/ADR-0409-every-catalog-widget-has-a-gallery-page-held-by-the-gallerys-own-test.md)) |
+| `examples/showcase` | The README's screens and hero picture, held as goldens by its `showcase_it` suite (`--features golden`) |
 | `tools/desktop-mcp` | MCP server that drives desktop apps from the outside (windows, screenshots, UI Automation, real input) for agent testing |
 | `tools/flui-inspector` | The window `flui inspect` opens beside a running app: its trees joined to each other, its picture with what a click hits, the properties of a node, and its last frames with what led to each; or, with `--trace`, the steps of a recorded driver session with the window before and after each; built on the facade and `flui-driver` |
 | `tools/test-desktop` | The program nextest starts each Windows test through, on a desktop of its own (ADR-0355) |
