@@ -24,7 +24,7 @@ use serde_json::json;
 
 use crate::apps::Notes;
 use crate::fixtures::{Counter, Probe};
-use crate::waits::{SOON, holds, is_named};
+use crate::waits::{holds, holds_within, is_named};
 
 /// A counter that counts by `step`: with step 2 it is the counter changed after a trace of it.
 #[derive(Clone, StatefulView)]
@@ -89,7 +89,7 @@ pub(crate) fn tap_once(driver: &mut Driver) -> flui_driver::Result<()> {
         .main_window()?
         .locate(Locator::named("Increment"))
         .tap()?;
-    holds(driver, is_named(count(), "Count: 1"), SOON)
+    holds(driver, is_named(count(), "Count: 1"))
 }
 
 /// Record `run` against `driver` into `dir`, finished with a passing report; the trace.
@@ -574,7 +574,7 @@ fn a_trace_kept_on_failure_goes_with_a_passing_run_and_stays_with_a_failing_one(
         .expect("the trace starts");
     let mut report = Report::new();
     let _ = report.check("the run", || {
-        holds(
+        holds_within(
             &mut driver,
             is_named(count(), "Count: 9"),
             Duration::from_millis(100),

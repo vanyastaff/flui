@@ -384,9 +384,12 @@ Its frame driver is `HeadlessHost`, which pumps a
   scale or safe area, or another platform when the spec names one, is
   `TestError::WindowMismatch` with each fact that differs
   (`a_window_that_is_another_is_refused_by_the_fact_that_differs`). `Tester::attach_any` asks for no
-  window in particular: a test of what holds in any window has no spec to differ from, and it lends its
+  window in particular: a test of what holds in any window has no spec to differ from, and it may lend its
   connection, `&mut` being one itself, for a few steps between its own calls
-  (`a_lent_connection_is_driven_in_any_window_and_comes_back`).
+  (`a_lent_connection_is_driven_in_any_window`). The tester's end is still the connection's: a driver has
+  released its input and goes on (`a_lent_driver_goes_on_after_the_tester`), a headless one
+  has closed its window. An expectation holds out as long as the connection says (`Connection::expect_limit`),
+  5 s unless it was told otherwise (`an_expectation_waits_as_long_as_the_session_was_told`).
 - **A scenario for every target is listed once.** `scenarios!` (`src/scenario/scenarios.rs`,
   a `macro_rules!` that names the testing kit only through `$crate`, so the facade's re-export
   expands alone; the root and the scenarios are named in the invoking module)

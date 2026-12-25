@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use flui_driver::protocol::client::Connection as _;
 use flui_driver::protocol::locator::TextMatch;
 use flui_driver::protocol::wait::{Condition, Expectation, WaitEnd};
 use flui_driver::{Driver, Error, Locator, Result};
@@ -18,9 +19,6 @@ use crate::scenarios::steps;
 /// How long an app started on a desktop has to show its first controls: it may be the first to load the
 /// platform's fonts and drivers.
 const START: Duration = Duration::from_secs(30);
-
-/// How long an element has to become what a test waits for.
-pub const SOON: Duration = Duration::from_secs(5);
 
 /// Fails the test unless what `locator` names comes to be as `matcher` says.
 #[track_caller]
@@ -36,9 +34,19 @@ pub fn shows(driver: &mut Driver, locator: Locator, matcher: Matcher) {
 /// Fails the test unless `locator` comes to match one element of an app that has just started.
 #[track_caller]
 pub fn started(driver: &mut Driver, locator: Locator) {
-    if let Err(failed) = holds(driver, meets(locator, Expectation::Count(1)), START) {
+    if let Err(failed) = holds_within(driver, meets(locator, Expectation::Count(1)), START) {
         panic!("the app shows its controls: {failed}");
     }
+}
+
+/// Waits until `condition` holds of the main window, as long as the session's expectations do.
+///
+/// # Errors
+///
+/// As [`holds_within`].
+pub fn holds(driver: &mut Driver, condition: Condition) -> Result<()> {
+    let limit = driver.expect_limit();
+    holds_within(driver, condition, limit)
 }
 
 /// Waits until `condition` holds of the main window, `within` that long.
@@ -46,7 +54,7 @@ pub fn started(driver: &mut Driver, locator: Locator) {
 /// # Errors
 ///
 /// [`Error::Expectation`] with the elements last seen when it did not.
-pub fn holds(driver: &mut Driver, condition: Condition, within: Duration) -> Result<()> {
+pub fn holds_within(driver: &mut Driver, condition: Condition, within: Duration) -> Result<()> {
     let outcome = driver
         .main_window()?
         .wait_until(condition.clone(), within)?;
@@ -74,7 +82,7 @@ pub fn is_named(locator: Locator, name: &str) -> Condition {
 #[track_caller]
 pub fn value_is(driver: &mut Driver, field: &str, value: &str, why: &str) {
     let written = Expectation::Value(TextMatch::exact(value));
-    if let Err(failed) = holds(driver, meets(Locator::identifier(field), written), SOON) {
+    if let Err(failed) = holds(driver, meets(Locator::identifier(field), written)) {
         panic!("{why}: {failed}");
     }
 }

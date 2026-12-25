@@ -15,7 +15,7 @@ use flui_widgets::{Column, RawButton, Row, Text};
 use serde_json::{Value, json};
 
 use crate::trace::{count, record, rewrite, stepper, tap_once, trace_dir};
-use crate::waits::{SOON, holds, is_named};
+use crate::waits::{holds, is_named};
 
 /// `value` with each node of a render tree it names numbered as another run numbered them.
 fn of_another_run(value: &mut serde_json::Value) {
@@ -908,7 +908,7 @@ fn a_replay_finds_an_element_no_answer_named_by_its_locator() {
         let options = TraceOptions::new(&dir).keep_text(keep_text);
         let trace = record(&mut driver, &dir, options, |driver| {
             driver.main_window()?.element(recorded).tap()?;
-            holds(driver, is_named(count(), "Count: 1"), SOON)
+            holds(driver, is_named(count(), "Count: 1"))
         });
         let (mut driver, now) = app(true);
         assert_ne!(recorded.element, now.element, "the button's handles");

@@ -14,7 +14,7 @@ use flui_driver::{Driver, Locator};
 use crate::input_method_recording::recorded;
 use crate::private_desktop::{self, LiveDesktop};
 use crate::scenarios::{certify, press_keys};
-use crate::waits::{SOON, holds, meets, value_is};
+use crate::waits::{holds, meets, value_is};
 use crate::windows_desktop::{give_keyboard, input_desktop_for, session};
 use flui_driver::protocol::wait::Expectation;
 
@@ -123,7 +123,6 @@ fn japanese_is_written_through_microsoft_ime() {
     holds(
         &mut driver,
         meets(Locator::identifier("updates"), Expectation::Focused),
-        SOON,
     )
     .expect("the button takes the focus");
     recorded(

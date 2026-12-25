@@ -1,18 +1,10 @@
 ### Added
 
 - **`flui-testing`**: `Tester::attach_any` and `try_attach_any` drive the window a connection holds whatever
-  its size and scale, `Tester::attach` still being the way to run a scenario in the window it was written for.
+  its size and scale; `Tester::attach` is still the way to run a scenario in the window it was written for.
   A `TestError` is a `CheckFailure`, so a step recorded in a report is cannot-verify where the target lacks
   what it needed, and names it.
-- **`flui-protocol`**: a borrowed `Connection` is a `Connection`: a `Tester` over `&mut Driver` does a few steps
-  and gives the driver back.
-
-### Changed
-
-- **`flui-driver`**: a generated test may be named `expect`.
-
-### Removed
-
-- **`flui-driver`**: `expect`, `expect_soft`, `Expect` and `SoftExpect`. A test waits through a `Tester` over the
-  driver (`Tester::attach_any(&mut driver)`, then `expect` with a matcher), or, for one condition of the wire,
-  through `Window::wait_until`.
+- **`flui-protocol`**: a borrowed `Connection` is a `Connection`, so a `Tester` over `&mut Driver` does a few
+  steps between a test's own calls. `Connection::expect_limit` is how long an expectation holds out: over a
+  `Driver` it is what `Driver::set_timeout` said, and `flui_protocol::client::EXPECT_LIMIT` otherwise, in
+  place of `flui_testing::scenario::EXPECT_LIMIT`.

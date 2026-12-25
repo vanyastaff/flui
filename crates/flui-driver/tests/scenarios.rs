@@ -46,6 +46,7 @@ use flui_driver::protocol::semantics::SemanticsRole;
 use flui_driver::protocol::session::Platform;
 use flui_driver::protocol::tree::{Node, Place, Tree};
 use flui_driver::protocol::verdict::Verdict;
+use flui_driver::protocol::wait::Expectation;
 use flui_driver::protocol::wire::Role;
 use flui_driver::testing::ScriptedSimulatorScreen;
 use flui_driver::{Driver, Error, InputPath, Launch, Locator, Result};
@@ -53,13 +54,14 @@ use flui_driver::{Driver, Error, InputPath, Launch, Locator, Result};
 use flui_driver::{InputPolicy, Scenario, WindowSpec, os_input::OsDevice};
 use flui_foundation::geometry::EdgeInsets;
 use flui_platform::{TargetPlatform, WindowInsets};
-use flui_testing::scenario::matcher::{checked, exists, focused, name, value};
+use flui_testing::scenario::matcher::{checked, focused, name, value};
 use flui_testing::scenario::{TestError, TestReport, Tester, find};
 use flui_view::environment::PlatformConvention;
 
 use crate::android_lane;
 use crate::apps::{Controls, Insets, KEY_ROWS, Keys, Notes, Roles, role_identifier, role_label};
 use crate::trees::find;
+use crate::waits::{holds, meets};
 
 /// The window every scenario app opens.
 pub const WINDOW: (u32, u32) = (800, 600);
@@ -175,7 +177,7 @@ impl CheckFailure for Failed {
         match self {
             Self::Driver(error) => error.is_cannot_verify(),
             Self::Step(error) => error.is_cannot_verify(),
-            Self::End(_) => false,
+            Self::End(report) => lacked(report).is_some(),
         }
     }
 
@@ -183,9 +185,21 @@ impl CheckFailure for Failed {
         match self {
             Self::Driver(error) => error.missing_capability(),
             Self::Step(error) => error.missing_capability(),
-            Self::End(_) => None,
+            Self::End(report) => lacked(report),
         }
     }
+}
+
+/// The capability a tester's end lacked, when that is all that is wrong with it.
+fn lacked(report: &TestReport) -> Option<String> {
+    let mut lacked = None;
+    for unpassed in &report.unpassed {
+        let Outcome::CannotVerify { capability, .. } = &unpassed.check().outcome else {
+            return None;
+        };
+        lacked = Some(capability.clone().unwrap_or_else(|| "unnamed".to_owned()));
+    }
+    lacked.filter(|_| report.soft.is_empty() && report.skipped.is_none())
 }
 
 /// Does `steps` in the app's window, whatever its size and scale are on this target, by the path the session
@@ -834,10 +848,11 @@ fn notes_with(driver: &mut Driver, report: &mut Report, select_all: &str) -> Res
 
 /// The keyboard alone, over [`Keys`]: the Tab order, the rows of a list, and a key held down.
 pub fn keyboard(driver: &mut Driver, report: &mut Report) -> Result<()> {
-    driver.main_window()?;
-    let _ = report.check("the page shows", || {
-        steps(driver, |t| t.try_expect(&find::id("before"), exists()))
-    });
+    // Nothing is typed at a page that is not there.
+    holds(
+        driver,
+        meets(Locator::identifier("before"), Expectation::Count(1)),
+    )?;
     let last = format!("row-{}", KEY_ROWS - 1);
     let _ = report.check(
         "Tab visits each control once, the list as one, and wraps",

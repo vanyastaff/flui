@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::fixtures::{self, Counter, Probe};
 use crate::trace::{count, flat_screen, notes, record, tap_once, trace_dir};
-use crate::waits::{SOON, holds, is_named, meets};
+use crate::waits::{holds, holds_within, is_named, meets};
 
 /// A trace written by hand: an app of the name `app`, its text kept or redacted as `privacy`
 /// says, and `rows`.
@@ -1554,7 +1554,7 @@ fn a_generated_tests_name_is_one_a_function_can_have() {
         let test = trace::codegen(&trace, &options);
         assert_eq!(test.is_ok(), may, "{options:?}: {test:?}");
     }
-    for name in ["_1", "tap_1", "union", "Fn", "app"] {
+    for name in ["_1", "tap_1", "union", "Fn", "app", "expect"] {
         let test = trace::codegen(&trace, &CodegenOptions::new(name, "x")).expect(name);
         assert!(
             test.contains(&format!("fn {name}<C: Connection>(")),
@@ -1591,11 +1591,7 @@ fn codegen_writes_the_checked_in_test_from_a_trace() {
             let button = Locator::role(Role::Button).name("Increment");
             let mut enabled = StateFilter::default();
             enabled.disabled = Some(false);
-            holds(
-                driver,
-                meets(button.clone(), Expectation::State(enabled)),
-                SOON,
-            )?;
+            holds(driver, meets(button.clone(), Expectation::State(enabled)))?;
             driver
                 .main_window()?
                 .locate(button.within(Locator::root()))
@@ -1608,7 +1604,7 @@ fn codegen_writes_the_checked_in_test_from_a_trace() {
                 .main_window()?
                 .wait_until(appears, Duration::from_secs(1))?;
             // A wait that is not met, which the test does not assert.
-            holds(
+            holds_within(
                 driver,
                 is_named(count(), "Count: 9"),
                 Duration::from_millis(100),

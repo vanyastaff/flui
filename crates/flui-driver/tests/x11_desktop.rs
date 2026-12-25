@@ -24,7 +24,7 @@ use flui_driver::{Driver, Error, InputPath, InputPolicy, Locator};
 use crate::linux_desktop::{Desktop, app_window, foreign_motion_on, give_keyboard, pointer_to};
 use crate::scenarios::{self, certify};
 use crate::trees::find;
-use crate::waits::{SOON, holds, is_named, shows, started};
+use crate::waits::{holds, is_named, shows, started};
 use flui_testing::scenario::matcher::name;
 
 fn failed(report: &Report) -> Vec<&flui_driver::protocol::report::Check> {
@@ -627,12 +627,8 @@ impl OnThePad {
     }
 
     fn pad_shows(&mut self, name: &str) {
-        holds(
-            &mut self.driver,
-            is_named(Locator::identifier("pad"), name),
-            SOON,
-        )
-        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        holds(&mut self.driver, is_named(Locator::identifier("pad"), name))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
     }
 }
 

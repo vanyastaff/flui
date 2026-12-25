@@ -20,7 +20,7 @@ use flui_widgets::{
 use serde_json::json;
 
 use crate::trace::{record, trace_dir};
-use crate::waits::{SOON, holds, is_named, shows};
+use crate::waits::{holds, is_named, shows};
 use flui_testing::scenario::matcher::name;
 
 /// A metal, whose reader has a fault.
@@ -138,7 +138,7 @@ fn open(driver: &mut Driver) -> flui_driver::Result<()> {
         .locate(Locator::named("Safe"))
         .command(call.with("minutes", 47_116).with("quiet", true))?;
     let opened = "hunter2 47116 true";
-    holds(driver, is_named(Locator::named(opened), opened), SOON)
+    holds(driver, is_named(Locator::named(opened), opened))
 }
 
 /// An element says which arguments its command takes; the command is done with those of the call, and a call

@@ -16,7 +16,7 @@ use flui_driver::{Driver, Locator};
 use crate::input_method_recording::recorded;
 use crate::linux_desktop::{Children, Desktop, PATIENCE, available, give_keyboard};
 use crate::scenarios::{certify, press_keys};
-use crate::waits::{SOON, holds, meets, value_is};
+use crate::waits::{holds, meets, value_is};
 use flui_driver::protocol::wait::Expectation;
 
 /// An input method on a [`Desktop`], ended with it.
@@ -174,7 +174,6 @@ fn chinese_is_written(program: &str, recording: &str, input_method: fn(&Desktop)
     holds(
         &mut driver,
         meets(Locator::identifier("updates"), Expectation::Focused),
-        SOON,
     )
     .expect("the button takes the focus");
     let [_, ni] = method.composing;

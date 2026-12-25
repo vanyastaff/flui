@@ -58,6 +58,11 @@ impl Connection for Driver {
             .map_err(|error| call_error(self, Some(window), error))
     }
 
+    /// The session's own timeout ([`Driver::set_timeout`]).
+    fn expect_limit(&self) -> Duration {
+        self.timeout
+    }
+
     fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
         let window = self
             .connection_window()

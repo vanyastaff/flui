@@ -1,6 +1,7 @@
 //! [`Tester::attach`]: a test over a window that was opened elsewhere, an application on a device
 //! among them (ADR-0400 §1). The scenario stays the one its headless `#[test]` runs: attaching
 //! checks that the window is the one it was written for, and adds no verb.
+//! [`Tester::attach_any`] checks nothing of the window, for a test of what holds in any.
 
 use std::panic::Location;
 
@@ -100,8 +101,9 @@ impl<C: Connection> Tester<C> {
     ///
     /// # Errors
     ///
-    /// [`TestError::Agent`] when the application showed no window in time, and [`TestError::Unanswered`] when
-    /// it did not answer.
+    /// [`TestError::Agent`] when the application showed no window in time, [`TestError::NotSupported`] when
+    /// the connection lacks what it needed to say which, and [`TestError::Unanswered`] when it did not
+    /// answer.
     #[track_caller]
     pub fn try_attach_any(mut connection: C) -> Result<Self, TestError> {
         let caller = Location::caller();
@@ -218,9 +220,9 @@ mod tests {
     }
 
     /// A tester over a lent connection drives its window whatever the size, asks its end only the checks
-    /// the connection can make, and gives it back.
+    /// the connection can make.
     #[test]
-    fn a_lent_connection_is_driven_in_any_window_and_comes_back() {
+    fn a_lent_connection_is_driven_in_any_window() {
         let field = || RawTextField::new(TextEditingController::new());
         let odd = TestWindow::new(WindowSpec::new(333, 777));
         let mut lent = FramelessConnection::new(Headless::mount(field(), &odd));

@@ -88,5 +88,5 @@ pub use matcher::Matcher;
 pub use platform::TestPlatform;
 pub use report::TestReport;
 pub use target::Target;
-pub use tester::{Checks, EXPECT_LIMIT, Settled, SettledAt, Tester};
+pub use tester::{Checks, Settled, SettledAt, Tester};
 pub use window::{TestWindow, WindowSpec};
