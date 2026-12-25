@@ -2952,10 +2952,10 @@ fn decode_rgba16f_bytes(raw: &[u8]) -> Vec<[f32; 4]> {
     let mut out = Vec::with_capacity(raw.len() / 8);
     for px in raw.as_chunks::<8>().0 {
         out.push([
-            crate::headless::f16_to_f32(u16::from_le_bytes([px[0], px[1]])),
-            crate::headless::f16_to_f32(u16::from_le_bytes([px[2], px[3]])),
-            crate::headless::f16_to_f32(u16::from_le_bytes([px[4], px[5]])),
-            crate::headless::f16_to_f32(u16::from_le_bytes([px[6], px[7]])),
+            flui_foundation::half_float::decode(u16::from_le_bytes([px[0], px[1]])),
+            flui_foundation::half_float::decode(u16::from_le_bytes([px[2], px[3]])),
+            flui_foundation::half_float::decode(u16::from_le_bytes([px[4], px[5]])),
+            flui_foundation::half_float::decode(u16::from_le_bytes([px[6], px[7]])),
         ]);
     }
     out

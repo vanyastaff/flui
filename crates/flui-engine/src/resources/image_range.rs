@@ -15,6 +15,7 @@ use flui_painting::paint::{GainMap, GainMapChannels, ImageRange};
 use wgpu::util::DeviceExt as _;
 
 use super::mipmap::PendingMipmaps;
+use super::texture_cache::{Mean, Reduction, Stored, first_level, level_sides};
 
 /// The texels `image_range()` in `include/image_sample.wgsl` reads, in order:
 /// `[mode, headroom_base, headroom_alternate, 0]`, then `gain_min`, `gain_max`,
@@ -190,10 +191,13 @@ impl ImageRangeBinding {
         range: &ImageRange,
         sdr: &Self,
         mip_chain: bool,
+        max_side: u32,
     ) -> Option<UploadedImageRange> {
         let (map, map_bytes, pending_mipmap) = match range {
             ImageRange::Sdr => return None,
-            ImageRange::GainMapped(gain_map) => upload_map(device, queue, gain_map, mip_chain),
+            ImageRange::GainMapped(gain_map) => {
+                upload_map(device, queue, gain_map, mip_chain, max_side)
+            }
             _ => (sdr.map.clone(), 0, None),
         };
         let binding = Self {
@@ -244,19 +248,24 @@ fn upload_map(
     queue: &wgpu::Queue,
     gain_map: &GainMap,
     mip_chain: bool,
+    max_side: u32,
 ) -> (wgpu::TextureView, usize, Option<PendingMipmaps>) {
     let pixels = gain_map.pixels();
-    let format = match pixels.channels() {
-        GainMapChannels::Three => wgpu::TextureFormat::Rgba8Unorm,
-        _ => wgpu::TextureFormat::R8Unorm,
+    let (format, stored) = match pixels.channels() {
+        GainMapChannels::Three => (wgpu::TextureFormat::Rgba8Unorm, Stored::Rgba8),
+        _ => (wgpu::TextureFormat::R8Unorm, Stored::R8),
     };
+    // A map past the texture side is held as an image is: from the first level that fits.
+    let own = [pixels.width(), pixels.height()];
+    let level = first_level(own, max_side);
+    let [width, height] = level_sides(own, level);
     let size = wgpu::Extent3d {
-        width: pixels.width(),
-        height: pixels.height(),
+        width,
+        height,
         depth_or_array_layers: 1,
     };
     let mip_count = if mip_chain {
-        pixels.width().max(pixels.height()).ilog2() + 1
+        width.max(height).ilog2() + 1
     } else {
         1
     };
@@ -275,24 +284,28 @@ fn upload_map(
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    let bytes_per_pixel = u32::try_from(pixels.channels().bytes_per_pixel())
-        .expect("BUG: a gain map pixel takes at most four bytes");
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        pixels.data(),
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(bytes_per_pixel * pixels.width()),
-            rows_per_image: Some(pixels.height()),
-        },
-        size,
-    );
-    let base_bytes = pixels.data().len();
+    if level > 0 {
+        Reduction::new(pixels.data(), (stored, Mean::Plain), own, [width, height])
+            .write(queue, &texture);
+    } else {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels.data(),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                // A stored texel takes at most eight bytes.
+                bytes_per_row: Some(stored.bytes() as u32 * width),
+                rows_per_image: Some(height),
+            },
+            size,
+        );
+    }
+    let base_bytes = width as usize * height as usize * stored.bytes();
     let size_bytes = if mip_count > 1 {
         base_bytes.saturating_add(base_bytes / 3)
     } else {
@@ -300,7 +313,7 @@ fn upload_map(
     };
     let pending = (mip_count > 1).then(|| PendingMipmaps {
         texture: texture.clone(),
-        image: [pixels.width(), pixels.height()],
+        image: [width, height],
         levels: mip_count,
         straight: false,
     });

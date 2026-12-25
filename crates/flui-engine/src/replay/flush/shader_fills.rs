@@ -73,6 +73,8 @@ struct ShaderImage {
     view: wgpu::TextureView,
     range: Option<ImageRangeBinding>,
     mip_count: u32,
+    /// The sides of its level zero, shorter than the image's where that is past the texture side.
+    sides: [u32; 2],
     route: TexelRoute,
     generation: Generation,
 }
@@ -200,7 +202,12 @@ impl GpuReplay {
         };
         let (_, pipelines) = ctx.pipelines.fragment_programs_on(ctx.device);
 
+        // The shader counts in the texels it reads: of an image past the texture side, those of
+        // the first level that fits.
+        let [width, height] = loaded.sides;
         let (inv_row0, inv_row1) = invert_3x3_affine(shader.transform);
+        let inv_row0 = inv_row0.map(|texels| texels * (width as f32 / image.width() as f32));
+        let inv_row1 = inv_row1.map(|texels| texels * (height as f32 / image.height() as f32));
         let (corner_radii, product) = corners_or_factors(fill);
         let [x, y] = fill.translate;
         let uniforms = ImageShaderUniforms {
@@ -211,12 +218,7 @@ impl GpuReplay {
             transform_translate: [x, y, 0.0, 0.0],
             inv_row0,
             inv_row1,
-            image_meta: [
-                image.width() as f32,
-                image.height() as f32,
-                fill.opacity,
-                product,
-            ],
+            image_meta: [width as f32, height as f32, fill.opacity, product],
             flags: [
                 tile_code(shader.tile_mode_x),
                 tile_code(shader.tile_mode_y),
@@ -700,6 +702,7 @@ fn load_shader_image(key: &TextureKey, ctx: &mut ReplayContext<'_>) -> Result<Op
             view: entry.view.clone(),
             range: entry.range.clone(),
             mip_count: entry.mip_count,
+            sides: [entry.view.texture().width(), entry.view.texture().height()],
             route: entry.route(),
             generation: entry.generation,
         })),
@@ -717,8 +720,7 @@ fn load_shader_image(key: &TextureKey, ctx: &mut ReplayContext<'_>) -> Result<Op
             requested,
             limit,
         }),
-        // An image larger than the texture side is tiled only by an image draw; the shader
-        // samples one texture. Reported when the frame is finished.
+        // The image has no texels to sample. Reported when the frame is finished.
         Err(error) => {
             tracing::warn!(?error, "image shader draw refused: image unavailable");
             cache.note_unsampled(WholeImageReader::ImageShader, error);

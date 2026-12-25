@@ -224,7 +224,10 @@ impl ImageQuad {
 struct LoadedImage {
     key: TextureKey,
     generation: Generation,
+    /// The sides of the texture that holds it.
     size: [u32; 2],
+    /// The sides of the image there, in texels of level zero (`CachedTexture::image_sides`).
+    sides: [u32; 2],
     atlas: [f32; 4],
     route: TexelRoute,
     /// Whether the image has a range, which its sample passes through.
@@ -266,41 +269,51 @@ impl LoadedImage {
         src: Rect<f64>,
         ink: ImageInk<'_>,
     ) -> bool {
-        let texels = [
-            src.left().floor(),
-            src.top().floor(),
-            src.right().ceil(),
-            src.bottom().ceil(),
+        let own = [image.width(), image.height()].map(f64::from);
+        let [across, down] = [0, 1].map(|axis| match &self.tiles {
+            None => f64::from(self.sides[axis]) / own[axis],
+            Some(_) => 1.0,
+        });
+        // The source in the texels that hold the image.
+        let source = [
+            src.left() * across,
+            src.top() * down,
+            src.right() * across,
+            src.bottom() * down,
         ];
-        let footprint = Footprint::new(quad.x, quad.y, [src.width(), src.height()]);
+        let footprint = Footprint::new(quad.x, quad.y, [src.width() * across, src.height() * down]);
+        let texels = [0, 1].map(|axis| {
+            texels_of(
+                [source[axis], source[axis + 2]],
+                f64::from(self.sides[axis]) < own[axis],
+            )
+        });
         let Some(layout) = self.tiles else {
             let Some(uv) = source_uv(src, image, self.atlas) else {
                 return false;
             };
             // Whole texels in the atlas page, or in the image's own texture.
-            let left = f64::from(self.atlas[0]) * f64::from(self.size[0]);
-            let top = f64::from(self.atlas[1]) * f64::from(self.size[1]);
-            let (left, top) = (left.round(), top.round());
+            let first = [0, 1]
+                .map(|axis| (f64::from(self.atlas[axis]) * f64::from(self.size[axis])).round());
             let window = TexelWindow::new(
                 self.size,
                 [
-                    left + texels[0],
-                    top + texels[1],
-                    left + texels[2],
-                    top + texels[3],
+                    first[0] + texels[0][0],
+                    first[1] + texels[1][0],
+                    first[0] + texels[0][1],
+                    first[1] + texels[1][1],
                 ],
             );
             // A source that ends with the image may read what repeats its end: an odd last
             // texel is a part of one at the next level, whose other part repeats it.
-            let end = |axis: usize, first: f64, side: u32| {
-                if texels[axis + 2] >= f64::from(side) {
-                    first as u32 + self.held[axis]
+            let end = [0, 1].map(|axis| {
+                if texels[axis][1] >= f64::from(self.sides[axis]) {
+                    first[axis] as u32 + self.held[axis]
                 } else {
                     window.end[axis]
                 }
-            };
-            let window =
-                window.repeated_to([end(0, left, image.width()), end(1, top, image.height())]);
+            });
+            let window = window.repeated_to(end);
             return append_image(
                 segment,
                 (self.key.clone(), self.generation),
@@ -352,10 +365,10 @@ impl LoadedImage {
                 let window = TexelWindow::new(
                     size,
                     [
-                        texels[0] - x0 + apron,
-                        texels[1] - y0 + apron,
-                        texels[2] - x0 + apron,
-                        texels[3] - y0 + apron,
+                        texels[0][0] - x0 + apron,
+                        texels[1][0] - y0 + apron,
+                        texels[0][1] - x0 + apron,
+                        texels[1][1] - y0 + apron,
                     ],
                 );
                 if !append_image(
@@ -376,11 +389,22 @@ impl LoadedImage {
     }
 }
 
+/// How many texels apart the pixels of a draw under `matrix` are, along the axis they are closer
+/// on, where a unit of the canvas shows `texels` along each axis.
+fn finer_step(matrix: Matrix4, texels: [f64; 2]) -> f64 {
+    let [x, y] = [[matrix.m[0], matrix.m[1]], [matrix.m[4], matrix.m[5]]];
+    Footprint::new(x, y, texels).finer_step()
+}
+
 /// Loads `image` for a draw with `paint`. `FilterQuality::Medium` and `High` load the
 /// image's mip chain, which the cache makes on the first such draw and keeps; `Low`
 /// and `None` load a decoded image's one level, so an image never drawn above `Low` pays for
 /// no chain. A `KTX2` image keeps its own levels at every quality, and the sampling below
 /// decides whether they are read.
+///
+/// `step` is how many texels of the image apart the draw's pixels are ([`finer_step`]): an image
+/// past the texture side is read from the levels of its chain that fit, or from its tiles where
+/// the draw shows more than they hold.
 ///
 /// `None` draws nothing: an image the device cannot hold is logged as `what`
 /// at each draw, and a `KTX2` image the cache refused was warned once, when
@@ -393,13 +417,18 @@ fn load_image(
     ),
     image: &Image,
     paint: Option<&Paint>,
+    step: f64,
     what: &str,
 ) -> Option<LoadedImage> {
     let quality = paint.map_or(FilterQuality::Low, |paint| paint.filter_quality);
     // A tiled image's tiles carry one level each.
-    let tiled = cache.needs_tiles(image);
-    let mip_chain = !tiled && matches!(quality, FilterQuality::Medium | FilterQuality::High);
-    let key = TextureKey::drawn(image, mip_chain);
+    let tiled = cache.draws_tiles(image, step);
+    let key = if tiled {
+        TextureKey::drawn(image, false).with_tile(0)
+    } else {
+        let mip_chain = matches!(quality, FilterQuality::Medium | FilterQuality::High);
+        TextureKey::drawn(image, mip_chain)
+    };
     let loaded = if tiled {
         cache.load_tiled_image_admitted(image, ledger)
     } else {
@@ -428,6 +457,7 @@ fn load_image(
     // level zero alone, as a decoded image's one level is read.
     let levels = cached.has_levels.then_some(cached.mip_count);
     let texture = cached.view.texture();
+    let sides = cached.image_sides([image.width(), image.height()]);
     Some(LoadedImage {
         key,
         generation: cached.generation,
@@ -435,7 +465,8 @@ fn load_image(
         atlas: cached.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         route: cached.route(),
         ranged: cached.range.is_some(),
-        held: cached.texels_held([image.width(), image.height()]),
+        sides,
+        held: cached.texels_held(sides),
         sampling: ImageSampling::new(quality, levels),
         tiles: cached.tiles.as_ref().map(|grid| grid.layout()),
     })
@@ -496,6 +527,19 @@ fn source_uv(src: Rect<f64>, image: &Image, atlas: [f32; 4]) -> Option<[f32; 4]>
         u0 + (src.right() / f64::from(image.width())) as f32 * (u1 - u0),
         v0 + (src.bottom() / f64::from(image.height())) as f32 * (v1 - v0),
     ])
+}
+/// The whole texels of an axis that hold a source from `start` to `end`. In a `reduced` image a
+/// texel is made of several of the image's, so one the source has a part of shows what lies beside
+/// it: those inside the source alone are taken, or, where it holds none, what it touches.
+fn texels_of([start, end]: [f64; 2], reduced: bool) -> [f64; 2] {
+    /// The rounding of a source that ends on a texel's edge.
+    const EDGE: f64 = 1e-6;
+    let inside = [(start - EDGE).ceil(), (end + EDGE).floor()];
+    if reduced && inside[0] < inside[1] {
+        inside
+    } else {
+        [start.floor(), end.ceil()]
+    }
 }
 fn append_image(
     segment: &mut DrawSegment,
@@ -575,7 +619,18 @@ impl DrawBatcher {
         let filter = filter.map(crate::record::image_source::ImageSourceFilter::from_filter);
         let mode = paint.map_or(BlendMode::SrcOver, |paint| paint.blend_mode);
         let tint = paint.map_or(Color::WHITE, |paint| paint.color);
-        let Some(loaded) = load_image(target.segment, cache, image, paint, "image texture") else {
+        // One repeat of a repeated image, which shows its texels a unit each unless it is fitted.
+        let over = match (repeat, tile) {
+            (ImageRepeat::NoRepeat, _) => dst,
+            (_, Some(fitted)) => fitted,
+            (_, None) => src,
+        };
+        let step = finer_step(
+            matrix,
+            [src.width() / over.width(), src.height() / over.height()],
+        );
+        let Some(loaded) = load_image(target.segment, cache, image, paint, step, "image texture")
+        else {
             return;
         };
         let atlas = loaded.atlas;
@@ -938,7 +993,19 @@ impl DrawBatcher {
         }
         let mode = paint.map_or(BlendMode::SrcOver, |p| p.blend_mode);
         let tint = paint.map_or(Color::WHITE, |p| p.color);
-        let Some(loaded) = load_image(target.segment, cache, image, paint, "slice texture") else {
+        // The corners show a texel a unit, and the centre fewer where it is stretched.
+        let stretched = |own: f64, side: u32, drawn: f64| {
+            (own / (drawn - (f64::from(side) - own)).max(own)).min(1.0)
+        };
+        let step = finer_step(
+            state.current_transform_matrix(),
+            [
+                stretched(centre.width(), image.width(), dst.width()),
+                stretched(centre.height(), image.height(), dst.height()),
+            ],
+        );
+        let Some(loaded) = load_image(target.segment, cache, image, paint, step, "slice texture")
+        else {
             return;
         };
         let xs = [0.0, centre.left(), centre.right(), f64::from(image.width())];
@@ -1068,7 +1135,13 @@ impl DrawBatcher {
             return;
         }
         let mode = paint.map_or(BlendMode::SrcOver, |paint| paint.blend_mode);
-        let Some(loaded) = load_image(target.segment, cache, image, paint, "atlas image") else {
+        let canvas = state.current_transform_matrix();
+        let step = transforms
+            .iter()
+            .map(|transform| finer_step(canvas * *transform, [1.0; 2]))
+            .fold(f64::INFINITY, f64::min);
+        let Some(loaded) = load_image(target.segment, cache, image, paint, step, "atlas image")
+        else {
             return;
         };
         let atlas = loaded.atlas;

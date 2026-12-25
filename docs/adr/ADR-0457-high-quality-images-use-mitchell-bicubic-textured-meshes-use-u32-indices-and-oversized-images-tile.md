@@ -2,7 +2,9 @@
 
 - **Status:** Accepted (2026-12-18)
 - **Date:** 2026-12-16
-- **Revised:** 2026-12-25, a gradient, a colour and a fragment program are read at a mesh's texture
+- **Revised:** 2026-12-25, an image past the texture side is held as the levels of its chain that
+  fit, for every reader, and tiles only where an image draw shows more than they hold (§3); a
+  gradient, a colour and a fragment program are read at a mesh's texture
   coordinates as an image is, and a vertex blend mode is a formula with factors (§2)
 - **Superseded-by:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
   for the taps an image draw and an image shader load one by one (option 2, §1), the colour filter on
@@ -43,7 +45,8 @@ Targets, each held by a test in Confirmation:
 | `FilterQuality::High` magnification of a high-contrast step | each pixel within `1` code of the Mitchell-Netravali (`B = C = 1/3`) 4x4 filter computed in `f64`, `0 <= rgb <= alpha`, `0` extra render passes and draws against `Low` |
 | `FilterQuality::Medium` and `High` anisotropy | `anisotropy_clamp = 4` on the decoded image's trilinear sampler, `1` on every other sampler |
 | `VertexMesh` in a shader, of more than 65 536 vertices too | reads an image, a gradient or a program at the interpolated texture coordinates, within `1` code of a rectangle of the same paint, combined with the vertex colours |
-| Oversized image (past the texture side) | tiles with a 2-texel apron and reads back with `0` pixels more than `2` codes from the image drawn whole, at `Low` and `High` (the rasterizer snaps a part's corners apart from the whole quad's) |
+| Image past the texture side, shown close | tiles with a 2-texel apron and reads back with `0` pixels more than `2` codes from the image drawn whole, at `Low` and `High` (the rasterizer snaps a part's corners apart from the whole quad's) |
+| Image past the texture side, shown smaller or sampled by a shader, a mesh, a program or a 3D material | draws, `0` pixels more than `2` codes from the image drawn whole where the levels held are fine enough; holds at most `4/3` of a texture of the texture side |
 
 ## Decision drivers
 
@@ -94,10 +97,15 @@ Targets, each held by a test in Confirmation:
    states in the type which modes the textured pipeline evaluates. Chosen.
 9. **Refuse oversized images vs tile with an apron:** tiles let panoramas, maps and long
    screenshots draw without changing `Canvas::draw_image`. Chosen for image draws.
-10. **Tile every sampler of an oversized image vs only the image draw:** an image shader, a textured
-    mesh or a 3D material samples one texture at any point it is handed; tiling them would choose a
-    tile per fragment. They refuse such an image with an event each draw
-    ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)).
+10. **What a reader of one texture draws from where the image does not fit it:**
+    - *Refuse the image:* the panorama that a card, a mesh or a shader shows is not there. Rejected.
+    - *Tile it for every reader:* an image shader, a mesh or a 3D material samples at any point it
+      is handed, so each fragment would choose a tile. Rejected.
+    - *A mip chain a tile:* an image draw alone gains from it, each level needs an apron of its own,
+      and a panorama of 20 000 by 10 000 texels shown in a card takes 1.07 GB. Rejected.
+    - *The levels of its chain that fit:* one texture, which every reader samples as it samples any
+      image, a quarter of that memory or less, and the texels a small view asks for. A close
+      view asks for more than they hold, which the tiles of option 9 give an image draw. Chosen.
 
 ## Decision
 
@@ -159,29 +167,38 @@ Targets, each held by a test in Confirmation:
 - A paint without a shader, and one whose image is not there yet, draws the vertex colours, or the
   paint's colour where the mesh has none, over `u32` indices.
 
-### §3. Apron-padded tiles for oversized images
+### §3. An image past the texture side is the levels that fit, and tiles where it is shown close
 
-- A decoded SDR image wider or taller than the cache's texture side (`max_texture_dimension_2d`,
-  or a lower side a test sets) is uploaded by `TextureCache::load_tiled_image_admitted` as a grid of tiles
-  of `side - 4` texels, each with a two-texel apron (`TILE_APRON`, `resources/texture_cache/tiles.rs`):
-  an inner edge's apron holds the neighbouring tile's texels, an image edge's repeats the edge
-  texel. The tiles carry one level.
+- An image wider or taller than the cache's texture side (`max_texture_dimension_2d`, or a lower
+  side a test sets) is held from the first level of its mip chain that fits it
+  (`first_level`, `resources/texture_cache/reduced.rs`). Every reader samples that texture as it
+  samples an image that fits: an image draw, an image shader, a textured mesh, a fragment program,
+  a 3D material. Coordinates in texels are scaled to the texels held (`LoadedImage::sides`,
+  `ShaderImage::sides`); `LogicalImage` sizes stay the image's.
+- A decoded image is averaged down on the processor (`Reduction`): a texel is the mean of the
+  texels it covers, weighed by the part covered and by alpha, as `mipmap_downsample.wgsl` makes
+  a level of the one before. It goes out by bands and takes no second image in memory. The levels
+  after it are made on the GPU. One entry serves every reader and every `FilterQuality`.
+- A gain map past the side is averaged the same way, each channel by itself, whether its image fits
+  or not (ADR-0477).
+- A `KTX2` image uploads its own levels from the first that fits. One with none is refused
+  (`TextureLoadError::Oversized`): an image draw writes `image_load_failed`, a shader and a
+  material the `flui.gpu` events `image_shader_image_not_loaded` and `material_image_not_loaded`,
+  last in `finish_frame`, once the frame's state is committed. A subscriber is user code, and a
+  panic of it mid-recording would drop the encoder that holds the frame's mip chains.
+- An image draw (`draw_image`, a region, a repeat, a nine-slice, an atlas) of a decoded SDR image
+  takes tiles where a pixel steps over fewer than `2^level / √2` of its texels (`draws_tiles`):
+  halfway, by ratio, between the first level held and the one before it. A tile is `side - 4`
+  texels with a two-texel apron (`TILE_APRON`, `resources/texture_cache/tiles.rs`): an inner edge's
+  apron holds the neighbouring tile's texels, an image edge's repeats the edge texel. The tiles
+  carry one level.
 - The tiles are one cache entry, charged as the sum of their bytes and evicted together; a draw's
   `TextureKey` names its tile, so each tile binds and batches as a texture of its own on every
-  replay path, the isolated coverage of a blend that must not fold included.
-- An image draw (`draw_image`, a region, a repeat, a nine-slice, an atlas) cuts each quad at the
-  fractions of its source a tile holds, and maps each part's UV into its tile's inner region, so
-  the bilinear and cubic taps near a seam read the apron.
-- An image with a range other than SDR (ADR-0477) is not tiled: its gain map and parameters are
-  sampled at the whole image's coordinates, which a tile's UV does not give. Past the side its
-  upload is refused as too large, as a `KTX2` image's is
-  ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)).
-- `load_image_with_options` answers `TextureLoadError::Oversized` for a tiled image, before any
-  lookup: an image shader, a textured mesh and a 3D material draw nothing and note it in the
-  cache, and the painter writes the `flui.gpu` event `image_shader_image_not_loaded` or
-  `material_image_not_loaded` last in `finish_frame`, once the frame's state is committed: a
-  subscriber is user code, and a panic of it mid-recording would drop the encoder that holds the
-  frame's mip chains.
+  replay path, the isolated coverage of a blend that must not fold included. The draw cuts each
+  quad at the fractions of its source a tile holds and maps each part's UV into its tile's inner
+  region, so the bilinear and cubic taps near a seam read the apron.
+- An image with a range other than SDR (ADR-0477) has no tiles: its gain map and parameters are
+  sampled at the whole image's coordinates, which a tile's UV does not give.
 
 ## Consequences
 
@@ -189,11 +206,13 @@ Targets, each held by a test in Confirmation:
   Mitchell cubic in the pass it already had.
 - **Good:** `draw_vertices` draws more than 65 536 vertices, strips and fans, and reads any shader at
   its texture coordinates.
-- **Good:** an oversized image draws without seams instead of failing at each frame.
+- **Good:** an image past the texture side draws under every reader, shown small in one texture and
+  one draw, shown close by an image draw without seams.
 - **Bad:** `VertexMesh::indices` doubles index memory for small meshes; 2D meshes are small and
   `Mesh3d` already uses `u32`.
-- **Bad:** a tiled image has no mip chain, and a tiled image cannot be an image shader's or a
-  material's source ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)).
+- **Bad:** an image shown both small and close holds the reduced levels and the tiles, and a reader
+  that has no tiles shows the first level held magnified
+  ([gaps](../gaps.md#image-sampling-limits-adr-0457-leaves)).
 - **Neutral:** `High` adds sixteen texel loads per fragment only where the draw magnifies.
 
 ## Confirmation
@@ -217,9 +236,9 @@ Targets, each held by a test in Confirmation:
     `a_mesh_without_texture_coordinates_samples_at_its_positions`,
     `a_textured_mesh_under_a_transform_samples_its_own_coordinates`,
     `a_texture_coordinate_past_f32_drops_the_mesh`,
-    `textured_mesh_of_an_oversized_image_is_reported_not_dropped_silently`,
+    `a_mesh_of_an_image_without_a_level_that_fits_is_reported`,
     `a_panicking_subscriber_at_the_refusal_leaves_the_next_frame_working` and
-    `a_material_image_past_the_texture_side_is_reported` (`painter/tests/textured_vertices.rs`).
+    `a_material_image_without_a_level_that_fits_is_reported` (`painter/tests/textured_vertices.rs`).
   - `a_mesh_without_coordinates_shows_what_a_rectangle_shows`,
     `a_mesh_reads_its_paint_at_the_texture_coordinates`,
     `a_paint_combines_with_the_vertex_colours_by_the_mode`,
@@ -235,8 +254,13 @@ Targets, each held by a test in Confirmation:
     `a_region_of_a_tiled_image_reads_as_the_region_of_the_whole`,
     `every_image_route_draws_a_tiled_image_as_the_whole`,
     `a_tiled_image_under_an_isolated_coverage_blend_draws_each_tile`,
-    `oversized_image_tiles_are_charged_and_evicted_as_one_entry`,
-    `a_ktx2_image_past_the_texture_side_is_refused_not_tiled` and
-    `a_ranged_image_past_the_texture_side_is_refused_not_tiled` (`painter/tests/image_tiles.rs`).
+    `oversized_image_tiles_are_charged_and_evicted_as_one_entry` (`painter/tests/image_tiles.rs`).
+  - `a_minified_image_past_the_texture_side_reads_the_levels_that_fit`,
+    `every_reader_of_one_texture_draws_an_image_past_the_side`,
+    `a_card_shows_an_image_past_the_texture_side`,
+    `an_image_that_has_no_tiles_draws_the_levels_that_fit`,
+    `an_image_past_the_texture_side_is_held_as_one_reduced_chain` and
+    `a_ktx2_image_without_a_level_that_fits_is_refused` (`painter/tests/oversized_levels.rs`);
+    `a_texel_is_the_mean_of_what_it_covers` (`resources/texture_cache/reduced.rs`).
 - `flui-painting`: `two_vertex_draws_that_differ_in_the_blend_mode_have_distinct_fingerprints`;
   `FilterQuality`'s documents state the engine's behaviour.
