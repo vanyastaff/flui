@@ -690,7 +690,9 @@ struct Dyed {}
 
 fn dye() -> PaintEffects {
     let fill = ColorFilter::mode(Color::BLUE, BlendMode::SrcOver);
-    PaintEffects::NONE.with_filter(PaintFilter::color(Arc::new(fill)))
+    PaintEffects::NONE
+        .with_opacity(PaintOpacity::new(0.5))
+        .with_filter(PaintFilter::color(Arc::new(fill)))
 }
 
 impl Render for Dyed {
@@ -710,25 +712,27 @@ impl Render for DyedPlate {
     });
 }
 
-/// A filter is a layer around a child or around what the node draws itself. Around neither there
-/// is none: it would colour the pixels up to the clip.
+/// A filter and an opacity are layers around a child or around what the node draws itself. Around
+/// neither there is none: they would change the pixels up to the clip.
 #[test]
-fn a_filter_with_nothing_under_it_is_no_layer() {
+fn an_effect_with_nothing_under_it_is_no_layer() {
     let layers = |node: TreeNode| {
         let run = RenderTester::mount(node)
             .with_size(Size::new(40.0, 40.0))
             .run_frame();
-        let filters = |tree: &flui_layer::LayerTree| {
+        let effects = |tree: &flui_layer::LayerTree| {
             tree.iter()
-                .filter(|(_, node)| matches!(node.layer(), Layer::ColorFilter(_)))
+                .filter(|(_, node)| {
+                    matches!(node.layer(), Layer::ColorFilter(_) | Layer::Opacity(_))
+                })
                 .count()
         };
-        run.layer_tree().map_or(0, filters)
+        run.layer_tree().map_or(0, effects)
     };
     let red = || box_node(RenderColoredBox::red(40.0, 40.0));
-    assert_eq!(layers(box_node(Mounted::new(Dyed {})).child(red())), 1);
+    assert_eq!(layers(box_node(Mounted::new(Dyed {})).child(red())), 2);
     assert_eq!(layers(box_node(Mounted::new(Dyed {}))), 0);
-    assert_eq!(layers(box_node(Mounted::new(DyedPlate {}))), 1);
+    assert_eq!(layers(box_node(Mounted::new(DyedPlate {}))), 2);
 }
 
 /// Is hit itself in its left half, behind its child.

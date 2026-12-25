@@ -1196,7 +1196,7 @@ Three rules follow:
   // The sample of the author's curve is a computed value.
   match FilterLength::try_new(sample) {
       // COMPOSITED_LAYER_UPDATE: the child is not painted (§1).
-      Ok(sigma) => self.set_filter(ImageFilter::blur(sigma)),
+      Ok(sigma) => node.update(&mut RenderImageFiltered::new(ImageFilter::blur(sigma))),
       // The filter of the step before stays.
       Err(NonFiniteParameter) => RenderUpdateImpact::NONE,
   }
