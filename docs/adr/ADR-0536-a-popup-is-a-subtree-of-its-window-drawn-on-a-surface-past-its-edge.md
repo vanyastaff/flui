@@ -1,6 +1,6 @@
 # ADR-0536: A popup is a subtree of its window, drawn on a surface of its own past the window's edge
 
-- **Status:** Proposed (2026-12-25)
+- **Status:** Accepted (2026-12-25)
 - **Date:** 2026-12-25
 - **Related:** [ADR-0207](ADR-0207-host-input-boundary-and-timeline.md) §5 (an embedded input surface, which a popup
   is); [ADR-0254](ADR-0254-window-contract.md) (a change to a window is a command, a report is a
@@ -22,8 +22,8 @@
 
 ## Context and problem statement
 
-A menu (`MenuAnchor`, `PopupMenu`) and a context menu (`ContextMenuArea`) are pages of a `PopupRoute` in
-their window's overlay, placed by `flui_widgets::overlay::AnchoredLayout` over `AnchoredPlacement` against
+A menu (`MenuAnchor`) and a context menu (`ContextMenuArea`) are pages of a `PopupRoute` in
+their window's overlay, placed by `flui_widgets::overlay::AnchoredLayout` over `PopupPlacement` against
 the overlay less the keyboard and the safe area (`PlacementArea::of`). A menu opened near the window's
 edge is moved inside it, shrunk or laid over its anchor, where every desktop toolkit shows it past the
 edge ([gaps](../gaps.md#custom-title-bars-are-unrun-with-a-real-pointer-and-popups-stay-inside-their-window)).
@@ -69,7 +69,7 @@ it and stays inside it where it cannot, with one meaning of where it goes?
 ## Decision drivers
 
 - A popup near the edge shows whole where the screen has room for it.
-- The author writes `MenuAnchor`, `PopupMenu` and `ContextMenuArea` as today, on every host.
+- The author writes `MenuAnchor` and `ContextMenuArea` as today, on every host.
 - One placement policy: the overlay and every desktop host mean the same sides, alignment, reading
   direction and remembered side, and where Wayland cannot say one of them, the record names it.
 - The page keeps its context: the theme and media query above it, its focus in the window's focus tree,
@@ -98,15 +98,12 @@ Chosen option: 4, because the page stays in its tree, placement is solved in the
 screen by the same code as the overlay, and only Wayland, which cannot report where the screen is,
 hands placement to the system.
 
-1. **The placement values move down to `flui-platform`, in `flui_platform::popup`:** `PopupPlacement`
-   (today's `AnchoredPlacement`), `PlacementSide`, `PlacementAlignment`, `NoFit` and `Placed`, with
-   `PopupPlacement::limit` and `PopupPlacement::place` taking the anchor, the area, the reading
-   direction and the side the popup is on, as today. `PopupId` is minted by an `IdMint` in
-   `flui-foundation`, so `flui-layer` can name it, and is never reused. `flui-widgets` keeps
-   `AnchoredLayout`, `PlacementMemory` and `PlacementArea`, over the moved types, and re-exports them;
-   the change that moves them changes `popup_menu.rs`, `text/selection_menu/toolbar.rs`,
-   `tests/anchored_placement.rs`, `crates/flui-widgets/ARCHITECTURE.md` and the gap entry in the same
-   diff.
+1. **The placement values are `flui-platform`'s, in `flui_platform::popup`:** `PopupPlacement`,
+   `PlacementSide`, `PlacementAlignment`, `NoFit` and `Placed`, with `PopupPlacement::limit` and
+   `PopupPlacement::place` taking the anchor, the area, the reading direction and, for `place`, the side
+   the popup is on. `flui-widgets` holds `AnchoredLayout`, `PlacementMemory` and `PlacementArea` over
+   them and re-exports them. `PopupId` is minted by an `IdMint` in `flui-foundation`, so `flui-layer`
+   can name it, and is never reused.
 2. **A window reports where a popup may go, in its snapshot.** `WindowState::popup_area` is a
    `PopupArea`: `Screen(areas)`, the work areas of the monitors, each taken in physical pixels and
    divided by the window's scale into the window's logical content coordinates, refreshed with every
@@ -240,8 +237,9 @@ hands placement to the system.
 
 ### Confirmation
 
-- `flui-platform`: `the_solver_takes_the_first_side_with_room`, `a_fallback_on_the_same_axis_is_a_flip`,
-  `a_popup_with_room_on_no_side_overlaps_or_shrinks_by_its_placement`, and
+- `flui-platform`: `a_placement_takes_its_preferred_side_when_it_fits`, `a_placement_falls_back_in_order`,
+  `a_placement_that_shrinks_fits_on_its_roomiest_side`,
+  `a_placement_that_overlaps_reports_that_it_covers_its_anchor` and
   `a_placement_maps_to_the_positioner_it_means` over every side, alignment and direction, naming each
   field a positioner drops.
 - `flui-widgets`, through scenarios over the headless host with a named screen:

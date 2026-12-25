@@ -94,11 +94,11 @@ pub(crate) fn error_scope(error: &Error) -> ErrorScope {
         | Error::PreparedResourceAllocation { .. }
         | Error::PreparedResourceOverflow
         | Error::DeviceDomainMismatch
-        | Error::GpuUnavailable
+        | Error::DeviceRequestRefused { .. }
         | Error::FrameAlreadyActive
         | Error::MissingRetainedSource
         | Error::GpuBackpressure
-        | Error::GpuProgress { .. }
+        | Error::CannotWait
         | Error::Gpu { .. }
         | Error::GpuFaultPersists { .. }
         | Error::GpuErrorHandlerReplaced

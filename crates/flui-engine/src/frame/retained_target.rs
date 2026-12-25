@@ -171,7 +171,7 @@ impl RetainedTarget {
         encoder: &mut crate::device::encoder::FrameEncoder,
         ledger: &mut MemoryLedger,
     ) -> Result<(&wgpu::TextureView, &wgpu::Texture, Arc<PreparedPermit>)> {
-        domain.poll()?;
+        domain.poll();
         let limit = domain.device().limits().max_texture_dimension_2d;
         for dimension in <[u32; 2]>::from(size) {
             if dimension == 0 || dimension > limit {
@@ -213,7 +213,7 @@ impl RetainedTarget {
             if let Some(obsolete) = self.slot.take() {
                 self.retire(Some(obsolete));
                 self.valid = false;
-                domain.poll()?;
+                domain.poll();
             }
             self.settle(ledger);
             let permit = domain.reserve(PreparedCost::objects(2))?;
@@ -361,7 +361,7 @@ mod tests {
             "the submitted frame may still read the dropped image"
         );
 
-        domain.poll().expect("the queue answers");
+        domain.poll();
         ledger.sweep(domain.completed_submission(), domain.last_submission());
         assert_eq!(ledger.class_bytes(MemoryClass::Retained), 0);
     }

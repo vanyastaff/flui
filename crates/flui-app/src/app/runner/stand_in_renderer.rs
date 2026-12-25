@@ -440,7 +440,9 @@ impl RasterBackend for StandInBackend {
         request_id: flui_engine::device::DeviceRequestId,
     ) -> Option<EngineResult<Vec<(SlotId, EngineError)>>> {
         if self.requested.take() != Some(request_id) {
-            return Some(Err(EngineError::GpuUnavailable));
+            return Some(Err(EngineError::DeviceRequestRefused {
+                cause: flui_engine::DeviceRequestRefusal::NoRequestWaiting,
+            }));
         }
         let shared = &mut *self.shared.lock();
         let device = &mut shared.device;

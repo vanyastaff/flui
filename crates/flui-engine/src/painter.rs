@@ -1752,7 +1752,7 @@ impl FramePainter {
             Some(SubmitFault::Error) => return Err(crate::error::Error::Timeout),
             None => {}
         }
-        self.domain.poll()?;
+        self.domain.poll();
         self.resources.drain_prepared_permits_into(&mut permits);
         let leases = self.resources.take_external_leases();
         let prepared =
