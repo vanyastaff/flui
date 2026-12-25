@@ -1,6 +1,6 @@
-# ADR-0537: A removed element is disposed in the build that drops it, and its memory is freed after the frame
+# ADR-0541: A removed element is disposed in the build that drops it, and its memory is freed after the frame
 
-- **Status:** Proposed (2026-12-25)
+- **Status:** Accepted (2026-12-25)
 - **Date:** 2026-12-25
 - **Related:** [ADR-0040](ADR-0040-tree-observation-seam.md) §4 (an un-keyed removal unmounts inline and is
   observed there, which this record keeps);
@@ -112,6 +112,7 @@ pub struct Retired<T> { /* values in the order they left */ }
 impl<T> Retired<T> {
     pub fn push(&mut self, value: T);
     /// Puts `group`, in its order, before the values pushed since `mark` (§5).
+    /// Values may have been taken since `mark`; then the group goes to the end that is left.
     pub fn insert_at(&mut self, mark: RetiredMark, group: Vec<T>);
     pub fn mark(&self) -> RetiredMark;
     /// Moves up to `count` of the newest into `batch`, for the caller to destroy.
@@ -157,6 +158,7 @@ impl UiRuntime {
   `free_retired` and delivers nothing else: it requests no redraw, sets no `needs_redraw` and does not reach
   `FrameWait` or `withhold_frames`, so jobs, tasks and timers of a visible window still wait for its frames
   (ADR-0507 §1).
+- **Order.** A portion takes from the element queue until it is empty, then from the render objects.
 - **Budget.** Runners pass one constant, `FreeBudget::Time` of 2 ms, read from the monotonic clock of the
   process every 64 values and not from the runtime's clock, which a test may hold still.
 - **Bound.** An operation that ends with more than 65 536 values waiting in a tree frees down to that number
