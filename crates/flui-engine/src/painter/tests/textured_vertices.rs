@@ -254,6 +254,45 @@ fn a_mesh_without_colours_draws_the_sample() {
     }
 }
 
+/// A mesh's triangles are its coverage: a pixel whose centre they hold is whole, though the
+/// bounds of the mesh end a quarter of a pixel from it, and the box of a rectangle would cut it.
+///
+/// Red-check: give a mesh `cut_by_box` in `image_fill_constants`, and the first pixels of each
+/// lose a part of their alpha.
+#[test]
+fn an_image_over_a_mesh_is_not_cut_by_the_box_of_its_bounds() {
+    use flui_painting::paint::Path;
+
+    let (from, to) = (10.25, 40.25);
+    let corners = [(from, from), (to, from), (to, to), (from, to)];
+    let mesh = VertexMesh::new(
+        VertexMode::TriangleFan,
+        corners.map(Point::from).to_vec(),
+        None,
+        None,
+        vec![0, 1, 2, 3],
+    );
+    let (image, _) = quadrants();
+    let paint = image_paint(image, FilterQuality::None);
+    let vertices = render(&mut painter(), |canvas| {
+        canvas.draw_vertices(mesh, VertexBlendMode::Modulate, &paint);
+    });
+    let alpha = |pixels: &[u8], x: u32, y: u32| pixels[((y * SIZE + x) * 4 + 3) as usize];
+    let ends = [9, 10, 39, 40].map(|x| alpha(&vertices, x, 25));
+    assert_eq!(ends, [0, 255, 255, 0], "a vertex mesh");
+
+    // Not a rectangle, which draws as a box.
+    let mut path = Path::new();
+    path.move_to(Point::new(from, from));
+    for corner in [(to, from), (to, to), (from, to), (18.0, 14.0)] {
+        path.line_to(Point::from(corner));
+    }
+    path.close();
+    let filled = render(&mut painter(), |canvas| canvas.draw_path(&path, &paint));
+    let ends = [9, 10].map(|y| alpha(&filled, 25, y));
+    assert_eq!(ends, [0, 255], "a filled path");
+}
+
 /// A mesh without texture coordinates samples the image at each vertex's position: under
 /// a repeating shader with the identity transform, the pixel at `(x, y)` reads texel
 /// `(x mod 4, y mod 4)`.
