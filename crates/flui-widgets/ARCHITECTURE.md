@@ -2534,10 +2534,14 @@ a pager's offsets are rescaled with its viewport (`ScrollPosition::offset_from_v
 a settle in a window resized meanwhile goes on, page for page, to the page it was going to; in a
 viewport of no length it ends there at once, or on the page asked for since the viewport collapsed
 (`a_pager_resized_between_pages_moves_on_to_the_page_it_was_going_to`,
-`a_pager_squeezed_to_nothing_between_pages_opens_on_a_page`). A turn, an animation or a wheel run that
-layout finds past an end, its content shorter or its window resized, waits within the extents, at the
-offset nearest to its own, until it is within them too
-(`a_list_that_shrinks_under_an_animation_waits_for_it_at_its_end`). User code the rebuild calls that
+`a_pager_squeezed_to_nothing_between_pages_opens_on_a_page`). A run to an offset (a turn, an animation,
+a wheel's easing) whose offset layout moved, or whose end it moved, goes on beside its animation by a gap
+that closes with what is left of it (`way::Way`), so the offset gets to its target as the animation ends. A
+correction moves the target with the content, except one at the start; a target the content ends short of is
+the end again once it grows, and what an ancestor took of the steps the run falls short of its target by. A
+correction is told from a move by a clamp by `ScrollPosition::corrected_by_layout`
+(`a_list_that_shrinks_under_an_animation_goes_on_from_its_end`,
+`an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset`). User code the rebuild calls that
 moves the offset takes the run over: the obsolete run stops where it is, and a run that code started goes on; a
 position notify from inside the rebuild starts no second one, and a physics that panics
 ends the run, its failure resuming after the owner's bookkeeping. `ClampingScrollPhysics` returns a release from past an edge to it on a

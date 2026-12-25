@@ -90,6 +90,8 @@ struct State {
     /// content, which a viewport holds back while a builder below it is still being built. The
     /// build may end behind a relayout boundary, so the viewport is then owed one more layout.
     owes_content_extents: bool,
+    /// All that layout has corrected `pixels` by ([`ScrollPosition::corrected_by_layout`]).
+    corrected: f64,
 }
 
 impl State {
@@ -140,11 +142,17 @@ impl State {
             cached_page: None,
             is_page_asked_for: false,
             owes_content_extents: false,
+            corrected: 0.0,
         }
     }
 }
 
 impl State {
+    fn correct_by(&mut self, correction: f64) {
+        self.pixels += correction;
+        self.corrected += correction;
+    }
+
     fn apply_viewport_dimension(&mut self, viewport_dimension: f64) -> bool {
         // The equality short-circuit only applies once a REAL prior
         // dimension is on record (`has_applied_viewport_dimension`).
@@ -298,7 +306,7 @@ impl super::viewport_offset::ViewportLayout for ScrollPositionLayout {
         self.proposed.apply_content_dimensions(min, max).1
     }
     fn correct_by(&mut self, correction: f64) {
-        self.proposed.pixels += correction;
+        self.proposed.correct_by(correction);
     }
 }
 
@@ -792,6 +800,14 @@ impl ScrollPosition {
         true
     }
 
+    /// The sum of the corrections by which layout has kept the content in view in place as what is above it
+    /// turned out longer or shorter. How far it grew since tells a target chosen earlier where its content
+    /// is now; a move by a clamp to the extents is no part of it.
+    #[must_use]
+    pub fn corrected_by_layout(&self) -> f64 {
+        self.inner.state.borrow_mut().corrected
+    }
+
     /// Where an `offset` chosen in a viewport `from` long is in the viewport as it is now: on the same
     /// page under [`DimensionChangePolicy::KeepFractionalPage`], as the shown offset is rescaled, and
     /// the same offset under any other policy.
@@ -1153,7 +1169,7 @@ impl ViewportOffset for ScrollPosition {
     fn correct_by(&mut self, correction: f64) {
         // Only the nodes that describe it: a layout-time correction must not fire
         // listeners (ADR-0051: anchor correction is not a scroll).
-        self.inner.state.borrow_mut().pixels += correction;
+        self.inner.state.borrow_mut().correct_by(correction);
         self.inner.described.notify_listeners();
     }
 
