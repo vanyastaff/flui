@@ -66,8 +66,9 @@ pub enum RedrawOwed {
     /// Glyphs that had no room on their page and have it now (ADR-0511 §2). One draw may lose
     /// to another slot's what it made room for, so a scene asks for one draw alone.
     Glyphs,
-    /// Display lists or effect layers that were left out for a panic, are recorded from
-    /// something else by now and wait for their turn to be tried (ADR-0540 §2). Each draw of the
-    /// scene that asks tries one at least, so it asks until none waits.
+    /// Display lists or effect layers that were left out for a panic and are recorded from
+    /// something else by now (ADR-0540 §2). They wait for their turn to be tried, and each draw
+    /// of the scene that asks tries one at least, so it asks until none waits; or a partial frame
+    /// drew one again, whose other pixels the next draw brings.
     Entries,
 }

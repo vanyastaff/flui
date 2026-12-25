@@ -14,8 +14,8 @@ use super::RedrawOwed;
 /// For glyphs a scene asks once, until a draw owes none: it left nothing out, or there is no room
 /// to make for what it left out. Two windows whose text overflows the largest page together take
 /// each other's tiles on every draw, and one that asked after each would draw for as long as the
-/// other does. For the entries that wait to be tried it asks after each draw, since every draw of
-/// an unchanged scene tries one at least and nothing puts one back.
+/// other does. For the entries that were left out for a panic it asks after each draw that owes
+/// them, since every draw of an unchanged scene tries one at least and nothing puts one back.
 #[derive(Debug, Default)]
 pub(super) struct AskedToRedraw {
     for_glyphs_of: Option<SceneVersionId>,

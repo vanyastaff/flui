@@ -145,6 +145,20 @@ impl Rig {
         (answered, self.context.take_last_counters(slot))
     }
 
+    /// A frame of the window whose scene says nothing changed: its region
+    /// passes and how many entries it left out, or `None` when none was drawn.
+    pub(super) fn unchanged_window_frame(&mut self) -> Option<(u64, u64)> {
+        let (answered, counters) = self.damaged_frame(Path::Window, DamageRegion::Unchanged);
+        match answered.expect("the frame is answered") {
+            PresentOutcome::Presented => {
+                let counters = counters.expect("a shown frame counts");
+                Some((counters.region_passes, counters.chunks_left_out))
+            }
+            PresentOutcome::NoDamage => None,
+            other => panic!("the window is shown: {other:?}"),
+        }
+    }
+
     /// Whether the slot's textures are on the device, so its next frame
     /// writes no image.
     pub(super) fn textures_on_device(&self, path: Path) -> bool {

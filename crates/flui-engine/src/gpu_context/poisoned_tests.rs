@@ -29,8 +29,8 @@ use flui_painting::{
 use super::GpuContext;
 use super::tests::context_or_skip;
 use crate::executor::{
-    FrameStatus, PresentOutcome, RasterCommand, RasterExecutor, RasterSender, SendOutcome,
-    SlotConfig, SlotFailure, SlotId, SlotTarget,
+    FrameStatus, PresentOutcome, RasterBackend as _, RasterCommand, RasterExecutor, RasterSender,
+    RedrawOwed, SendOutcome, SlotConfig, SlotFailure, SlotId, SlotTarget,
 };
 use crate::frame::protocol::RasterCounters;
 use crate::tests::support::PanicAtEvent;
@@ -96,6 +96,34 @@ fn rounded(clip: Clip, pieces: Vec<Piece>) -> Piece {
 fn square(owner: usize) -> Rect<f64> {
     let column = u32::try_from(owner % 4).expect("a column");
     Rect::from_xywh(f64::from(column) * 16.0, 0.0, 12.0, 12.0)
+}
+
+/// A list of render object `owner`, of a version of its own in `scene`.
+fn list_of(scene: &mut SceneOwner, owner: usize, commands: DisplayList) -> Piece {
+    let version = scene.writer().next_content_version();
+    let version = version.expect("a content version");
+    let owner = RenderId::new(owner + 1);
+    Piece::List(Arc::new(Chunk::new(owner, 0, version, commands)))
+}
+
+/// Makes `pieces` the content of `scene` on `surface`, and answers what of it changed.
+fn publish<'a>(
+    scene: &mut SceneOwner,
+    surface: SurfaceKey,
+    pieces: impl IntoIterator<Item = &'a Piece>,
+) -> DamageRegion {
+    let mut content = BoundaryContent::builder();
+    for piece in pieces {
+        piece.write(&mut content);
+    }
+    let mut writer = scene.writer();
+    let node = writer.current().root();
+    writer.push(SceneOp::Publish {
+        node,
+        content: Arc::new(content.finish()),
+    });
+    let _applied = scene.apply(surface).expect("the scene applies");
+    scene.publication().damage
 }
 
 /// The colour in the middle of [`square`].
@@ -200,10 +228,7 @@ impl Stage {
 
     /// A list of render object `owner`, of a version of its own.
     fn list(&mut self, owner: usize, commands: DisplayList) -> Piece {
-        let mut writer = self.scene.writer();
-        let version = writer.next_content_version().expect("a content version");
-        let owner = RenderId::new(owner + 1);
-        Piece::List(Arc::new(Chunk::new(owner, 0, version, commands)))
+        list_of(&mut self.scene, owner, commands)
     }
 
     /// A list that draws [`MISSING`].
@@ -214,23 +239,16 @@ impl Stage {
     /// Makes `pieces` the scene, over a black ground, and draws a frame of what changed.
     fn show(&mut self, pieces: &[Piece]) -> Drawn {
         let ground = filled(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::BLACK);
-        let mut content = BoundaryContent::builder();
-        self.list(900, ground).write(&mut content);
-        for piece in pieces {
-            piece.write(&mut content);
-        }
-        let mut writer = self.scene.writer();
-        let node = writer.current().root();
-        writer.push(SceneOp::Publish {
-            node,
-            content: Arc::new(content.finish()),
-        });
+        let ground = self.list(900, ground);
         let surface = SurfaceKey {
             size: (SIDE, SIDE),
             generation: self.generation,
         };
-        let _applied = self.scene.apply(surface).expect("the scene applies");
-        let damage = self.scene.publication().damage;
+        let damage = publish(
+            &mut self.scene,
+            surface,
+            std::iter::once(&ground).chain(pieces),
+        );
         self.draw(damage)
     }
 
@@ -523,8 +541,9 @@ fn a_held_list_draws_once_the_texture_it_waited_for_is_there() {
 }
 
 /// A window is owed the region of a held list once the texture the list draws is there: a frame
-/// of a scene that says nothing changed draws that region, and the next draws nothing. An
-/// offscreen slot has no image to keep and draws every frame in full.
+/// of a scene that says nothing changed draws that region, the next the whole window, since the
+/// first was partial, and then none is drawn. An offscreen slot has no image to keep and draws
+/// every frame in full.
 ///
 /// Red-check: leave `note_missing_texture` out of `Recorder::begin_entry` and the window's
 /// second frame draws nothing.
@@ -545,19 +564,59 @@ fn a_window_draws_the_region_of_a_held_list_whose_texture_came() {
         let applied = rig.context.apply_slot_textures(rig.window, updates);
         applied.expect("the update applies");
 
-        let (second, counters) = rig.damaged_frame(Path::Window, DamageRegion::Unchanged);
-        assert!(
-            matches!(second, Ok(PresentOutcome::Presented)),
-            "{second:?}"
-        );
-        let drawn = counters.map(|counters| (counters.region_passes, counters.chunks_left_out));
-        assert_eq!(drawn, Some((1, 0)));
-        let (third, _) = rig.damaged_frame(Path::Window, DamageRegion::Unchanged);
-        assert!(matches!(third, Ok(PresentOutcome::NoDamage)), "{third:?}");
+        assert_eq!(rig.unchanged_window_frame(), Some((1, 0)));
     });
+    assert_eq!(rig.unchanged_window_frame(), Some((0, 0)), "it was partial");
+    assert_eq!(rig.unchanged_window_frame(), None);
     assert_eq!(panics.load(Relaxed), 1);
     let told = rig.context.take_slot_left_out_panic(rig.window);
     discard_payload(told.expect("the panic is told of"));
+}
+
+/// A held effect layer that a partial frame draws again reaches past the frame's region, and the
+/// window's image lacks it there: the window asks for one more frame, which draws it whole.
+///
+/// Red-check: leave `drawn_again` out of `PoisonedEntries::owes_a_frame` and the window asks for
+/// no frame and draws none.
+#[test]
+fn a_window_draws_the_rest_of_an_effect_a_partial_frame_drew_again() {
+    use super::refusal_tests::{Path, Rig};
+
+    let surface = SurfaceKey {
+        size: (32, 32),
+        generation: SurfaceGeneration::ZERO,
+    };
+    let mut rig = Rig::new();
+    let mut scene = SceneOwner::new();
+    let kept = list_of(&mut scene, 1, filled(square(1), Color::GREEN));
+    let repainted = |rig: &mut Rig, scene: &mut SceneOwner| {
+        let list = list_of(scene, 0, filled(square(0), Color::RED));
+        let damage = publish(scene, surface, [&half_shown(vec![list, kept.clone()])]);
+        rig.scene = Scene::from_version(scene.current().clone());
+        damage
+    };
+    let damage = repainted(&mut rig, &mut scene);
+    let (first, _) = panicking_at(AT_OPENING, &Arc::default(), || {
+        rig.damaged_frame(Path::Window, damage)
+    });
+    assert!(matches!(first, Ok(PresentOutcome::Presented)), "{first:?}");
+    let told = rig.context.take_slot_left_out_panic(rig.window);
+    discard_payload(told.expect("the panic is told of"));
+    let _released = scene.completed(Some(scene.current().id()));
+
+    let damage = repainted(&mut rig, &mut scene);
+    let (second, counters) = rig.damaged_frame(Path::Window, damage);
+    assert!(
+        matches!(second, Ok(PresentOutcome::Presented)),
+        "{second:?}"
+    );
+    let drawn = counters.map(|counters| (counters.region_passes, counters.chunks_left_out));
+    assert_eq!(drawn, Some((1, 0)), "the first list alone changed");
+    let owed = rig.context.owes_redraw(rig.window);
+    assert_eq!(owed, Some(RedrawOwed::Entries));
+    assert_eq!(rig.unchanged_window_frame(), Some((0, 0)));
+    assert_eq!(rig.context.owes_redraw(rig.window), None);
+    assert_eq!(rig.unchanged_window_frame(), None);
 }
 
 /// Of three held lists that were repainted a frame tries one and panics once. The slot asks for

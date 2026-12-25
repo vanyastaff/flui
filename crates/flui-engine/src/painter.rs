@@ -1000,10 +1000,10 @@ impl FramePainter {
         Ok(())
     }
 
-    /// Whether the last frame came to an entry that waits to be tried again after a panic
-    /// (ADR-0540 §2).
-    pub(crate) fn entries_wait(&self) -> bool {
-        self.poisoned.waits()
+    /// Whether the last frame, partial or not, lacks an entry left out after a panic that the next
+    /// full one may draw (ADR-0540 §2).
+    pub(crate) fn owes_entries(&self, was_partial: bool) -> bool {
+        self.poisoned.owes_a_frame(was_partial)
     }
 
     /// Whether the last frame left out a glyph that has room on its page now (ADR-0511 §2).

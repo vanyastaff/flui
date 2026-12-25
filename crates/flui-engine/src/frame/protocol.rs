@@ -668,9 +668,8 @@ impl FrameProtocol {
         let cleanup = FrameCleanup(steps);
         // A partial frame weighs only what it redraws, and has to match the
         // pixels it leaves alone (ADR-0515 §2).
-        cleanup.0.painter().follow_fills(
-            matches!(plan, FramePlan::RetainedPartial(_)).then(|| self.retained.fills()),
-        );
+        let is_partial = matches!(plan, FramePlan::RetainedPartial(_));
+        (cleanup.0.painter()).follow_fills(is_partial.then(|| self.retained.fills()));
         let drawn = draw_frame(
             &mut self.retained,
             plan,
@@ -737,7 +736,7 @@ impl FrameProtocol {
         *self.counters.get_or_insert_default() += recorded;
         drop(cleanup);
         let painter = steps.painter();
-        self.owes_redraw = if painter.entries_wait() {
+        self.owes_redraw = if painter.owes_entries(is_partial) {
             Some(RedrawOwed::Entries)
         } else {
             painter.owes_glyphs().then_some(RedrawOwed::Glyphs)

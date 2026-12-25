@@ -106,8 +106,8 @@ holds
   an effect layer;
 - what its recording panicked on: the content (the list's `ContentVersion`; for an effect layer,
   which has no version, the boundary's content it stands in, held as a `Weak`), the `RasterKey` it
-  was entered under, or the whole matrix where a transform has none, the `AmbientKey`, whether the
-  clip leaves parts of pixels, for a follower the transform its leader gives it, and for an effect
+  was entered under, for a follower the one its leader puts it under, or the whole matrix where a
+  transform has none, the `AmbientKey`, whether the clip leaves parts of pixels, and for an effect
   with a track the time it was sampled at, no later than the track comes to rest.
 
 The walk leaves out an entry whose place is held, the effect with its subtree, and counts it as
@@ -131,6 +131,9 @@ in turn:
   `RedrawOwed::Glyphs` or `RedrawOwed::Entries`. Glyphs ask once a scene, entries after each draw,
   since each draw of an unchanged scene settles one at least. An idle window stops after at most as
   many frames as entries were due.
+- **A partial frame that draws a held entry again owes one more, full.** What made the entry due may
+  damage a part of it alone, as one list of a held effect does, and the window's image lacks all of
+  it. The frame asks as one with waiting entries does.
 
 A scroll by whole pixels makes nothing due, since `RasterKey` leaves them out. A zoom, a repaint and
 a new frame of a video do.
@@ -198,8 +201,9 @@ would lose the frame whose repeated draw found its surface busy.
 - Good, because the report says which render object painted the list, which a frame's panic did not.
 - Bad, because a frame can show a scene with a region missing, and input still reaches what is not
   drawn, as with a refused list (ADR-0463).
-- Bad, because a list that panics in every version of an animation costs a painter a frame. On
-  lavapipe a frame of a new painter took 6.4 to 6.6 ms against 2.2 to 3.0 ms of a warm one.
+- Bad, because a list that panics in every version of an animation costs a painter a frame, and so
+  does an effect layer until its track comes to rest, before the track starts too. On lavapipe a
+  frame of a new painter took 6.4 to 6.6 ms against 2.2 to 3.0 ms of a warm one.
 - Bad, because a window acquires its image before the walk, so on Vulkan each repeated draw of one
   configures the swap chain again, as after any frame that was not presented.
 - Bad, because the first frame of a scene with many broken lists takes one draw for each, and the
@@ -224,12 +228,15 @@ would lose the frame whose repeated draw found its surface busy.
   (`a_held_list_is_tried_when_what_it_is_recorded_from_changes`); on a target of another size as well
   (`a_held_list_is_tried_under_another_target_or_clip`); a held effect once its track moved it, and
   not after the track came to rest (`a_held_effect_is_tried_when_its_track_moved_it`); a held follower
-  once its leader moved (`a_held_follower_is_tried_when_its_leader_moved`).
+  once its leader moved by a part of a pixel (`a_held_follower_is_tried_when_its_leader_moved`).
 - Each draw that is made again is a beat, and a frame of one draw is none
   (`each_draw_of_a_frame_that_is_drawn_again_is_a_beat`).
 - A held list draws in the frame after the texture it waited for came, without a change of the scene
   (`a_held_list_draws_once_the_texture_it_waited_for_is_there`), and in a window that frame draws
   the region of the list alone (`a_window_draws_the_region_of_a_held_list_whose_texture_came`).
+- A held effect one of whose lists was repainted is drawn again by a partial frame of that list, and
+  the frame that one owes draws the rest
+  (`a_window_draws_the_rest_of_an_effect_a_partial_frame_drew_again`).
 - Of three due lists that panic again a frame tries one, the frames it owes try the others, and then
   none is owed (`a_frame_tries_one_due_list_and_owes_a_frame_for_the_rest`,
   `a_scene_with_entries_that_wait_asks_after_every_draw`); three that are whole again draw in one

@@ -11,7 +11,8 @@ use std::sync::{Arc, Weak};
 use flui_foundation::RenderId;
 use flui_foundation::geometry::canonical_bits_f64;
 use flui_layer::{
-    BoundaryContent, ContentVersion, Entry, EntryAddress, SceneNodeId, SceneVersion, TrackTime,
+    BoundaryContent, ContentVersion, Entry, EntryAddress, Motion, SceneNodeId, SceneVersion,
+    TrackTime,
 };
 use rustc_hash::FxHashMap;
 
@@ -104,15 +105,12 @@ enum EntryContent {
     List(ContentVersion),
     /// An effect layer has no version of its own: the content it stands in, whose next repaint
     /// is another one.
-    Effect {
-        within: Weak<BoundaryContent>,
-        /// Where the leader of a follower puts it, in the bits of its matrix. The leader may
-        /// stand in another boundary, whose repaint leaves this content as it is.
-        led_to: Option<[u64; 16]>,
-    },
+    Effect(Weak<BoundaryContent>),
 }
 
-/// The device transform an entry is recorded under.
+/// The device transform an entry is recorded under, and for a follower the one its leader gives
+/// it with that: the leader may stand in another boundary, whose repaint leaves the follower's
+/// content as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EntryTransform {
     /// Without its whole pixels, which a recording does not read.
@@ -125,13 +123,9 @@ impl EntryTransform {
     fn of(ctm: &Ctm) -> Self {
         match RasterKey::from_ctm(ctm) {
             Some((key, _whole_pixels)) => Self::Planar(key),
-            None => Self::Other(bits(ctm.draw().to_cols_array())),
+            None => Self::Other(ctm.draw().to_cols_array().map(canonical_bits_f64)),
         }
     }
-}
-
-fn bits(columns: [f64; 16]) -> [u64; 16] {
-    columns.map(canonical_bits_f64)
 }
 
 impl RecordedFrom {
@@ -139,6 +133,7 @@ impl RecordedFrom {
     /// address names no list and no effect.
     fn read(scene: &SceneVersion, at: EntryAddress, under: &RecordedUnder) -> Option<Self> {
         let content = scene.node(at.node)?.content();
+        let mut ctm = under.ctm;
         let (content, draws_textures, track_time) = match content.entries().get(at.entry.get())? {
             Entry::Chunk { chunk, .. } => {
                 let textures = !chunk.textures().is_empty();
@@ -150,17 +145,17 @@ impl RecordedFrom {
                     .effect_layer(at.entry)
                     .and_then(flui_layer::Layer::track_settles_at)
                     .map(|settles| under.track_time.min(settles));
-                let content = EntryContent::Effect {
-                    within: Arc::downgrade(content),
-                    led_to: scene.follower_transform(at).map(|led| bits(led.m)),
-                };
+                if let Some(led) = scene.follower_transform(at) {
+                    ctm.concat(&glam::DMat4::from_cols_array(&led.m), Motion::AtRest);
+                }
+                let content = EntryContent::Effect(Arc::downgrade(content));
                 (content, false, track_time)
             }
             Entry::Slot { .. } => return None,
         };
         Some(Self {
             content,
-            transform: EntryTransform::of(&under.ctm),
+            transform: EntryTransform::of(&ctm),
             ambient: under.ambient,
             is_cut: under.is_cut,
             track_time,
@@ -174,13 +169,7 @@ impl PartialEq for RecordedFrom {
         let same_content = match (&self.content, &other.content) {
             (EntryContent::List(one), EntryContent::List(two)) => one == two,
             // A `Weak` keeps its allocation, so no other content takes its address.
-            (
-                EntryContent::Effect { within, led_to },
-                EntryContent::Effect {
-                    within: other_within,
-                    led_to: other_led_to,
-                },
-            ) => Weak::ptr_eq(within, other_within) && led_to == other_led_to,
+            (EntryContent::Effect(one), EntryContent::Effect(two)) => Weak::ptr_eq(one, two),
             _ => false,
         };
         same_content
@@ -233,6 +222,8 @@ pub(crate) struct PoisonedEntries {
     turn: Option<u64>,
     /// Whether an entry tried in this frame panicked again: the frame tries no other.
     tried_in_vain: bool,
+    /// Whether an entry that was left out is drawn in this frame.
+    drawn_again: bool,
 }
 
 impl PoisonedEntries {
@@ -244,6 +235,7 @@ impl PoisonedEntries {
         self.frame = self.frame.saturating_add(1);
         self.turn = None;
         self.tried_in_vain = false;
+        self.drawn_again = false;
         // One a frame left that failed for more than its panic.
         self.recording = None;
         for held in self.held.values_mut() {
@@ -313,7 +305,7 @@ impl PoisonedEntries {
         if !self.held.is_empty()
             && let Some(place) = recorded.and_then(|at| EntryPlace::of(scene, at))
         {
-            self.held.remove(&place);
+            self.drawn_again |= self.held.remove(&place).is_some();
         }
     }
 
@@ -347,9 +339,15 @@ impl PoisonedEntries {
         Some(Poisoned::New(place))
     }
 
-    /// Whether the frame came to an entry that waits for its turn: the next frame of the same
-    /// scene tries one at least.
-    pub(crate) fn waits(&self) -> bool {
+    /// Whether the image a frame drew lacks an entry the next full frame of the same scene may
+    /// draw. One waits for its turn, of which that frame tries one at least; or, in a frame that
+    /// `was_partial`, one is drawn again, whose pixels the frame's region may hold a part of.
+    pub(crate) fn owes_a_frame(&self, was_partial: bool) -> bool {
+        (was_partial && self.drawn_again) || self.waits()
+    }
+
+    /// Whether the frame came to an entry that waits for its turn.
+    fn waits(&self) -> bool {
         (self.held.values()).any(|held| held.waits_since.is_some() && held.met_in == self.frame)
     }
 
@@ -494,10 +492,11 @@ mod tests {
     }
 
     /// A follower is recorded where its leader puts it, which another boundary may move while the
-    /// follower's own content stays as it is.
+    /// follower's own content stays as it is. As for a list, a move by whole pixels is none.
     ///
-    /// Red-check: leave `led_to` out of `RecordedFrom`'s comparison and the follower stays out once
-    /// its leader moved.
+    /// Red-check: leave the leader's transform out of `RecordedFrom` and the follower stays out
+    /// once its leader moved by a part of a pixel; compare the matrix as it is, and it is tried
+    /// after the move by whole pixels.
     #[test]
     fn a_held_follower_is_tried_when_its_leader_moved() {
         use flui_foundation::geometry::{Offset, Size};
@@ -534,14 +533,17 @@ mod tests {
         assert!(is_tried_once(&mut entries, &scene, at, UNDER));
         assert!(!is_tried_once(&mut entries, &scene, at, UNDER));
 
-        let placement = Placement::try_new(Offset::new(5.0, 0.0)).expect("a finite placement");
-        owner.writer().push(SceneOp::Place {
-            node: leads,
-            placement,
-        });
-        owner.apply(SURFACE).expect("the scene applies");
-        assert!(is_tried_once(&mut entries, owner.current(), at, UNDER));
-        assert!(!is_tried_once(&mut entries, owner.current(), at, UNDER));
+        for (to, is_tried) in [(5.0, false), (5.5, true), (9.5, false)] {
+            let placement = Placement::try_new(Offset::new(to, 0.0)).expect("a finite placement");
+            owner.writer().push(SceneOp::Place {
+                node: leads,
+                placement,
+            });
+            owner.apply(SURFACE).expect("the scene applies");
+            let tried = is_tried_once(&mut entries, owner.current(), at, UNDER);
+            assert_eq!(tried, is_tried, "led to {to}");
+            assert!(!is_tried_once(&mut entries, owner.current(), at, UNDER));
+        }
     }
 
     /// An effect layer is recorded from the content it stands in, which has no version for one
