@@ -59,7 +59,7 @@ pub(crate) enum PagesOf {
     /// A stack's, which may span other navigators.
     Stack(Weak<dyn PageStack>),
     /// A stack's that let them go, as a run leaves its Router: they stay on
-    /// the navigator for their exit and open no popup.
+    /// the navigator for their exit, and `PageHandle::push_popup` refuses them.
     Released,
 }
 

@@ -3870,7 +3870,8 @@ first and those of the shell for the last entry. A system Back does the same:
 where the page on top of a navigator is not the top entry's own (a shell whose
 `Outlet` is hidden, an entry not placed yet), the Router pops in its place. A
 swipe over a page is admitted, at its start and at its release, while the page
-stands for one entry and the page inside its `Outlet` lets it leave; a release
+stands for one entry and the page inside its `Outlet` lets it leave; at its
+release no popup may cover the page either, on any navigator; a release
 refused then settles the page back. When a run at the bottom of the stack gains its
 second entry or loses it, the outer pages build again, since the shell's back
 button follows an entry its own navigator never hears of.
@@ -3913,8 +3914,9 @@ popup covers the page, goes first and leaves with an edit are those of any
 popup over an outer page. The popup is built there, so what the shell provides
 (a theme, the run's `Router::<C>::of`) does not reach it. Popup and context menus stay on the nearest
 navigator, whose overlay they are placed in, as Flutter's `showMenu` does by
-default. While the UI runtime builds, and once the route has left its
-navigator, `push_popup` disposes the popup unpushed and answers `PageError`.
+default. While the UI runtime builds, once the route has left its
+navigator, and once its run has left the stack though its shell still runs its
+exit, `push_popup` disposes the popup unpushed and answers `PageError`.
 
 A `PageHandle` and a `RouterHandle` hold the navigator weakly; the `Router`'s
 state is the one strong owner beside the `Navigator` view it builds. The

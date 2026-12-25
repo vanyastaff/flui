@@ -186,8 +186,8 @@ struct NavigatorShared {
     /// The enclosing modal route this navigator sits inside, if nested;
     /// re-resolved on every `build` and cleared in `dispose`.
     enclosing_page: RefCell<Option<super::PageHandle>>,
-    /// Whose its pages are: its own, or those of a stack that may span navigators, a
-    /// Router's, which owns this navigator, so held weakly.
+    /// Whose its pages are. A Router owns this navigator, so [`PagesOf`] holds
+    /// its stack weakly.
     pages_of: RefCell<PagesOf>,
     /// Its place in the presentation's Back descent (ADR-0443 §3).
     back: super::back_root::BackStacks,
@@ -1718,7 +1718,9 @@ impl NavigatorHandle {
         if matches!(&*self.shared.pages_of.borrow(), PagesOf::Navigator) {
             return Some(self.clone());
         }
-        self.page_stack()?.popup_host()
+        self.page_stack()?
+            .popup_host()
+            .filter(NavigatorHandle::is_mounted)
     }
 
     /// The stack this navigator's pages belong to.

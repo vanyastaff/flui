@@ -553,7 +553,8 @@ const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 /// dialog was popped with, `Ok(None)` when it closed without one, and
 /// `RouteResultError::TypeMismatch` for a value of another type. `T` stays on
 /// the owner thread and needs no `Send`. A call made while the UI runtime
-/// builds, or from a page that has left its navigator, pushes nothing and
+/// builds, or from a page that has left its navigator or whose run has left its
+/// Router, pushes nothing and
 /// answers [`PageError`].
 ///
 /// **Not ported**, and named:
