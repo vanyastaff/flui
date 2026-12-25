@@ -1305,7 +1305,7 @@ each names a form that is gone. Lines are those of the head "Context" names:
 | `tasks.md`, the task "The request strategy takes a key type": its tests | the three tests "in `flui-rendering`'s tests" | tests of flui-view, which owns the map; flui-rendering's are those of "Confirmation" |
 | The same task: its files | `context/layout.rs` "and the erased context behind them", `sliver_adaptor.rs`, `sparse_children.rs` | the file set of the first change below; `sparse_children.rs` is replaced by `lazy_children.rs` |
 | The same task | "The set kept outside the band (RC38, if it has landed) becomes a set of keys the retain set names" | RC38 has landed: the one index a list keeps is part of its region, and the held children stay resolved from their leases |
-| `tasks.md`, the task "Two-axis viewport": its files | no file of flui-rendering, and no test in flui-view | unchanged for flui-rendering, since the first change lands the cell forms there; it gains `crates/flui-view/tests/two_axis_host.rs` and the four perf scenarios with their baseline files ("What each change builds") |
+| `tasks.md`, the task "Two-axis viewport": its files | no file of flui-rendering, and no test in flui-view | unchanged for flui-rendering, since the first change lands the cell forms there; it gains `crates/flui-view/tests/two_axis_host.rs` and the three perf scenarios with their baseline files ("What each change builds") |
 | `tasks.md`, the same task: what it depends on | the key task and the task of the box layouts | it also depends on the record of the two-axis viewport, a task the accepting change adds: what a table lays out for a cell with no child, what it publishes from a cell's key, the form of the viewport and the kind that record adds to ADR-0521 (§3, §4, §10) |
 | `tasks.md`, "Order and parallelism" | `sliver_adaptor.rs` has one writer at a time, the key task "before or after" the item-effect task | the key task first: nothing but this record holds it back, and the item-effect task waits for two more. The two also meet in `band_parts.rs`, `sliver_list.rs`, `sliver_varied_extent_list.rs`, `sliver_fixed_extent_list.rs` and `sliver_grid.rs`, so the rule of one writer covers those five files too |
 
@@ -1353,15 +1353,17 @@ each names a form that is gone. Lines are those of the head "Context" names:
 
    It lands on a measurement of `resident_slot` (§4), as a condition of the change and not as
    a follow-up. `two_axis_scroll_to_end_small` and `two_axis_scroll_to_end_large` cannot show
-   the scan: they grow the table under one window, and the scan grows with the window. So the
-   change adds `two_axis_window_fill_small` and `two_axis_window_fill_large` to
-   `crates/flui-widgets/tests/perf.rs`: one table of 2,000 by 200 cells, mounted into a window
-   of 40 by 20 cells and into one of 160 by 80, which is 800 cells and 12,800, sixteen times
-   as many. Each is held by `Baselines::hold_measured` with the cells built as its work
-   counter and its instructions counted. The large window may cost sixteen times the
-   instructions of the small one and 5% more, the margin `Baselines::hold_scaling` allows a
-   flat cost (`crates/flui-testing/src/perf/baseline.rs:201-207`). If it costs more, the same
-   change gives `LazyChildren<K>` a second buffer sorted by child and measures again.
+   the scan: they grow the table under one window, and the scan grows with the window. A small
+   window beside a large one cannot single it out either: 12,800 cells are built by thirteen
+   services, whose passes name the window's keys 179,200 times where a window of 800 names
+   its keys 1,600 times, and that growth is the cap's (§3). So one window is measured with
+   and without the scan. The change adds `two_axis_window_fill` to
+   `crates/flui-widgets/tests/perf.rs`, a table of 2,000 by 200 cells mounted into a window of
+   160 by 80 cells, and runs it in the form of `LazyChildren<K>` this record gives and in
+   one with a second buffer sorted by child. If the scan costs over 5% more instructions, the
+   change lands with the second buffer; if not, it lands without. Its body reports both
+   counts, and the scenario stays with the baseline of the form that landed, held by
+   `Baselines::hold_measured` with the cells built as its work counter.
 
 The six lazy slivers move to the form of ADR-0521 in the change that moves their family (its
 §8), which is no change of this record: §10 says what that change replaces.
@@ -1660,10 +1662,9 @@ By perf scenarios under `flui_testing::perf::Baselines`:
   `crates/flui-widgets/tests/perf.rs`, 2,000 by 20 cells and 20,000 by 200, held together by
   `Baselines::hold_scaling` with the cells built and the children laid out as their work
   counters, so the large table must do and cost what the small one does;
-- `two_axis_window_fill_small` and `two_axis_window_fill_large` in the same file, one table
-  mounted into a window of 800 cells and into one of 12,800, each held by
-  `Baselines::hold_measured`: the measurement of `resident_slot` the second change lands on
-  ("What each change builds").
+- `two_axis_window_fill` in the same file, one table mounted into a window of 12,800 cells,
+  held by `Baselines::hold_measured`: the scenario that decides between the scan of
+  `resident_slot` and a second buffer ("What each change builds").
 
 By the preflight's search for removed names, which finds none of `request_child_build`,
 `emit_retain_band`, `take_pending_child_requests`, `take_pending_retain_bands`,
