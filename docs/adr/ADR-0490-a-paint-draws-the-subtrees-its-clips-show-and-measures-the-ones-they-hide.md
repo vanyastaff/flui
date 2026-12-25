@@ -434,7 +434,7 @@ A block is a second copy of what §3 keeps, so it is read only while its source 
 | What changes | What the block does |
 |---|---|
 | The parent is laid out, or has another number of children | the blocks are of one layout generation and one count; under another they are empty |
-| A mark for paint at the parent or below it, or a reach forgotten below it (§3's table) | both pass through the parent, whose blocks then ask each child whether its kept reach stands |
+| A mark for paint at the parent or below it, or a reach forgotten below it (§3's table) | both pass through the parent, and each of its blocks then asks its children once whether their kept reaches stand: when a paint next comes to that block, which need not be the next paint of the parent |
 | The parent is painted elsewhere | the union moves with it; the sums that place it round otherwise than a child's do, so one that comes within 1/1024 of the clip, or past 2³², is looked at child by child |
 | A measure of the parent, or a paint of it that does not end | the blocks are dropped |
 | The pixel ratio, a pass that fails or unwinds | dropped with the reaches |
@@ -644,9 +644,15 @@ Tests of `flui-rendering` (`tests/paint_reach.rs` where no other file is named, 
   configuration table, which names the types drawn out of view;
 - §5: `only_a_parent_of_several_children_leaves_one_out`,
   `a_parent_under_no_clip_seals_no_run_for_a_child`;
-- §5's blocks: the unit tests of `paint/child_blocks.rs`,
-  `a_run_of_slots_is_painted_as_each_of_them_in_turn`, and the runs of
-  `a_retained_scene_is_a_fresh_one_after_random_edits` over a column of 40 subtrees;
+- §5's blocks: in `tests/hidden_blocks.rs`,
+  `a_repaint_of_a_long_column_looks_at_the_rows_of_the_blocks_in_view` (3 000 rows, by the count
+  `PipelineProbes::children_looked_at`), `a_row_that_changes_as_a_measure_of_its_column_panics_shows`,
+  `a_row_measured_with_its_column_out_of_view_shows_when_it_is_back` and
+  `a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is`; the unit tests of
+  `paint/child_blocks.rs`, `a_run_of_slots_is_painted_as_each_of_them_in_turn` and
+  `a_run_is_recorded_as_its_children_painted_in_turn`; and the runs of
+  `a_retained_scene_is_a_fresh_one_after_random_edits` over a column of 40 subtrees, painted once, twice, in
+  scopes, in part and in reverse;
 - §6 and §7: `a_hidden_repaint_boundary_is_left_out_with_its_layer`,
   `a_change_inside_a_hidden_repaint_boundary_is_painted_by_the_parent`,
   `a_boundary_left_out_at_one_place_is_placed_at_another`,

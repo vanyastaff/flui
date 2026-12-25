@@ -20,7 +20,7 @@ use flui_rendering::testing::{
 };
 use flui_rendering::traits::RenderBox;
 
-use crate::measured_children::draw_label;
+use crate::measured_children::{draw_label, drawn};
 use crate::paint_reach::{STRIP_HEIGHT, Strip, Window};
 
 /// A paint of a [`Column`].
@@ -114,7 +114,11 @@ impl Page {
             box_node(Column::new(STRIP_HEIGHT, draw)).label("column"),
             |column: TreeNode, _| column.child(box_node(strip())),
         );
-        let root = box_node(Window::new()).label("window").child(column);
+        // A window of one child paints it wherever it is; one of two measures what it hides.
+        let root = box_node(Window::new())
+            .label("window")
+            .child(column)
+            .child(drawn(|_| {}));
         let (root, labels) = tree::mount(&mut owner, root);
         owner.set_root_id(Some(root));
         owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 50.0))));
@@ -173,20 +177,20 @@ impl Page {
 /// A repaint of a column of 3 000 rows looks at the rows of the blocks the window shows, wherever it
 /// is scrolled to, and a changed row out of view has its own block looked at with them.
 ///
-/// Fails against a walk that asks each child: 3 001 of them.
+/// Fails against a walk that asks each child: 3 002 of them.
 pub(crate) fn a_repaint_of_a_long_column_looks_at_the_rows_of_the_blocks_in_view() {
     let mut page = Page::new(3000, paint_rows);
-    assert_eq!(page.frame(), (vec![0.0, 20.0, 40.0], 3001), "each is new");
+    assert_eq!(page.frame(), (vec![0.0, 20.0, 40.0], 3002), "each is new");
     page.owner.mark_needs_paint(page.window);
-    // The column itself is one of them.
-    assert_eq!(page.frame(), (vec![0.0, 20.0, 40.0], 1 + 16));
+    // The two children of the window are among them.
+    assert_eq!(page.frame(), (vec![0.0, 20.0, 40.0], 2 + 16));
     page.sink(2000, 5.0);
-    assert_eq!(page.frame(), (vec![0.0, 20.0, 40.0], 1 + 16 + 16));
+    assert_eq!(page.frame(), (vec![0.0, 20.0, 40.0], 2 + 16 + 16));
     page.scroll(20_010.0);
-    assert_eq!(page.frame(), (vec![-10.0, 10.0, 30.0], 1 + 16));
+    assert_eq!(page.frame(), (vec![-10.0, 10.0, 30.0], 2 + 16));
     // Rows 1 007 and 1 008 are of two blocks.
     page.scroll(20_150.0);
-    assert_eq!(page.frame(), (vec![-10.0, 10.0, 30.0], 1 + 16 + 16));
+    assert_eq!(page.frame(), (vec![-10.0, 10.0, 30.0], 2 + 16 + 16));
 }
 
 /// A row that starts to reach the window in the frame its column leaves it shows, though a measure of
@@ -215,6 +219,21 @@ pub(crate) fn a_row_that_changes_as_a_measure_of_its_column_panics_shows() {
     assert!(page.owner.take_paint_panics().panics.is_empty());
     page.sink(20, 1_615.0);
     assert_eq!(page.frame().0, [15.0]);
+}
+
+/// A row whose reach a measure of its column learned anew, while the column was out of view, shows once
+/// the column is back.
+///
+/// Fails against blocks that outlive a measure: each row holds a reach, and the block the union of the
+/// ones before.
+pub(crate) fn a_row_measured_with_its_column_out_of_view_shows_when_it_is_back() {
+    let mut page = Page::new(40, paint_rows);
+    let _ = page.frame();
+    page.scroll(2_000.0);
+    page.sink(20, -390.0);
+    assert_eq!(page.frame().0, [0.0; 0]);
+    page.scroll(0.0);
+    assert_eq!(page.frame().0, [0.0, 20.0, 40.0, 10.0]);
 }
 
 /// A row that changed while its column did not paint it is looked at once the column does again, though

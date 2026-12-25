@@ -188,6 +188,7 @@ fn paint_matrix() {
         ("measured_children::a_hidden_row_with_an_invisible_child_is_measured", crate::measured_children::a_hidden_row_with_an_invisible_child_is_measured),
         ("measured_children::a_row_that_draws_by_where_it_is_is_painted_wherever_that_is", crate::measured_children::a_row_that_draws_by_where_it_is_is_painted_wherever_that_is),
         ("measured_children::a_reach_measured_among_siblings_is_forgotten_by_a_measure_as_an_only_child", crate::measured_children::a_reach_measured_among_siblings_is_forgotten_by_a_measure_as_an_only_child),
+        ("hidden_blocks::a_row_measured_with_its_column_out_of_view_shows_when_it_is_back", crate::hidden_blocks::a_row_measured_with_its_column_out_of_view_shows_when_it_is_back),
         ("hidden_blocks::a_repaint_of_a_long_column_looks_at_the_rows_of_the_blocks_in_view", crate::hidden_blocks::a_repaint_of_a_long_column_looks_at_the_rows_of_the_blocks_in_view),
         ("hidden_blocks::a_row_that_changes_as_a_measure_of_its_column_panics_shows", crate::hidden_blocks::a_row_that_changes_as_a_measure_of_its_column_panics_shows),
         ("hidden_blocks::a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is", crate::hidden_blocks::a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is),
