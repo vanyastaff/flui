@@ -346,6 +346,9 @@ type Draw<'a> = &'a dyn Fn(&mut Canvas);
 /// A program writes what the content under it shows and no pixel past a clip
 /// inside the filter, for each way a draw is recorded, so the partial frame
 /// that changes the program leaves none of the pixels the one before it wrote.
+///
+/// Red-check: answer what a backdrop filter reads with what it writes in `item_bounds`, or an
+/// opacity layer's `bounds` for its `content`.
 #[test]
 fn a_program_filter_draws_inside_the_clips_under_it() {
     const BOX: Rect<f64> = Rect::from_ltrb(30.0, 30.0, 42.0, 42.0);
@@ -376,7 +379,13 @@ fn a_program_filter_draws_inside_the_clips_under_it() {
         RRect::from_rect_circular(INNER, 1.0),
         Clip::AntiAlias,
     ));
-    let cases: [(&str, Vec<Effect>, Draw<'_>); 6] = [
+    let frosted = |tile_mode, shown| {
+        let sigma = FilterLength::new(2.0);
+        let blur = ImageFilter::blur_with_tile_mode(sigma, sigma, tile_mode);
+        Effect::from(BackdropFilterLayer::new(blur, BlendMode::SrcOver, shown))
+    };
+    let panel: Draw<'_> = &|canvas| canvas.draw_rect(INNER, &filled);
+    let cases: [(&str, Vec<Effect>, Draw<'_>); 11] = [
         ("a box", vec![hard.clone()], boxed),
         (
             "a box mixed with a copy of the backdrop",
@@ -386,7 +395,7 @@ fn a_program_filter_draws_inside_the_clips_under_it() {
         ("a path's shadow", vec![hard.clone()], &|canvas| {
             canvas.draw_shadow(&triangle, Color::BLACK, 4.0);
         }),
-        ("a translucent group", vec![hard], &|canvas| {
+        ("a translucent group", vec![hard.clone()], &|canvas| {
             canvas.save_layer_opacity(None, 0.5);
             canvas.draw_rect(BOX, &filled);
             canvas.draw_rect(BOX, &filled);
@@ -408,6 +417,38 @@ fn a_program_filter_draws_inside_the_clips_under_it() {
                 Effect::from(ColorFilterLayer::new(ColorFilter::linear_to_srgb_gamma())),
             ],
             boxed,
+        ),
+        (
+            "a backdrop blur, which reads more than it writes",
+            vec![frosted(TileMode::Clamp, INNER)],
+            panel,
+        ),
+        (
+            "a backdrop blur that reads all there is",
+            vec![frosted(TileMode::Mirror, INNER)],
+            panel,
+        ),
+        (
+            "a backdrop blur a clip cuts",
+            vec![hard.clone(), frosted(TileMode::Clamp, BOX)],
+            boxed,
+        ),
+        (
+            "a backdrop blur a clip cuts inside a translucent group",
+            vec![
+                Effect::from(OpacityLayer::new(0.5)),
+                hard,
+                frosted(TileMode::Clamp, BOX),
+            ],
+            boxed,
+        ),
+        (
+            "a backdrop blur in a translucent group",
+            vec![
+                Effect::from(OpacityLayer::new(0.5)),
+                frosted(TileMode::Clamp, INNER),
+            ],
+            panel,
         ),
     ];
     for (case, effects, draw) in cases {
@@ -454,6 +495,135 @@ fn a_program_filter_draws_inside_the_clips_under_it() {
             blue, shown,
             "{case}: the program writes the pixels the clip shows"
         );
+    }
+}
+
+/// A program's `uv` spans what is drawn under it: a backdrop filter there counts with the box it
+/// writes, not with the wider one it reads.
+///
+/// Red-check: join `backdrop_reads` of the item to what `item_bounds` answers of a backdrop's
+/// shape (`Reach::Geometry`).
+#[test]
+fn a_programs_uv_spans_the_panel_of_a_backdrop_filter() {
+    const PANEL: Rect<f64> = Rect::from_ltrb(24.0, 28.0, 56.0, 44.0);
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let program = FragmentProgram::try_new(
+        "uv",
+        "fn flui_fragment(_at: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(uv, 1.0, 1.0);
+        }",
+        0,
+    )
+    .expect("a valid program");
+    let program = ImageFilter::try_program(program.shader(), 0.0, 0.0).expect("no reach");
+    let mut page = Page::new(&image(program.clone()), Matrix4::IDENTITY);
+    let pixels = {
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(PANEL, &Paint::fill(Color::GREEN));
+        page.apply(|parts, writer| {
+            let version = writer.next_content_version().expect("a content version");
+            let chunk = Arc::new(Chunk::new(RenderId::new(9), 0, version, canvas.finish()));
+            let mut content = BoundaryContent::builder();
+            let frosted = BackdropFilterLayer::new(
+                ImageFilter::blur(FilterLength::new(4.0)),
+                BlendMode::SrcOver,
+                PANEL,
+            );
+            content.push_effect(image(program), RenderId::new(2), 0);
+            content.push_effect(Effect::from(frosted), RenderId::new(2), 1);
+            content.chunk(chunk);
+            content.pop_effect();
+            content.pop_effect();
+            writer.push(SceneOp::Publish {
+                node: parts.filtered,
+                content: Arc::new(content.finish()),
+            });
+        });
+        let mut whole = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        page.draw(&mut whole, full());
+        whole.read_rgba().expect("readback")
+    };
+    for (x, y) in [(24, 28), (40, 36), (55, 43)] {
+        let at = ((y * SIDE + x) * 4) as usize;
+        let uv = [
+            (f64::from(x) + 0.5 - PANEL.left()) / PANEL.width(),
+            (f64::from(y) + 0.5 - PANEL.top()) / PANEL.height(),
+        ];
+        for (channel, uv) in pixels[at..at + 2].iter().zip(uv) {
+            let expected = uv * 255.0;
+            assert!(
+                (f64::from(*channel) - expected).abs() <= 1.0,
+                "({x}, {y}): {channel}, expected {expected:.1}"
+            );
+        }
+    }
+}
+
+/// A backdrop filter reads as far around its panel in a group of a group as in one: past the panel
+/// there is nothing in the group, and the blur fades into it.
+///
+/// Red-check: leave the arm of `DrawItem::OpacityLayer` out of `backdrop_reads`, and the outer
+/// target ends at the panel.
+#[test]
+fn a_backdrop_filter_reads_past_its_panel_however_deep_its_group_is() {
+    const PANEL: Rect<f64> = Rect::from_ltrb(24.0, 28.0, 56.0, 44.0);
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let faded = |opacity| Effect::from(OpacityLayer::new(opacity));
+    let gray = || image(ImageFilter::matrix(ColorMatrix::grayscale()));
+    for tile_mode in [TileMode::Clamp, TileMode::Decal, TileMode::Mirror] {
+        let frame = |effects: Vec<Effect>| {
+            let mut page = Page::new(&gray(), Matrix4::IDENTITY);
+            page.apply(|parts, writer| {
+                let mut chunk = |id, color| {
+                    let version = writer.next_content_version().expect("a content version");
+                    let mut canvas = Canvas::new();
+                    canvas.draw_rect(PANEL, &Paint::fill(color));
+                    Arc::new(Chunk::new(RenderId::new(id), 0, version, canvas.finish()))
+                };
+                let under = chunk(9, Color::RED);
+                let over = chunk(10, Color::TRANSPARENT);
+                let sigma = FilterLength::new(4.0);
+                let blur = ImageFilter::blur_with_tile_mode(sigma, sigma, tile_mode);
+                let frosted = BackdropFilterLayer::new(blur, BlendMode::Src, PANEL);
+                let mut content = BoundaryContent::builder();
+                for (ordinal, effect) in (0..).zip(&effects) {
+                    content.push_effect(effect.clone(), RenderId::new(2), ordinal);
+                }
+                content.chunk(under);
+                content.push_effect(Effect::from(frosted), RenderId::new(2), 7);
+                content.chunk(over);
+                for _ in 0..=effects.len() {
+                    content.pop_effect();
+                }
+                writer.push(SceneOp::Publish {
+                    node: parts.filtered,
+                    content: Arc::new(content.finish()),
+                });
+            });
+            let mut whole = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+            page.draw(&mut whole, full());
+            whole.read_rgba().expect("readback")
+        };
+        for (case, [one, two]) in [
+            (
+                "a group in a group",
+                [vec![faded(0.25)], vec![faded(0.5), faded(0.5)]],
+            ),
+            (
+                "a group in a filter",
+                [vec![faded(0.5), gray()], vec![gray(), faded(0.5)]],
+            ),
+        ] {
+            let differs = differing(&frame(one), &frame(two), 3);
+            assert!(
+                differs.is_empty(),
+                "{case}, {tile_mode:?}: other pixels at {differs:?}"
+            );
+        }
     }
 }
 

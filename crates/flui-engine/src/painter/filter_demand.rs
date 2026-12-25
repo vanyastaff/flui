@@ -37,6 +37,13 @@ impl FilterDemand {
         Some(Self { shown, ..self })
     }
 
+    /// Whether the transforms alone put any of the viewport inside `rect`.
+    pub(super) fn asks_for(&self, rect: Rect<f64>) -> bool {
+        self.core
+            .intersect(&rect)
+            .is_some_and(|both| !both.is_empty())
+    }
+
     /// It and `rect`, which its input tiles whatever is asked for.
     pub(super) fn with(self, rect: Rect<f64>) -> Self {
         Self {

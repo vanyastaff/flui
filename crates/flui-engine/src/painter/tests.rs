@@ -16,6 +16,7 @@ mod command_transform;
 mod debug_groups;
 mod elliptical_corners;
 mod external_surface;
+mod far_content;
 mod frame_graph;
 mod glyph_coverage;
 mod glyph_page_growth;
@@ -39,6 +40,7 @@ mod solid_shader;
 mod textured_vertices;
 mod thin_early_z;
 mod vertex_alpha;
+mod vertex_shaders;
 
 static SHARED_TEST_DEVICE: std::sync::OnceLock<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> =
     std::sync::OnceLock::new();

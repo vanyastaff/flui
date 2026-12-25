@@ -5,10 +5,12 @@
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_layer::{Layer, LayerTree, OffsetLayer, PictureLayer, SceneBuilder, ShaderMaskLayer};
-use flui_painting::paint::{BlendMode, BlurStyle, MaskFilter, Paint, Path, Shader};
+use flui_painting::paint::{
+    BlendMode, BlurStyle, MaskFilter, Paint, Path, Shader, VertexBlendMode, VertexMode,
+};
 use flui_painting::styling::{Color, ColorRamp, GradientAlpha, GradientColorSpace, LinearGradient};
 use flui_painting::typography::{FontWeight, TextSpan, TextStyle};
-use flui_painting::{Canvas, FontCollection, TextContext, TextPainter};
+use flui_painting::{Canvas, FontCollection, TextContext, TextPainter, VertexMesh};
 
 use crate::headless::HeadlessRenderer;
 use crate::record::{
@@ -294,7 +296,10 @@ fn a_gradient_shows_both_colors_of_a_hard_edge() {
 
 /// A gradient of two sRGB colours stays in sRGB on a target that could show more, and is as bright
 /// under its alpha as its ramp says: Oklab's middle of blue and green has less than no red, and
-/// that of red and white more than all of it. One of a wider colour keeps its range.
+/// that of red and white more than all of it. One of a wider colour keeps its range, on a vertex mesh
+/// as in a box.
+///
+/// Red-check: hold every channel to the alpha in `include/vertex_blend.wgsl`.
 #[test]
 fn a_gradient_leaves_srgb_no_further_than_its_colors() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -308,12 +313,29 @@ fn a_gradient_leaves_srgb_no_further_than_its_colors() {
         [Color::BLUE, wide],
     ];
     for pair in pairs {
-        for alpha in [GradientAlpha::Premultiplied, GradientAlpha::Straight] {
+        let kinds = [GradientAlpha::Premultiplied, GradientAlpha::Straight];
+        for (alpha, meshed) in kinds
+            .into_iter()
+            .flat_map(|alpha| [(alpha, false), (alpha, true)])
+        {
             let ramp = ColorRamp::from(pair).in_alpha(alpha);
             let mut canvas = Canvas::new();
             let surface = Rect::from_xywh(0.0, 0.0, ACROSS, 8.0);
             canvas.draw_rect(surface, &Paint::fill(Color::WHITE));
-            canvas.draw_rect(surface, &filled(&ramp));
+            if meshed {
+                let mesh = VertexMesh::new(
+                    VertexMode::TriangleFan,
+                    [(0.0, 0.0), (ACROSS, 0.0), (ACROSS, 8.0), (0.0, 8.0)]
+                        .map(Point::from)
+                        .to_vec(),
+                    None,
+                    None,
+                    vec![0, 1, 2, 3],
+                );
+                canvas.draw_vertices(mesh, VertexBlendMode::Modulate, &filled(&ramp));
+            } else {
+                canvas.draw_rect(surface, &filled(&ramp));
+            }
             let mut scene = SceneBuilder::new();
             scene.add_picture(canvas.finish());
             let pixels = renderer
@@ -326,7 +348,7 @@ fn a_gradient_leaves_srgb_no_further_than_its_colors() {
                         // Half a step of the dither, and the rounding of a half float.
                         (shown - expected).abs() < 0.004
                     }),
-                    "{pair:?}, {alpha:?}: {pixel:?} at {x}, the ramp is {expected:?}"
+                    "{pair:?}, {alpha:?}, a mesh {meshed}: {pixel:?} at {x}, the ramp is {expected:?}"
                 );
             }
         }

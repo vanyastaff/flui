@@ -328,3 +328,30 @@ fn an_astc_block_that_breaks_the_format_decodes_to_magenta() {
         }
     }
 }
+
+/// Whether an image shows what is under it is read from its texels and its blocks, on every level.
+///
+/// Red-check: read only the first level in `Ktx2Image::is_opaque`.
+#[test]
+fn an_image_is_opaque_where_every_level_of_it_is() {
+    let solid = [9, 80, 200, 255];
+    let opaque_level = |side: usize| solid.repeat(side * side);
+    let seen_through = |side: usize| {
+        let mut level = opaque_level(side);
+        level[3] = 254;
+        level
+    };
+    let is_opaque = |format, levels: &[Vec<u8>]| {
+        let encoded = Ktx2Image::encode(format, 4, 4, levels).expect("encodes");
+        Ktx2Image::parse(&encoded).expect("parses").is_opaque()
+    };
+    let plain = Ktx2Format::Rgba8Unorm;
+    assert!(is_opaque(plain, &[opaque_level(4), opaque_level(2)]));
+    assert!(!is_opaque(plain, &[seen_through(4), opaque_level(2)]));
+    assert!(!is_opaque(plain, &[opaque_level(4), seen_through(2)]));
+
+    assert!(is_opaque(Ktx2Format::Etc2Rgba8Unorm, &[etc2_red_block()]));
+    let mut faded = etc2_red_block();
+    faded[0] = 200;
+    assert!(!is_opaque(Ktx2Format::Etc2Rgba8Unorm, &[faded]));
+}

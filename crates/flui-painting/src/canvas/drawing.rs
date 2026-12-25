@@ -336,13 +336,16 @@ impl Canvas {
 
     /// Draws `mesh`, as Flutter's `Canvas.drawVertices(vertices, blendMode, paint)`.
     ///
-    /// Where the paint's shader is an image, each fragment samples the image at
-    /// its interpolated texture coordinate (its position, where the mesh has
-    /// none) and combines it with its interpolated vertex colour by
-    /// `blend_mode`; [`VertexBlendMode::Modulate`] tints the image by the
-    /// colours. Without colours the image is drawn alone; without an image
-    /// shader the vertex colours are drawn, or the paint's colour where the mesh
-    /// has none. The paint's blend mode composites the result.
+    /// Where the paint has a shader, each fragment reads it at its interpolated
+    /// texture coordinate (its position, where the mesh has none) and combines
+    /// it with its interpolated vertex colour by `blend_mode`;
+    /// [`VertexBlendMode::Modulate`] tints the shader by the colours. A
+    /// gradient takes the coordinate as a point of the canvas, an image as one
+    /// from the corner of the mesh's bounds, each as it reads a point of any
+    /// shape, and a fragment program as its `uv`, which spans the mesh's
+    /// bounds. Without colours the shader is drawn alone; without a
+    /// shader the vertex colours are drawn, or the paint's colour where the
+    /// mesh has none. The paint's blend mode composites the result.
     ///
     /// Indices are `u32`, so one mesh may name more than 65 536 vertices; an
     /// index at or past the vertex count is refused by the engine with a typed

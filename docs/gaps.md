@@ -1328,9 +1328,17 @@ The limits of `flui-engine`, each stated where the code holds it:
 - The direction is to keep a lone radius past the far side in the analytic instances rather than to tessellate the ring: `cornerArcInset` of `shadow.wgsl` and the box field of `sdf.wgsl` already intersect the box with each corner, so what is left is to skip the normalization on the CPU (`fitted_rrect`, `fit_shadow_rrect`) and the shader's own `fit` of the inset hole for it. Two radii that overlap on a side still scale together.
 - The entry closes when a readback holds the width of such a border, and the inset shadow's edge at its inner edge, along the whole corner.
 
+### A clamped blur after another step ends a viewport away
+
+> **Environments:** all · **Who it hurts:** An application whose layer filter composes another step under a blur of `TileMode::Clamp`, over content that scrolls out of the window · **Parity:** none (the engine)
+
+- A `Clamp` blur that is the first step of a layer's filter reads a frame of its own over the nearest part of its content. One after another step, or in a chain with a step that colours transparency, shares the frame it writes, which holds the content only within twice the viewport: past that the layer draws nothing (`queue_image_filter`, `crates/flui-engine/src/painter/image_filter.rs`).
+- The step before the blur is then asked for the part of its output nearest to what shows, which a walk from the last pass to the first does not know: the demand has to be planned over the content's box as well. The entry closes when `a_clamped_blur_fills_the_viewport_however_far_its_content_is` has a row for each.
+- One limit stays: content whose nearest edge lies past 2^24 pixels from the corner of the window draws nothing, since no frame can be placed there (`filter_fb_rect`).
+
 ### Image sampling limits ADR-0457 leaves
 
-> **Environments:** all · **Who it hurts:** An application that draws a panorama, a map or a long screenshot smaller than it is, or samples one through a shader or a mesh, and one that paints a vertex mesh with a gradient · **Parity:** none (the engine)
+> **Environments:** all · **Who it hurts:** An application that draws a panorama, a map or a long screenshot smaller than it is, or samples one through a shader or a mesh · **Parity:** none (the engine)
 
 - The tiles of an image past the texture side carry one level each, so `Medium` and `High` read
   level zero there (bilinear, the cubic where the draw magnifies) and alias where the draw
@@ -1349,9 +1357,6 @@ The limits of `flui-engine`, each stated where the code holds it:
 - A small image drawn both at `Low` and at `Medium` or `High` is packed twice, on a page of one level and
   on a page of five (ADR-0501 §7), and one shown at under a thirty-second of its size aliases, as a page
   has no sixth level.
-- A vertex mesh painted with a gradient or a fragment program draws its vertex colours, or the
-  paint's colour; only an image shader is sampled at the mesh's texture coordinates, where Flutter
-  samples any shader.
 - What the sampler cannot read is walked texel by texel, four to thirty-two loads a pixel (ADR-0501
   §1): a translucent image of half floats, whose multiplication on the processor costs a first frame more
   than it gives back, and one of blocks the device samples of which one holds a translucent texel.

@@ -246,7 +246,6 @@ pub(crate) enum ShaderGeometryKind {
     Quad,
     /// Positions in the bounds (`vs_mesh`).
     Mesh,
-    /// Positions, sample points and colours (`vs_textured_mesh`); only the
-    /// image shader has the entry.
+    /// Positions, points the shader is read at and colours (`vs_textured_mesh`).
     TexturedMesh,
 }

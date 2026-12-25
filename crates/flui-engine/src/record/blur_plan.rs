@@ -124,7 +124,8 @@ impl Span {
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
         reason = "both spans lie around one blur, so what is left of their starts is a few \
-                  thousand texels, exact in f32 with its half"
+                  thousand texels, exact in f32 with its half; a source further away is one \
+                  texel past which every read is of it"
     )]
     fn onto(self, source: Self) -> (f32, f32) {
         let scale = 2.0_f64.powi(self.level as i32 - source.level as i32);

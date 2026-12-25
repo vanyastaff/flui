@@ -2417,6 +2417,26 @@ fn paint_shader_fills(canvas: &mut Canvas, at: Offset<f64>) {
     );
     canvas.draw_vertices(quad, VertexBlendMode::Modulate, &tiled);
 
+    // The same shape in two gradients, whose stops lie one after the other's.
+    for (x, end) in [(6.0, Color::GREEN), (10.0, Color::WHITE)] {
+        let ramp = Shader::linear_gradient(
+            Offset::ZERO,
+            Offset::new(0.0, 8.0),
+            [Color::RED, end],
+            TileMode::Clamp,
+        );
+        let points = [(x, 2.0), (x + 4.0, 2.0), (x + 4.0, 8.0), (x, 8.0)];
+        let mesh = VertexMesh::new(
+            VertexMode::TriangleFan,
+            points.map(|(x, y)| corner(x, y)).to_vec(),
+            Some(vec![Color::rgba(255, 255, 255, 200); 4]),
+            Some(points.map(Point::from).to_vec()),
+            vec![0, 1, 2, 3],
+        );
+        let paint = Paint::fill(Color::WHITE).with_shader(ramp);
+        canvas.draw_vertices(mesh, VertexBlendMode::Modulate, &paint);
+    }
+
     let program = FragmentProgram::try_new(
         "kept_stroke",
         "fn flui_fragment(_at: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {

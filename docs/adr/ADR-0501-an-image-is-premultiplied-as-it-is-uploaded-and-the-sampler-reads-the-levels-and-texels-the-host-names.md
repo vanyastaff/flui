@@ -291,7 +291,8 @@ pixel and every picture is still the one the walk draws.
 - `flui-engine`:
   - `the_sampler_and_the_walk_read_the_same_picture`,
     `the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other`,
-    `blocks_are_held_and_refused_once_for_a_draw_and_a_program`, `a_scale_between_two_levels_mixes_them`,
+    `blocks_are_held_once_for_a_draw_and_a_program`,
+    `blocks_nothing_reads_are_refused_once_for_a_draw_and_a_program`, `a_scale_between_two_levels_mixes_them`,
     `an_image_at_its_own_size_shows_its_texels` and
     `a_minified_crop_takes_nothing_from_its_neighbours` (`painter/tests/image_routes.rs`);
   - `subregion_sprite_and_nine_slice_clamp_with_zero_neighbor_bleed` and

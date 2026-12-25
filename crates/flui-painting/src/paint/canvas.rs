@@ -228,7 +228,7 @@ pub enum VertexMode {
 /// paint's shader sampled at the vertex's texture coordinate, the source
 /// (Flutter's `Canvas.drawVertices` blend mode, ADR-0457 §2).
 ///
-/// It lists the Porter-Duff and arithmetic modes the textured mesh pipeline
+/// It lists the Porter-Duff and arithmetic modes, which the engine
 /// evaluates per fragment; an advanced mode is not one. The paint's own
 /// [`BlendMode`](crate::paint::BlendMode) composites the result over the
 /// canvas.

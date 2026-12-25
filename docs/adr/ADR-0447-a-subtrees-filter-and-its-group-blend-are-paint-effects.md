@@ -69,7 +69,7 @@ Four effects have no producer, and the pipeline answers for them in several plac
 | `ShaderMaskLayer` masks by a shader. Nothing masks one widget by another | `crates/flui-layer/src/layer/shader_mask.rs` |
 | Each effect layer opens a saved layer of its own. A saved layer takes an alpha, a blend mode and a chain of colour filters together, or one image filter at alpha 1 and source-over | `enter_layer`, `LayerFilters` and `save_layer_with_image_filter` (`crates/flui-engine/src/painter/layer.rs`) |
 | A colour filter layer with the identity matrix opens no group. An image filter layer always opens one, whatever its value | `enter_layer`: the `ColorFilter` arm tests `is_identity`, the `ImageFilter` arm does not |
-| A group is drawn into a target cut to what it holds, inside the clip in force. One that reaches past its content takes that clip: the viewport, cut by the ancestor scissors and a partial frame's damage | `offscreen_layer_bounds` (`painter/bounds.rs`), `composite_region` (`painter/layer.rs`), `filter_desired_output` (`crates/flui-engine/src/painter/image_filter.rs`) |
+| A group is drawn into a target cut to what it holds, inside the clip in force. One that reaches past its content takes that clip: the viewport, cut by the ancestor scissors and a partial frame's damage | `offscreen_layer` (`painter/bounds.rs`), `composite_region` (`painter/layer.rs`), `filter_desired_output` (`crates/flui-engine/src/painter/image_filter.rs`) |
 | A foreground blur's sigma is device pixels whatever the transform. A backdrop blur's sigma is scaled by the transform on each axis, and a transform under which the device axes do not hold the kernel is a typed error | `push_image_filter` (`state_stack.rs`), `record::filter_chain::lower` (`crates/flui-engine/src/record/filter_chain.rs`), `quarter_turn_backdrops_match_baked_axes` |
 | The scene keeps a filter's spread as device pixels beside each stored bound, since a bound in a boundary's space cannot hold them | `Scope::kernel` (`crates/flui-layer/src/scene/geometry/scope.rs`), `device_spread` (`crates/flui-layer/src/damage/closure.rs`) |
 | A colour or image filter that colours transparent pixels has an unbounded read closure, and one such entry makes every partial frame a full one | `read_closure` and `close_over` (`closure.rs`), `direct_closures` (`crates/flui-layer/src/scene/footprint.rs`) |
@@ -682,7 +682,9 @@ at most `MAX_MORPHOLOGY_RADIUS`.
 **The tile mode decides whether a length bounds a blur.** For a blur of any other tile mode
 the engine takes the whole region asked of the filter as its output (`queue_image_filter`,
 `crates/flui-engine/src/painter/image_filter.rs`): a `Clamp` blur smears its edge pixels to the
-clips, and a `Repeat` or `Mirror` one tiles its input across them. `main`'s scene gives such a
+clips where it is the chain's first step, wherever the content lies within 2^24 pixels
+(`a_clamped_blur_fills_the_viewport_however_far_its_content_is`; [the rest](../gaps.md#a-clamped-blur-after-another-step-ends-a-viewport-away)),
+and a `Repeat` or `Mirror` one tiles its input across them. `main`'s scene gives such a
 blur an infinite growth (`kernel_reach`, `crates/flui-layer/src/damage/closure.rs`),
 while `ImageFilter::modifies_transparent_black` answers false for every blur. So a tiled blur
 has no local reach. One whose input is transparent draws nothing, so its class below is `Moved`.
@@ -945,7 +947,7 @@ where a pixel of the output reads the input at another pixel:
 
 **A group's region.** A group is one offscreen target and one composite, and the target is cut to
 what the group holds. The engine answers it from the items it recorded for the group, where the
-layer closes (`offscreen_layer_bounds`, `crates/flui-engine/src/painter/bounds.rs`):
+layer closes (`offscreen_layer`, `crates/flui-engine/src/painter/bounds.rs`):
 
 - The region is the device box of the recorded items, each cut by its scissor and rounded out to
   whole pixels, inside the clip in force. A 40 × 40 icon is drawn into a 40 × 40 target however

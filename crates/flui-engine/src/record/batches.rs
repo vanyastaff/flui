@@ -19,7 +19,7 @@
 //! gradient methods (`draw_gradient_rect`, `draw_sweep_gradient_rect`) and
 //! `draw_box_shadow`. Each takes `(&mut RecordTarget, &GpuStateStack, ...)`
 //! through the same seam. `draw_path` owns the tessellation-cache hit and miss
-//! logic; `draw_vertices` owns the per-vertex colour and uv assembly and the
+//! logic; `draw_vertices` (`vertices.rs`) owns the per-vertex colour and uv assembly and the
 //! expansion of a strip or a fan into its triangle list.
 //!
 //! # Invariants
@@ -73,6 +73,7 @@ mod rings;
 mod shader_fills;
 mod shapes;
 mod text;
+mod vertices;
 
 /// Pool of pre-allocated `DrawSegment` arenas and `PathShadowOp` vertex/index
 /// buffers recycled across flushes and frames with zero heap allocations.

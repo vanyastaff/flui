@@ -1340,7 +1340,7 @@ impl TextureCache {
             });
 
             let block_bytes = ktx2.format().block_bytes();
-            let alpha = TexelAlpha::uploaded(ktx2.is_opaque(), premultiplied);
+            let alpha = TexelAlpha::uploaded(ktx2.is_opaque(), premultiplied && (bw, bh) == (1, 1));
             let mut total_bytes = 0usize;
             for (mip_idx, level) in levels.iter().enumerate() {
                 let phys_w = level.width().div_ceil(bw) * bw;

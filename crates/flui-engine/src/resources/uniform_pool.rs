@@ -40,6 +40,10 @@ pub(crate) const CLIP_UNIFORM_BYTES: u64 = 96;
 /// `pipelines::fragment_program` lays out and asserts.
 pub(crate) const IMAGE_FILL_UNIFORM_BYTES: u64 = 240;
 
+/// Size in bytes of `MeshGradient` (`mesh_gradient.wgsl`), which
+/// `pipelines::fragment_program` lays out and asserts.
+pub(crate) const MESH_GRADIENT_UNIFORM_BYTES: u64 = 208;
+
 /// Size in bytes of `FragmentProgramHost` (`fragment_program_host.wgsl`), which
 /// `pipelines::fragment_program` lays out and asserts.
 pub(crate) const PROGRAM_HOST_UNIFORM_BYTES: u64 = 4576;
@@ -107,6 +111,8 @@ pub(crate) enum RingBlock {
     TessellatedClip,
     /// A fill of an image shader, `ImageShaderUniforms`.
     ImageFill,
+    /// A mesh in a gradient, `MeshGradient`.
+    MeshGradient,
     /// A draw of a fragment program, `FragmentProgramHost`, of which a draw
     /// writes the rows its program has.
     ProgramHost,
@@ -115,7 +121,7 @@ pub(crate) enum RingBlock {
 }
 
 impl RingBlock {
-    const COUNT: usize = 5;
+    const COUNT: usize = 6;
 
     /// The bytes the shader declares, which the binding covers.
     const fn size(self) -> u64 {
@@ -123,6 +129,7 @@ impl RingBlock {
             Self::ClipTable => CLIP_TABLE_UNIFORM_BYTES,
             Self::TessellatedClip => CLIP_UNIFORM_BYTES,
             Self::ImageFill => IMAGE_FILL_UNIFORM_BYTES,
+            Self::MeshGradient => MESH_GRADIENT_UNIFORM_BYTES,
             Self::ProgramHost => PROGRAM_HOST_UNIFORM_BYTES,
             Self::BackgroundClear => std::mem::size_of::<[f32; 4]>() as u64,
         }
@@ -133,6 +140,7 @@ impl RingBlock {
             Self::ClipTable => "Dynamic Segment Clip Table Bind Group",
             Self::TessellatedClip => "Dynamic Tessellated Clip Bind Group",
             Self::ImageFill => "Dynamic Image Fill Bind Group",
+            Self::MeshGradient => "Dynamic Mesh Gradient Bind Group",
             Self::ProgramHost => "Dynamic Program Host Bind Group",
             Self::BackgroundClear => "Dynamic Background Clear Bind Group",
         }

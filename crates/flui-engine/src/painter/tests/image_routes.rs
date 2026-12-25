@@ -333,12 +333,11 @@ fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
 }
 
 /// Blocks no upload multiplies are held once whoever reads them: a draw or a shader that takes the
-/// texels as they are given. An image that does not decode is refused once for both.
+/// texels as they are given.
 ///
-/// Red-check: answer the key itself in `TextureKey::entry`, or keep a refusal under the key of the
-/// draw, and a second texture or refusal is counted.
+/// Red-check: answer the key itself in `TextureKey::entry`, and a second texture is counted.
 #[test]
-fn blocks_are_held_and_refused_once_for_a_draw_and_a_program() {
+fn blocks_are_held_once_for_a_draw_and_a_program() {
     use crate::tests::support::{BC1_BLACK, two_level_ktx2};
 
     let mut cache = cache_with(wgpu::Features::TEXTURE_COMPRESSION_BC);
@@ -357,12 +356,18 @@ fn blocks_are_held_and_refused_once_for_a_draw_and_a_program() {
         loaded
     });
     assert_eq!(drawn, given);
+}
 
-    // Blocks of a format the device does not sample and, without its feature, nothing decodes.
-    if Ktx2Format::Astc4x4RgbaUnorm.supports_cpu_decode() {
-        return;
-    }
-    let refused = two_level_ktx2(Ktx2Format::Astc4x4RgbaUnorm, &[0; 16]);
+/// Blocks the device does not sample and nothing here decodes are refused once for whoever reads
+/// them.
+///
+/// Red-check: keep a refusal under the key of the draw, and a second one is counted.
+#[cfg(not(feature = "ktx2-software-decode"))]
+#[test]
+fn blocks_nothing_reads_are_refused_once_for_a_draw_and_a_program() {
+    let mut cache = cache_with(wgpu::Features::TEXTURE_COMPRESSION_BC);
+    let mut ledger = MemoryLedger::default();
+    let refused = crate::tests::support::two_level_ktx2(Ktx2Format::Astc4x4RgbaUnorm, &[0; 16]);
     for key in [
         TextureKey::drawn(&refused, true),
         TextureKey::as_given(&refused, true),

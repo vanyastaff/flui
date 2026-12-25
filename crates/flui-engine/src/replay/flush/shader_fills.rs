@@ -30,14 +30,15 @@ use crate::{
     pipelines::{
         fragment_program::{
             FillOutput, FragmentProgramHostUniforms, ImageShaderFlags, ImageShaderUniforms,
-            ProgramGeometry, ProgramUse, tile_code,
+            MeshGradientUniforms, ProgramGeometry, ProgramUse, VertexBlendFactors, tile_code,
         },
         samplers::Tiling,
         textures::texture_bind_group,
     },
     record::{
         command_ir::{
-            DrawRun, DrawSegment, RecordedRun, ShaderFill, ShaderFillGeometry, ShaderFillPaint,
+            DrawRun, DrawSegment, MeshGradient, RecordedRun, ShaderFill, ShaderFillGeometry,
+            ShaderFillPaint,
         },
         ink::Reach,
         stage_geometry::invert_3x3_affine,
@@ -113,15 +114,11 @@ fn pipeline_of<'p>(
         ShaderFillPaint::Image(_) => {
             return Ok(pipelines.image_shader(gpu, output, geometry, stroke_depth));
         }
+        ShaderFillPaint::Gradient(_) => return Ok(pipelines.mesh_gradient(gpu, output)),
         ShaderFillPaint::Program { shader, .. } => (shader.program(), ProgramUse::Paint),
         ShaderFillPaint::Mask(shader) => (shader.program(), ProgramUse::Mask),
     };
-    let geometry = ProgramGeometry::from_kind(geometry, stroke_depth).ok_or_else(|| {
-        Error::InvalidFragmentShader {
-            label: program.label().to_owned(),
-            reason: "a fragment program draws no textured mesh".to_owned(),
-        }
-    })?;
+    let geometry = ProgramGeometry::from_kind(geometry, stroke_depth);
     pipelines.fragment_program(gpu, program, output, geometry, program_use)
 }
 
@@ -135,6 +132,7 @@ impl GpuReplay {
     pub(super) fn prepare_shader_fills(
         &mut self,
         segment: &DrawSegment,
+        (stops, base_stop): (Option<&wgpu::BindGroup>, u32),
         ctx: &mut ReplayContext<'_>,
     ) -> Result<Vec<PreparedFill>> {
         let mut prepared = std::mem::take(&mut self.shader_fills);
@@ -153,6 +151,11 @@ impl GpuReplay {
             }
             let bound = match &fill.paint {
                 ShaderFillPaint::Image(shader) => self.prepare_image_fill(fill, shader, ctx)?,
+                ShaderFillPaint::Gradient(gradient) => {
+                    let stops = stops.expect("BUG: the segment of a gradient has stops");
+                    let block = prepare_mesh_gradient(fill, gradient, base_stop, ctx);
+                    Some((stops.clone(), block))
+                }
                 ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask(shader) => {
                     self.prepare_program_fill(fill, shader, ctx)?
                 }
@@ -198,10 +201,11 @@ impl GpuReplay {
         let (_, pipelines) = ctx.pipelines.fragment_programs_on(ctx.device);
 
         let (inv_row0, inv_row1) = invert_3x3_affine(shader.transform);
+        let (corner_radii, product) = corners_or_factors(fill);
         let [x, y] = fill.translate;
         let uniforms = ImageShaderUniforms {
             bounds: fill.bounds,
-            corner_radii: fill.corner_radii,
+            corner_radii,
             corner_radii_y: fill.corner_radii_y,
             transform: fill.transform,
             transform_translate: [x, y, 0.0, 0.0],
@@ -211,7 +215,7 @@ impl GpuReplay {
                 image.width() as f32,
                 image.height() as f32,
                 fill.opacity,
-                0.0,
+                product,
             ],
             flags: [
                 tile_code(shader.tile_mode_x),
@@ -224,14 +228,8 @@ impl GpuReplay {
                     nearest: quality == Some(FilterQuality::None),
                     straight: loaded.route == TexelRoute::Walked,
                     ranged: loaded.range.is_some(),
-                    mesh: !matches!(fill.geometry, ShaderFillGeometry::Box),
                     bicubic: quality == Some(FilterQuality::High),
-                    vertex_blend: match fill.geometry {
-                        ShaderFillGeometry::TexturedMesh { blend, .. } => {
-                            blend.map(|blend| crate::shaders::blend_mode_number(blend.blend_mode()))
-                        }
-                        ShaderFillGeometry::Box | ShaderFillGeometry::Mesh(_) => None,
-                    },
+                    vertex_colors: fill.geometry.vertex_blend().is_some(),
                 }
                 .bits(),
             ],
@@ -286,17 +284,17 @@ impl GpuReplay {
         let [x, y] = fill.translate;
         let mut host = FragmentProgramHostUniforms::of(shader, used);
         host.bounds = fill.bounds;
-        host.corner_radii = fill.corner_radii;
+        (host.corner_radii, host.paint_meta[1]) = corners_or_factors(fill);
         host.corner_radii_y = fill.corner_radii_y;
         host.transform = fill.transform;
         host.transform_translate = [x, y, 0.0, 0.0];
         host.uv_box = match fill.paint {
             ShaderFillPaint::Program { uv_box, .. } => uv_box,
-            ShaderFillPaint::Mask(_) | ShaderFillPaint::Image(_) => {
+            ShaderFillPaint::Mask(_) | ShaderFillPaint::Image(_) | ShaderFillPaint::Gradient(_) => {
                 [0.0, 0.0, fill.bounds[2], fill.bounds[3]]
             }
         };
-        host.paint_meta = [fill.opacity, 0.0, 0.0, 0.0];
+        host.paint_meta[0] = fill.opacity;
         host.clip = fill.clip;
         host.slots = images.uniforms();
         let block = ctx.resources.uniform_pool_mut().alloc_block(
@@ -642,6 +640,52 @@ impl GpuReplay {
         ctx.resources.layer_texture_pool_mut().release(layer);
         blended
     }
+}
+
+/// The corners of the box `fill` covers and nothing, or of a vertex mesh, which has none, how its
+/// vertex colours are combined.
+fn corners_or_factors(fill: &ShaderFill) -> ([f32; 4], f32) {
+    match &fill.geometry {
+        ShaderFillGeometry::TexturedMesh { blend, .. } => {
+            let combined = VertexBlendFactors::of(*blend);
+            (combined.factors, combined.product)
+        }
+        ShaderFillGeometry::Box | ShaderFillGeometry::Mesh(_) => (fill.corner_radii, 0.0),
+    }
+}
+
+/// The block of a fill of `gradient`, whose segment's stops stand after `base_stop` others.
+fn prepare_mesh_gradient(
+    fill: &ShaderFill,
+    gradient: &MeshGradient,
+    base_stop: u32,
+    ctx: &mut ReplayContext<'_>,
+) -> DynamicUniformBinding {
+    let [x, y] = fill.translate;
+    let [_, _, width, height] = fill.bounds;
+    let [box_width, box_height] = gradient.box_size;
+    let combined = VertexBlendFactors::of(fill.geometry.vertex_blend());
+    let uniforms = MeshGradientUniforms {
+        transform: fill.transform,
+        placed: [x, y, width, height],
+        ramp: [
+            gradient.flags,
+            gradient.stop_count,
+            base_stop + gradient.first_stop,
+            0,
+        ],
+        box_and_opacity: [box_width, box_height, fill.opacity, combined.product],
+        geometry: gradient.geometry,
+        focal: gradient.focal,
+        vertex_factors: combined.factors,
+        clip: fill.clip,
+    };
+    let (_, pipelines) = ctx.pipelines.fragment_programs_on(ctx.device);
+    ctx.resources.uniform_pool_mut().alloc_block(
+        RingBlock::MeshGradient,
+        bytemuck::bytes_of(&uniforms),
+        &pipelines.mesh_gradient_block,
+    )
 }
 
 /// The image of `key` on the device; `None` where it cannot be one texture there, which the

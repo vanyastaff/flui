@@ -3,7 +3,7 @@
 use std::{num::NonZeroU64, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
-use flui_painting::paint::{BlendMode, FragmentProgram, FragmentShader, TileMode};
+use flui_painting::paint::{BlendMode, FragmentProgram, FragmentShader, TileMode, VertexBlendMode};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::{SmallVec, smallvec};
 
@@ -24,7 +24,9 @@ use crate::device::{
 use crate::error::Error;
 use crate::error::Result;
 use crate::record::{clip_slot::ClipSlot, command_ir::TexturedMeshVertex};
-use crate::resources::uniform_pool::{IMAGE_FILL_UNIFORM_BYTES, PROGRAM_HOST_UNIFORM_BYTES};
+use crate::resources::uniform_pool::{
+    IMAGE_FILL_UNIFORM_BYTES, MESH_GRADIENT_UNIFORM_BYTES, PROGRAM_HOST_UNIFORM_BYTES,
+};
 use crate::shaders::keys::ShaderGeometryKind;
 
 /// GPU uniform block matching `ImageShaderUniforms` in `image_shader.wgsl` (240 bytes).
@@ -32,6 +34,7 @@ use crate::shaders::keys::ShaderGeometryKind;
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct ImageShaderUniforms {
     pub(crate) bounds: [f32; 4],
+    /// The corners of a box, or of a vertex mesh [`VertexBlendFactors::factors`].
     pub(crate) corner_radii: [f32; 4],
     pub(crate) corner_radii_y: [f32; 4],
     pub(crate) transform: [f32; 4],
@@ -50,8 +53,66 @@ const _: () = assert!(
     std::mem::size_of::<FragmentProgramHostUniforms>() as u64 == PROGRAM_HOST_UNIFORM_BYTES
 );
 
+/// GPU uniform block matching `MeshGradient` in `mesh_gradient.wgsl` (208 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct MeshGradientUniforms {
+    pub(crate) transform: [f32; 4],
+    /// Where the origin of the mesh's bounds lands, and their size.
+    pub(crate) placed: [f32; 4],
+    /// The flags, the stop count and the first stop among those of the frame.
+    pub(crate) ramp: [u32; 4],
+    /// `[box width, box height, opacity, product]`.
+    pub(crate) box_and_opacity: [f32; 4],
+    pub(crate) geometry: [f32; 4],
+    pub(crate) focal: [f32; 4],
+    pub(crate) vertex_factors: [f32; 4],
+    pub(crate) clip: ClipSlot,
+}
+
+const _: () =
+    assert!(std::mem::size_of::<MeshGradientUniforms>() as u64 == MESH_GRADIENT_UNIFORM_BYTES);
+
+/// How `blendVertexColor` (`include/vertex_blend.wgsl`) weighs what a mesh's paint is at a pixel,
+/// `s`, and its vertex colour, `d`: each Porter-Duff mode is
+/// `s * (a + b * d.a) + d * (c + e * s.a)`, and `Modulate` their product.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VertexBlendFactors {
+    /// `[a, b, c, e]`.
+    pub(crate) factors: [f32; 4],
+    pub(crate) product: f32,
+}
+
+impl VertexBlendFactors {
+    /// The factors of `mode`, and of the paint alone for a mesh without colours.
+    pub(crate) const fn of(mode: Option<VertexBlendMode>) -> Self {
+        use VertexBlendMode as Mode;
+        let factors = match mode {
+            Some(Mode::Clear | Mode::Modulate) => [0.0, 0.0, 0.0, 0.0],
+            None | Some(Mode::Src) => [1.0, 0.0, 0.0, 0.0],
+            Some(Mode::Dst) => [0.0, 0.0, 1.0, 0.0],
+            Some(Mode::SrcOver) => [1.0, 0.0, 1.0, -1.0],
+            Some(Mode::DstOver) => [1.0, -1.0, 1.0, 0.0],
+            Some(Mode::SrcIn) => [0.0, 1.0, 0.0, 0.0],
+            Some(Mode::DstIn) => [0.0, 0.0, 0.0, 1.0],
+            Some(Mode::SrcOut) => [1.0, -1.0, 0.0, 0.0],
+            Some(Mode::DstOut) => [0.0, 0.0, 1.0, -1.0],
+            Some(Mode::SrcAtop) => [0.0, 1.0, 1.0, -1.0],
+            Some(Mode::DstAtop) => [1.0, -1.0, 0.0, 1.0],
+            Some(Mode::Xor) => [1.0, -1.0, 1.0, -1.0],
+            Some(Mode::Plus) => [1.0, 0.0, 1.0, 0.0],
+        };
+        let product = if matches!(mode, Some(Mode::Modulate)) {
+            1.0
+        } else {
+            0.0
+        };
+        Self { factors, product }
+    }
+}
+
 /// What `ImageShaderUniforms::flags[3]` tells `image_shader.wgsl`, packed by
-/// [`Self::bits`] into the `FLAG_*` bits and the `VERTEX_BLEND_SHIFT` field the
+/// [`Self::bits`] into the `FLAG_*` bits the
 /// shader declares (`image_shader_flags_are_the_shaders`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ImageShaderFlags {
@@ -60,8 +121,6 @@ pub(crate) struct ImageShaderFlags {
     pub(crate) mip_levels: u32,
     /// `FilterQuality::None` (`FLAG_NEAREST`).
     pub(crate) nearest: bool,
-    /// A mesh's triangles are the coverage (`FLAG_MESH`).
-    pub(crate) mesh: bool,
     /// `FilterQuality::High`: the cubic where the draw magnifies
     /// (`FLAG_BICUBIC`).
     pub(crate) bicubic: bool,
@@ -69,33 +128,27 @@ pub(crate) struct ImageShaderFlags {
     pub(crate) straight: bool,
     /// The image has a range (`FLAG_RANGED`).
     pub(crate) ranged: bool,
-    /// The `blend_mode_number` vertex colours combine with the sample by
-    /// (`FLAG_VERTEX_COLORS`, the number in bits 8 to 15).
-    pub(crate) vertex_blend: Option<u32>,
+    /// The vertex colours combine with the sample (`FLAG_VERTEX_COLORS`).
+    pub(crate) vertex_colors: bool,
 }
 
 impl ImageShaderFlags {
     const NEAREST: u32 = 1;
-    const MESH: u32 = 2;
-    const VERTEX_COLORS: u32 = 4;
-    const BICUBIC: u32 = 8;
-    const STRAIGHT: u32 = 16;
-    const RANGED: u32 = 32;
-    const VERTEX_BLEND_SHIFT: u32 = 8;
+    const VERTEX_COLORS: u32 = 2;
+    const BICUBIC: u32 = 4;
+    const STRAIGHT: u32 = 8;
+    const RANGED: u32 = 16;
     const MIP_LEVELS_SHIFT: u32 = 16;
 
     /// The packed bits.
     pub(crate) fn bits(self) -> u32 {
         let flag = |set: bool, bit: u32| if set { bit } else { 0 };
         flag(self.nearest, Self::NEAREST)
-            | flag(self.mesh, Self::MESH)
             | flag(self.bicubic, Self::BICUBIC)
             | flag(self.straight, Self::STRAIGHT)
             | flag(self.ranged, Self::RANGED)
+            | flag(self.vertex_colors, Self::VERTEX_COLORS)
             | (self.mip_levels << Self::MIP_LEVELS_SHIFT)
-            | self.vertex_blend.map_or(0, |number| {
-                Self::VERTEX_COLORS | (number << Self::VERTEX_BLEND_SHIFT)
-            })
     }
 }
 
@@ -134,6 +187,7 @@ impl FragmentProgramSlot {
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct FragmentProgramHostUniforms {
     pub(crate) bounds: [f32; 4],
+    /// The corners of a box, or of a vertex mesh [`VertexBlendFactors::factors`].
     pub(crate) corner_radii: [f32; 4],
     pub(crate) corner_radii_y: [f32; 4],
     pub(crate) transform: [f32; 4],
@@ -216,8 +270,8 @@ const MESH_VERTEX_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>] =
         attributes: &wgpu::vertex_attr_array![0 => Float32x2],
     })];
 
-/// A [`TexturedMeshVertex`]: its unit position, the point the image is
-/// sampled at and its colour.
+/// A [`TexturedMeshVertex`]: its unit position, the point the shader is
+/// read at and its colour.
 const TEXTURED_MESH_VERTEX_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>] =
     &[Some(wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<TexturedMeshVertex>() as wgpu::BufferAddress,
@@ -225,8 +279,7 @@ const TEXTURED_MESH_VERTEX_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>]
         attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
     })];
 
-/// What a fragment program's pipeline draws: a program has no textured-mesh
-/// entry, so a textured mesh samples an image shader only.
+/// What a fragment program's pipeline draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ProgramGeometry {
     /// Six vertices of the bounds (`vs_main`), depth-free.
@@ -236,6 +289,9 @@ pub(crate) enum ProgramGeometry {
     /// Stroked positions in the bounds (`vs_mesh`), with single-coverage
     /// `Depth16Unorm` (`Greater`, write on, ADR-0481 §4).
     StrokedMesh,
+    /// The vertices of a `draw_vertices`, each with a `uv` and a colour (`vs_textured_mesh` of
+    /// `fragment_program_vertices.wgsl`), depth-free.
+    VertexMesh,
 }
 
 impl ProgramGeometry {
@@ -243,29 +299,43 @@ impl ProgramGeometry {
         match self {
             Self::Quad => ShaderGeometryKind::Quad,
             Self::Mesh | Self::StrokedMesh => ShaderGeometryKind::Mesh,
+            Self::VertexMesh => ShaderGeometryKind::TexturedMesh,
         }
     }
 
     const fn depth(self) -> PassDepth {
         match self {
-            Self::Quad | Self::Mesh => PassDepth::None,
+            Self::Quad | Self::Mesh | Self::VertexMesh => PassDepth::None,
             Self::StrokedMesh => PassDepth::SingleCoverage,
         }
     }
 
-    /// The geometry a fragment program draws `kind` as: `None` for a textured
-    /// mesh, which no program reads.
-    pub(crate) const fn from_kind(
-        kind: ShaderGeometryKind,
-        stroke_depth: StrokeDepth,
-    ) -> Option<Self> {
-        match (kind, stroke_depth) {
-            (ShaderGeometryKind::Quad, _) => Some(Self::Quad),
-            (ShaderGeometryKind::Mesh, StrokeDepth::Absent) => Some(Self::Mesh),
-            (ShaderGeometryKind::Mesh, StrokeDepth::Present) => Some(Self::StrokedMesh),
-            (ShaderGeometryKind::TexturedMesh, _) => None,
+    /// The module of the program it is drawn from.
+    pub(crate) const fn module(self) -> ProgramModule {
+        match self {
+            Self::Quad | Self::Mesh | Self::StrokedMesh => ProgramModule::Shape,
+            Self::VertexMesh => ProgramModule::Vertices,
         }
     }
+
+    /// The geometry a fragment program draws `kind` as.
+    pub(crate) const fn from_kind(kind: ShaderGeometryKind, stroke_depth: StrokeDepth) -> Self {
+        match (kind, stroke_depth) {
+            (ShaderGeometryKind::Quad, _) => Self::Quad,
+            (ShaderGeometryKind::Mesh, StrokeDepth::Absent) => Self::Mesh,
+            (ShaderGeometryKind::Mesh, StrokeDepth::Present) => Self::StrokedMesh,
+            (ShaderGeometryKind::TexturedMesh, _) => Self::VertexMesh,
+        }
+    }
+}
+
+/// Which of the two modules a program is compiled into: a vertex mesh alone pays for its colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ProgramModule {
+    /// Any use but the other's.
+    Shape,
+    /// A vertex mesh.
+    Vertices,
 }
 
 const fn shader_geometry_entry_point(kind: ShaderGeometryKind) -> &'static str {
@@ -289,7 +359,7 @@ const fn shader_geometry_vertex_buffers(
 #[derive(Clone)]
 struct CachedFragmentPipeline {
     pipeline: wgpu::RenderPipeline,
-    /// The program's, which every pipeline of the program here is created from.
+    /// The program's, which every pipeline of the program here and of its module is created from.
     shader: Shader,
     last_used: u64,
 }
@@ -305,6 +375,10 @@ pub(crate) struct FragmentProgramPipelines {
     image_pipe_layout: PipelineLayout,
     image_shader_pipelines:
         FxHashMap<(FillOutput, ShaderGeometryKind, StrokeDepth), wgpu::RenderPipeline>,
+    /// Group 2 of a gradient over a vertex mesh, [`MeshGradientUniforms`].
+    pub(crate) mesh_gradient_block: GroupLayout,
+    mesh_gradient_pipe_layout: PipelineLayout,
+    mesh_gradient_pipelines: FxHashMap<FillOutput, wgpu::RenderPipeline>,
     /// The samplers image shaders were drawn with.
     tiling_samplers: FxHashMap<Tiling, wgpu::Sampler>,
     pub(crate) linear_sampler: wgpu::Sampler,
@@ -434,6 +508,15 @@ impl FragmentProgramPipelines {
             &[viewport_layout, &image_textures, &image_block].map(Some),
         );
 
+        // A gradient over a vertex mesh reads its stops at group 1, those of every gradient of
+        // the frame.
+        let mesh_gradient_block = block("FLUI Mesh Gradient Layout", MESH_GRADIENT_UNIFORM_BYTES);
+        let gradient_stops = super::effects::gradient_bind_group_layout(gpu);
+        let mesh_gradient_pipe_layout = gpu.pipeline_layout(
+            "FLUI Mesh Gradient Pipeline Layout",
+            &[viewport_layout, &gradient_stops, &mesh_gradient_block].map(Some),
+        );
+
         let program_textures =
             gpu.bind_group_layout("FLUI FragmentProgram Textures Layout", &PROGRAM_TEXTURES);
         let program_block = block(
@@ -472,6 +555,9 @@ impl FragmentProgramPipelines {
             image_block,
             image_pipe_layout,
             image_shader_pipelines: FxHashMap::default(),
+            mesh_gradient_block,
+            mesh_gradient_pipe_layout,
+            mesh_gradient_pipelines: FxHashMap::default(),
             tiling_samplers: FxHashMap::default(),
             linear_sampler,
             nearest_sampler,
@@ -511,16 +597,44 @@ impl FragmentProgramPipelines {
             .entry((output, geometry, stroke_depth))
             .or_insert_with(|| {
                 let shader = gpu.shader("FLUI ImageShader Module", crate::shaders::IMAGE_SHADER);
+                let targets = fill_targets(self.surface_format, output);
+                let mut descriptor = fill_descriptor(
+                    "FLUI ImageShader Pipeline",
+                    &shader,
+                    output,
+                    self.surface_format,
+                    &targets,
+                    geometry,
+                    PassDepth::single_coverage(stroke_depth),
+                );
+                let constants = image_fill_constants(geometry);
+                descriptor.fragment = descriptor
+                    .fragment
+                    .map(|(stage, targets)| (stage.with_constants(&constants), targets));
+                gpu.render_pipeline(&self.image_pipe_layout, &descriptor)
+            })
+    }
+
+    /// The pipeline that draws a gradient over a vertex mesh, leaving `output`.
+    pub(crate) fn mesh_gradient(
+        &mut self,
+        gpu: PipelineDevice<'_>,
+        output: FillOutput,
+    ) -> &wgpu::RenderPipeline {
+        self.mesh_gradient_pipelines
+            .entry(output)
+            .or_insert_with(|| {
+                let shader = gpu.shader("FLUI Mesh Gradient Module", crate::shaders::MESH_GRADIENT);
                 gpu.render_pipeline(
-                    &self.image_pipe_layout,
+                    &self.mesh_gradient_pipe_layout,
                     &fill_descriptor(
-                        "FLUI ImageShader Pipeline",
+                        "FLUI Mesh Gradient Pipeline",
                         &shader,
                         output,
                         self.surface_format,
                         &fill_targets(self.surface_format, output),
-                        geometry,
-                        PassDepth::single_coverage(stroke_depth),
+                        ShaderGeometryKind::TexturedMesh,
+                        PassDepth::None,
                     ),
                 )
             })
@@ -559,11 +673,13 @@ impl FragmentProgramPipelines {
             }
             let request = gpu.request(program.label());
             let mut of_program = self.fragment_pipelines.iter();
-            let shader = if let Some((_, held)) = of_program.find(|(held, _)| held.0 == key.0) {
+            let shader = if let Some((_, held)) =
+                of_program.find(|(held, _)| held.0 == key.0 && held.2.module() == geometry.module())
+            {
                 held.shader.clone()
             } else {
                 validate_program(program)?;
-                program_shader(program)
+                program_shader(program, geometry.module())
             };
             let pipeline = create_program_pipeline(
                 &request,
@@ -690,10 +806,24 @@ fn fill_descriptor<'a>(
     }
 }
 
-/// The shader of `program`, between the host's prefix and suffix. It goes with whoever holds it,
+/// The overrides of `image_shader.wgsl` for a pipeline that fills `geometry`: a card weighs the
+/// registers of a branch it never takes, so what `geometry` cannot need is compiled out.
+const fn image_fill_constants(geometry: ShaderGeometryKind) -> [(&'static str, f64); 2] {
+    let (cut_by_box, may_have_vertex_colors) = match geometry {
+        ShaderGeometryKind::Quad => (1.0, 0.0),
+        ShaderGeometryKind::Mesh => (0.0, 0.0),
+        ShaderGeometryKind::TexturedMesh => (0.0, 1.0),
+    };
+    [
+        ("cut_by_box", cut_by_box),
+        ("may_have_vertex_colors", may_have_vertex_colors),
+    ]
+}
+
+/// The `module` of `program`, between the host's prefix and suffix. It goes with whoever holds it,
 /// never into the table of the engine's own.
-pub(super) fn program_shader(program: &FragmentProgram) -> Shader {
-    Shader::of_program(program.label(), host_module_source(program))
+pub(super) fn program_shader(program: &FragmentProgram, module: ProgramModule) -> Shader {
+    Shader::of_program(program.label(), host_module_source(program, module))
 }
 
 /// Creates the pipeline of `key` over `format` from the program's `shader`.
@@ -740,12 +870,15 @@ pub(super) fn create_program_pipeline(
     }
 }
 
-/// `program`'s WGSL between the host's prefix and suffix: the module its
-/// pipelines compile.
-fn host_module_source(program: &FragmentProgram) -> String {
+/// `program`'s WGSL between the prefix of `module` and the host's suffix: what its pipelines
+/// compile.
+fn host_module_source(program: &FragmentProgram, module: ProgramModule) -> String {
+    let prefix = match module {
+        ProgramModule::Shape => crate::shaders::FRAGMENT_PROGRAM_PREFIX,
+        ProgramModule::Vertices => crate::shaders::FRAGMENT_PROGRAM_VERTICES_PREFIX,
+    };
     format!(
-        "{}\n{}\n{}",
-        crate::shaders::FRAGMENT_PROGRAM_PREFIX,
+        "{prefix}\n{}\n{}",
         program.wgsl_source(),
         crate::shaders::FRAGMENT_PROGRAM_SUFFIX,
     )
@@ -755,11 +888,17 @@ fn host_module_source(program: &FragmentProgram) -> String {
 /// refuses what no frame could draw. wasm32 checks nothing: its frames
 /// compile without `naga`'s validator.
 ///
+/// The module of a vertex mesh is not checked beside it: a program sees the same names in both, and
+/// can declare none of either (`FragmentProgram::try_new`).
+///
 /// # Errors
 /// [`crate::Error::InvalidFragmentShader`] when `naga` rejects the program.
 pub fn validate_program(program: &FragmentProgram) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
-    validate_host_module(&host_module_source(program), program.label())?;
+    validate_host_module(
+        &host_module_source(program, ProgramModule::Shape),
+        program.label(),
+    )?;
     #[cfg(target_arch = "wasm32")]
     let _ = program;
     Ok(())
@@ -788,8 +927,8 @@ fn validate_host_module(full_wgsl: &str, label: &str) -> Result<()> {
         ));
     }
     let expected_entries = [
-        ("vs_main", ShaderStage::Vertex),
         ("vs_mesh", ShaderStage::Vertex),
+        ("vs_main", ShaderStage::Vertex),
         ("vs_filter", ShaderStage::Vertex),
         ("fs_filter", ShaderStage::Fragment),
         ("fs_main", ShaderStage::Fragment),
@@ -880,12 +1019,10 @@ mod tests {
         let shader = crate::shaders::IMAGE_SHADER;
         for (name, value) in [
             ("FLAG_NEAREST", ImageShaderFlags::NEAREST),
-            ("FLAG_MESH", ImageShaderFlags::MESH),
             ("FLAG_VERTEX_COLORS", ImageShaderFlags::VERTEX_COLORS),
             ("FLAG_BICUBIC", ImageShaderFlags::BICUBIC),
             ("FLAG_STRAIGHT", ImageShaderFlags::STRAIGHT),
             ("FLAG_RANGED", ImageShaderFlags::RANGED),
-            ("VERTEX_BLEND_SHIFT", ImageShaderFlags::VERTEX_BLEND_SHIFT),
             ("MIP_LEVELS_SHIFT", ImageShaderFlags::MIP_LEVELS_SHIFT),
         ] {
             assert_eq!(
@@ -897,23 +1034,13 @@ mod tests {
         let every = ImageShaderFlags {
             mip_levels: 12,
             nearest: true,
-            mesh: true,
             bicubic: true,
             straight: true,
             ranged: true,
-            vertex_blend: Some(13),
+            vertex_colors: true,
         };
-        assert_eq!(every.bits(), 63 | (13 << 8) | (12 << 16));
+        assert_eq!(every.bits(), 31 | (12 << 16));
         assert_eq!(ImageShaderFlags::default().bits(), 0);
-        assert_eq!(
-            ImageShaderFlags {
-                vertex_blend: Some(0),
-                ..ImageShaderFlags::default()
-            }
-            .bits(),
-            4,
-            "a vertex blend numbered 0 still sets the colours bit"
-        );
     }
 
     #[test]

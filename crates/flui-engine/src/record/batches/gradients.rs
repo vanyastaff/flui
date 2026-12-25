@@ -6,7 +6,7 @@ use flui_painting::paint::{BlendMode, Paint, Shader, TileMode};
 
 use super::{
     super::{
-        command_ir::{DrawRun, DrawSegment, ShaderFillPaint},
+        command_ir::{DrawRun, DrawSegment, MeshGradient, RecordError, ShaderFillPaint},
         effects::{
             gradient::pack_gradient_flags,
             gradient_header::{GRADIENT_KIND_SHIFT, GradientHeader},
@@ -493,6 +493,67 @@ pub(super) fn place_header(
     })
 }
 
+/// Whether `shader` has no more stops than a draw may and meets [`gradient_rule`]; the error is
+/// `segment`'s where it does not.
+fn admits_gradient(segment: &mut DrawSegment, shader: &Shader) -> bool {
+    let stops = shader.ramp().map_or(0, |ramp| ramp.stops().len());
+    if stops > MAX_GRADIENT_STOPS {
+        segment.record_limit("gradient stops per draw", stops, MAX_GRADIENT_STOPS);
+        return false;
+    }
+    if let Err(error) = gradient_rule(shader) {
+        segment.budget.record_error(RecordError::Geometry(error));
+        return false;
+    }
+    true
+}
+
+/// Adds the stops of `shader`, a gradient or a colour, to the open segment for a mesh of about
+/// `pixels` pixels that reads it at points of `bounds`, or to the next segment where they do not
+/// fit in this. `None`, and nothing is recorded, for a gradient that cannot be drawn, which the
+/// segment is told.
+pub(super) fn place_mesh_gradient(
+    target: &mut RecordTarget<'_>,
+    shader: &Shader,
+    bounds: Rect<f64>,
+    pixels: f64,
+) -> Option<MeshGradient> {
+    if !admits_gradient(target.segment, shader) {
+        return None;
+    }
+    let packed = match packed_geometry(shader, bounds) {
+        // A colour stands at every place along a line of no length.
+        Ok(packed) => packed.unwrap_or(PackedGeometry {
+            kind: 0,
+            tile_mode: TileMode::Clamp,
+            geometry: [0.0; 4],
+            focal: [0.0; 4],
+        }),
+        Err(error) => {
+            (target.segment.budget).record_error(RecordError::Geometry(error));
+            return None;
+        }
+    };
+    // The alpha of the paint scales the mesh as its colours leave it (`ShaderFill::opacity`).
+    let ramp = (target.ramps).pack(shader, 1.0, pixels, &target.segment.budget)?;
+    let held = target.segment.current_gradient_stops.len();
+    if held + ramp.len() > GRADIENT_STOPS_PER_SEGMENT {
+        target.seal();
+    }
+    let segment = &mut *target.segment;
+    let first_stop = segment.current_gradient_stops.len() as u32;
+    ramp.append_to(&mut segment.current_gradient_stops, &mut segment.budget);
+    Some(MeshGradient {
+        first_stop,
+        stop_count: ramp.count(),
+        flags: pack_gradient_flags(packed.tile_mode, ramp.encoding())
+            | (packed.kind << GRADIENT_KIND_SHIFT),
+        box_size: [bounds.width() as f32, bounds.height() as f32],
+        geometry: packed.geometry,
+        focal: packed.focal,
+    })
+}
+
 /// Checked indexing for the immutable table; failures remain authoritative at seal.
 fn reserve_gradient_stops(
     segment: &mut DrawSegment,
@@ -918,18 +979,7 @@ impl DrawBatcher {
             return true;
         }
 
-        let color_count = shader.ramp().map_or(0, |ramp| ramp.stops().len());
-        if color_count > MAX_GRADIENT_STOPS {
-            target
-                .segment
-                .record_limit("gradient stops per draw", color_count, MAX_GRADIENT_STOPS);
-            return true;
-        }
-        if let Err(error) = gradient_rule(shader) {
-            target
-                .segment
-                .budget
-                .record_error(crate::record::command_ir::RecordError::Geometry(error));
+        if !admits_gradient(target.segment, shader) {
             return true;
         }
         if empty_mesh {

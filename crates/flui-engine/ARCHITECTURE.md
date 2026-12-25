@@ -919,10 +919,11 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   or a fan is expanded to a triangle list at recording, its length checked against the recording
   budget first, and an index past the vertex count is a
   `GeometryError::VertexIndexOutOfRange` fault that leaves the mesh's list out of the frame
-  (ADR-0463 §2). A mesh painted with an image shader is a shader fill
-  (`ShaderFillGeometry::TexturedMesh`): the shader is sampled at each vertex's texture coordinate and
-  combined with its colour by the `VertexBlendMode`
-  (`vertex_blend_mode_combines_colours_with_the_shader`).
+  (ADR-0463 §2). A mesh painted with a shader, an image, a gradient, a colour or a program, is a
+  shader fill (`ShaderFillGeometry::TexturedMesh`): the shader is read per fragment at the vertices'
+  texture coordinates and combined with their colour by the `VertexBlendMode`
+  (`vertex_blend_mode_combines_colours_with_the_shader`,
+  `a_paint_combines_with_the_vertex_colours_by_the_mode`).
 - **Parent opacity is a group composite**, never baked into mesh or shader colour.
 
 ### Gradients
@@ -1423,7 +1424,11 @@ and a glyph run is a primitive family of the segment.
   along that axis. Past that a period is cut at the frame's edge and tiles what the frame holds,
   so a strip of any length still draws
   (`a_periodic_blur_tiles_the_whole_period_of_its_input`,
-  `a_repeat_blur_over_a_long_strip_still_draws`). Flat and nested inputs
+  `a_repeat_blur_over_a_long_strip_still_draws`). A `Clamp` blur that is a chain's first step reads
+  a frame of its own, the part of its input nearest to what shows
+  (`a_clamped_blur_fills_the_viewport_however_far_its_content_is`); one after another step, or before
+  one that colours transparency, shares its frame
+  ([gaps](../../docs/gaps.md#a-clamped-blur-after-another-step-ends-a-viewport-away)). Flat and nested inputs
   share one signed root-to-attachment mapping; the pixel spaces are types (`pixel_space.rs`:
   `RootRect`, `AttachmentOrigin`, `TexelRect`, which only `RootRect::in_attachment` derives,
   taken by `CountedPass::set_scissor`). Tests: `foreground_filter_viewport_crop_contract`,

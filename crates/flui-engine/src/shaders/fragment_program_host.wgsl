@@ -1,6 +1,7 @@
 // Host wrapper for validated custom `FragmentProgram` shaders (ADR-0467).
 // Prepended with `include/clip.wgsl` and what it reads, `include/coverage.wgsl`,
-// `cubic.wgsl`, `include/tiled_image.wgsl`, followed by user
+// `cubic.wgsl`, `include/tiled_image.wgsl`, `fragment_program_shape.wgsl` or
+// `fragment_program_vertices.wgsl`, followed by user
 // `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`,
 // `include/fragment_folded.wgsl` and `include/fragment_isolated.wgsl`.
 
@@ -23,6 +24,7 @@ struct FragmentProgramSlot {
 
 struct FragmentProgramHost {
     bounds: vec4<f32>,
+    // Of a vertex mesh, how the vertex colour is combined, with `product` (`blendVertexColor`).
     corner_radii: vec4<f32>,
     corner_radii_y: vec4<f32>,
     transform: vec4<f32>,
@@ -30,7 +32,7 @@ struct FragmentProgramHost {
     // The box `uv` spans in a PaintQuad or a Mask, `[x, y, width, height]` in the space of
     // `local_pos`: `bounds` are fitted to the device grid, and it is not.
     uv_box: vec4<f32>,
-    // Paint/Mask: `[opacity, 0, 0, 0]`; Filter: `[reach_x, reach_y, 0, 0]`
+    // Paint/Mask: `[opacity, product, 0, 0]`; Filter: `[reach_x, reach_y, 0, 0]`
     paint_meta: vec4<f32>,
     // `[0, user_vec4_count, use_mode, 0]`
     // use_mode: 0 = PaintQuad, 1 = PaintMesh, 2 = Filter, 3 = Mask
@@ -147,13 +149,6 @@ fn flui_input(offset: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(premul.rgb / premul.a, premul.a);
 }
 
-struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) world_pos: vec2<f32>,
-    @location(1) local_pos: vec2<f32>,
-    @location(2) uv: vec2<f32>,
-}
-
 struct FilterVertexOutput {
     @builtin(position) clip_position: vec4<f32>,
 }
@@ -184,11 +179,6 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
     let local_pos = (unit * (1.0 + 2.0 * expand) - expand) * flui_host.bounds.zw;
     let uv = (local_pos - flui_host.uv_box.xy) / max(flui_host.uv_box.zw, vec2<f32>(1e-6));
     return buildHostVertexOutput(local_pos, uv);
-}
-
-@vertex
-fn vs_mesh(@location(0) unit: vec2<f32>) -> VertexOutput {
-    return buildHostVertexOutput(unit * flui_host.bounds.zw, clamp(unit, vec2<f32>(0.0), vec2<f32>(1.0)));
 }
 
 @vertex
@@ -233,8 +223,9 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     // which branches per fragment, so user `dpdx`/`dpdy`/`fwidth` calls remain WebGPU/Tint
     // uniform.
     let box_derivatives = screenDerivatives(centered_pos);
-    let clamped_uv = clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0));
-    var user_color = clamp(flui_fragment(in.world_pos, clamped_uv), vec4<f32>(0.0), vec4<f32>(1.0));
+    let uv = programUv(in);
+    var user_color = clamp(flui_fragment(in.world_pos, uv), vec4<f32>(0.0), vec4<f32>(1.0));
+    user_color = withVertexColor(in, user_color);
     user_color.a = user_color.a * flui_host.paint_meta.x;
 
     let clip_alpha = clipAlpha(in.clip_position.xy, in.world_pos, flui_host.clip);
