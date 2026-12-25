@@ -1421,7 +1421,7 @@ panic reaches the caller. Unmounting the area removes its route.
 
 The menu hangs from the pointer, or from the area's bounds for a key or
 assistive technology, growing towards the reading direction's trailing side
-and down. The overlay's `AnchoredPlacement` places it: inside the overlay
+and down. The overlay's `PopupPlacement` places it: inside the overlay
 less the keyboard and the safe area (`PlacementArea::of`), from the anchor's
 trailing edge where it would run past the area, over the anchor where there
 is no room under it, and, with room on neither side, at its full size on the

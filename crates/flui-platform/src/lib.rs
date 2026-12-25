@@ -142,6 +142,7 @@ pub mod menu;
 mod notice;
 mod opened;
 mod owner_wait;
+pub mod popup;
 mod preferences;
 pub mod sandbox;
 mod storage;

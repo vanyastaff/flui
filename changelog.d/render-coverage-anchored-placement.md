@@ -1,6 +1,6 @@
 ### Added
 
-- `AnchoredPlacement`, `PlacementSide`, `PlacementAlignment`, `NoFit`, `Placed`, `PlacementMemory`, `PlacementArea` and the layout delegate `AnchoredLayout` in `flui-widgets`: one policy that places a floating child against its anchor on the first listed side with room, keeps the side it is on while it still fits until an earlier listed side has room to spare, shifts it inside the area, mirrors start and end right-to-left, and either limits the child to its roomiest side (`NoFit::Shrink`) or lets it cover its anchor and says so (`NoFit::Overlap`).
+- `flui_platform::popup` with `PopupPlacement`, `PlacementSide`, `PlacementAlignment`, `NoFit` and `Placed`, which `flui-widgets` re-exports beside `PlacementMemory`, `PlacementArea` and the layout delegate `AnchoredLayout`: one policy that places a floating child against its anchor on the first listed side with room, keeps the side it is on while it still fits until an earlier listed side has room to spare, shifts it inside the area, mirrors start and end right-to-left, and either limits the child to its roomiest side (`NoFit::Shrink`) or lets it cover its anchor and says so (`NoFit::Overlap`).
 
 ### Changed
 
