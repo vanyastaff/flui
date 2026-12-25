@@ -16190,6 +16190,7 @@ macro_rules! family_files {
 const FAMILY_FILES: &[(&str, &str)] = family_files![
     blend_group,
     child_sized_header,
+    column_content,
     configuration,
     editable_lines,
     filters,
