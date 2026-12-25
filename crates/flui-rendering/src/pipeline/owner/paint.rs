@@ -890,17 +890,15 @@ impl PipelineOwner {
                         reach.cull(),
                     )
                 {
-                    next = block.end;
-                    for slot in block {
-                        painted_slots.paint(
-                            &mut composer.work.painted_slots,
-                            children,
-                            painted_children.slots(),
-                            slot,
-                        );
-                        painted_children.paint(slot);
-                    }
+                    painted_slots.paint_run(
+                        &mut composer.work.painted_slots,
+                        children,
+                        &painted_children,
+                        block.clone(),
+                    );
+                    painted_children.paint_run(block.clone());
                     reach.add_child(walked);
+                    next = block.end;
                     continue;
                 }
                 next += 1;

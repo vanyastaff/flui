@@ -651,7 +651,9 @@ Tests of `flui-rendering` (`tests/paint_reach.rs` where no other file is named, 
   `a_row_measured_with_its_column_out_of_view_shows_when_it_is_back`,
   `a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is`,
   `a_column_that_stepped_over_its_rows_still_reaches_them` and
-  `a_row_a_new_pixel_ratio_brings_into_view_shows`; the unit tests of `paint/child_blocks.rs`; and the runs of
+  `a_row_a_new_pixel_ratio_brings_into_view_shows`; the unit tests of
+  `paint/child_blocks.rs`, `a_run_of_slots_is_painted_as_each_of_them_in_turn` and
+  `a_run_is_recorded_as_its_children_painted_in_turn`; and the runs of
   `a_retained_scene_is_a_fresh_one_after_random_edits` over a column of 40 subtrees, painted once, twice, in
   scopes, in part and in reverse;
 - §6 and §7: `a_hidden_repaint_boundary_is_left_out_with_its_layer`,
