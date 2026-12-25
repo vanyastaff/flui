@@ -195,7 +195,7 @@ impl FrameGraph {
         max_extent: u32,
         pool: &mut TexturePool,
     ) -> Result<(), CompileError> {
-        let mut builder = self.begin(format, max_extent, pool);
+        let mut builder = self.begin(format, max_extent);
         let attachment = builder.frame.graph.import_texture("Frame Attachment", true);
         builder.items(
             items,
@@ -215,9 +215,8 @@ impl FrameGraph {
         &mut self,
         format: wgpu::TextureFormat,
         max_extent: u32,
-        pool: &mut TexturePool,
     ) -> FrameGraphBuilder<'_> {
-        self.bindings.release(pool);
+        self.bindings.release();
         self.graph.reset();
         self.plans.clear();
         self.steps.clear();
@@ -243,9 +242,9 @@ impl FrameGraph {
         Ok(())
     }
 
-    /// Returns every bound texture to `pool`.
-    pub(crate) fn release(&mut self, pool: &mut TexturePool) {
-        self.bindings.release(pool);
+    /// Gives back every bound texture.
+    pub(crate) fn release(&mut self) {
+        self.bindings.release();
     }
 
     /// Holds `texture` as a bound texture of the frame, as a replay that
@@ -953,7 +952,7 @@ mod tests {
         let mut frame = FrameGraph::default();
 
         let scheduled_step = {
-            let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut pool);
+            let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192);
             let target = builder.import_attachment("target");
             let input = builder.filter_input((64, 64));
             let _ = builder.filter_chain(input, &[], &[], target);
@@ -963,7 +962,7 @@ mod tests {
         assert!(frame.is_scheduled(scheduled_step));
 
         let unwritten = {
-            let builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut pool);
+            let builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192);
             let target = builder.frame.graph.import_texture("target", true);
             let stale = builder.frame.graph.create_transient(
                 "unwritten",

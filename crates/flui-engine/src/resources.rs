@@ -19,7 +19,7 @@
 //! `color_matrix`, `gamma`, and `mode` — each reaching it through
 //! [`GpuResources::layer_texture_pool_mut`].
 //!
-//! **Lifecycle:** `PooledTexture` returns explicitly through `TexturePool::release`, `BufferPool`
+//! **Lifecycle:** a `PooledTexture` goes back to its pool as it drops, `BufferPool`
 //! resets its per-bucket allocation cursors on `BufferPool::reset()`, and every pool and cache
 //! here is a holder of [`memory::MemoryLedger`], whose one order the painter's memory pass runs
 //! over [`GpuResources::memory_holders`] (ADR-0461).
@@ -89,7 +89,7 @@ pub(crate) struct GpuResources {
     ///
     /// Owned here so `LayerCompositor` can borrow it via
     /// `layer_texture_pool_mut`. Each acquire returns a `PooledTexture` handle
-    /// that callers return via `TexturePool::release`.
+    /// that goes back as it drops.
     layer_texture_pool: TexturePool,
 
     /// The four-sample attachments of the passes that draw tessellated
@@ -612,17 +612,15 @@ impl GpuResources {
         )
     }
 
-    /// The frame ended: every texture the layer pool lent it is back or gone,
-    /// and no pass holds a multisample attachment.
+    /// The frame ended: no pass holds a multisample attachment.
     pub(crate) fn end_frame_loans(&mut self) {
-        self.layer_texture_pool.end_frame();
         self.sample_attachments.end_frame();
     }
 
     /// Idle bytes of the pooled offscreen textures and capacity bytes of the
     /// vertex/index buffer pool, apart: `(textures, buffers)`.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn transient_scratch_bytes(&self) -> (usize, usize) {
+    pub(crate) fn transient_scratch_bytes(&mut self) -> (usize, usize) {
         (
             usize::try_from(self.layer_texture_pool.idle_bytes()).unwrap_or(usize::MAX),
             self.buffer_pool.total_capacity_bytes(),

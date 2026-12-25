@@ -310,8 +310,7 @@ fn the_budget_takes_the_mask_used_longest_ago() {
         let mask = pool.acquire(32, 32, wgpu::TextureFormat::R8Unorm);
         assert!(kept.keep(key(contours), contours, mask, false).is_none());
         kept.commit();
-        kept.end_frame(&mut pool);
-        pool.end_frame();
+        kept.end_frame();
     }
     ledger.sweep(SubmissionSerial::default(), SubmissionSerial::new(4));
     // The current draw reads the first and has drawn the last.

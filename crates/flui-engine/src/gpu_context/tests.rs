@@ -4096,8 +4096,8 @@ fn render_opacity_over_text(context: &mut GpuContext, slot: SlotId) {
 /// Hiding every slot gives the pooled offscreen textures and buffers back
 /// while the glyph atlas stays, and a slot shown again warms the pool again.
 ///
-/// Red-check: drop the explicit `TexturePool::release` of the opacity
-/// layer's texture and the pool holds no texture after the frame; drop the
+/// Red-check: leave the return out of the drop of `PooledTexture` and the
+/// pool holds no texture after the frame; drop the
 /// reclaim from `set_visibility` and hiding both slots keeps them.
 #[cfg(feature = "testing")]
 #[test]

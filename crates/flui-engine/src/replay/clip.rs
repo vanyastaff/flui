@@ -173,19 +173,15 @@ impl ClipReplayState {
         self.kept.begin_replay();
     }
 
-    pub(super) fn finish_frame(&mut self, pool: &mut TexturePool) {
+    pub(super) fn finish_frame(&mut self) {
         self.bindings.clear();
-        for mask in self.frame_masks.drain(..) {
-            pool.release(mask);
-        }
-        self.kept.end_frame(pool);
+        self.frame_masks.clear();
+        self.kept.end_frame();
     }
 
-    pub(super) fn reclaim(&mut self, pool: &mut TexturePool) {
-        for mask in self.frame_masks.drain(..) {
-            pool.release(mask);
-        }
-        self.kept.end_frame(pool);
+    pub(super) fn reclaim(&mut self) {
+        self.frame_masks.clear();
+        self.kept.end_frame();
         self.bindings.clear();
         self.bindings.shrink_to_fit();
         self.segment_bindings.clear();
@@ -1131,7 +1127,7 @@ mod clip_state_tests {
         let mask_bytes = mask.size_bytes();
         replay.hold_clip_mask(mask);
         assert_eq!(pool.idle_bytes(), 0);
-        replay.finish_external_frame(&mut pool);
+        replay.finish_external_frame();
         assert_eq!(pool.idle_bytes(), mask_bytes);
 
         let reclaim_mask = pool.acquire(32, 32, wgpu::TextureFormat::R8Unorm);
@@ -1143,7 +1139,7 @@ mod clip_state_tests {
         replay.clips.segment_bindings.reserve(16);
         assert!(replay.retained_scratch_capacity() >= 176);
 
-        replay.reclaim(&mut pool);
+        replay.reclaim();
         assert_eq!(
             pool.idle_bytes(),
             mask_bytes + reclaim_mask_bytes,

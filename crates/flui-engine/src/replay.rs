@@ -381,11 +381,11 @@ impl GpuReplay {
         self.image_bindings.atlas_page_count()
     }
 
-    /// Returns the clip masks only an open frame reads to `pool` and drops every binding and
+    /// Gives back the clip masks only an open frame reads and drops every binding and
     /// scratch capacity the replay keeps between frames; the next frame
     /// builds them again. The memory ledger decides when (ADR-0461 §4).
-    pub(crate) fn reclaim(&mut self, pool: &mut crate::resources::texture_pool::TexturePool) {
-        self.clips.reclaim(pool);
+    pub(crate) fn reclaim(&mut self) {
+        self.clips.reclaim();
         self.image_bindings.reclaim();
         self.external_bindings.clear();
         self.external_bindings.shrink_to_fit();
@@ -396,10 +396,7 @@ impl GpuReplay {
         self.unclipped_path_bind_group = None;
     }
 
-    pub(super) fn finish_external_frame(
-        &mut self,
-        pool: &mut crate::resources::texture_pool::TexturePool,
-    ) {
+    pub(super) fn finish_external_frame(&mut self) {
         // Release the cloned glyph atlas bind group so a subsequent atlas grow
         // or Critical reset drops the old GPU pages immediately.
         self.glyph_bindings = None;
@@ -412,7 +409,7 @@ impl GpuReplay {
                 false
             }
         });
-        self.clips.finish_frame(pool);
+        self.clips.finish_frame();
         self.gradient_stops.finish_frame();
     }
 
@@ -546,8 +543,8 @@ impl GpuReplay {
             &mut ahead,
         );
         if let Err(error) = prepared_ahead {
-            replay_resources.release_frame_graph(resources.layer_texture_pool_mut());
-            crate::replay::scene3d::join_scenes_ahead(ahead, encoder, resources, replay_resources);
+            replay_resources.release_frame_graph();
+            crate::replay::scene3d::join_scenes_ahead(ahead, encoder, replay_resources);
             return Err(error);
         }
         let mut caught = flui_foundation::panic::FirstPanic::new();
@@ -588,10 +585,10 @@ impl GpuReplay {
                 )
             }
         });
-        replay_resources.release_frame_graph(resources.layer_texture_pool_mut());
+        replay_resources.release_frame_graph();
         let mut joined = flui_foundation::panic::FirstPanic::new();
         joined.contain(|| {
-            crate::replay::scene3d::join_scenes_ahead(ahead, encoder, resources, replay_resources);
+            crate::replay::scene3d::join_scenes_ahead(ahead, encoder, replay_resources);
         });
         joined.absorb(caught);
         joined.resume();
@@ -652,7 +649,7 @@ mod tests {
         replay.gradient_stops.dirty_for_test();
         replay.early_z.reserve_scratch_for_test();
 
-        replay.reclaim(&mut pool);
+        replay.reclaim();
         assert_eq!(replay.clips.segment_bindings.len(), 0);
         assert!(
             replay.glyph_bindings.is_none(),

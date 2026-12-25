@@ -418,8 +418,7 @@ impl FramePainter {
             .drawing_mut()
             .discard();
         self.retire_prepared_after_external_submit();
-        self.replay
-            .finish_external_frame(self.resources.layer_texture_pool_mut());
+        self.replay.finish_external_frame();
         // Every encoded flush in this frame must retain distinct writable buffers
         // until the final submission. Resetting after a render aliases encoders.
         self.resources.buffer_pool_mut().reset();
@@ -1529,8 +1528,7 @@ impl FramePainter {
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn release_frame_graph_for_test(&mut self) {
-        self.replay_resources
-            .release_frame_graph(self.resources.layer_texture_pool_mut());
+        self.replay_resources.release_frame_graph();
     }
 
     /// Drops every kept recording, as a raster panic does (ADR-0304 §10).

@@ -105,7 +105,7 @@ pub fn measure_warm_render_graph<R>(
     );
 
     let mut step = || {
-        let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut pool);
+        let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192);
         let target = builder.import_attachment("target");
         let input = builder.filter_input((128, 128));
         let _ = builder.shadow_tile(tile, attachment, input.texture());
@@ -113,7 +113,7 @@ pub fn measure_warm_render_graph<R>(
         let content = builder.filter_input((96, 96));
         let _ = builder.layer_chain(content, &layer_filters, (96, 96), target);
         frame.finish(&mut pool).expect("valid frame graph");
-        frame.release(&mut pool);
+        frame.release();
     };
 
     step();
@@ -199,7 +199,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         //    30 * 6 (filter input + 2 blur + 2 morph + 1 matrix)
         //  +  6 * 3 (nested path-shadow mask + across + down)
         //  +  1 * 2 (layer content + 1 fused 4-stage color chain) = 200 transients.
-        let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut frame_pool);
+        let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192);
         let target = builder.import_attachment("target");
         for idx in 0..30 {
             let input = builder.filter_input((128, 128));
@@ -218,7 +218,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
             TRANSIENT_COUNT,
             "FrameGraph must schedule all 200 transient textures"
         );
-        frame.release(&mut frame_pool);
+        frame.release();
 
         // 2. Permuted 200-transient RenderGraph: `gcd(73, 200) == 1` visits all
         //    200 handles in non-monotonic order so `LivenessInterval::first_step`
@@ -250,7 +250,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         assert_eq!(schedule.transients.len(), TRANSIENT_COUNT);
         permuted_bindings.materialize(textures, schedule, &mut permuted_pool);
         assert_eq!(permuted_bindings.physical_count(), 2);
-        permuted_bindings.release(&mut permuted_pool);
+        permuted_bindings.release();
 
         if warmed {
             assert_eq!(

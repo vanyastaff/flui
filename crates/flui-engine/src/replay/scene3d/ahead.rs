@@ -62,8 +62,7 @@ impl GpuReplay {
     ) -> Result<()> {
         // Nothing is held at a submit's start but what a submit that unwound
         // left behind.
-        ctx.replay_resources
-            .release_scene3d_live(0, ctx.resources.layer_texture_pool_mut());
+        ctx.replay_resources.release_scene3d_live(0);
         let any_scene = items.iter().any(|item| {
             matches!(item, DrawItem::Spatial(op)
                 if op.draws_anything() && matches!(op.payload, SpatialPayload::Scene3d { .. }))
@@ -106,8 +105,7 @@ impl GpuReplay {
         }
         // Every buffer after the split runs after the recordings that sample
         // the live surfaces, so the walk may take them from the pool again.
-        ctx.replay_resources
-            .release_scene3d_live(0, ctx.resources.layer_texture_pool_mut());
+        ctx.replay_resources.release_scene3d_live(0);
         prepared
     }
 }
@@ -120,14 +118,10 @@ impl GpuReplay {
 pub(crate) fn join_scenes_ahead(
     ahead: ScenesAhead,
     encoder: &mut FrameEncoder,
-    resources: &mut GpuResources,
     replay_resources: &mut crate::replay::ReplayResources,
 ) {
-    // A scene the walk never reached (it failed first) gives its texture
-    // back: the frame that prepared it is discarded with its encoder.
-    for (_, resolved) in ahead.prepared {
-        resolved.give_back(resources.layer_texture_pool_mut());
-    }
+    // The scenes a walk that failed never reached give their textures back.
+    drop(ahead.prepared);
     let Some(mut position) = ahead.position else {
         return;
     };

@@ -1,18 +1,17 @@
 //! Texture pooling for offscreen rendering.
 //!
-//! Manages GPU texture allocation and reuse across offscreen passes. Textures
-//! are created via `wgpu::Device` and returned explicitly through
-//! [`TexturePool::release`] without locks or background return queues.
+//! A texture is lent as a [`PooledTexture`], whose drop gives it back: no exit
+//! of a frame, an error or an unwind included, loses one.
 //!
 //! The pool is a holder of the memory ledger (ADR-0461): the textures lent
-//! to the open frame are its pinned bytes, the idle ones its transient bytes,
-//! each idle texture aged by the draw that returned it. A texture the pool
-//! drops, evicted or pushed out by a full pool, may still be read by work
-//! already submitted: its bytes are retired, not released.
+//! are its pinned bytes, the idle ones its transient bytes, each idle texture
+//! aged by the draw that returned it. A texture the pool drops, evicted or
+//! pushed out by a full pool, may still be read by work already submitted: its
+//! bytes are retired, not released.
 
 use std::sync::Arc;
 
-use flui_foundation::MemoryHolderKind;
+use flui_foundation::{MemoryHolderKind, sync::CrossThreadMutex};
 
 use crate::resources::memory::{
     DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
@@ -69,36 +68,94 @@ impl std::fmt::Debug for GpuTexture {
     }
 }
 
-/// Owned handle to a pooled offscreen GPU texture.
+/// What a pool shares with the handles it lent.
 ///
-/// Callers return finished handles via [`TexturePool::release`]. Dropping a
-/// handle without calling `release` frees the underlying GPU texture directly.
+/// Locked to count or to swap a list, on the thread that draws: a painter's
+/// textures are taken and dropped there, a few dozen a frame, so nobody waits.
+/// It is a lock because the painter that owns the pool moves between threads.
+#[derive(Default)]
+struct Loans {
+    /// The textures of dropped handles, until the pool takes them in.
+    returned: Vec<GpuTexture>,
+    /// The bytes of the textures whose handles are out.
+    lent_bytes: u64,
+}
+
+type Home = CrossThreadMutex<Loans>;
+
+/// A texture the pool lent. Dropping it gives the texture back, on a frame's
+/// error and unwind as on its success.
+///
+/// The passes of one frame run in the order they were encoded, so a texture
+/// may be lent again as soon as every pass that reads it is encoded; a handle
+/// lives at least as long as that.
 pub(crate) struct PooledTexture {
-    gpu_texture: GpuTexture,
+    /// Empty only while the handle drops.
+    texture: Option<GpuTexture>,
+    /// Whether a cache owns the texture ([`Self::keep`]).
+    kept: bool,
+    home: Arc<Home>,
+}
+
+impl Drop for PooledTexture {
+    fn drop(&mut self) {
+        if !self.kept
+            && let Some(texture) = self.texture.take()
+        {
+            let mut loans = self.home.lock();
+            loans.lent_bytes = loans.lent_bytes.saturating_sub(texture.desc.size_bytes());
+            loans.returned.push(texture);
+        }
+    }
 }
 
 impl std::fmt::Debug for PooledTexture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PooledTexture")
-            .field("desc", &self.gpu_texture.desc)
+            .field("desc", &self.lent().desc)
             .finish_non_exhaustive()
     }
 }
 
 impl PooledTexture {
+    /// Makes the texture its holder's: a cache that reads it in later frames
+    /// and counts its bytes. Dropping the handle frees it from then on, until
+    /// [`Self::give_back`].
+    pub(crate) fn keep(&mut self) {
+        if !self.kept {
+            self.kept = true;
+            let mut loans = self.home.lock();
+            loans.lent_bytes = loans.lent_bytes.saturating_sub(self.size_bytes());
+        }
+    }
+
+    /// Gives a texture back whether or not it was kept.
+    pub(crate) fn give_back(mut self) {
+        if self.kept {
+            self.home.lock().lent_bytes += self.size_bytes();
+            self.kept = false;
+        }
+    }
+
+    fn lent(&self) -> &GpuTexture {
+        self.texture
+            .as_ref()
+            .expect("BUG: only its drop empties a handle, and nothing reads it after")
+    }
+
     /// The bytes of its texels.
     pub(crate) fn size_bytes(&self) -> u64 {
-        self.gpu_texture.desc.size_bytes()
+        self.lent().desc.size_bytes()
     }
 
     /// Get the underlying wgpu texture
     pub(crate) fn texture(&self) -> &wgpu::Texture {
-        &self.gpu_texture.texture
+        &self.lent().texture
     }
 
     /// Get the default texture view
     pub(crate) fn view(&self) -> &wgpu::TextureView {
-        &self.gpu_texture.view
+        &self.lent().view
     }
 }
 
@@ -116,8 +173,6 @@ struct TexturePoolInner {
     max_pool_size: usize,
     /// Total memory used by idle textures currently in `available` (bytes)
     idle_memory_bytes: u64,
-    /// The bytes of the textures lent out since the last [`TexturePool::end_frame`].
-    lent_bytes: u64,
     /// The draw the pool serves now.
     now: DrawTick,
     /// The idle textures dropped since the last report.
@@ -131,7 +186,6 @@ impl std::fmt::Debug for TexturePoolInner {
             .field("available_count", &self.available.len())
             .field("max_pool_size", &self.max_pool_size)
             .field("idle_memory_bytes", &self.idle_memory_bytes)
-            .field("lent_bytes", &self.lent_bytes)
             .field("now", &self.now)
             .finish_non_exhaustive()
     }
@@ -143,7 +197,6 @@ impl TexturePoolInner {
             available: Vec::new(),
             max_pool_size,
             idle_memory_bytes: 0,
-            lent_bytes: 0,
             now: DrawTick::default(),
             dropped: DroppedBytes::default(),
         }
@@ -161,10 +214,9 @@ impl TexturePoolInner {
         }
     }
 
-    /// Return a texture to the pool for future reuse
-    fn return_texture(&mut self, gpu_tex: GpuTexture) {
+    /// Makes a texture idle, for future reuse.
+    fn take_in(&mut self, gpu_tex: GpuTexture) {
         let incoming_bytes = gpu_tex.desc.size_bytes();
-        self.lent_bytes = self.lent_bytes.saturating_sub(incoming_bytes);
         if self.max_pool_size == 0 {
             tracing::trace!("Texture pool discarding: {:?}", gpu_tex.desc);
             self.dropped.add(MemoryClass::Transient, incoming_bytes);
@@ -208,14 +260,18 @@ impl TexturePoolInner {
     }
 }
 
-/// Single-mutator offscreen texture pool (`Send`-only, zero locks).
+/// Offscreen texture pool of one painter.
 ///
 /// Textures are created with `RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC | COPY_DST`
-/// usage flags and returned explicitly via [`Self::release`].
+/// usage flags, and come back when their [`PooledTexture`] drops.
 // `missing_debug_implementations` is a crate-level `#[expect]`: these types
 // hold `wgpu` handles, whose lack of `Debug` is the whole reason it exists.
 pub(crate) struct TexturePool {
     inventory: TexturePoolInner,
+    /// Where the handles leave their textures.
+    home: Arc<Home>,
+    /// The scratch [`Self::settle`] reads them through, empty between calls.
+    returning: Vec<GpuTexture>,
     /// Textures created since [`Self::take_creations`] last read them.
     creations: u64,
     device: Arc<wgpu::Device>,
@@ -226,6 +282,8 @@ impl TexturePool {
     pub(crate) fn with_capacity(device: Arc<wgpu::Device>, max_pool_size: usize) -> Self {
         Self {
             inventory: TexturePoolInner::new(max_pool_size),
+            home: Arc::default(),
+            returning: Vec::new(),
             creations: 0,
             device,
         }
@@ -233,7 +291,8 @@ impl TexturePool {
 
     /// Acquire a single-sample texture from the pool (or create a new one).
     ///
-    /// Call [`Self::release`] when the pass finishes reading from the texture.
+    /// Dropping the handle gives the texture back: hold it until every pass of
+    /// the frame that reads it is encoded.
     #[must_use]
     pub(crate) fn acquire(
         &mut self,
@@ -246,7 +305,7 @@ impl TexturePool {
             height: height.max(1),
             format,
         };
-        self.inventory.lent_bytes = self.inventory.lent_bytes.saturating_add(desc.size_bytes());
+        self.settle();
         let gpu_texture = if let Some(existing) = self.inventory.take_matching(&desc) {
             existing
         } else {
@@ -259,28 +318,32 @@ impl TexturePool {
             );
             gpu_tex
         };
-        PooledTexture { gpu_texture }
+        self.home.lock().lent_bytes += desc.size_bytes();
+        PooledTexture {
+            texture: Some(gpu_texture),
+            kept: false,
+            home: Arc::clone(&self.home),
+        }
     }
 
     /// Whether [`Self::acquire`] of this size and format would take an idle
     /// texture rather than create one.
-    pub(crate) fn holds_idle(&self, width: u32, height: u32, format: wgpu::TextureFormat) -> bool {
+    pub(crate) fn holds_idle(
+        &mut self,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) -> bool {
         let desc = TextureDesc {
             width: width.max(1),
             height: height.max(1),
             format,
         };
+        self.settle();
         self.inventory
             .available
             .iter()
             .any(|idle| idle.texture.desc == desc)
-    }
-
-    /// Return a finished [`PooledTexture`] to the idle inventory, which keeps
-    /// at most its slot count: a full inventory drops its least recently
-    /// returned texture. The memory ledger bounds the bytes.
-    pub(crate) fn release(&mut self, tex: PooledTexture) {
-        self.inventory.return_texture(tex.gpu_texture);
     }
 
     /// Create a GPU texture matching the given descriptor
@@ -321,28 +384,36 @@ impl TexturePool {
         std::mem::take(&mut self.creations)
     }
 
-    /// The frame ended: every texture it did not hand back went with it.
-    pub(crate) fn end_frame(&mut self) {
-        self.inventory.lent_bytes = 0;
+    /// Takes in what the handles dropped since the last call gave back.
+    fn settle(&mut self) {
+        std::mem::swap(&mut self.returning, &mut self.home.lock().returned);
+        for texture in self.returning.drain(..) {
+            self.inventory.take_in(texture);
+        }
     }
 
     /// Idle GPU bytes currently retained by the pool.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn idle_bytes(&self) -> u64 {
+    pub(crate) fn idle_bytes(&mut self) -> u64 {
+        self.settle();
         self.inventory.idle_memory_bytes
     }
 }
 
 impl MemoryHolder for TexturePool {
     fn report(&mut self, report: &mut HolderReport<'_>) {
+        self.settle();
+        let lent_bytes = self.home.lock().lent_bytes;
         let inventory = &mut self.inventory;
         let kind = MemoryHolderKind::LayerTextures;
         report.held(kind, MemoryClass::Transient, inventory.idle_memory_bytes);
-        report.held(kind, MemoryClass::Pinned, inventory.lent_bytes);
+        report.held(kind, MemoryClass::Pinned, lent_bytes);
         report.dropped(kind, &mut inventory.dropped);
     }
 
     fn begin_draw(&mut self, now: DrawTick) {
+        // What came back belongs to the draw that ends here.
+        self.settle();
         self.inventory.now = now;
     }
 
@@ -361,6 +432,7 @@ impl MemoryHolder for TexturePool {
         if class != MemoryClass::Transient {
             return Evicted::default();
         }
+        self.settle();
         Evicted {
             bytes: self.inventory.evict(before, need),
         }
@@ -385,9 +457,53 @@ mod tests {
         let lent = pool.acquire(64, 64, wgpu::TextureFormat::Rgba8Unorm);
         let memory = ledger.measure(&mut [&mut pool]);
         assert_eq!((memory.pinned, memory.transient), (64 * 64 * 4, 0));
-        pool.release(lent);
+        drop(lent);
         let memory = ledger.measure(&mut [&mut pool]);
         assert_eq!((memory.pinned, memory.transient), (0, 64 * 64 * 4));
+    }
+
+    /// Whatever ends the frame that held a texture, the next one draws in it.
+    ///
+    /// Red-check: with nothing done in the drop of `PooledTexture`, the pool
+    /// creates two textures and counts the lost one as lent.
+    #[test]
+    fn a_frame_that_unwinds_loses_no_texture() {
+        const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+        let mut pool = TexturePool::with_capacity(crate::tests::support::noop_device(), 8);
+        let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _content = pool.acquire(64, 64, FORMAT);
+            panic!("the frame");
+        }));
+        assert!(frame.is_err());
+        let memory = MemoryLedger::default().measure(&mut [&mut pool]);
+        assert_eq!((memory.pinned, memory.transient), (0, 64 * 64 * 4));
+        let _content = pool.acquire(64, 64, FORMAT);
+        assert_eq!(pool.take_creations(), 1);
+    }
+
+    /// A kept texture is its holder's to count: the pool counts none of it, a
+    /// drop frees it, and `give_back` makes it idle.
+    ///
+    /// Red-check: let the drop push a kept texture, and the freed one is idle;
+    /// leave `give_back` without its count, and the other handle's bytes go.
+    #[test]
+    fn a_kept_texture_is_freed_by_its_drop_and_idle_once_given_back() {
+        const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+        let mut pool = TexturePool::with_capacity(crate::tests::support::noop_device(), 8);
+        let read = |pool: &mut TexturePool| {
+            let memory = MemoryLedger::default().measure(&mut [pool]);
+            (memory.pinned, memory.transient)
+        };
+        let _lent = pool.acquire(8, 8, FORMAT);
+        let mut freed = pool.acquire(16, 16, FORMAT);
+        let mut given = pool.acquire(32, 32, FORMAT);
+        freed.keep();
+        given.keep();
+        assert_eq!(read(&mut pool), (64, 0));
+        drop(freed);
+        assert_eq!(read(&mut pool), (64, 0), "freed, not idle");
+        given.give_back();
+        assert_eq!(read(&mut pool), (64, 32 * 32));
     }
 
     #[test]
@@ -396,7 +512,7 @@ mod tests {
         let mut pool = TexturePool::with_capacity(device, 8);
         let ledger = &mut MemoryLedger::default();
         let tex = pool.acquire(256, 256, wgpu::TextureFormat::Rgba8Unorm);
-        pool.release(tex);
+        drop(tex);
         for _ in 0..IDLE_EVICTION_DRAWS {
             ledger.advance_tick();
             crate::resources::memory::evict_aged(ledger, &mut [&mut pool]);
@@ -422,19 +538,20 @@ mod tests {
             (
                 "evicted",
                 (|pool: &mut TexturePool| {
+                    pool.settle();
                     let _ = pool.inventory.evict(DrawTick::default().next(), u64::MAX);
                 }) as fn(&mut TexturePool),
             ),
             ("pushed out by a full pool", |pool| {
                 let other = pool.acquire(32, 32, wgpu::TextureFormat::Rgba8Unorm);
-                pool.release(other);
+                drop(other);
             }),
         ] {
             let mut pool = TexturePool::with_capacity(device.clone(), 1);
             let ledger = &mut MemoryLedger::default();
             ledger.sweep(SubmissionSerial::default(), SubmissionSerial::new(4));
             let lent = pool.acquire(64, 64, wgpu::TextureFormat::Rgba8Unorm);
-            pool.release(lent);
+            drop(lent);
             drop_it(&mut pool);
             let held = pool.idle_bytes();
             assert_eq!(

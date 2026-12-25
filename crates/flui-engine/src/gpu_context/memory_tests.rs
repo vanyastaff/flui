@@ -28,7 +28,7 @@ fn park_an_idle_layer_texture(context: &mut GpuContext) {
         .resources_mut()
         .layer_texture_pool_mut();
     let texture = pool.acquire(16, 16, wgpu::TextureFormat::Rgba8Unorm);
-    pool.release(texture);
+    drop(texture);
     assert!(pool.idle_bytes() > 0, "the texture waits in the pool");
 }
 

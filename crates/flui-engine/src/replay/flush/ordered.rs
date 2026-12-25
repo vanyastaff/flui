@@ -1483,12 +1483,7 @@ impl GpuReplay {
                     ctx.encoder.count_sample_downgrade();
                     refused = true;
                 }
-                Err(err) => {
-                    for rect_pass in prepared {
-                        rect_pass.abort(ctx.resources);
-                    }
-                    return Err(err);
-                }
+                Err(err) => return Err(err),
             }
         }
         let load = if ctx.clear_waiting_rect(target) {
@@ -1538,16 +1533,8 @@ impl GpuReplay {
             };
             self.draw_pass_runs(&base, pass.runs.clone(), bindings, open);
         }
-        let mut rect_passes = prepared.into_iter();
-        while let Some(rect_pass) = rect_passes.next() {
-            if let Err(err) =
-                self.replay_rect_pass(inputs, pass.runs.clone(), rect_pass, ctx, target)
-            {
-                for rect_pass in rect_passes {
-                    rect_pass.abort(ctx.resources);
-                }
-                return Err(err);
-            }
+        for rect_pass in prepared {
+            self.replay_rect_pass(inputs, pass.runs.clone(), rect_pass, ctx, target)?;
         }
         Ok(())
     }
@@ -1579,16 +1566,12 @@ impl GpuReplay {
             }
             bindings.clear();
             replay.clips.rect_bindings = bindings;
-            if let Err(err) = bound {
-                rect_pass.abort(ctx.resources);
-                return Err(err);
-            }
+            bound?;
             rect_pass.finish(
                 target
                     .texture
                     .expect("BUG: a rect-sized four-sample pass was prepared from a texture"),
                 ctx.encoder,
-                ctx.resources,
             );
             Ok(())
         })

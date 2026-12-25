@@ -30,7 +30,7 @@ use crate::{
         memory::{
             DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder, MemoryLedger,
         },
-        texture_pool::{IDLE_EVICTION_DRAWS, PooledTexture, TexturePool},
+        texture_pool::{IDLE_EVICTION_DRAWS, PooledTexture},
     },
 };
 
@@ -103,9 +103,9 @@ impl SceneImageKey {
 
 /// The image a scene composites from.
 pub(crate) enum ResolvedImage {
-    /// Lent by the layer pool for this frame: back to it once composited.
+    /// Lent by the layer pool for this frame, and back in it once dropped.
     Pooled(PooledTexture),
-    /// A view of an image its slot's cache owns.
+    /// A view of an image its slot's cache owns, which never goes to the pool.
     Kept(wgpu::TextureView),
 }
 
@@ -114,17 +114,6 @@ impl ResolvedImage {
         match self {
             Self::Pooled(texture) => texture.view(),
             Self::Kept(view) => view,
-        }
-    }
-
-    /// Gives a pooled image back to `pool`. A kept image's texture belongs to its
-    /// cache, never to the pool: giving it back leaves it there, on the composite's
-    /// success and on its error path alike, so the pool never lends out a texture a
-    /// key still points at.
-    pub(crate) fn give_back(self, pool: &mut TexturePool) {
-        match self {
-            Self::Pooled(texture) => pool.release(texture),
-            Self::Kept(_) => {}
         }
     }
 }

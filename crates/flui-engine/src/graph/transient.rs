@@ -24,7 +24,7 @@ impl TransientBindings {
         schedule: &Schedule,
         pool: &mut TexturePool,
     ) {
-        self.release(pool);
+        self.release();
         self.virtual_to_physical.resize(textures.len(), None);
 
         let slot_count = schedule
@@ -96,11 +96,9 @@ impl TransientBindings {
         self.physical.get(slot)?.as_ref()
     }
 
-    /// Return all acquired physical textures back to `pool`.
-    pub(crate) fn release(&mut self, pool: &mut TexturePool) {
-        for tex in self.physical.drain(..).flatten() {
-            pool.release(tex);
-        }
+    /// Gives back every physical texture acquired.
+    pub(crate) fn release(&mut self) {
+        self.physical.clear();
         self.virtual_to_physical.clear();
         self.slot_descs.clear();
     }

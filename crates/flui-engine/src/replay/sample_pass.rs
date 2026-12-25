@@ -133,12 +133,7 @@ impl PartialFourSample {
 
     /// Copies only `self.rect`'s texels from the resolve scratch into
     /// `retained` and releases the pool scratches.
-    pub(crate) fn finish(
-        self,
-        retained: &wgpu::Texture,
-        encoder: &mut FrameEncoder,
-        resources: &mut GpuResources,
-    ) {
+    pub(crate) fn finish(self, retained: &wgpu::Texture, encoder: &mut FrameEncoder) {
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: self.resolve_scratch.texture(),
@@ -162,20 +157,6 @@ impl PartialFourSample {
                 depth_or_array_layers: 1,
             },
         );
-        self.release_scratches(resources);
-    }
-
-    /// Releases the pool scratches when an error aborts before the pass runs.
-    pub(crate) fn abort(self, resources: &mut GpuResources) {
-        self.release_scratches(resources);
-    }
-
-    fn release_scratches(self, resources: &mut GpuResources) {
-        let pool = resources.layer_texture_pool_mut();
-        if let Some((_, seed_scratch)) = self.seed {
-            pool.release(seed_scratch);
-        }
-        pool.release(self.resolve_scratch);
     }
 }
 
@@ -420,12 +401,7 @@ impl RenderTargetPass for RenderTarget<'_> {
                 .layer_texture_pool_mut()
                 .acquire(att_size.0, att_size.1, retained.format());
         let seed_scratch = if matches!(load, wgpu::LoadOp::Load) {
-            if let Err(err) =
-                resources.admit_seed_scratch(att_size.0, att_size.1, retained.format())
-            {
-                resources.layer_texture_pool_mut().release(resolve_scratch);
-                return Err(err);
-            }
+            resources.admit_seed_scratch(att_size.0, att_size.1, retained.format())?;
             let scratch = resources.layer_texture_pool_mut().acquire(
                 att_size.0,
                 att_size.1,
@@ -642,8 +618,7 @@ fn four_sample_attachment(
             bind_group,
         };
         // The copy and the seeding draw are encoded before any later pass
-        // that takes the scratch from the pool again, so it is free now.
-        resources.layer_texture_pool_mut().release(scratch);
+        // that takes the scratch from the pool again, so it goes back now.
         seed
     });
     Ok(FourSample::Granted(Granted {

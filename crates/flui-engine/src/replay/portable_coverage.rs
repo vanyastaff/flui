@@ -91,8 +91,9 @@ impl PortableCoveragePipeline {
 /// copy of the pixels of `target` it blends with.
 pub(crate) struct PreparedCoverage<'t> {
     target: RenderTarget<'t>,
-    source_tex: Option<PooledTexture>,
-    coverage_tex: Option<PooledTexture>,
+    /// Held while the views below are drawn: their drop gives them back.
+    _source_tex: PooledTexture,
+    _coverage_tex: PooledTexture,
     destination_tex: PooledTexture,
     source: wgpu::TextureView,
     coverage: wgpu::TextureView,
@@ -183,8 +184,8 @@ impl<'t> PreparedCoverage<'t> {
             source: source.view().clone(),
             coverage: coverage.view().clone(),
             destination: destination.view().clone(),
-            source_tex: Some(source),
-            coverage_tex: Some(coverage),
+            _source_tex: source,
+            _coverage_tex: coverage,
             destination_tex: destination,
             size,
             origin,
@@ -200,16 +201,6 @@ impl<'t> PreparedCoverage<'t> {
         &self.coverage
     }
 
-    pub(crate) fn release(self, pool: &mut crate::resources::texture_pool::TexturePool) {
-        if let Some(source) = self.source_tex {
-            pool.release(source);
-        }
-        if let Some(coverage) = self.coverage_tex {
-            pool.release(coverage);
-        }
-        pool.release(self.destination_tex);
-    }
-
     /// Blends the isolated draw onto its target by `mode` where `scissor`, in
     /// the target's texels, lets it, and gives its textures back to the pool.
     pub(crate) fn composite(
@@ -221,80 +212,76 @@ impl<'t> PreparedCoverage<'t> {
         mode: BlendMode,
         scissor: TexelRect,
     ) -> Result<()> {
-        let result = (|| -> Result<()> {
-            if !crate::pipelines::variants::coverage_must_not_fold(mode) {
-                return Err(Error::UnsupportedCoverageBlend { mode });
-            }
-            let mode = crate::shaders::blend_mode_number(mode);
-            if pipeline.format != self.format {
-                return Err(Error::CompositeBackdropUnavailable);
-            }
-            if scissor
-                .x()
-                .checked_add(scissor.width())
-                .is_none_or(|right| right > self.target_size.0)
-                || scissor
-                    .y()
-                    .checked_add(scissor.height())
-                    .is_none_or(|bottom| bottom > self.target_size.1)
-            {
-                return Err(Error::InvalidTargetSize {
-                    width: scissor.width(),
-                    height: scissor.height(),
-                });
-            }
-            let left = scissor.x().max(self.origin.0);
-            let top = scissor.y().max(self.origin.1);
-            let right = scissor.right().min(self.origin.0 + self.size.0);
-            let bottom = scissor.bottom().min(self.origin.1 + self.size.1);
-            if right <= left || bottom <= top {
-                return Ok(());
-            }
-            let Some(scissor) = TexelRect::try_new(left, top, right - left, bottom - top) else {
-                return Ok(());
-            };
-            let uniform_slice = resources.uniform_pool_mut().alloc(bytemuck::cast_slice(&[
-                mode,
-                self.origin.0,
-                self.origin.1,
-                0,
-            ]));
-            encoder.count_bind_group_creations(1);
-            let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Portable Coverage Composite"),
-                layout: &pipeline.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&self.source),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&self.coverage),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&self.destination),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: uniform_slice.as_binding_resource(),
-                    },
-                ],
+        if !crate::pipelines::variants::coverage_must_not_fold(mode) {
+            return Err(Error::UnsupportedCoverageBlend { mode });
+        }
+        let mode = crate::shaders::blend_mode_number(mode);
+        if pipeline.format != self.format {
+            return Err(Error::CompositeBackdropUnavailable);
+        }
+        if scissor
+            .x()
+            .checked_add(scissor.width())
+            .is_none_or(|right| right > self.target_size.0)
+            || scissor
+                .y()
+                .checked_add(scissor.height())
+                .is_none_or(|bottom| bottom > self.target_size.1)
+        {
+            return Err(Error::InvalidTargetSize {
+                width: scissor.width(),
+                height: scissor.height(),
             });
-            let mut pass = self.target.begin_single_sample_pass(
-                encoder,
-                "Portable Coverage Composite",
-                wgpu::LoadOp::Load,
-            );
-            pass.set_pipeline(&pipeline.pipeline);
-            pass.set_bind_group(0, &binding, &[]);
-            pass.set_scissor(scissor);
-            pass.draw(0..3, 0..1);
-            Ok(())
-        })();
-        self.release(resources.layer_texture_pool_mut());
-        result
+        }
+        let left = scissor.x().max(self.origin.0);
+        let top = scissor.y().max(self.origin.1);
+        let right = scissor.right().min(self.origin.0 + self.size.0);
+        let bottom = scissor.bottom().min(self.origin.1 + self.size.1);
+        if right <= left || bottom <= top {
+            return Ok(());
+        }
+        let Some(scissor) = TexelRect::try_new(left, top, right - left, bottom - top) else {
+            return Ok(());
+        };
+        let uniform_slice = resources.uniform_pool_mut().alloc(bytemuck::cast_slice(&[
+            mode,
+            self.origin.0,
+            self.origin.1,
+            0,
+        ]));
+        encoder.count_bind_group_creations(1);
+        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Portable Coverage Composite"),
+            layout: &pipeline.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&self.source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.coverage),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.destination),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: uniform_slice.as_binding_resource(),
+                },
+            ],
+        });
+        let mut pass = self.target.begin_single_sample_pass(
+            encoder,
+            "Portable Coverage Composite",
+            wgpu::LoadOp::Load,
+        );
+        pass.set_pipeline(&pipeline.pipeline);
+        pass.set_bind_group(0, &binding, &[]);
+        pass.set_scissor(scissor);
+        pass.draw(0..3, 0..1);
+        Ok(())
     }
 }
 

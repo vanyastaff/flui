@@ -14,7 +14,7 @@ use crate::{
     record::clip_contour::ClipContours,
     resources::{
         memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
-        texture_pool::{PooledTexture, TexturePool},
+        texture_pool::PooledTexture,
     },
 };
 
@@ -69,7 +69,7 @@ enum Drawn {
     Submitted,
     /// This replay of the open frame. A caller that replays a frame in parts
     /// may give each an encoder, and submit them in an order of its own.
-    /// The texture is the layer pool's to count until the frame ends.
+    /// The texture is the layer pool's to count until it is submitted.
     Open(u32),
 }
 
@@ -138,27 +138,28 @@ impl KeptMasks {
     pub(crate) fn commit(&mut self) {
         for mask in self.masks.values_mut() {
             mask.drawn = Drawn::Submitted;
+            mask.texture.keep();
         }
     }
 
-    /// The frame ended: gives `pool` the masks of one that was not submitted.
-    pub(crate) fn end_frame(&mut self, pool: &mut TexturePool) {
-        self.give_back(pool, |mask| mask.drawn != Drawn::Submitted);
+    /// The frame ended: gives back the masks of one that was not submitted.
+    pub(crate) fn end_frame(&mut self) {
+        self.give_back(|mask| mask.drawn != Drawn::Submitted);
     }
 
-    /// Every window of the draw has had its frame: gives `pool` the masks none
+    /// Every window of the draw has had its frame: gives back the masks none
     /// has used for [`KEPT_DRAWS`] draws, in whose textures the next ones are
     /// drawn.
-    pub(crate) fn end_draw(&mut self, pool: &mut TexturePool) {
+    pub(crate) fn end_draw(&mut self) {
         let oldest = self.now.before(KEPT_DRAWS);
-        self.give_back(pool, |mask| mask.used < oldest);
+        self.give_back(|mask| mask.used < oldest);
     }
 
-    fn give_back(&mut self, pool: &mut TexturePool, over: impl Fn(&KeptMask) -> bool) {
+    fn give_back(&mut self, over: impl Fn(&KeptMask) -> bool) {
         let edges = &mut self.edges;
         for (_, mask) in self.masks.extract_if(|_, mask| over(mask)) {
             *edges -= mask.contours.edges().len();
-            pool.release(mask.texture);
+            mask.texture.give_back();
         }
     }
 
