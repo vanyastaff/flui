@@ -1,10 +1,20 @@
 # ADR-0453: Lazy children are requested by a typed key
 
-- **Status:** Proposed (2026-12-15)
+- **Status:** Accepted (2026-12-25)
 - **Date:** 2026-12-25
+- **Supersedes:** [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) §2 and §3 (the
+  request and the eviction by index);
+  [ADR-0052](ADR-0052-lazy-sliver-child-identity-and-recovery.md) items 1 and 2 only (the
+  index-keyed map and a relocation that writes the tree slot; the reconcile stands);
+  [ADR-0053](ADR-0053-one-lazy-child-lifecycle-for-multi-box-slivers.md) items 1 and 2 only (the
+  members of `LazyMultiBoxRender` and the delegate's shape);
+  [ADR-0056](ADR-0056-keep-alive-is-an-element-side-lease.md), "Releasing the last hold does not
+  itself schedule anything", only (§6);
+  [ADR-0265](ADR-0265-pinned-lazy-children-and-the-focusable-list.md) §1 only (the pinned set by
+  index, its watch and its marks)
 - **Related:** [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) (§1's offset index
   stands; §2 and §3 state the request and the eviction by index, and "What acceptance writes, and
-  what each change rewrites" names the sections this record would supersede),
+  what each change rewrites" names the sections this record supersedes),
   [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §8 (the build between two layout
   passes that serves a demand, and the budget that leaves the rest to the next frame),
   [ADR-0048](ADR-0048-frame-transaction-boundary.md) (the record of a lazy delegate's panic,
@@ -1235,14 +1245,14 @@ The table above holds for whatever kind lends a box its `DemandPass<CellIndex>`.
 
 ### What acceptance writes, and what each change rewrites
 
-A `Proposed` record supersedes nothing. This record follows the protocol of the spec it
-belongs to (`docs/plans/specs/render-object-coverage/tasks.md`, "Execution rules"): the change
-that accepts it writes the `Supersedes:` and `Superseded-by:` pairs, leaves the text of each
-superseded section as it is, and adds one bullet per unbuilt section to
+This record follows the protocol of the spec it belongs to
+(`docs/plans/specs/render-object-coverage/tasks.md`, "Execution rules"): the change that
+accepted it wrote the `Supersedes:` and `Superseded-by:` pairs, left the text of each
+superseded section as it is, and added one bullet per unbuilt section to
 [`docs/gaps.md`](../gaps.md#accepted-adr-sections-not-built-yet). The change that builds a
 section removes its bullet and rewrites the records it makes untrue.
 
-**The pairs the accepting change writes:**
+**The pairs written on acceptance:**
 
 | Superseded | By | For |
 |---|---|---|
@@ -1259,7 +1269,7 @@ hold, and the kind of a box that builds on demand is added to it by the record o
 viewport. It builds on the second (no element keeps a copy of a place), reads the third's kept
 record through a `LazySlot`, and leaves the frame the last two describe as it is.
 
-**The bullets the accepting change adds to `docs/gaps.md`,** each removed by the change named:
+**The bullets added to `docs/gaps.md` on acceptance,** each removed by the change named:
 
 | Bullet | Removed by |
 |---|---|
@@ -1291,7 +1301,7 @@ each names a form that is gone. Lines are those of the head "Context" names:
 | `Harness::children_of`, `crates/flui-testing/src/widgets/harness.rs:462-473` | its documentation and its sort by `node.slot()` | children of a lazy host in key order, by the host's `lazy_slot_of` (§4) |
 | The module documentation of `child_manager.rs`, `sparse_children.rs`, `keep_alive.rs`, `render_place.rs`, `context/layout.rs`, `protocol/erased_layout.rs`, `sliver_protocol.rs` (`:156-185`), `sliver_grid.rs` (`:75-109`) and `layout_builder.rs` (`:72-79`) | the index forms, the two sinks, the watch for pins, the slot a place carries, `ChildLayout` as the outcome of `request_child_build` with a `NoChild` no context answers, a window of any size that one service builds in its frame, the band passes as headroom for an estimate that shifts | rewritten with the code: a window that lacks more than 1,000 children spends a band pass for each thousand |
 
-**The spec lines the accepting change edits,** since this record decides what they left
+**The spec lines edited on acceptance,** since this record decides what they left
 *proposed*:
 
 | Line | It says | It becomes |
@@ -1306,7 +1316,7 @@ each names a form that is gone. Lines are those of the head "Context" names:
 | The same task: its files | `context/layout.rs` "and the erased context behind them", `sliver_adaptor.rs`, `sparse_children.rs` | the file set of the first change below; `sparse_children.rs` is replaced by `lazy_children.rs` |
 | The same task | "The set kept outside the band (RC38, if it has landed) becomes a set of keys the retain set names" | RC38 has landed: the one index a list keeps is part of its region, and the held children stay resolved from their leases |
 | `tasks.md`, the task "Two-axis viewport": its files | no file of flui-rendering, and no test in flui-view | unchanged for flui-rendering, since the first change lands the cell forms there; it gains `crates/flui-view/tests/two_axis_host.rs` and the three perf scenarios with their baseline files ("What each change builds") |
-| `tasks.md`, the same task: what it depends on | the key task and the task of the box layouts | it also depends on the record of the two-axis viewport, a task the accepting change adds: what a table lays out for a cell with no child, what it publishes from a cell's key, the form of the viewport and the kind that record adds to ADR-0521 (§3, §4, §10) |
+| `tasks.md`, the same task: what it depends on | the key task and the task of the box layouts | it also depends on the record of the two-axis viewport, a task added on acceptance: what a table lays out for a cell with no child, what it publishes from a cell's key, the form of the viewport and the kind that record adds to ADR-0521 (§3, §4, §10) |
 | `tasks.md`, "Order and parallelism" | `sliver_adaptor.rs` has one writer at a time, the key task "before or after" the item-effect task | the key task first: nothing but this record holds it back, and the item-effect task waits for two more. The two also meet in `band_parts.rs`, `sliver_list.rs`, `sliver_varied_extent_list.rs`, `sliver_fixed_extent_list.rs` and `sliver_grid.rs`, so the rule of one writer covers those five files too |
 
 ### What each change builds
