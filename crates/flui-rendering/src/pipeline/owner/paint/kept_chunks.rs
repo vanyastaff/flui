@@ -201,6 +201,8 @@ impl PaintedSlots {
             .is_some_and(|from| set_bit(stack, from, slot))
     }
 
+    pub(super) fn paint_range(&mut self, slots: std::ops::Range<usize>) { let lo = self.range.map_or(slots.start, |r| r.0); self.range = Some((lo, slots.end - 1)); }
+
     /// Gives the node's words back to the stack, after its children gave
     /// back theirs.
     pub(super) fn release(self, stack: &mut Vec<u64>) {

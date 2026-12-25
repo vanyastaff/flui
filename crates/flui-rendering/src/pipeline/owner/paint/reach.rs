@@ -592,6 +592,21 @@ impl ReachCache {
     }
 }
 
+
+/// Prototype: what a parent's last paint learned of its children, by blocks.
+#[derive(Debug, Default)]
+pub(super) struct BlockReaches {
+    pub(super) parents: rustc_hash::FxHashMap<RenderId, ParentBlocks>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ParentBlocks {
+    pub(super) children: usize,
+    pub(super) generation: u64,
+    pub(super) origin: Offset,
+    /// The union of each block's reaches, `None` when a child of it is not kept.
+    pub(super) blocks: Vec<Option<(Reach, bool)>>,
+}
 /// The reach held as `rect` of a child painted at `origin`.
 fn reach_at(rect: [f32; 4], origin: Offset) -> Reach {
     let [min_x, min_y, max_x, max_y] = rect.map(f64::from);

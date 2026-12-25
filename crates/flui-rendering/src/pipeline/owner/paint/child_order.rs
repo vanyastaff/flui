@@ -81,6 +81,9 @@ impl PaintedChildren {
         });
     }
 
+    pub(super) fn is_empty(&self) -> bool { self.plain == 0 && self.listed.is_none() && self.scopes.iter().all(|o| *o == 1.0) }
+    pub(super) fn paint_plain(&mut self, slots: std::ops::Range<usize>) { debug_assert_eq!(slots.start, self.plain); self.plain = slots.end; }
+
     /// Records `child` as painted after the ones before it.
     fn push(&mut self, child: PaintedChild) {
         match &mut self.listed {

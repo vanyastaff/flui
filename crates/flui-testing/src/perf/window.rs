@@ -120,7 +120,10 @@ pub fn measure<R>(steps: impl FnOnce() -> R) -> (R, Cost) {
 /// through this frame.
 #[inline(never)]
 fn flui_perf_collected_window<R>(steps: impl FnOnce() -> R) -> R {
-    std::hint::black_box(steps())
+    let from = std::time::Instant::now();
+    let r = std::hint::black_box(steps());
+    eprintln!("WALL {:.3} ms", from.elapsed().as_secs_f64() * 1e3);
+    r
 }
 
 /// The name of the frame every [`measure`] window's steps run in, for
@@ -136,5 +139,8 @@ pub const MEASURED_STEPS: &str = "flui_perf_measured_steps";
 /// jump that leaves it.
 #[inline(never)]
 fn flui_perf_measured_steps<R>(steps: impl FnOnce() -> R) -> R {
-    std::hint::black_box(steps())
+    let from = std::time::Instant::now();
+    let r = std::hint::black_box(steps());
+    eprintln!("WALL {:.3} ms", from.elapsed().as_secs_f64() * 1e3);
+    r
 }

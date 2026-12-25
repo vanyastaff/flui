@@ -301,6 +301,7 @@ pub(super) struct ComposerScratch {
     /// paint flags and recorded layer requests no commit applied, and the retry reaches them
     /// only by walking every child again.
     pub(super) reach: ReachCache,
+    pub(super) blocks: super::reach::BlockReaches,
     /// The boundaries the pass served, in the order it served them: what a boundary left out
     /// for a clip takes back of the pass, its own serve and those of the boundaries its
     /// fresh content slotted. Empty between passes.

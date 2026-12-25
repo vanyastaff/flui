@@ -871,6 +871,75 @@ impl PipelineOwner {
                 FragmentOp::Children(slots) => (slots, None),
                 FragmentOp::ChildAt { index, offset } => (index..index + 1, Some(offset)),
             };
+            // Prototype: whole blocks of hidden children of a parent that owes nothing.
+            const BLOCK: usize = 64;
+            static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("NOBLOCKS").is_none());
+            let by_blocks = *ON && offset_override.is_none()
+                && slots.start == 0
+                && slots.end == children
+                && children >= 2 * BLOCK
+                && painted_children.is_empty()
+                && reach.cull() != Cull::Open;
+            let generation = render_node.layout_generation();
+            let mut known = if by_blocks {
+                composer.work.blocks.parents.remove(&node_id).unwrap_or_default()
+            } else {
+                Default::default()
+            };
+            let clean = by_blocks
+                && !owed.paint
+                && known.children == children
+                && known.generation == generation;
+            if by_blocks && !clean {
+                known.blocks.clear();
+                known.blocks.resize(children.div_ceil(BLOCK), None);
+            }
+            if by_blocks {
+                let cull = reach.cull();
+                let shift = origin - known.origin;
+                let mut index = 0;
+                while index < children {
+                    let block = index / BLOCK;
+                    let end = (index + BLOCK).min(children);
+                    if let Some((all, measurable)) = known.blocks[block]
+                        && all.moved_by(shift).hidden_by(cull)
+                    {
+                        let _ = composer.mark();
+                        reach.add_child(Walked { reach: all.moved_by(shift), shown: None, measurable });
+                        painted_children.paint_plain(index..end);
+                        painted_slots.paint_range(index..end);
+                        index = end;
+                        continue;
+                    }
+                    let mut all = Some((Reach::Nothing, true));
+                    while index < end {
+                        let repeated = false;
+                        painted_children.paint(index);
+                        painted_slots.paint_range(index..index + 1);
+                        let slot = index;
+                        index += 1;
+                        let Some((child_id, child_node)) = self.shown_child(node_id, render_node, slot) else { all = None; continue; };
+                        if child_node.is_repaint_boundary() {
+                            all = None;
+                            reach.add_child(self.place_boundary(composer, child_id, origin, None, anchor, cull, inputs));
+                            continue;
+                        }
+                        let site = PaintSite { origin: origin + child_node.offset(), anchor, placed_as_before: children_placed_as_before && !repeated, cull };
+                        let walked = self.paint_or_leave_out(composer, child_id, child_node, site, inputs);
+                        reach.add_child(walked);
+                        match (&mut all, walked.reach) {
+                            (Some((sum, m)), r @ (Reach::Nothing | Reach::Within(_))) => { sum.add(r); *m &= walked.measurable; }
+                            _ => all = None,
+                        }
+                    }
+                    known.blocks[block] = all.map(|(r, m)| (r.moved_by(-shift), m));
+                }
+                if !clean { for b in &mut known.blocks { if let Some((r, _)) = b { *r = r.moved_by(shift); } } known.origin = origin; }
+                known.children = children;
+                known.generation = generation;
+                composer.work.blocks.parents.insert(node_id, known);
+                continue;
+            }
             for index in slots {
                 // A second paint of a child in the content is not where
                 // its first one was, and neither is its subtree's.
