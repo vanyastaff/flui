@@ -65,7 +65,7 @@ left to a record of its own: "Scope" below gives the reason and what this record
 | A push inside a run | allocates no more than the same push on a Router with no nest allocates, the frame that builds the page apart | `perf_a_nested_push_allocates_no_more_than_a_flat_push` (`crates/flui-widgets/tests/outlet.rs`, `HeapCounts`) |
 | Guard cost | a push or replace calls the guard once per entry it adds, a `go`, a link or a restore once per entry it adds that the stack does not share; a redirect hop restarts the edit at its target and calls the guard once per entry the target adds, so an edit that ends after `h` hops makes at most `(h + 1) × d` calls for a target `d` entries deep, `h ≤ 5`; an allowed push allocates exactly what the same push allocates with no guard | `a_deep_link_is_guarded_entry_by_entry`, `a_go_redirect_guards_each_entry_its_target_adds` (both count calls), `perf_a_guarded_push_allocates_what_an_unguarded_one_does` |
 | Redirect bound | at most 5 hops (go_router's default `redirectLimit`); a location the chain already visited is a loop at its first repeat, as go_router's `redirect` finds one; the stack unchanged either way, or the floor at mount | `a_redirect_chain_past_five_hops_is_a_loop`, `a_redirect_back_to_a_visited_location_is_a_loop_at_once` |
-| Nesting depth | every level the parse rows reach is placed and forgotten by the same map: at depth 2 and 3 an `Outlet` finds its own run, and a pop on its navigator forgets exactly one entry; an entry's run path holds three levels with no heap allocation | `an_outlet_at_depth_two_finds_its_own_run`, `a_pop_at_depth_three_forgets_only_its_entry`, `a_branch_outlet_registers_under_its_branch_run` (`crates/flui-widgets/tests/nested_router.rs`) |
+| Nesting depth | every level the parse rows reach is placed and forgotten by the same map: at depth 2 and 3 an `Outlet` finds its own run, and a pop on its navigator forgets exactly one entry; an entry's run path holds three levels with no heap allocation | `a_deep_stack_shows_one_shell_for_each_run_and_each_entry_in_the_innermost_outlet`, `a_back_takes_one_entry_and_the_shells_left_with_none` (`crates/flui-widgets/tests/run_depth.rs`), `a_branch_outlet_registers_under_its_branch_run` |
 | A refusal with no stack to keep | a cold link, a restored stack or a `recheck` whose bottom entry the guard refuses opens the floor (§5), which is `Router::new`'s value and never the linked or restored bottom; 0 pages of a refused entry are built | `a_refused_cold_link_opens_the_floor`, `a_refused_restored_bottom_opens_the_floor` (restores `[Admin, Users]` over the floor `Home` and asserts `[Home]`), `recheck_of_a_refused_bottom_opens_the_floor` |
 | A refused or looping floor | the floor opens at most once per mount or `recheck`: a guard that refuses the floor's bottom entry, or whose chain from it loops (`Home` redirected to `Home`: one guard call) or ends refused, leaves the Router with no entry: `stack()` is empty, `location()` is `None`, `can_pop` is `false` on its blank page, one report names the floor and the chain, `recheck` answers `Recheck::Vacant`, and the next admitted push, replace or `go` replaces the blank page as the stack's bottom; a floor that is a nest variant raises no "run without an `Outlet`" report | `a_refused_floor_leaves_no_entry_and_is_reported`, `a_floor_whose_guard_loops_leaves_the_router_vacant`, `recheck_of_a_looping_floor_answers_vacant`, `an_admitted_push_replaces_the_blank_page`, `a_refused_nest_floor_reports_no_missing_outlet` |
 | `recheck` after a sign-out | 0 entries the guard refuses or redirects stay on the stack, whether the redirect's target is admitted, refused or loops | `recheck_cuts_the_stack_below_the_first_refused_entry`, `recheck_drops_a_redirected_entry_whose_target_is_refused`, `recheck_drops_a_redirected_entry_whose_target_loops` |
@@ -312,8 +312,8 @@ impl<C: Routable> Outlet<C> {
   `pages: FxHashMap<RouteId, Shown>`, with `enum Shown { Entry(EntryKey), Shell(RunKey) }`, and
   `runs: FxHashMap<RunKey, RunRecord>`, where a `RunRecord` holds the run's depth, the `Outlet`
   that shows it, the `Outlet`s waiting for it, and the results of pushes made into it before an
-  `Outlet` registered; the run's parent run comes with the levels below the first, and a branched
-  run's parked runs with §4. An edit records the runs it starts when it commits.
+  `Outlet` registered; a branched run's parked runs come
+  with §4. An edit records the runs it starts when it commits.
   `RouteId`s are process-unique, so one map serves every level and every navigator. A page leaves
   the map when its navigator disposes it; a run's record leaves when none of its entries is on the
   stack or in a parked run, at any depth (§4).
@@ -368,7 +368,8 @@ impl<C: Routable> Outlet<C> {
   the outer Router's navigator, above the shell, so its barrier covers the window as Flutter's
   `showDialog` covers it by default (`useRootNavigator = true`, `material/dialog.dart:1628`). It
   belongs to the entry that opened it: a Back pops it before that entry, and every Router edit
-  pops the popups above the outer navigator's top page before it moves an entry
+  pops the popups above the outer navigator's top page, and above that of each `Outlet` over the
+  innermost one, before it moves an entry
   (`dismiss_popups`), whichever level made the edit. A page under a popup is not current
   (`PageHandle::is_current` reads its shell's state too), so its `pop` and `pop_with` act only once
   the popup is gone, as ADR-0330 §3 states for one navigator.
@@ -866,8 +867,11 @@ pub enum PopOutcome { Popped, Refused }
   `each_way_back_takes_the_popup_and_leaves_the_stack` and
   `an_edit_that_moves_an_entry_takes_the_popup_with_it`. A run without an
   `Outlet`: `a_shell_that_mounts_no_outlet_is_reported_once`,
-  `a_covered_shell_is_asked_for_its_outlet_once_uncovered`. The handle per level and the levels
-  below the first are confirmed by the tests of the change that builds each.
+  `a_covered_shell_is_asked_for_its_outlet_once_uncovered`. The levels below the first:
+  `a_deep_stack_shows_one_shell_for_each_run_and_each_entry_in_the_innermost_outlet`,
+  `a_back_takes_one_entry_and_the_shells_left_with_none`,
+  `a_push_from_each_level_keeps_the_shells_it_shares` and
+  `a_levels_handle_reads_and_edits_its_run_alone`.
 - §3: `back_pops_the_innermost_entry_first` (rows: two levels, a branch, a popup open, a vetoing
   scope on the shell, a local Router in the top page, a local Router in the shell's chrome, two
   sibling local Routers with no focus, a hidden one; each row driven by the Back key, by

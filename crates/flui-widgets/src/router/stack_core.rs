@@ -10,9 +10,10 @@ use flui_view::navigation::RoutePath;
 
 use super::__derive::Nest;
 use super::handle::RouterError;
+use super::level::{LevelHost, RouteValue, RunRouter};
 use super::routable::Routable;
 use super::router::{RouterRetiredValues, RouterShared, clone_routes, paths};
-use super::run::{NestLevel, PushedPage, RunKey};
+use super::run::{NestLevel, PushedPage};
 use crate::navigator::NavigatorHandle;
 
 /// The stack a handle of `R` reads and edits, whatever the route type of the
@@ -99,11 +100,11 @@ impl<R: Routable> StackCore<R> for RouterShared<R> {
     }
 
     fn push(&self, route: R, pushed: &mut dyn PushedPage) -> Result<(), RouterError> {
-        RouterShared::push(self, route, None, pushed)
+        RouterShared::push(self, Rc::new(route), None, pushed)
     }
 
     fn replace(&self, route: R) -> Result<(), RouterError> {
-        RouterShared::replace(self, route, None)
+        RouterShared::replace(self, Rc::new(route), None)
     }
 
     fn pop(&self, pop: &mut dyn FnMut(&NavigatorHandle) -> bool) -> Result<bool, RouterError> {
@@ -124,40 +125,28 @@ impl<R: Routable> StackCore<R> for RouterShared<R> {
     }
 }
 
-/// The child `route` holds, `route` being an entry of a run of the
-/// `#[nest]` variant whose marker is `M`.
-fn child<R: Nest<M>, M>(route: &R) -> &R::Child {
-    route
-        .child()
-        .expect("BUG: every entry of a run is the run's `#[nest]` variant")
-}
-
-impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
+impl<P: Nest<M>, M: 'static> NestLevel<P, M> {
     /// The run's routes, bottom to top. Once the run has left, the one its
     /// shell was last built from: a page of it may still run its exit.
-    fn routes(&self) -> RouterRetiredValues<Rc<R>> {
-        let mut routes: Vec<Rc<R>> = self.shared.upgrade().map_or_else(Vec::new, |shared| {
-            shared
-                .stack
-                .borrow()
-                .iter()
-                .filter(|entry| entry.runs.first() == Some(&self.run))
-                .map(|entry| Rc::clone(&entry.route))
-                .collect()
-        });
+    fn routes(&self) -> RouterRetiredValues<RouteValue> {
+        let router = self.host.router().upgrade();
+        let mut routes = router.map_or_else(Vec::new, |router| router.routes_in(self.run));
         if routes.is_empty() {
             routes.push(self.shell.route());
         }
         RouterRetiredValues(routes)
     }
 
+    /// The value at this level of `route`, an entry of the run.
+    fn child<'a>(&self, route: &'a RouteValue) -> &'a P::Child {
+        self.value(&**route)
+            .expect("BUG: every entry of a run is the run's `#[nest]` variant")
+    }
+
     /// The Router's state, while the run is on its mounted stack.
-    fn live_owner(&self) -> Option<Rc<RouterShared<R>>> {
-        self.shared.upgrade().filter(|shared| {
-            !matches!(
-                shared.require_current(Some(self.run)),
-                Err(RouterError::Disposed)
-            )
+    fn live_owner(&self) -> Option<Rc<dyn RunRouter>> {
+        self.host.router().upgrade().filter(|router| {
+            !matches!(router.require_current(self.run), Err(RouterError::Disposed))
         })
     }
 
@@ -165,50 +154,28 @@ impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
     /// one edit of the Router: the route code that wraps a child included.
     fn edit<O>(
         &self,
-        edit: impl FnOnce(&RouterShared<R>, Option<RunKey>) -> Result<O, RouterError>,
+        edit: impl FnOnce(&dyn RunRouter) -> Result<O, RouterError>,
     ) -> Result<O, RouterError> {
-        let shared = self.shared.upgrade().ok_or(RouterError::Disposed)?;
-        let _editing = shared.editable()?;
-        let within = Some(self.run);
-        shared.require_current(within)?;
-        edit(&shared, within)
+        let router = self.host.router().upgrade().ok_or(RouterError::Disposed)?;
+        let _editing = router.begin_edit()?;
+        router.require_current(self.run)?;
+        edit(&*router)
     }
 
-    /// `children` as entries of this run: the variant with the run's prefix
-    /// parameters around each.
-    fn wrap(&self, children: Vec<R::Child>) -> RouterRetiredValues<R> {
-        let like = self.shell.route();
-        RouterRetiredValues(
-            children
-                .into_iter()
-                .map(|child| {
-                    like.with_child(child)
-                        .expect("BUG: a run's shell route is the run's `#[nest]` variant")
-                })
-                .collect(),
-        )
-    }
-
-    fn wrap_one(&self, route: R::Child) -> R {
-        let like = self.shell.route();
-        like.with_child(route)
+    /// `child` as an entry of this run: the variants above it, with the
+    /// run's prefix parameters, around it.
+    fn wrap(&self, child: P::Child) -> RouteValue {
+        self.with_value(&*self.shell.route(), child)
             .expect("BUG: a run's shell route is the run's `#[nest]` variant")
     }
 
     /// Whether the run's entries changed since it last answered, or since it
     /// was made: the Router tells its listeners of every change of its stack.
     fn changes(&self) -> impl Fn() -> bool + 'static {
-        let (shared, run) = (self.shared.clone(), self.run);
-        let keys = move || -> Vec<_> {
-            shared.upgrade().map_or_else(Vec::new, |shared| {
-                shared
-                    .stack
-                    .borrow()
-                    .iter()
-                    .filter(|entry| entry.runs.first() == Some(&run))
-                    .map(|entry| entry.key)
-                    .collect()
-            })
+        let (router, run) = (self.host.router(), self.run);
+        let keys = move || {
+            let router = router.upgrade();
+            router.map_or_else(Vec::new, |router| router.keys_in(run))
         };
         let told = RefCell::new(keys());
         move || {
@@ -220,80 +187,78 @@ impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
     }
 }
 
-impl<R: Nest<M>, M: 'static> StackCore<R::Child> for NestLevel<R, M> {
+impl<P: Nest<M>, M: 'static> StackCore<P::Child> for NestLevel<P, M> {
     fn is_live(&self) -> bool {
         self.live_owner().is_some()
     }
 
     fn paths(&self) -> Vec<String> {
-        paths(self.routes().0.iter().map(|route| child::<R, M>(route)))
+        paths(self.routes().0.iter().map(|route| self.child(route)))
     }
 
-    fn stack(&self) -> Vec<R::Child> {
-        clone_routes(self.routes().0.iter().map(|route| child::<R, M>(route)))
+    fn stack(&self) -> Vec<P::Child> {
+        clone_routes(self.routes().0.iter().map(|route| self.child(route)))
     }
 
-    fn current(&self) -> R::Child {
-        child::<R, M>(self.routes().0.last().expect(HOLDS_A_PAGE)).clone()
+    fn current(&self) -> P::Child {
+        self.child(self.routes().0.last().expect(HOLDS_A_PAGE))
+            .clone()
     }
 
     fn location(&self) -> RoutePath {
-        child::<R, M>(self.routes().0.last().expect(HOLDS_A_PAGE)).to_path()
+        self.child(self.routes().0.last().expect(HOLDS_A_PAGE))
+            .to_path()
     }
 
     fn can_pop(&self) -> bool {
-        self.shared.upgrade().is_some_and(|shared| {
-            shared.require_current(Some(self.run)).is_ok() && shared.stack.borrow().len() > 1
-        })
+        self.host
+            .router()
+            .upgrade()
+            .is_some_and(|router| router.require_current(self.run).is_ok() && router.can_pop())
     }
 
-    fn push(&self, route: R::Child, pushed: &mut dyn PushedPage) -> Result<(), RouterError> {
-        self.edit(|shared, within| shared.push(self.wrap_one(route), within, pushed))
+    fn push(&self, route: P::Child, pushed: &mut dyn PushedPage) -> Result<(), RouterError> {
+        self.edit(|router| router.push_in(self.run, self.wrap(route), pushed))
     }
 
-    fn replace(&self, route: R::Child) -> Result<(), RouterError> {
-        self.edit(|shared, within| shared.replace(self.wrap_one(route), within))
+    fn replace(&self, route: P::Child) -> Result<(), RouterError> {
+        self.edit(|router| router.replace_in(self.run, self.wrap(route)))
     }
 
     fn pop(&self, pop: &mut dyn FnMut(&NavigatorHandle) -> bool) -> Result<bool, RouterError> {
-        self.edit(|shared, within| shared.pop_top(within, pop))
+        self.edit(|router| router.pop_in(self.run, pop))
     }
 
     fn go(&self, location: &str) -> Result<(), RouterError> {
-        self.edit(|shared, within| {
+        self.edit(|router| {
             let path = RoutePath::parse(location)?;
-            let target = self.wrap(<R::Child as Routable>::back_stack(&path)?);
-            shared.go_to(target, &path, within)
+            let children = <P::Child as Routable>::back_stack(&path)?;
+            let target = children.into_iter().map(|child| self.wrap(child));
+            router.go_in(self.run, RouterRetiredValues(target.collect()), &path)
         })
     }
 
     fn listen(&self, listener: ListenerCallback) -> Subscription {
-        let Some(shared) = self.live_owner() else {
+        let Some(router) = self.live_owner() else {
             return Subscription::inert();
         };
         let changed = self.changes();
-        StackCore::listen(
-            &*shared,
-            Rc::new(move || {
-                if changed() {
-                    listener();
-                }
-            }),
-        )
+        router.listen(Rc::new(move || {
+            if changed() {
+                listener();
+            }
+        }))
     }
 
     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
-        let Some(shared) = self.live_owner() else {
+        let Some(router) = self.live_owner() else {
             return Subscription::inert();
         };
         let changed = self.changes();
-        StackCore::listen_with_recovery(
-            &*shared,
-            Rc::new(move |scope| {
-                if changed() {
-                    relay(scope);
-                }
-            }),
-        )
+        router.listen_with_recovery(Rc::new(move |scope| {
+            if changed() {
+                relay(scope);
+            }
+        }))
     }
 }

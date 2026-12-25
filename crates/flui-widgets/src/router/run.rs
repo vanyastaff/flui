@@ -5,7 +5,8 @@
 //! A **run** is a maximal sequence of consecutive entries that are the same
 //! `#[nest]` variant with the same printed prefix. The outer navigator shows
 //! one page per entry in no run and one shell page per run; the shell's
-//! `Outlet` shows the run's entries on a navigator of its own. The Router's
+//! `Outlet` shows the run's entries on a navigator of its own, a run inside
+//! the run as one shell page again. The Router's
 //! state owns the entries, the runs and the map from every page, at every
 //! level, to what it shows; an `Outlet` owns only its navigator and its page
 //! function.
@@ -24,9 +25,10 @@ use flui_view::{BoxedView, RebuildHandle, RebuildReason};
 use smallvec::SmallVec;
 
 use super::__derive::Nest;
+use super::level::{LevelHost, RouteValue, RunRouter};
 use super::placement::RoutedPage;
 use super::routable::Routable;
-use super::router::{RouterEntry, RouterScope, RouterShared};
+use super::router::{RouterEntry, RouterScope};
 use super::stack_core::StackCore;
 use crate::navigator::lifecycle::Terminal;
 use crate::navigator::page_stack::PagesOf;
@@ -93,12 +95,12 @@ impl Keys {
 }
 
 /// What a Router keeps of one run of its stack.
-pub(super) struct RunRecord<R: Routable> {
+pub(super) struct RunRecord {
     /// How many runs hold this one's entries, this one included: 1 for a
     /// run the outer navigator shows as a shell.
     pub(super) depth: usize,
     /// The `Outlet` that shows the run's entries, once one registered.
-    pub(super) outlet: Option<Rc<dyn RunPlacement<R>>>,
+    pub(super) outlet: Option<Rc<dyn RunPlacement>>,
     /// Results of pushes into the run made before its `Outlet` registered,
     /// each completed with no value when its entry leaves.
     pub(super) unplaced: Vec<(EntryKey, LeaveResult)>,
@@ -108,20 +110,21 @@ pub(super) struct RunRecord<R: Routable> {
     /// disposed, and takes the run over this way. Bounded by the `Outlet`s
     /// mounted under the run's shell: each withdraws its wait when it leaves.
     pub(super) waiting: Vec<RunWaiter>,
-    /// Whether a sync of the `Outlet`'s navigator to the run's entries began
-    /// and did not end: a page's user code panicked in it. The next push or
-    /// pop ends it first, since both take the navigator to be in step.
+    /// Whether the `Outlet`'s navigator may not show the run's entries yet: an
+    /// edit committed them and has not brought it into step, or a page's user
+    /// code panicked before it did. The next push or pop does so first, since
+    /// both take the navigator to be in step.
     pub(super) behind: bool,
     /// The scope of the shell page that was built and may yet mount no
     /// `Outlet`, until that has been looked for.
     pub(super) awaiting: Option<Rc<RunScopeData>>,
 }
 
-impl<R: Routable> RunRecord<R> {
-    /// The record of a run at depth 1 that no `Outlet` shows yet.
-    pub(super) fn new() -> Self {
+impl RunRecord {
+    /// The record of a run at `depth` that no `Outlet` shows yet.
+    pub(super) fn new(depth: usize) -> Self {
         Self {
-            depth: 1,
+            depth,
             outlet: None,
             unplaced: Vec::new(),
             waiting: Vec::new(),
@@ -144,36 +147,33 @@ pub(super) struct RunWaiter {
 /// from the stack each time, so no edit has a copy to keep in step. While
 /// the page runs its exit and no entry of the run is left, it is the one the
 /// page was last built from.
-pub(super) struct ShellRoute<R: Routable> {
-    shared: Weak<RouterShared<R>>,
+pub(super) struct ShellRoute {
+    router: Weak<dyn RunRouter>,
     run: RunKey,
     /// The route the page was placed with, then the one last built from.
-    shown: Terminal<RefCell<Rc<R>>>,
+    shown: Terminal<RefCell<RouteValue>>,
 }
 
-impl<R: Routable> ShellRoute<R> {
-    pub(super) fn new(shared: Weak<RouterShared<R>>, run: RunKey, route: Rc<R>) -> Self {
+impl ShellRoute {
+    pub(super) fn new(router: Weak<dyn RunRouter>, run: RunKey, route: RouteValue) -> Self {
         Self {
-            shared,
+            router,
             run,
             shown: Terminal::new(RefCell::new(route)),
         }
     }
 
-    pub(super) fn route(&self) -> Rc<R> {
-        let live = self.shared.upgrade().and_then(|shared| {
-            let stack = shared.stack.borrow();
-            stack
-                .iter()
-                .find(|entry| entry.runs.first() == Some(&self.run))
-                .map(|entry| Rc::clone(&entry.route))
-        });
+    pub(super) fn route(&self) -> RouteValue {
+        let live = self
+            .router
+            .upgrade()
+            .and_then(|router| router.bottom_of(self.run));
         live.unwrap_or_else(|| Rc::clone(&self.shown.borrow()))
     }
 
     /// The route the page builds from now, kept for its exit. The one it
     /// replaces is dropped with nothing borrowed.
-    pub(super) fn show(&self) -> Rc<R> {
+    pub(super) fn show(&self) -> RouteValue {
         let route = self.route();
         let replaced = self.shown.replace(Rc::clone(&route));
         drop(replaced);
@@ -273,7 +273,7 @@ impl Drop for LeaveResult {
 
 /// A registered `Outlet` as the Router that owns its run sees it: where the
 /// run's pages go and how each is built.
-pub(super) trait RunPlacement<R> {
+pub(super) trait RunPlacement {
     /// The `Outlet`'s navigator, while the `Outlet` keeps it.
     fn navigator(&self) -> Option<NavigatorHandle>;
 
@@ -288,13 +288,26 @@ pub(super) trait RunPlacement<R> {
     /// Whether `parts` are this placement's.
     fn is(&self, parts: &Rc<dyn Any>) -> bool;
 
-    /// The content of the page for the entry `route`, built at each build by
-    /// the `Outlet`'s current page function.
-    fn content(&self, route: &Rc<R>) -> PageContent;
+    /// Builds the content of a page for a route of the run with the
+    /// `Outlet`'s page function of that moment.
+    fn page(&self) -> LevelPage;
 
-    /// The label assistive technology announces for `route`'s page: its
-    /// child's label.
-    fn label(&self, route: &R) -> Option<String>;
+    /// The label assistive technology announces for `route`'s page: that of
+    /// its value at this level.
+    fn label(&self, route: &dyn Any) -> Option<String>;
+
+    /// The label announced for the page of `shell`, the shell of a run inside
+    /// this one: that of the entry it is built from, read at each build.
+    fn shell_label(&self, shell: &Rc<ShellRoute>) -> Box<dyn Fn() -> Option<String>>;
+
+    /// What the shell of `run`, a run inside this one whose bottom entry is
+    /// `route`, is built under.
+    fn nested_scope(
+        &self,
+        run: RunKey,
+        route: &dyn Any,
+        shell: &Rc<ShellRoute>,
+    ) -> Rc<RunScopeData>;
 
     /// The `Outlet`'s transitions, read at each build of its pages.
     fn transitions(&self) -> Rc<RefCell<Option<RouteTransitionsBuilder>>>;
@@ -302,6 +315,9 @@ pub(super) trait RunPlacement<R> {
     /// The `Outlet`'s transition duration, read when a page is placed.
     fn transition_duration(&self) -> Option<Duration>;
 }
+
+/// Builds the content of a page from a route of the Router's own type.
+pub(super) type LevelPage = Rc<dyn Fn(&dyn Any, &dyn BuildContext) -> BoxedView>;
 
 /// The content of one page, built at each build of the page.
 pub(super) type PageContent = Rc<dyn Fn(&dyn BuildContext) -> BoxedView>;
@@ -326,26 +342,29 @@ impl<C: Routable> Drop for OutletParts<C> {
     }
 }
 
-/// An `Outlet` registered for a run of the `#[nest]` variant whose marker
-/// is `M`.
-struct OutletBinding<R, M> {
+/// An `Outlet` registered for a run of the `#[nest]` variant of `P` whose
+/// marker is `M`.
+struct OutletBinding<P: Routable, M> {
     parts: Rc<dyn Any>,
     rebuild: RebuildHandle,
     /// Keeps the Router's stack in step with the pops this `Outlet`'s
     /// navigator makes.
     observer: Rc<dyn NavigatorObserver>,
-    _variant: PhantomData<fn(&R, M)>,
+    /// The level the pages of the run are at.
+    level: Rc<NestLevel<P, M>>,
 }
 
-impl<R: Nest<M>, M: 'static> OutletBinding<R, M> {
-    fn parts(&self) -> &OutletParts<R::Child> {
+impl<P: Nest<M>, M: 'static> OutletBinding<P, M> {
+    fn parts(&self) -> &OutletParts<P::Child> {
         self.parts
-            .downcast_ref::<OutletParts<R::Child>>()
+            .downcast_ref::<OutletParts<P::Child>>()
             .expect("BUG: a binding holds the parts of its run's child type")
     }
 }
 
-impl<R: Nest<M>, M: 'static> RunPlacement<R> for OutletBinding<R, M> {
+const IN_THE_RUN: &str = "BUG: every entry of a run is the run's `#[nest]` variant";
+
+impl<P: Nest<M>, M: 'static> RunPlacement for OutletBinding<P, M> {
     fn navigator(&self) -> Option<NavigatorHandle> {
         self.parts().navigator.upgrade()
     }
@@ -362,19 +381,36 @@ impl<R: Nest<M>, M: 'static> RunPlacement<R> for OutletBinding<R, M> {
         Rc::ptr_eq(&self.parts, parts)
     }
 
-    fn content(&self, route: &Rc<R>) -> PageContent {
+    fn page(&self) -> LevelPage {
         let page = Terminal::new(Rc::clone(&*self.parts().page));
-        let route = Rc::clone(route);
-        Rc::new(move |ctx: &dyn BuildContext| {
-            let child = <R as Nest<M>>::child(&route)
-                .expect("BUG: every entry of a run is the run's `#[nest]` variant");
+        let level = Rc::clone(&self.level);
+        Rc::new(move |route: &dyn Any, ctx: &dyn BuildContext| {
             let page = page.borrow().clone();
-            page(child, ctx)
+            page(level.value(route).expect(IN_THE_RUN), ctx)
         })
     }
 
-    fn label(&self, route: &R) -> Option<String> {
-        <R as Nest<M>>::child(route).and_then(Routable::semantics_label)
+    fn label(&self, route: &dyn Any) -> Option<String> {
+        self.level.value(route).and_then(Routable::semantics_label)
+    }
+
+    fn shell_label(&self, shell: &Rc<ShellRoute>) -> Box<dyn Fn() -> Option<String>> {
+        let (level, shell) = (Rc::clone(&self.level), Rc::clone(shell));
+        Box::new(move || {
+            level
+                .value(&*shell.route())
+                .and_then(Routable::semantics_label)
+        })
+    }
+
+    fn nested_scope(
+        &self,
+        run: RunKey,
+        route: &dyn Any,
+        shell: &Rc<ShellRoute>,
+    ) -> Rc<RunScopeData> {
+        let host: Rc<dyn LevelHost<P::Child>> = Rc::<NestLevel<P, M>>::clone(&self.level);
+        RunScopeData::new(host, self.level.value(route).expect(IN_THE_RUN), run, shell)
     }
 
     fn transitions(&self) -> Rc<RefCell<Option<RouteTransitionsBuilder>>> {
@@ -424,39 +460,66 @@ pub(super) trait RunLevel<C: Routable>: StackCore<C> {
     fn holds(&self, parts: &Rc<OutletParts<C>>) -> bool;
 }
 
-/// The run `run` of the Router whose state is `shared`, at the `#[nest]`
-/// variant whose marker is `M`.
-pub(super) struct NestLevel<R: Routable, M> {
-    pub(super) shared: Weak<RouterShared<R>>,
+/// The run `run` of the `#[nest]` variant of `P` whose marker is `M`, `host`
+/// being the level its shell is at.
+pub(super) struct NestLevel<P: Routable, M> {
+    pub(super) host: Rc<dyn LevelHost<P>>,
     pub(super) run: RunKey,
     /// What the run's shell is built from: any entry of the run gives the
-    /// prefix parameters a child is wrapped in.
-    pub(super) shell: Rc<ShellRoute<R>>,
+    /// variants and prefix parameters a child is wrapped in.
+    pub(super) shell: Rc<ShellRoute>,
     _variant: PhantomData<fn(M)>,
 }
 
-impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
+impl<P: Routable, M> Clone for NestLevel<P, M> {
+    fn clone(&self) -> Self {
+        Self {
+            host: Rc::clone(&self.host),
+            run: self.run,
+            shell: Rc::clone(&self.shell),
+            _variant: PhantomData,
+        }
+    }
+}
+
+impl<P: Nest<M>, M: 'static> LevelHost<P::Child> for NestLevel<P, M> {
+    fn value<'a>(&self, route: &'a dyn Any) -> Option<&'a P::Child> {
+        self.host.value(route)?.child()
+    }
+
+    fn with_value(&self, like: &dyn Any, value: P::Child) -> Option<RouteValue> {
+        let parent = self.host.value(like)?.with_child(value)?;
+        self.host.with_value(like, parent)
+    }
+
+    fn router(&self) -> Weak<dyn RunRouter> {
+        self.host.router()
+    }
+}
+
+impl<P: Nest<M>, M: 'static> NestLevel<P, M> {
     /// Bind `parts` to the run, whose record holds no `Outlet`: observe its
     /// navigator and, when that is mounted, bring it to the run's entries.
     /// One that is not is seeded by the build that mounts it.
     fn bind(
         &self,
-        shared: &RouterShared<R>,
-        parts: Rc<OutletParts<R::Child>>,
+        router: &dyn RunRouter,
+        parts: Rc<OutletParts<P::Child>>,
         rebuild: RebuildHandle,
     ) {
-        let observer = shared.observer();
+        let observer = router.observer();
         let navigator = parts.navigator.upgrade();
         let erased: Rc<dyn Any> = parts;
+        let binding = Rc::new(OutletBinding::<P, M> {
+            rebuild,
+            parts: erased,
+            observer: Rc::clone(&observer),
+            level: Rc::new(self.clone()),
+        });
         let bound = {
-            let mut runs = shared.runs.borrow_mut();
+            let mut runs = router.runs().borrow_mut();
             runs.get_mut(&self.run).map(|record| {
-                record.outlet = Some(Rc::new(OutletBinding::<R, M> {
-                    rebuild,
-                    parts: erased,
-                    observer: Rc::clone(&observer),
-                    _variant: PhantomData,
-                }));
+                record.outlet = Some(binding);
             })
         };
         if bound.is_none() {
@@ -466,23 +529,23 @@ impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
             return;
         };
         navigator.add_observer(observer);
-        navigator.set_pages_of(PagesOf::Stack(shared.page_stack()));
+        navigator.set_pages_of(PagesOf::Stack(router.page_stack()));
         if navigator.is_mounted() {
-            shared.sync_run(self.run);
+            router.sync_run(self.run);
         }
     }
 }
 
-impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
+impl<P: Nest<M>, M: 'static> RunLevel<P::Child> for NestLevel<P, M> {
     fn register(
         &self,
-        parts: &Rc<OutletParts<R::Child>>,
+        parts: &Rc<OutletParts<P::Child>>,
         rebuild: RebuildHandle,
     ) -> Result<(), OutletRefusal> {
-        let shared = self.shared.upgrade().ok_or(OutletRefusal::NoRun)?;
+        let router = self.host.router().upgrade().ok_or(OutletRefusal::NoRun)?;
         let erased: Rc<dyn Any> = Rc::clone(parts) as Rc<dyn Any>;
         let free = {
-            let runs = shared.runs.borrow();
+            let runs = router.runs().borrow();
             let record = runs.get(&self.run).ok_or(OutletRefusal::NoRun)?;
             match &record.outlet {
                 Some(outlet) if outlet.is(&erased) => return Ok(()),
@@ -490,12 +553,12 @@ impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
             }
         };
         if free {
-            self.bind(&shared, Rc::clone(parts), rebuild);
+            self.bind(&*router, Rc::clone(parts), rebuild);
             return Ok(());
         }
         let parts = Rc::downgrade(&erased);
         let replaced = {
-            let mut runs = shared.runs.borrow_mut();
+            let mut runs = router.runs().borrow_mut();
             let record = runs.get_mut(&self.run).ok_or(OutletRefusal::NoRun)?;
             let replaced = record
                 .waiting
@@ -509,14 +572,14 @@ impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
         Err(OutletRefusal::Waiting)
     }
 
-    fn unregister(&self, parts: &Rc<OutletParts<R::Child>>) {
-        let Some(shared) = self.shared.upgrade() else {
+    fn unregister(&self, parts: &Rc<OutletParts<P::Child>>) {
+        let Some(router) = self.host.router().upgrade() else {
             return;
         };
         let erased: Rc<dyn Any> = Rc::clone(parts) as Rc<dyn Any>;
         let weak = Rc::downgrade(&erased);
         let (binding, successor, dropped) = {
-            let mut runs = shared.runs.borrow_mut();
+            let mut runs = router.runs().borrow_mut();
             let Some(record) = runs.get_mut(&self.run) else {
                 return;
             };
@@ -539,7 +602,7 @@ impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
                         .parts
                         .upgrade()
                         .filter(|_| waiter.rebuild.is_active())
-                        .and_then(|parts| parts.downcast::<OutletParts<R::Child>>().ok());
+                        .and_then(|parts| parts.downcast::<OutletParts<P::Child>>().ok());
                     match parts {
                         Some(parts) => {
                             successor = Some((parts, waiter));
@@ -557,26 +620,26 @@ impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
         let Some(binding) = binding else {
             return;
         };
-        shared.release_placement(&*binding);
+        router.release_placement(&*binding);
         drop(binding);
         if let Some((parts, waiter)) = successor {
             // Its next build mounts its navigator and seeds the pages.
             waiter.rebuild.schedule(RebuildReason::StateChange);
-            self.bind(&shared, parts, waiter.rebuild);
+            self.bind(&*router, parts, waiter.rebuild);
         }
     }
 
     fn seed(&self) {
-        if let Some(shared) = self.shared.upgrade() {
-            shared.seed_run(self.run);
+        if let Some(router) = self.host.router().upgrade() {
+            router.seed_run(self.run);
         }
     }
 
-    fn knows(&self, parts: &Rc<OutletParts<R::Child>>) -> bool {
+    fn knows(&self, parts: &Rc<OutletParts<P::Child>>) -> bool {
         let erased: Rc<dyn Any> = Rc::clone(parts) as Rc<dyn Any>;
         let weak = Rc::downgrade(&erased);
-        self.shared.upgrade().is_some_and(|shared| {
-            shared.runs.borrow().get(&self.run).is_some_and(|record| {
+        self.host.router().upgrade().is_some_and(|router| {
+            router.runs().borrow().get(&self.run).is_some_and(|record| {
                 record
                     .outlet
                     .as_ref()
@@ -586,12 +649,12 @@ impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
         })
     }
 
-    fn holds(&self, parts: &Rc<OutletParts<R::Child>>) -> bool {
-        let Some(shared) = self.shared.upgrade() else {
+    fn holds(&self, parts: &Rc<OutletParts<P::Child>>) -> bool {
+        let Some(router) = self.host.router().upgrade() else {
             return false;
         };
         let erased: Rc<dyn Any> = Rc::clone(parts) as Rc<dyn Any>;
-        shared.runs.borrow().get(&self.run).is_some_and(|record| {
+        router.runs().borrow().get(&self.run).is_some_and(|record| {
             record
                 .outlet
                 .as_ref()
@@ -601,19 +664,19 @@ impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
 }
 
 /// Builds the level of one run: see [`nest_level`].
-pub(super) type MakeLevel<R> = fn(Weak<RouterShared<R>>, RunKey, Rc<ShellRoute<R>>) -> Rc<dyn Any>;
+pub(super) type MakeLevel<P> = fn(Rc<dyn LevelHost<P>>, RunKey, Rc<ShellRoute>) -> Rc<dyn Any>;
 
-/// The level an `Outlet` of the child of the `#[nest]` variant whose marker
-/// is `M` reaches the run `run` of `shared` through: an
-/// `Rc<dyn RunLevel<R::Child>>`, erased so a scope that does not know `R`
-/// carries it.
-pub(super) fn nest_level<R: Nest<M>, M: 'static>(
-    shared: Weak<RouterShared<R>>,
+/// The level an `Outlet` of the child of the `#[nest]` variant of `P` whose
+/// marker is `M` reaches the run `run` through, `host` being the level of the
+/// run's shell: an `Rc<dyn RunLevel<P::Child>>`, erased so a scope that does
+/// not know the type carries it.
+pub(super) fn nest_level<P: Nest<M>, M: 'static>(
+    host: Rc<dyn LevelHost<P>>,
     run: RunKey,
-    shell: Rc<ShellRoute<R>>,
+    shell: Rc<ShellRoute>,
 ) -> Rc<dyn Any> {
-    let level: Rc<dyn RunLevel<R::Child>> = Rc::new(NestLevel::<R, M> {
-        shared,
+    let level: Rc<dyn RunLevel<P::Child>> = Rc::new(NestLevel::<P, M> {
+        host,
         run,
         shell,
         _variant: PhantomData,
@@ -636,6 +699,27 @@ pub(super) struct RunScopeData {
     /// Whether an `Outlet` of another child type reported that it shows
     /// nothing here: the shell mounts one, so the lack of one is no news.
     pub(super) mismatched: Cell<bool>,
+}
+
+impl RunScopeData {
+    /// What the shell of `run` is built under: `value` is the `#[nest]`
+    /// variant the run is of, at the level `host`.
+    pub(super) fn new<P: Routable>(
+        host: Rc<dyn LevelHost<P>>,
+        value: &P,
+        run: RunKey,
+        shell: &Rc<ShellRoute>,
+    ) -> Rc<Self> {
+        let site = value.__nest_site().expect(IN_THE_RUN);
+        Rc::new(Self {
+            variant: site.variant_name(),
+            child_name: site.child_type_name(),
+            level: site.level(host, run, Rc::clone(shell)),
+            scope: site.scope(),
+            looked: Cell::new(false),
+            mismatched: Cell::new(false),
+        })
+    }
 }
 
 /// Builds a shell under the scopes `data` stands for.

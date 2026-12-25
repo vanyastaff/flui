@@ -30,6 +30,10 @@ use crate::navigator::{Navigator, NavigatorHandle, RouteAnimation, RouteTransiti
 /// pages (its [`PageHandle`](crate::PageHandle), a swipe, Back) takes its
 /// entry off the Router's stack.
 ///
+/// A child type with `#[nest]` variants of its own forms runs inside the run:
+/// each shows here as one shell page, whose `Outlet` shows that run's entries
+/// in turn.
+///
 /// `C` is the child route type of the `#[nest]` variant. An `Outlet<C>`
 /// mounted under a run of another child type, or under no shell, shows
 /// nothing and reports it once with `tracing::error!`, naming both types.
