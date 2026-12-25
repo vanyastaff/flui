@@ -86,7 +86,7 @@ enum PassOutcome {
     /// layout for the first time: the tree is settled.
     Settled,
     /// Another pass is needed and this one made progress (see [`classify_pass`]),
-    /// or left a layout mark on a node that had not asked for a pass yet.
+    /// or left a layout mark on a node not marked since something was built.
     Advanced,
     /// Another pass is needed and nothing but a scope rebuilding on its own
     /// explains it.
@@ -577,7 +577,8 @@ impl BuildOwner {
     /// `MAX_LAZY_BAND_PASSES`, and defers the rest to the next frame.
     ///
     /// A layout one render object asked of another in a pass that built nothing
-    /// gets a pass once for each node (ADR-0538 §3). A node asked again is laid
+    /// gets a pass, once for each node until something is built again (ADR-0538
+    /// §3). A node asked again before that is laid
     /// out by the final `run_frame` or the next frame, so render objects that
     /// ask in every layout cost one pass more and no error.
     pub fn run_frame_with_layout_builders(
@@ -614,7 +615,8 @@ impl BuildOwner {
         // Per settle call, so the focus re-settle of a frame has its own.
         let mut built_earlier: SlotSet<ElementId> = SlotSet::new();
         let mut previous: SlotSet<ElementId> = SlotSet::new();
-        // The nodes whose layout asked for a pass of its own so far.
+        // The nodes marked for layout by the passes since the last one that
+        // built something.
         let mut asked: SlotSet<RenderId> = SlotSet::new();
         let converged: Result<
             FixpointEnd,
@@ -669,13 +671,20 @@ impl BuildOwner {
                     built_earlier.insert(scope);
                 }
                 previous = service.rebuilt_scopes;
-                // A layout asked for in this pass would be done by the final
-                // `run_frame`, after the last build (ADR-0538 §3). A pass with
-                // work has another after it anyway.
-                if outcome == PassOutcome::Settled && pipeline.note_layout_marks(&mut asked) {
-                    return Ok(PassOutcome::Advanced);
+                match outcome {
+                    // A layout asked for in this pass would be done by the final
+                    // `run_frame`, after the last build (ADR-0538 §3).
+                    PassOutcome::Settled if pipeline.note_layout_marks(&mut asked) => {
+                        Ok(PassOutcome::Advanced)
+                    }
+                    PassOutcome::Settled => Ok(PassOutcome::Settled),
+                    // What was built may give a node marked before a reason to be
+                    // marked again. This pass has a bound of its own.
+                    PassOutcome::Advanced | PassOutcome::Charged => {
+                        asked.clear();
+                        Ok(outcome)
+                    }
                 }
-                Ok(outcome)
             })
         };
         if lazy_budget_exhausted {

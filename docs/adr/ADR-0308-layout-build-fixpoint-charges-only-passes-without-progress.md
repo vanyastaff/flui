@@ -72,17 +72,17 @@ private `classify_pass` in `crates/flui-view/src/owner/layout_builder.rs`, retur
 `PassOutcome { Settled, Advanced, Charged }`.
 
 A pass that rebuilt and serviced nothing settles the fixpoint, unless it left a layout mark on a node
-that had not asked for a pass in this fixpoint: that is progress too
+not marked since the last pass that built or serviced something: that is progress too
 ([ADR-0538](ADR-0538-a-tables-rows-are-lazy-children-of-its-page-and-its-columns-share-one-measured-content.md)
 §3, `PipelineCell::note_layout_marks`). Left for the frame's own layout, which runs after the last
 build, the mark would have a `LayoutBuilder` below the node paint what it built for the old
-constraints. A node marked again waits for that layout, or for the next frame.
+constraints. A node marked again before anything is built waits for that layout, or for the next frame.
 
 §2. **Bounds.** `drive_fixpoint` stops after `MAX_CHARGED_PASSES` (10) charged passes, counted
 cumulatively, or `MAX_FIXPOINT_PASSES` (256) passes in all, and returns
 `FixpointEnd { Settled, Repeating, PassCap }`. Charged passes are a subset of the passes that asked
-for another pass under ADR-0017 §7, and 256 is above 10, so every frame that converged before still
-converges.
+for another pass under ADR-0017 §7, and 256 is above 10, so every frame that converged under it still
+converges, unless layouts that ask for layouts make a chain of more than 256 passes.
 
 §3. **An unsettled frame.** On `Repeating` or `PassCap` the frame logs one `tracing::error!` that
 names the end and paints the last laid-out tree, in every profile, with no panic. It runs after the
@@ -100,15 +100,15 @@ The leftover work is not rescheduled by the fixpoint.
 - Good, because a chain of layouts that ask for layouts ends in its frame at any length below 256,
   and render objects that ask in every layout cost one pass, not the ten of a charge: `AnimatedSize`
   laid out twice in one pass (a toolbar's row does so) is such an object.
-- Neutral, because what a node asks for the second time in a frame is laid out after the last build,
-  as every mark was before.
+- Neutral, because what a node asks for again with nothing built in between is laid out after the
+  last build, as every mark left by a pass without work was before.
 - Bad, because an oscillating builder whose output contains a nested `LayoutBuilder` leaves that
   scope's bucket dirty, and a dirty bucket requests the next frame (`BuildOwner::has_dirty_elements`
   counts scope buckets). Such content keeps requesting frames, as it did in release builds before;
   in debug builds it is no longer throttled by frame-failure backoff. Gating that wake is a
   follow-up.
 - Bad, because content that nests build-during-layout 256 levels deep is cut off, with an error.
-- Neutral, because a well-behaved frame does the same passes as before: the classification is one
+- Neutral, because a frame whose layouts mark nobody does the same passes as before: the classification is one
   set lookup per rebuilt scope, plus an ancestor walk for a scope that rebuilds again.
 
 ### Confirmation
@@ -123,7 +123,8 @@ The leftover work is not rescheduled by the fixpoint.
   band, global work alone).
 - Rows of layout marks in `crates/flui-view/tests/pending_layout_marks.rs`:
   `a_mark_made_in_the_last_pass_is_laid_out_before_the_last_build` (a `LayoutBuilder` below the marked
-  node), `a_chain_of_marks_is_laid_out_in_one_frame` (more links than charged passes) and
+  node), `a_chain_of_marks_is_laid_out_in_one_frame` (more links than charged passes),
+  `a_node_asked_again_after_a_build_gets_another_pass` and
   `a_node_asked_again_gets_no_second_pass`.
 - Public rows in `crates/flui-widgets/tests` (the `reactivity_and_dependencies` and `lazy_slivers`
   tables): `nested_layout_builders_settle_on_their_first_frame` (16 levels, then a rebuild above

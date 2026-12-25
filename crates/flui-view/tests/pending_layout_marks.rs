@@ -118,7 +118,7 @@ impl RenderBox for LinkedBox {
                 if link.width.replace(link.asked.get()) != link.asked.get() || link.endless {
                     ask(&link.follower);
                 }
-                Ok(Size::new(1.0, 1.0))
+                Ok(ctx.constraints().constrain(Size::new(1.0, 1.0)))
             }
             Side::Follower => {
                 link.follower_layouts.set(link.follower_layouts.get() + 1);
@@ -303,6 +303,40 @@ fn a_chain_of_marks_is_laid_out_in_one_frame() {
     assert_eq!(settle(&mut trees), Vec::<String>::new());
     assert_eq!(links[0].width.get(), 30.0, "the last link");
     assert_eq!(built_for.get(), 30.0, "and the builder below it");
+}
+
+/// A node asked for a layout, built below, and asked again by what was built has both of them
+/// before the last build.
+#[test]
+fn a_node_asked_again_after_a_build_gets_another_pass() {
+    let link = Rc::new(Link {
+        asked: Cell::new(10.0),
+        ..Link::default()
+    });
+    let built_for = Rc::new(Cell::new(f64::NAN));
+    let builder = {
+        let (link, built_for) = (Rc::clone(&link), Rc::clone(&built_for));
+        LayoutBuilder::new(move |_ctx, constraints| {
+            built_for.set(constraints.max_width);
+            if constraints.max_width != 30.0 {
+                return Row::default().boxed();
+            }
+            link.asked.set(50.0);
+            Linked {
+                link: Rc::clone(&link),
+                side: Side::Leader,
+                children: Vec::new(),
+            }
+            .boxed()
+        })
+    };
+    let mut trees = declared(&linked(&link, builder.boxed()).boxed());
+    assert_eq!(settle(&mut trees), Vec::<String>::new());
+
+    link.asked.set(30.0);
+    ask(&link.leader);
+    assert_eq!(settle(&mut trees), Vec::<String>::new());
+    assert_eq!(built_for.get(), 50.0);
 }
 
 /// Two render objects that ask each other for a layout in every pass get one pass for it, and what

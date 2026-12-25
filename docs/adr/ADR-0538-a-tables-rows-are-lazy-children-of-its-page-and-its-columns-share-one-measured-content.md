@@ -249,11 +249,13 @@ While the record is open:
 3. **The frame's layout fixpoint runs another pass while a node is marked for layout.** A mark left
    for `PipelineCell::run_frame` would be laid out after the last build: a `LayoutBuilder` in a cell
    would paint what it built for the old width, and content rows that grew shorter would leave a gap.
-   Each node gets such a pass once in a fixpoint, uncharged, and a node marked again waits for the
+   Each node gets such a pass, uncharged, once until something is built again (a new row may widen a
+   column that grew before), and a node marked again before that waits for the
    frame's own layout: a charge would spend ten passes and log an error in every frame of a render
    object that marks itself while it is laid out, as an `AnimatedSize` measured twice in one pass
    does. ADR-0308 §1 states when a fixpoint settles.
-4. It settles: a width is the largest of a finite set of cells, and a pass in which none grew marks
+4. It settles: a width is the largest of a finite set of cells, a pass that builds nothing measures
+   each of them once, and a pass in which none grew marks
    nobody.
 
 `set_shared_content` with another record withdraws the table from the old one, joins the new one and
@@ -359,7 +361,8 @@ band is not in the tree: a reader reaches it by scrolling the page's node or by 
   `a_detached_table_leaves_the_record`, `another_record_moves_the_table_to_it` and
   `a_table_of_one_row_fills_a_tight_height_only_with_a_shared_record`.
 - `flui-view`: `a_mark_made_in_the_last_pass_is_laid_out_before_the_last_build`, with a
-  `LayoutBuilder` below the marked node, `a_chain_of_marks_is_laid_out_in_one_frame` and
+  `LayoutBuilder` below the marked node, `a_chain_of_marks_is_laid_out_in_one_frame`,
+  `a_node_asked_again_after_a_build_gets_another_pass` and
   `a_node_asked_again_gets_no_second_pass`.
 - `flui-widgets`: `columns_agree_in_the_first_frame_and_after_a_scroll`,
   `while_open_a_header_cell_that_grows_moves_every_row_in_the_same_frame`,

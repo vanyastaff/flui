@@ -4,4 +4,4 @@
 
 ### Fixed
 
-- A render object that asks another for a layout while it is laid out has it in the same frame before the last build, so a `LayoutBuilder` below no longer paints what it built for the old constraints. A node asked for a second time in one frame waits for the frame's own layout.
+- A render object that asks another for a layout while it is laid out has it in the same frame before the last build, so a `LayoutBuilder` below no longer paints what it built for the old constraints. A node asked for a second time with nothing built in between waits for the frame's own layout.
