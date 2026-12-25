@@ -31,7 +31,7 @@
 
 use flui_foundation::geometry::DeviceSize;
 
-pub use crate::surface::SurfaceState;
+use crate::surface::SurfaceState;
 
 /// The newest size a slot was sent, and the backend's answer to it.
 #[non_exhaustive]

@@ -29,10 +29,11 @@ use flui_foundation::{
 };
 
 use super::{
-    DeviceWaker, ExecutorFailure, ExecutorHealth, LIFECYCLE_CAPACITY, RasterBackend, RasterCommand,
-    RasterExecutor, RasterSendError, RasterSender, SlotId, SlotPhase, SurfaceState, WEDGED_AFTER,
+    ExecutorFailure, ExecutorHealth, LIFECYCLE_CAPACITY, RasterBackend, RasterCommand,
+    RasterExecutor, RasterSendError, RasterSender, SlotId, SlotPhase, WEDGED_AFTER,
     shared::SharedState,
 };
+use crate::{device::DeviceWaker, surface::SurfaceState};
 
 /// The name the raster thread carries in debuggers and profilers.
 const THREAD_NAME: &str = "flui-raster";

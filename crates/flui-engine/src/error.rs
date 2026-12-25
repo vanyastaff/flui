@@ -505,32 +505,18 @@ pub enum Error {
     /// Android window between `MainEvent::TerminateWindow` and the next
     /// `MainEvent::InitWindow`).
     ///
-    /// Distinguished from [`Error::SurfaceCreation`] on purpose: wgpu's
-    /// `CreateSurfaceError` boxes the `raw_window_handle::HandleError` it
-    /// hits internally but does not expose it via `source()` — only the
-    /// formatted `Display` text survives. Verified against
-    /// `wgpu-30.0.1/src/api/surface.rs`'s `CreateSurfaceError::source()`:
-    /// its `CreateSurfaceErrorKind::RawHandle` arm returns `None` directly
-    /// when wgpu's own `std` feature is off (this workspace's resolved
-    /// feature set — confirmed via `cargo metadata`, wgpu carries no `std`
-    /// feature here); with that feature on it instead forwards to
-    /// `HandleError::source()`, which is `None` too (raw-window-handle's
-    /// `impl std::error::Error for HandleError {}` has no override) — either
-    /// way the `HandleError` itself never survives the `source()` chain.
-    /// Without probing the target directly first, "the owner says the
-    /// window is gone/suspended"
-    /// and "the GPU driver refused for some unrelated reason" would collapse
-    /// into one undifferentiated variant that a caller cannot tell apart —
-    /// which matters because the first is often transient (wait for the next
-    /// resume) and the second usually is not. Use
-    /// [`Error::surface_target_unavailable`] to construct this from the
-    /// original, typed [`raw_window_handle::HandleError`].
+    /// Apart from [`Error::SurfaceCreation`], because the first often passes
+    /// (the window resumes) and a refusal of the driver usually does not, and
+    /// wgpu does not say which it met: its `CreateSurfaceError` holds the
+    /// `raw_window_handle::HandleError` in a private field, shows its text, and
+    /// never answers it as a `source()` (`wgpu-31.0.1/src/api/surface.rs`). So the
+    /// engine asks the target for its handles before it asks wgpu for a surface.
     #[error(
         "surface target unavailable: the window owner reports its native handle is gone or \
          suspended: {source}"
     )]
     SurfaceTargetUnavailable {
-        /// The owner's report — `Unavailable` for a destroyed/suspended
+        /// The owner's report: `Unavailable` for a destroyed or suspended
         /// window, `NotSupported` when the owner never implements this
         /// handle kind at all.
         #[source]
@@ -570,7 +556,7 @@ pub enum Error {
     /// adapter-acquisition error) via `#[source]` so operators get the full
     /// diagnostic context (`NotFound { active_backends, ... }`,
     /// `EnvNotSet`, ...). The structured payload is the reason this variant
-    /// exists rather than a sentinel: wgpu 30's `request_adapter` returns a
+    /// exists rather than a sentinel: wgpu's `request_adapter` returns a
     /// `Result` whose error names which backends were tried and why each was
     /// rejected.
     #[error("GPU adapter request failed: {0}")]
