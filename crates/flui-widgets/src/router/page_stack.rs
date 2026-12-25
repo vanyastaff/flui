@@ -71,9 +71,9 @@ impl<R: Routable> PageStack for RouterShared<R> {
         if places.start() != places.end() {
             return false;
         }
-        let run = match self.pages.borrow().get(&route) {
-            Some(&Shown::Shell(run)) => run,
-            _ => return true,
+        let shown = self.pages.borrow().get(&route).copied();
+        let Some(Shown::Shell(run)) = shown else {
+            return true;
         };
         // The page of the entry, and each shell between it and this one.
         let inside = self.top_entry().map_or_else(RunPath::new, |top| {
