@@ -736,7 +736,7 @@ impl TextStore for Broken {
 /// The store of a field closes the owner as it takes the commit, in a frame: the close finds nobody owed a run yet,
 /// and the commit is written all the same.
 fn a_commit_whose_store_closes_the_owner_is_written() {
-    let (owner, text) = meddled(|owner| owner.close(), || {});
+    let (owner, text) = meddled(TextInputOwner::close, || {});
     owner.set_transaction_open(true);
     owner.complete_composition();
     assert_eq!(text.composition(), None);
