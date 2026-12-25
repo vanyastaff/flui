@@ -167,6 +167,10 @@ impl RenderAnimatedOpacity {
         if self.track.as_deref() == track.as_ref() {
             return RenderUpdateImpact::NONE;
         }
+        if track.is_none() && !self.drawn {
+            self.track = None;
+            return RenderUpdateImpact::NONE;
+        }
         let before = self.owns_layer();
         self.drawn = track.is_some();
         self.track = track.map(Arc::new);

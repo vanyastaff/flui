@@ -3,9 +3,12 @@
 //! where the window shows it.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
+use flui_animation::curves;
 use flui_foundation::geometry::{Matrix4, Size};
 use flui_foundation::inspect::Inspect;
+use flui_objects::TranslationFraction;
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalRect;
 use flui_protocol::inspect::{
@@ -16,8 +19,8 @@ use flui_rendering::delegates::{FlowDelegate, FlowPaintingContext};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::prelude::*;
 use flui_widgets::{
-    ColoredBox, Flow, ListView, Offstage, Opacity, Positioned, ScrollController, ScrollView as _,
-    SizedBox, Stack, Transform,
+    AnimatedOpacity, AnimatedSlide, ColoredBox, Flow, ListView, MotionBuilder, Offstage, Opacity,
+    Positioned, ScrollController, ScrollView as _, SizedBox, Stack, Transform,
 };
 
 /// How high a row is.
@@ -210,6 +213,41 @@ fn a_render_object_says_where_the_window_shows_it() {
     assert!(
         order.is_sorted_by(|under, over| under < over),
         "in the order of the stack: {order:?}"
+    );
+}
+
+/// A box a motion track moves or fades is read where the window shows it, not where it will rest.
+///
+/// Fails when the inspector reads the places of the tree at `TrackTime::REST`.
+#[test]
+fn a_box_on_a_motion_track_is_read_on_its_way() {
+    const HALF: Duration = Duration::from_millis(150);
+    let view = |value: f64| {
+        AnimatedSlide::new(TranslationFraction::new(value, 0.0))
+            .duration(HALF * 2)
+            .curve(curves::LINEAR)
+            .child(
+                AnimatedOpacity::new(1.0 - 0.8 * value)
+                    .duration(HALF * 2)
+                    .curve(curves::LINEAR)
+                    .child(named("moving", 100.0, 20.0)),
+            )
+    };
+    let mut t = Tester::mount_in(view(0.0), window(400, 300));
+    let start = shown(&mut t, "moving").expect("the window draws it");
+    t.replace_root(view(1.0));
+    t.pump_for(HALF);
+    let half = shown(&mut t, "moving").expect("the window draws it");
+    let share = (half.rect.x - start.rect.x) / start.rect.width;
+    assert!((share - 0.5).abs() < 0.12, "half the way: {half:?}");
+    assert!(
+        (half.opacity - (1.0 - 0.8 * share)).abs() < 1e-3,
+        "{half:?}"
+    );
+    assert_eq!(
+        t.frame().report().pipeline.frames_produced,
+        0,
+        "both runs are tracks"
     );
 }
 

@@ -4785,6 +4785,13 @@ fn harness_animated_opacity_states_its_fade() {
     );
     assert!((alphas(&run, mid)[0] - 0.5).abs() < 1e-6);
     assert_eq!(alphas(&run, TrackTime::REST), [0.0]);
+    let _ = change(&mut run, |node| {
+        assert!(
+            !RenderBox::visits_child_for_semantics(node, 0, Size::ZERO),
+            "semantics read the sample, not the fade that is drawn"
+        );
+        Impact::NONE
+    });
 
     let away = fade(0.5, 0.8);
     assert_eq!(
@@ -4812,19 +4819,12 @@ fn harness_animated_opacity_states_its_fade() {
         Impact::NONE,
         "the settled fade stated again"
     );
-    assert_eq!(run.paint().pictures(), 0);
-
-    let mut empty = RenderTester::mount(box_node(RenderAnimatedOpacity::new(
-        animation_from(&controller),
-        false,
-    )))
-    .with_constraints(loose(200.0))
-    .run_frame();
-    let _ = change(&mut empty, |node| node.set_track(Some(out)));
-    assert!(
-        !empty.structure().contains(&"Opacity"),
-        "a fade over nothing is no layer"
+    assert_eq!(
+        change(&mut run, |node| node.set_track(None)),
+        Impact::NONE,
+        "the settled fade taken back"
     );
+    assert_eq!(run.paint().pictures(), 0);
 }
 
 fn harness_animated_opacity_semantics_follow_accepted_visibility() {

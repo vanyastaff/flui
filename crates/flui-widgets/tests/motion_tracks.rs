@@ -13,11 +13,11 @@ use flui_objects::{RenderAnimatedOpacity, RenderAnimatedTransform, TranslationFr
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::frame::RenderGeometry;
-use flui_testing::scenario::Tester;
 use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::{Tester, find};
 use flui_widgets::{
     AnimatedOpacity, AnimatedRotation, AnimatedScale, AnimatedSlide, Center, ColoredBox,
-    GestureDetector, MotionBuilder, RotationPath, SizedBox, TickerMode,
+    GestureDetector, MotionBuilder, RotationPath, Semantics, SizedBox, TickerMode,
 };
 
 /// The button's side, in logical pixels.
@@ -370,17 +370,23 @@ pub(crate) fn a_run_that_does_not_move_with_the_clock_states_no_track() {
 
 /// A fade to nothing draws its child all the way there with no frame from the tree, and the child
 /// leaves the scene once the raster side reports the track at rest; a fade back in shows it again.
+/// Semantics hold what the fade ends at from its start.
 ///
-/// Red-check: let `RenderAnimatedOpacity::skip_paint` go by the resting alpha alone, or leave its
-/// `track_settled` out.
+/// Red-check: let `RenderAnimatedOpacity::skip_paint` go by the resting alpha alone, leave its
+/// `track_settled` out, or let its `visits_child_for_semantics` go by the track that is drawn.
 pub(crate) fn a_fade_to_nothing_draws_its_child_until_the_track_rests() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |opacity: f64| {
         AnimatedOpacity::new(opacity)
             .duration(HALF * 2)
             .curve(curves::LINEAR)
-            .child(ColoredBox::new(Color::RED).child(SizedBox::new(SIDE, SIDE)))
+            .child(
+                Semantics::new()
+                    .label("Faded")
+                    .child(ColoredBox::new(Color::RED).child(SizedBox::new(SIDE, SIDE))),
+            )
     };
+    let announced = |t: &mut Tester| t.find_all(&find::text("Faded").all()).len();
     let half_way = |t: &mut Tester| {
         t.pump_for(HALF);
         let frame = t.frame();
@@ -402,12 +408,14 @@ pub(crate) fn a_fade_to_nothing_draws_its_child_until_the_track_rests() {
     for _ in 0..2 {
         t.replace_root(view(0.0));
         half_way(&mut t);
+        assert_eq!(announced(&mut t), 0, "on its way out it is not announced");
         t.pump_for(HALF * 2);
         assert_eq!(t.frame().draw_list().len(), 0, "gone at rest");
         assert_eq!(tracks(&mut t), 0);
 
         t.replace_root(view(1.0));
         half_way(&mut t);
+        assert_eq!(announced(&mut t), 1, "on its way in it is announced");
         t.pump_for(HALF * 2);
         let frame = t.frame();
         assert_eq!(frame.draw_list().len(), 1, "whole at rest");
