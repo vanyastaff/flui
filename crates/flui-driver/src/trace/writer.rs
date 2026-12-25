@@ -612,8 +612,12 @@ impl TraceWriter {
     }
 
     /// The file that holds `tree`, an answer of `window.snapshot`. Its text is redacted first unless
-    /// the trace keeps text, so its name says nothing of that either.
+    /// the trace keeps text, so its name says nothing of that either. Its revision is left out: it counts
+    /// what the window published, and two looks at the same elements are one file.
     pub(crate) fn keep_tree(&mut self, mut tree: Value) -> Option<String> {
+        if let Some(tree) = tree.as_object_mut() {
+            tree.remove("revision");
+        }
         if !self.keeps_text {
             redact::output(self.schema, WindowSnapshot::NAME, &mut tree);
         }

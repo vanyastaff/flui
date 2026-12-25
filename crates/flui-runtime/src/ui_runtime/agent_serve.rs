@@ -686,6 +686,11 @@ impl Serve for method::WaitUntil {
     /// frame or turn that makes it hold, or from the host's list after a turn (settledness, its
     /// deadline, the idle end).
     fn serve(ctx: &mut ServeContext<'_, WaitOutcome>, params: WaitParams) -> Answer<WaitOutcome> {
+        if let Some(refused) =
+            super::agent_events::refuse_awaited_events(ctx.window, &params.condition)
+        {
+            return Answer::Now(Err(refused));
+        }
         ctx.if_panics.set(AgentError::Malformed);
         ctx.runtime
             .park_agent_wait(ctx.state, params, ctx.lease, ctx.park(), &ctx.if_panics);

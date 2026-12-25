@@ -7,9 +7,10 @@ use std::sync::Arc;
 use std::task::Waker;
 use std::time::Duration;
 
+use flui_protocol::events::EventName;
 use flui_protocol::framing::{Frame, LineReader, MAX_LINE};
 use flui_protocol::launch::same_token;
-use flui_protocol::method::{InputInject, Method as _, RecordingStart};
+use flui_protocol::method::{EventsSubscribe, InputInject, Method as _, RecordingStart};
 use flui_protocol::version::PROTOCOL_VERSION;
 use flui_protocol::{
     envelope::ClientLine, envelope::Greeting, envelope::Request, envelope::RequestId,
@@ -398,6 +399,17 @@ impl Session {
                     .record
                     .push(flui_protocol::record::RecordLayer::Native);
             }
+        }
+        if capabilities
+            .methods
+            .iter()
+            .any(|method| method == EventsSubscribe::NAME)
+        {
+            capabilities.events = crate::ui_runtime::WINDOW_EVENTS
+                .iter()
+                .chain(&[EventName::AppReloaded])
+                .map(|event| event.name().to_owned())
+                .collect();
         }
         let welcome = HelloReply::new(PROTOCOL_VERSION, self.shared.epoch)
             .app(self.shared.described.app())

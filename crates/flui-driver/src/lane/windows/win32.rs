@@ -578,7 +578,7 @@ impl PointerDevice {
         loop {
             let after = pointer_devices(kind).unwrap_or_default();
             if let Some(device) = activity::lone_arrival(&before, &after) {
-                own.made(kind == PointerKind::Pen, device);
+                own.made(kind != PointerKind::Touch, device);
                 return Ok(made);
             }
             if Instant::now() >= deadline {

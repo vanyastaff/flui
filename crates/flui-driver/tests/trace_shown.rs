@@ -135,8 +135,8 @@ fn a_tree_is_named_after_its_text_is_redacted() {
 struct Screen {
     /// Its windows with content, in order.
     windows: Vec<&'static str>,
-    /// The revision of the elements of each.
-    revision: u64,
+    /// The number of its one element.
+    element: u32,
     /// The colour of each; none while they are covered.
     color: Option<u8>,
     /// How often it was asked for its pixels.
@@ -161,7 +161,7 @@ impl App {
     fn new() -> Self {
         let screen = Arc::new(CrossThreadMutex::new(Screen {
             windows: vec!["w1"],
-            revision: 1,
+            element: 1,
             color: Some(10),
             pictures: 0,
             looks: 0,
@@ -243,9 +243,9 @@ impl Screen {
                 self.looks += 1;
                 self.asked_for = params["query"]["max_nodes"].clone();
                 json!({
-                    "revision": self.revision,
+                    "revision": self.looks,
                     "nodes": [{
-                        "depth": 0, "id": "e1", "role": "window", "native_role": "Window",
+                        "depth": 0, "id": format!("e{}", self.element), "role": "window", "native_role": "Window",
                     }],
                     "truncated": false,
                 })
@@ -262,7 +262,7 @@ impl Screen {
             }
             "clock.set" => {
                 // A dialog that closes at the tap of its button.
-                if self.revision == 100 {
+                if self.element == 100 {
                     self.windows = vec!["w2"];
                 }
                 json!({ "time_scale": 1.0, "at_ms": 0.0, "paused": false })
@@ -310,13 +310,13 @@ fn a_look_is_bounded_as_it_is_taken_and_as_it_is_read() {
 }
 
 /// Before an act the window is looked at again: a row holds it where it is not as the row before said,
-/// and nothing is held twice.
+/// and nothing is held twice, though each look finds the same elements at a later revision.
 #[test]
 fn an_app_that_moved_on_by_itself_is_shown_as_the_act_found_it() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let dir = trace_dir(&root, "moved-on");
     let mut app = App::new();
-    let moved: Change = |screen| (screen.revision, screen.color) = (2, Some(20));
+    let moved: Change = |screen| (screen.element, screen.color) = (2, Some(20));
     let options = TraceOptions::new(&dir).keep_captures(true);
     let trace = app.trace(&dir, options, &[NOTHING, NOTHING, moved]);
     let steps = trace.steps();
@@ -355,7 +355,7 @@ fn an_app_that_moved_on_by_itself_is_shown_as_the_act_found_it() {
 fn a_look_the_app_refuses_is_not_taken_for_the_last_one() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let dir = trace_dir(&root, "refused");
-    let busy: Change = |screen| (screen.revision, screen.is_busy) = (2, true);
+    let busy: Change = |screen| (screen.element, screen.is_busy) = (2, true);
     let mut app = App::new();
     let options = TraceOptions::new(&dir).keep_captures(true);
     let trace = app.trace(&dir, options, &[NOTHING, busy]);
@@ -544,7 +544,7 @@ fn a_window_that_gives_no_picture_is_shown_by_its_elements() {
 fn the_window_that_is_left_is_shown_after_the_other_closed() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let dir = trace_dir(&root, "closed");
-    let closes: Change = |screen| screen.revision = 100;
+    let closes: Change = |screen| screen.element = 100;
     let trace = App::new().trace(&dir, TraceOptions::new(&dir), &[closes]);
     let step = step(&trace, method::ClockSet::NAME);
     let windows = [step.before, step.after()].map(|shown| shown.expect("a look").window);

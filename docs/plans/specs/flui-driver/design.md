@@ -722,7 +722,7 @@ Text is redacted unless `keep_text` is set, and the captures that show it are le
 (`withheld`) unless `keep_captures` keeps them alone (ADR-0241 §4).
 
 - `trace::replay(trace, target)` re-issues the commands and compares each result with the recorded
-  one modulo volatile fields: times and frame ids. The names a run mints (handles, the numbers of
+  one modulo volatile fields: times, frame ids and tree revisions. The names a run mints (handles, the numbers of
   recordings and subscriptions) are paired by first appearance. It answers a divergence report
   (first divergent seq, expected against actual); captures and events are not compared
   (ADR-0241 §6).
