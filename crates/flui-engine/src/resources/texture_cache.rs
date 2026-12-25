@@ -65,10 +65,7 @@ use flui_foundation::IdExhausted;
 mod rows;
 mod tiles;
 
-use rows::{
-    alpha_uploaded, append_row, opaque_pixels, premultiply_rgba8, write_in_bands,
-    write_with_repeats,
-};
+use rows::{alpha_uploaded, append_row, premultiply_rgba8, write_in_bands, write_with_repeats};
 pub(crate) use tiles::{TILE_APRON, TileGrid, TileLayout};
 
 /// The texture format of an image within sRGB ([`ImagePixels::Rgba8`]).
@@ -91,7 +88,8 @@ const MAX_ATLAS_PAGES: usize = 4;
 pub(crate) struct TextureKey {
     image: Image,
     mipmapped: bool,
-    /// Whether the upload premultiplies the texels ([`Self::drawn`]).
+    /// Whether the reader takes the texels premultiplied ([`Self::drawn`]): the upload multiplies
+    /// them but in blocks the device samples ([`Self::entry`]).
     premultiplied: bool,
     /// Whether the texture holds the image's texels and nothing past them, where a draw's
     /// ([`Self::drawn`]) lies in the atlas or in whole cells.
@@ -140,12 +138,29 @@ impl TextureKey {
         self.tile
     }
 
-    /// The key of the cache entry that holds this key's texture: tile `0`.
-    fn entry(&self) -> Cow<'_, Self> {
-        if self.tile == 0 {
+    /// The key of the cache entry that holds this key's texture on a device with `features`: tile
+    /// `0`, and, for blocks the device samples, which no upload multiplies, the texels as given.
+    fn entry(&self, features: wgpu::Features) -> Cow<'_, Self> {
+        let keeps_blocks = self.premultiplied
+            && matches!(self.image.content(), ImageContent::Ktx2(ktx2)
+                if ktx2.format().block_dimensions() != (1, 1)
+                    && sampled_format(ktx2, features).is_some());
+        if self.tile == 0 && !keeps_blocks {
             Cow::Borrowed(self)
         } else {
-            Cow::Owned(self.with_tile(0))
+            Cow::Owned(Self {
+                premultiplied: self.premultiplied && !keeps_blocks,
+                ..self.with_tile(0)
+            })
+        }
+    }
+
+    /// The key a refusal of this key's image stands under: a level that does not decode does so
+    /// for none of its readers.
+    fn refusal(&self) -> Self {
+        Self {
+            premultiplied: false,
+            ..self.with_tile(0)
         }
     }
 
@@ -155,17 +170,20 @@ impl TextureKey {
         Self::drawn(image, false)
     }
 
-    /// The key of the texture a draw of `image` reads: its `RGBA8` pixels premultiplied, so
-    /// that the sampler interpolates them. A `KTX2` image has one texture, with the levels it
-    /// carries; a decoded image has a one-level texture and, once `mip_chain` asks for it, a
-    /// separate one with a chain, on an atlas page of levels or of its own.
+    /// The key of the texture a draw of `image` reads: its `RGBA8` texels premultiplied, so that
+    /// the sampler interpolates them. A `KTX2` image has one texture, with the levels it carries,
+    /// and is premultiplied but where the device samples its blocks; a decoded image has a
+    /// one-level texture and, once `mip_chain` asks for it, a separate one with a chain, on an
+    /// atlas page of levels or of its own.
     ///
     /// A chained one lies in whole cells ([`whole_cells`]), as on a page of levels: each of its
     /// first levels is then whole texels of level zero, and a crop has its own texels there.
     pub(crate) fn drawn(image: &Image, mip_chain: bool) -> Self {
         Self {
-            premultiplied: image.pixels() == ImagePixels::Rgba8
-                && matches!(image.content(), ImageContent::Pixels { .. }),
+            premultiplied: match image.content() {
+                ImageContent::Ktx2(ktx2) => !ktx2.is_opaque(),
+                _ => image.pixels() == ImagePixels::Rgba8,
+            },
             own: false,
             ..Self::as_given(image, mip_chain)
         }
@@ -185,7 +203,8 @@ impl TextureKey {
     /// [`Self::drawn`] with none past the image's, which a wrapped read would take.
     pub(crate) fn standalone(image: &Image, mip_chain: bool) -> Self {
         let drawn = Self::drawn(image, mip_chain);
-        let is_packed = drawn.premultiplied
+        let is_packed = image.pixels() == ImagePixels::Rgba8
+            && matches!(image.content(), ImageContent::Pixels { .. })
             && matches!(image.range(), ImageRange::Sdr)
             && fits_in_atlas(image.width(), image.height());
         Self {
@@ -198,8 +217,8 @@ impl TextureKey {
     /// that weighs their alpha itself or reads other data than a colour from them: a
     /// fragment program and a 3D material.
     ///
-    /// It is the key of [`Self::drawn`] too where nothing is premultiplied at the upload: a
-    /// `KTX2` image, and an image wider than sRGB whose chain needs no texel past its own.
+    /// It is the key of [`Self::drawn`] too for an opaque `KTX2` image, which says so before its
+    /// texels are read, and for an image wider than sRGB whose chain needs no texel past its own.
     pub(crate) fn as_given(image: &Image, mip_chain: bool) -> Self {
         Self {
             image: image.clone_handle(),
@@ -247,9 +266,14 @@ pub(crate) enum TexelAlpha {
 }
 
 impl TexelAlpha {
-    /// The alpha of texels uploaded as the image gives them.
-    const fn of_straight(opaque: bool) -> Self {
-        if opaque { Self::Opaque } else { Self::Straight }
+    /// The alpha of an image's texels once they are uploaded, which multiplies them where
+    /// `premultiplied`.
+    const fn uploaded(is_opaque: bool, premultiplied: bool) -> Self {
+        match (is_opaque, premultiplied) {
+            (true, _) => Self::Opaque,
+            (false, true) => Self::Premultiplied,
+            (false, false) => Self::Straight,
+        }
     }
 }
 
@@ -529,6 +553,8 @@ pub(crate) struct TextureCache {
     cache_misses: usize,
     device: Arc<Device>,
     queue: Arc<Queue>,
+    /// What `device` can do, which says whether it samples a `KTX2` image's blocks.
+    features: wgpu::Features,
     /// The draw the cache serves.
     now: DrawTick,
     /// The textures and pages evicted since the last report, which work
@@ -585,6 +611,7 @@ impl TextureCache {
             unsampled: Vec::new(),
             cache_hits: 0,
             cache_misses: 0,
+            features: device.features(),
             device,
             queue,
             now: DrawTick::default(),
@@ -657,7 +684,7 @@ impl TextureCache {
     /// `generation` names.
     pub(crate) fn is_placed(&self, key: &TextureKey, generation: Generation) -> bool {
         self.textures
-            .get(key.entry().as_ref())
+            .get(key.entry(self.features).as_ref())
             .is_some_and(|cached| cached.generation == generation)
     }
 
@@ -688,7 +715,7 @@ impl TextureCache {
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn textures_contains_test(&self, id: &TextureKey) -> bool {
-        self.textures.contains_key(id)
+        self.textures.contains_key(id.entry(self.features).as_ref())
     }
 
     /// Uploads no texture wider or taller than `side` from now on, below the
@@ -840,6 +867,11 @@ impl TextureCache {
                 max_side: self.max_side,
             });
         }
+        let entry = match key.entry(self.features) {
+            Cow::Owned(entry) => Some(entry),
+            Cow::Borrowed(_) => None,
+        };
+        let key = entry.unwrap_or(key);
         let wants_mipmaps = key.mipmapped;
 
         if self.textures.contains_key(&key) {
@@ -856,11 +888,11 @@ impl TextureCache {
             // A `KTX2` image carries no range (`Image::try_with_range` refuses
             // one): its entry is charged its blocks alone.
             ImageContent::Ktx2(ktx2) => {
-                if let Some(&mut error) = self.refused.get(&key) {
+                if let Some(&mut error) = self.refused.get(&key.refusal()) {
                     return Err(TextureLoadError::Refused(error));
                 }
                 self.cache_misses += 1;
-                match self.upload_ktx2_texture(ktx2, ledger) {
+                match self.upload_ktx2_texture(ktx2, key.premultiplied, ledger) {
                     Ok(mut cached) => {
                         cached.record_use(self.now);
                         self.standalone_bytes =
@@ -870,7 +902,7 @@ impl TextureCache {
                     Err(TextureLoadError::Refused(error)) => {
                         self.ktx2_work.images_refused =
                             self.ktx2_work.images_refused.saturating_add(1);
-                        self.refused.insert(key, error);
+                        self.refused.insert(key.refusal(), error);
                         // Last: the refusal stands if a subscriber panics.
                         tracing::warn!(
                             event = "ktx2_image_refused",
@@ -1142,11 +1174,11 @@ impl TextureCache {
         let TextureKey {
             image,
             mipmapped: mip_chain,
-            premultiplied: premultiply,
+            premultiplied,
             own,
             tile: _,
         } = key;
-        let (mip_chain, premultiply) = (*mip_chain, *premultiply);
+        let (mip_chain, premultiplied) = (*mip_chain, *premultiplied);
         let (width, height) = (image.width(), image.height());
         let pixels = image.pixels();
         let format = match pixels {
@@ -1206,7 +1238,7 @@ impl TextureCache {
             texture_binding_view_dimension: None,
         });
 
-        let alpha = alpha_uploaded(pixels, data, premultiply);
+        let alpha = alpha_uploaded(pixels, data, premultiplied);
         let row_bytes = width as usize * pixels.bytes_per_pixel();
         if alpha == TexelAlpha::Premultiplied {
             let repeats = [0, (held_width - width) as usize];
@@ -1263,6 +1295,7 @@ impl TextureCache {
     fn upload_ktx2_texture(
         &mut self,
         ktx2: &Ktx2Image,
+        premultiplied: bool,
         ledger: Option<&mut crate::resources::memory::MemoryLedger>,
     ) -> Result<CachedTexture, TextureLoadError> {
         if ktx2.width() == 0 || ktx2.height() == 0 || ktx2.levels().is_empty() {
@@ -1279,15 +1312,8 @@ impl TextureCache {
             ));
         }
 
-        let native_format = ktx2_native_format(ktx2, self.device.features());
-
         let (bw, bh) = ktx2.format().block_dimensions();
-        // WebGPU requires compressed texture base dimensions to be multiples of block size.
-        let base_aligned = ktx2.width().is_multiple_of(bw) && ktx2.height().is_multiple_of(bh);
-
-        if let Some(gpu_format) = native_format
-            && base_aligned
-        {
+        if let Some(gpu_format) = sampled_format(ktx2, self.features) {
             let levels = ktx2.levels();
             let planned_bytes: usize = levels.iter().map(|level| level.bytes().len()).sum();
             admit_ledger(ledger, "KTX2 image texture bytes", planned_bytes as u64)?;
@@ -1314,12 +1340,17 @@ impl TextureCache {
             });
 
             let block_bytes = ktx2.format().block_bytes();
+            let alpha = TexelAlpha::uploaded(ktx2.is_opaque(), premultiplied);
             let mut total_bytes = 0usize;
             for (mip_idx, level) in levels.iter().enumerate() {
                 let phys_w = level.width().div_ceil(bw) * bw;
                 let phys_h = level.height().div_ceil(bh) * bh;
                 let blocks_x = phys_w / bw;
                 let blocks_y = phys_h / bh;
+                let mut texels = Cow::Borrowed(level.bytes());
+                if alpha == TexelAlpha::Premultiplied {
+                    premultiply_rgba8(texels.to_mut());
+                }
                 self.queue.write_texture(
                     TexelCopyTextureInfo {
                         texture: &texture,
@@ -1327,7 +1358,7 @@ impl TextureCache {
                         origin: Origin3d::ZERO,
                         aspect: wgpu::TextureAspect::All,
                     },
-                    level.bytes(),
+                    &texels,
                     TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(blocks_x * block_bytes),
@@ -1350,7 +1381,7 @@ impl TextureCache {
                 true,
                 generation,
             )
-            .with_alpha(block_alpha(ktx2)));
+            .with_alpha(alpha));
         }
 
         // Software fallback for adapters lacking hardware block compression.
@@ -1396,12 +1427,15 @@ impl TextureCache {
 
         let mut first = Some(first);
         let mut total_bytes = 0usize;
-        let mut opaque = true;
+        let alpha = TexelAlpha::uploaded(ktx2.is_opaque(), premultiplied);
         for (mip_idx, level) in levels.iter().enumerate() {
-            let rgba = match first.take() {
+            let mut rgba = match first.take() {
                 Some(rgba) => rgba,
                 None => self.decode_ktx2_level(ktx2, mip_idx)?,
             };
+            if alpha == TexelAlpha::Premultiplied {
+                premultiply_rgba8(&mut rgba);
+            }
             self.queue.write_texture(
                 TexelCopyTextureInfo {
                     texture: &texture,
@@ -1421,14 +1455,13 @@ impl TextureCache {
                     depth_or_array_layers: 1,
                 },
             );
-            opaque &= opaque_pixels(ImagePixels::Rgba8, &rgba);
             total_bytes = total_bytes.saturating_add(rgba.len());
         }
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Ok(
             CachedTexture::new_standalone(view, total_bytes, mip_count, mip_count > 1, generation)
-                .with_alpha(TexelAlpha::of_straight(opaque)),
+                .with_alpha(alpha),
         )
     }
 
@@ -1449,7 +1482,7 @@ impl TextureCache {
     /// by the current draw, for a test that reads it.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn get(&mut self, id: &TextureKey) -> Option<&CachedTexture> {
-        let cached = self.textures.get_mut(id.entry().as_ref())?;
+        let cached = self.textures.get_mut(id.entry(self.features).as_ref())?;
         cached.record_use(self.now);
         Some(cached)
     }
@@ -1466,7 +1499,7 @@ impl TextureCache {
     ) -> Option<&CachedTexture> {
         let cached = self
             .textures
-            .get_mut(id.entry().as_ref())
+            .get_mut(id.entry(self.features).as_ref())
             .filter(|cached| cached.generation == generation)?;
         cached.record_use(self.now);
         self.cache_hits += 1;
@@ -1486,7 +1519,7 @@ impl TextureCache {
         placements.into_iter().all(|(key, generation)| {
             let Some(cached) = self
                 .textures
-                .get_mut(key.entry().as_ref())
+                .get_mut(key.entry(self.features).as_ref())
                 .filter(|cached| cached.generation == generation)
             else {
                 return false;
@@ -1566,7 +1599,7 @@ impl TextureCache {
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn evict_entry(&mut self, id: &TextureKey) -> bool {
-        let Some(removed) = self.textures.remove(id.entry().as_ref()) else {
+        let Some(removed) = self.textures.remove(id.entry(self.features).as_ref()) else {
             return false;
         };
         let freed = if let Some(slot) = removed.atlas_slot {
@@ -1688,19 +1721,16 @@ impl MemoryHolder for TextureCache {
     }
 }
 
-/// The alpha of `ktx2`'s texels as the device samples its blocks: by its format, or by its
-/// bytes where they are plain `RGBA8`. A block format with an alpha channel answers
-/// [`TexelAlpha::Straight`]: its blocks are not read for the alpha they hold.
-fn block_alpha(ktx2: &Ktx2Image) -> TexelAlpha {
-    let opaque = match ktx2.format() {
-        Ktx2Format::Bc1RgbUnorm | Ktx2Format::Bc1RgbSrgb | Ktx2Format::Bc5RgUnorm => true,
-        Ktx2Format::Rgba8Unorm | Ktx2Format::Rgba8Srgb => ktx2
-            .levels()
-            .iter()
-            .all(|level| opaque_pixels(ImagePixels::Rgba8, level.bytes())),
-        _ => false,
-    };
-    TexelAlpha::of_straight(opaque)
+/// The texture format in which a device with `features` samples `ktx2`'s levels as they are, or
+/// `None` where they decode to `RGBA8` on the CPU: by their format ([`ktx2_native_format`]) and by
+/// their extent, since WebGPU asks for whole blocks at level zero.
+fn sampled_format(ktx2: &Ktx2Image, features: wgpu::Features) -> Option<TextureFormat> {
+    let (width, height) = ktx2.format().block_dimensions();
+    if ktx2.width().is_multiple_of(width) && ktx2.height().is_multiple_of(height) {
+        ktx2_native_format(ktx2, features)
+    } else {
+        None
+    }
 }
 
 /// The texture format `ktx2`'s blocks upload to unchanged on a device with `features`, or

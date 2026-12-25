@@ -19,6 +19,8 @@
 - **Revised:** 2026-12-24 (§7, and with it §2, §6, Consequences and Confirmation: small images drawn at
   `Medium` and `High` share an atlas page that has their levels, where each took a texture of its own; and
   a chained texture lies in whole cells and an odd side of a generated level is averaged by area, §2)
+- **Revised:** 2026-12-25 (§1, and with it option 1, Consequences and Confirmation: the texels of a `KTX2`
+  image are premultiplied too, and its blocks say whether it is opaque)
 - **Sources:** `crates/flui-engine/src/resources/texture_cache.rs` (`TextureKey`, `TexelAlpha`),
   `crates/flui-engine/src/record/texel_read.rs` (`TexelRead`),
   `crates/flui-engine/src/shaders/{texture_image,texture_sampled,texture_walked,image_shader}.wgsl`;
@@ -48,7 +50,7 @@ Targets, each held by a test in Confirmation unless it says otherwise:
 | Target | Bar |
 |---|---|
 | What the sampler reads beside the same picture walked texel by texel | within 3 codes at every quality, whole and cropped, magnified, minified, turned and stretched, opaque and translucent |
-| The images the sampler reads | every decoded image of bytes, and any other that its format or its plain pixels show to be opaque, with a range or without |
+| The images the sampler reads | every image but a translucent one of half floats or of blocks the device samples, with a range or without |
 | An image at its own size | its own texels, exactly, whole and cropped |
 | A crop, a sprite, a nine-slice part or an atlas slot beside its neighbours | no share of a neighbour's texel, at any scale and any side, on both routes, in a chain the engine generates |
 | A filtered image beside the image under a layer of the same filter | within 2.5 codes at every quality |
@@ -66,8 +68,8 @@ Targets, each held by a test in Confirmation unless it says otherwise:
 
 ## Considered options
 
-1. An image of bytes premultiplied as it is uploaded and read by the sampler, any other walked texel by
-   texel.
+1. An image premultiplied as it is uploaded and read by the sampler; translucent half floats, and blocks
+   that hold a translucent texel, walked texel by texel.
 2. Straight texels kept, the sampler for an opaque image alone and the walk for any other.
 3. The colour of transparent texels bled from their neighbours, straight texels interpolated.
 4. The image premultiplied by its decoder.
@@ -84,7 +86,7 @@ pixel and every picture is still the one the walk draws.
 ### §1. What a texture holds
 
 - `TexelAlpha` says it for each texture: `Opaque`, `Premultiplied` or `Straight`. The upload reads the
-  bytes once: an image whose every texel is opaque is uploaded as it is, one of `RGBA8` pixels is
+  bytes once: an image whose every texel is opaque is uploaded as it is, one of `RGBA8` texels is
   premultiplied in the copies it uploads, a tile and a mip chain with it (`mipmap_downsample.wgsl`
   halves premultiplied texels as they are and straight ones weighed by their alpha). The scan runs over
   the whole image where the upload does, in the frame that first draws the image. Texels that are
@@ -92,13 +94,20 @@ pixel and every picture is still the one the walk draws.
   (`write_in_bands`), so beside the image and the queue's own copy of it no third is held; bands of 4 MB
   took a quarter longer on a Core i9-13900K, as one copy of the whole image had. Any other image goes to
   the queue in one piece. One packed into the atlas is copied whole, at most 256 KB.
-- An image of wide-gamut half floats stays straight, since its sixteen-bit product is a conversion of
-  every channel each way, and so does one in a `KTX2` container, whose levels its author made: a
-  translucent one of either is rare beside decoded bytes.
-- A block format with an alpha channel counts as straight, whatever its blocks hold: they are not read.
+- A `KTX2` image whose texels reach the upload as `RGBA8`, plain or decoded from blocks, is premultiplied
+  the same way, a level at a time.
+- A translucent image of wide-gamut half floats stays straight. Multiplied on the processor by vectors, one
+  of a megapixel took 2 ms more to upload on a Core i9-13900K, so a first frame with 24 of them 124 ms in
+  place of 77, and gave back 1.3 µs a frame on an RTX 3070 Ti and 88 on a UHD 770.
+- Blocks the device samples cannot be multiplied: a translucent image of them stays straight.
+  `Ktx2Image::is_opaque` says which are, from the blocks alone and once, as the container is parsed:
+  `BC7`, `BC3`, `BC1` RGBA, `ETC2` RGBA and `ASTC` blocks each say whether a texel of theirs lets light
+  through, and an answer that would take a whole decoder is "translucent", so a wrong one costs time and
+  no picture. An opaque photograph in any of them is read by the sampler.
 - A shader that takes the image's texels as they are given (a fragment program, a 3D material) asks for
   `TextureKey::as_given`, which is never premultiplied. The key says which of the two an entry is, so an
-  image used both ways has two entries.
+  image used both ways has two entries, but for a `KTX2` image that is opaque or whose blocks the device
+  samples, which has one.
 - `CachedTexture::route` answers `TexelRoute::Sampled` for opaque and premultiplied texels and
   `TexelRoute::Walked` for straight ones. The route is part of the pipeline's key, so a batch breaks
   where it changes and neither shader carries the other's code. The likely list of the warm-up holds the
@@ -249,12 +258,14 @@ pixel and every picture is still the one the walk draws.
   of 1000 texels a side, and one drawn by an image draw and by an image shader at `Medium` or `High` then
   holds two textures.
 - **Bad:** an image drawn both by an image draw and by a fragment program or a 3D material holds two
-  textures, even where every texel is opaque: the key is made before the bytes are read. So does a small
+  textures, even where every texel of a decoded one is opaque: the key is made before the bytes are read. So does
   one drawn by an image draw, from the atlas, and by an image shader, which tiles a texture of its own.
 - **Bad:** a small image drawn both at `Low` and at `Medium` is on a page of each kind, and the first small
   image at `Medium` takes a page of 5.6 MB.
-- **Bad:** a block-compressed photograph in `BC3`, `BC7`, `ETC2` RGBA or `ASTC` is walked though it is
-  opaque.
+- **Bad:** a translucent image of half floats is walked.
+- **Bad:** one translucent texel in blocks the device samples has the whole image walked, and so has an
+  `ASTC` block whose ends carry an alpha, though it be one.
+- **Bad:** the blocks of a `KTX2` image are read once more, as it is parsed.
 - **Bad:** a gain between two texels is the gain of their mean and not the mean of their gains: an edge
   under a steep map moves by a fraction of a texel. The reference of a gain map is its image at its own
   size, where the two are one.
@@ -280,6 +291,7 @@ pixel and every picture is still the one the walk draws.
 - `flui-engine`:
   - `the_sampler_and_the_walk_read_the_same_picture`,
     `the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other`,
+    `blocks_are_held_and_refused_once_for_a_draw_and_a_program`, `a_scale_between_two_levels_mixes_them`,
     `an_image_at_its_own_size_shows_its_texels` and
     `a_minified_crop_takes_nothing_from_its_neighbours` (`painter/tests/image_routes.rs`);
   - `subregion_sprite_and_nine_slice_clamp_with_zero_neighbor_bleed` and
@@ -302,11 +314,11 @@ pixel and every picture is still the one the walk draws.
 
 ## Pros and cons of the options
 
-### 1. An image of bytes premultiplied as it is uploaded
+### 1. An image premultiplied as it is uploaded
 
 - Good, because the sampler reads what a decoder gives, translucent or not, and the common image needs
   no loop in a shader.
-- Bad, because a walk stays beside the sampler for the straight texels the upload does not rewrite, and
+- Bad, because a walk stays beside the sampler for the texels the upload does not rewrite, and
   an image used both ways is held twice.
 
 ### 2. Straight texels kept, the sampler for an opaque image alone

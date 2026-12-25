@@ -298,3 +298,33 @@ fn block_formats_decode_on_the_cpu_as_the_feature_says() {
         );
     }
 }
+
+/// An `ASTC` block that breaks the format decodes to opaque magenta, as the format asks, and not to
+/// a panic, and the block beside it to its own colour.
+///
+/// Red-check: hand the blocks to the decoder as they are in `Ktx2Image::decode_level_rgba8` and a
+/// block of them panics or decodes to another colour.
+#[cfg(feature = "ktx2-software-decode")]
+#[test]
+fn an_astc_block_that_breaks_the_format_decodes_to_magenta() {
+    let mut dual_plane_of_four_partitions = [0xFF; 16];
+    // A 4x4 grid of two planes beside four partitions, which no block may have.
+    dual_plane_of_four_partitions[0] = 0x42;
+    dual_plane_of_four_partitions[1] = 0x1C;
+    for broken in [[0; 16], dual_plane_of_four_partitions] {
+        let blocks = [broken.to_vec(), astc_red_block()].concat();
+        let encoded = Ktx2Image::encode(Ktx2Format::Astc4x4RgbaUnorm, 8, 4, &[blocks])
+            .expect("the container holds any blocks");
+        let image = Ktx2Image::parse(&encoded).expect("parses");
+        assert!(!image.is_opaque());
+        let texels = image.decode_level_rgba8(0).expect("decodes");
+        for (at, texel) in texels.as_chunks::<4>().0.iter().enumerate() {
+            let expected = if at % 8 < 4 {
+                [255, 0, 255, 255]
+            } else {
+                [255, 0, 0, 255]
+            };
+            assert_eq!(*texel, expected, "texel {at} of {broken:02x?}");
+        }
+    }
+}

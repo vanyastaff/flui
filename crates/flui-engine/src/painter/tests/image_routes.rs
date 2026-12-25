@@ -149,21 +149,25 @@ fn the_sampler_and_the_walk_read_the_same_picture() {
     }
 }
 
-/// The sampler reads an image that is opaque, or whose bytes the upload premultiplies: in the
-/// atlas, in a texture of its own, in tiles and in a mip chain, from bytes and from half
-/// floats, with a range or without, and a `KTX2` image by its format or its levels, plain or
-/// decoded. One translucent half float or block, the last one included, hands the image to the
-/// walk. The entry of a shader that takes the texels as they are given is never premultiplied,
-/// and the one of a shader that tiles the image is the draw's, unless that is in the atlas.
+/// The sampler reads an image that is opaque, which a `KTX2` image says by its format or its
+/// blocks, and one whose bytes the upload premultiplies: in the atlas, in a texture of its own, in
+/// tiles and in a mip chain, from bytes and from a plain or a decoded `KTX2` image, with a range
+/// or without. The walk is left with half floats and with blocks the device samples, of which one
+/// lets light through. The entry of a shader that takes the texels as they are given is never
+/// premultiplied, and the one of a shader that tiles the image is the draw's, unless that is in
+/// the atlas.
 ///
-/// Red-check: stop `opaque_pixels` a run early, answer `true` for a format with alpha in
-/// `block_alpha`, premultiply no image with a range in `TextureKey::drawn`, or drop
-/// `with_alpha` from an upload, and a case fails.
+/// Red-check: stop `opaque_pixels` a run early, answer `true` for `BC1` RGBA in
+/// `Ktx2Image::is_opaque`, or answer `false` for a kind of image in `TextureKey::drawn`, and a
+/// case fails.
 #[test]
 fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
     use crate::tests::support::{BC1_BLACK, two_level_ktx2};
     use TexelAlpha::{Opaque, Premultiplied, Straight};
     use wgpu::Features;
+
+    /// White under the four-colour mode, which has no transparent texel.
+    const BC1_WHITE: [u8; 8] = [0xFF, 0xFF, 0, 0, 0, 0, 0, 0];
 
     let bytes = |side: u32, last: u8| {
         Texels::new(side, side, |x, y| {
@@ -177,11 +181,11 @@ fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
         .image()
     };
     let floats = |last: u8| {
-        let [_, image] = in_bytes_and_floats(40, |x, y| {
+        Texels::new(40, 40, |x, y| {
             let alpha = if (x, y) == (39, 39) { last } else { 255 };
             [255, 0, 255, alpha]
-        });
-        image
+        })
+        .half_floats()
     };
     let hdr = |image: Image| {
         image
@@ -216,6 +220,12 @@ fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
         ("half floats", none, floats(255), Opaque),
         ("half floats, one texel glass", none, floats(254), Straight),
         (
+            "half floats under a range, one texel glass",
+            none,
+            hdr(floats(254)),
+            Straight,
+        ),
+        (
             "opaque half floats under a range",
             none,
             hdr(floats(255)),
@@ -240,10 +250,16 @@ fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
             Straight,
         ),
         (
+            "BC1 RGBA of opaque blocks",
+            compressed,
+            two_level_ktx2(Ktx2Format::Bc1RgbaUnorm, &BC1_WHITE),
+            Opaque,
+        ),
+        (
             "BC1 RGBA decoded",
             none,
             two_level_ktx2(Ktx2Format::Bc1RgbaUnorm, &BC1_BLACK),
-            Straight,
+            Premultiplied,
         ),
         (
             "plain KTX2",
@@ -255,7 +271,7 @@ fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
             "plain KTX2, glass",
             none,
             two_level_ktx2(Ktx2Format::Rgba8Unorm, &glass),
-            Straight,
+            Premultiplied,
         ),
     ];
     for (case, features, image, alpha) in cases {
@@ -316,6 +332,46 @@ fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
     }
 }
 
+/// Blocks no upload multiplies are held once whoever reads them: a draw or a shader that takes the
+/// texels as they are given. An image that does not decode is refused once for both.
+///
+/// Red-check: answer the key itself in `TextureKey::entry`, or keep a refusal under the key of the
+/// draw, and a second texture or refusal is counted.
+#[test]
+fn blocks_are_held_and_refused_once_for_a_draw_and_a_program() {
+    use crate::tests::support::{BC1_BLACK, two_level_ktx2};
+
+    let mut cache = cache_with(wgpu::Features::TEXTURE_COMPRESSION_BC);
+    let mut ledger = MemoryLedger::default();
+    let blocks = two_level_ktx2(Ktx2Format::Bc1RgbaUnorm, &BC1_BLACK);
+    let [drawn, given] = [
+        TextureKey::drawn(&blocks, true),
+        TextureKey::as_given(&blocks, true),
+    ]
+    .map(|key| {
+        let loaded = cache
+            .load_admitted(key.clone(), &mut ledger)
+            .expect("the blocks upload")
+            .generation;
+        assert!(cache.is_placed(&key, loaded));
+        loaded
+    });
+    assert_eq!(drawn, given);
+
+    // Blocks of a format the device does not sample and, without its feature, nothing decodes.
+    if Ktx2Format::Astc4x4RgbaUnorm.supports_cpu_decode() {
+        return;
+    }
+    let refused = two_level_ktx2(Ktx2Format::Astc4x4RgbaUnorm, &[0; 16]);
+    for key in [
+        TextureKey::drawn(&refused, true),
+        TextureKey::as_given(&refused, true),
+    ] {
+        assert!(cache.load_admitted(key, &mut ledger).is_err());
+    }
+    assert_eq!(cache.take_ktx2_work().images_refused, 1);
+}
+
 /// A cache of a no-op device with `features`.
 fn cache_with(features: wgpu::Features) -> TextureCache {
     let (device, queue) = crate::tests::support::noop_device_and_queue_with(features);
@@ -370,19 +426,31 @@ fn a_chained_image_takes_whole_cells_within_the_devices_side() {
 }
 
 /// A draw at a scale between two levels shows each by its share, over the levels a `KTX2` image
-/// brings: the sampler where they are opaque, the walk where they are not.
+/// brings: the sampler where they are opaque or premultiplied, the walk over translucent blocks,
+/// which are decoded for the sampler where the device has no `BC3`.
 ///
 /// Red-check: leave the share out of `read_point` in `texture_image.wgsl`, or mix the two levels
-/// the other way, and a colour is a level's own.
+/// the other way, and a colour is a level's own; multiply no plain level in
+/// `TextureCache::upload_ktx2_texture`, and one is as bright as if it were opaque.
 #[test]
 fn a_scale_between_two_levels_mixes_them() {
     let (device, queue) = test_device_and_queue();
     let mut painter = painter(&device, &queue);
-    for alpha in [255, 254] {
+    let plain = |alpha: u8| {
         let level = |side: usize, texel: [u8; 4]| texel.repeat(side * side);
         let levels = [level(64, [255, 0, 0, alpha]), level(32, [0, 0, 255, alpha])];
-        let encoded = Ktx2Image::encode(Ktx2Format::Rgba8Unorm, 64, 64, &levels).expect("encodes");
+        Ktx2Image::encode(Ktx2Format::Rgba8Unorm, 64, 64, &levels).expect("encodes")
+    };
+    let blocks = |alpha: u8| {
+        let block =
+            |[low, high]: [u8; 2]| [alpha, alpha, 0, 0, 0, 0, 0, 0, low, high, 0, 0, 0, 0, 0, 0];
+        // Red and blue in five bits, six of green between them.
+        let levels = [block([0, 0xF8]).repeat(256), block([0x1F, 0]).repeat(64)];
+        Ktx2Image::encode(Ktx2Format::Bc3RgbaUnorm, 64, 64, &levels).expect("encodes")
+    };
+    for (alpha, encoded) in [(255, plain(255)), (100, plain(100)), (100, blocks(100))] {
         let image = Image::from_ktx2_bytes(&encoded).expect("parses");
+        let format = Ktx2Image::parse(&encoded).expect("parses").format();
         for side in [60_u32, 54, 45, 38] {
             let paint = Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::Medium);
             let extent = f64::from(side);
@@ -400,15 +468,49 @@ fn a_scale_between_two_levels_mixes_them() {
                 },
             );
             let share = (64.0 / extent).log2();
-            let expected = [(1.0 - share) * 255.0, 0.0, share * 255.0];
+            let expected = [1.0 - share, 0.0, share].map(|part| part * f64::from(alpha));
             let shown = frame.pixels.as_chunks::<4>().0[(SIZE * 20 + 20) as usize];
             for (channel, expected) in expected.into_iter().enumerate() {
                 assert!(
                     (f64::from(shown[channel]) - expected).abs() <= 3.0,
-                    "{side} pixels, alpha {alpha}: {shown:?} at a share of {share:.3}"
+                    "{side} pixels, {format:?}, alpha {alpha}: {shown:?} at {share:.3}"
                 );
             }
         }
+    }
+}
+
+/// A translucent image of blocks shows the same colour whether its blocks reach the device or are
+/// decoded for the upload, as one of a side no whole blocks cover is on every device.
+///
+/// Red-check: multiply no decoded level in `TextureCache::upload_ktx2_texture` and the second image
+/// shows its colour as if it were opaque.
+#[test]
+fn translucent_blocks_show_one_colour_sampled_or_decoded() {
+    // Alpha 100 at each texel, and red under it.
+    const GLASS: [u8; 16] = [100, 100, 0, 0, 0, 0, 0, 0, 0x00, 0xF8, 0, 0, 0, 0, 0, 0];
+    let (device, queue) = test_device_and_queue();
+    let mut painter = painter(&device, &queue);
+    for side in [8, 6] {
+        let blocks = [GLASS.repeat(4)];
+        let encoded = Ktx2Image::encode(Ktx2Format::Bc3RgbaUnorm, side, side, &blocks)
+            .expect("two by two blocks hold either side");
+        let image = Image::from_ktx2_bytes(&encoded).expect("parses");
+        let frame = render(
+            &mut painter,
+            &device,
+            &queue,
+            wgpu::Color::BLACK,
+            |canvas| {
+                canvas.draw_image(image, Rect::from_xywh(0.0, 0.0, 40.0, 40.0), None);
+            },
+        );
+        let [red, green, blue, _] = pixel_at(&frame.pixels, SIZE, 20, 20);
+        assert!(
+            red.abs_diff(100) <= 1 && (green, blue) == (0, 0),
+            "side {side}: {:?}",
+            [red, green, blue]
+        );
     }
 }
 

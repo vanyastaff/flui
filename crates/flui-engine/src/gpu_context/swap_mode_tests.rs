@@ -337,11 +337,9 @@ fn a_window_hears_the_mode_its_new_swap_chain_presents_in() {
     );
     assert!(matches!(answered, Ok(PresentOutcome::Presented)));
     let chains = shown.announced_swap_chains();
-    let modes: Vec<_> = chains.iter().map(|chain| chain.mode).collect();
-    assert_eq!(
-        modes,
-        [Some(PresentedMode::Fifo), Some(PresentedMode::Mailbox)]
-    );
+    // The chain the window was made with goes first, which leaves it none.
+    let modes: Vec<_> = chains.iter().filter_map(|chain| chain.mode).collect();
+    assert_eq!(modes, [PresentedMode::Fifo, PresentedMode::Mailbox]);
 }
 
 /// A swap mode change whose configure unwinds commits nothing: the surface
