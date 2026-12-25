@@ -1,7 +1,9 @@
 //! Whether the blocks of a texture hold an opaque image, read from how each block is encoded.
 //!
 //! An answer of `false` may be wrong (a translucent colour a block defines and no texel uses, a
-//! block past the image's edge); an answer of `true` never is. No block is decoded to texels.
+//! block past the image's edge); an answer of `true` never is, to eight bits: a device that keeps
+//! more of an interpolated `BC3` alpha may read one under half a code from opaque. No block is
+//! decoded to texels.
 
 use super::{
     Ktx2Format,

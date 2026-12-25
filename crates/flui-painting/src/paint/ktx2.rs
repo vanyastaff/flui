@@ -624,7 +624,7 @@ impl Ktx2Image {
     }
 
     /// Whether every texel of every level is opaque, as far as its blocks tell without being
-    /// decoded: `true` is certain, and `false` may stand for a block whose translucent colour no
+    /// decoded: `true` is certain to eight bits, and `false` may stand for a block whose translucent colour no
     /// texel of the image shows. It is read once, as the image is parsed.
     #[must_use]
     pub const fn is_opaque(&self) -> bool {
@@ -678,7 +678,8 @@ impl Ktx2Image {
 /// `BC7`, `ETC2` RGBA8 or `ASTC 4x4` blocks of a `width` by `height` level decoded to straight
 /// `RGBA8`; `None` for another format, or blocks the decoder refuses. The parser has checked the
 /// blocks' byte length against the level's size, and `texture2ddecoder` 0.1.2 refuses nothing
-/// else: a corrupt block decodes to some colour, `ASTC`'s reserved encodings to magenta.
+/// else. A corrupt block decodes to some colour, and an `ASTC` one that breaks the format, on which the
+/// decoder can panic, to magenta ([`astc::with_errors_shown`]).
 #[cfg(feature = "ktx2-software-decode")]
 fn decode_with_texture2ddecoder(
     format: Ktx2Format,

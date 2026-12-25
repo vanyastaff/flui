@@ -86,8 +86,8 @@ pixel and every picture is still the one the walk draws.
 ### §1. What a texture holds
 
 - `TexelAlpha` says it for each texture: `Opaque`, `Premultiplied` or `Straight`. The upload reads the
-  bytes once: an image whose every texel is opaque is uploaded as it is, one of `RGBA8` pixels is
-  premultiplied in the copies it uploads, a tile and a mip chain with it (`mipmap_downsample.wgsl`
+  bytes once: an image whose every texel is opaque is uploaded as it is, any other is premultiplied in
+  the copies it uploads, a tile and a mip chain with it (`mipmap_downsample.wgsl`
   halves premultiplied texels as they are and straight ones weighed by their alpha). The scan runs over
   the whole image where the upload does, in the frame that first draws the image. Texels that are
   premultiplied, and the tiles of a tiled image, are made and written by bands of 256 KB
@@ -104,7 +104,8 @@ pixel and every picture is still the one the walk draws.
   no picture. An opaque photograph in any of them is read by the sampler.
 - A shader that takes the image's texels as they are given (a fragment program, a 3D material) asks for
   `TextureKey::as_given`, which is never premultiplied. The key says which of the two an entry is, so an
-  image used both ways has two entries, but for a `KTX2` image known to be opaque, which has one.
+  image used both ways has two entries, but for a `KTX2` image that is opaque or whose blocks the device
+  samples, which has one.
 - `CachedTexture::route` answers `TexelRoute::Sampled` for opaque and premultiplied texels and
   `TexelRoute::Walked` for straight ones. The route is part of the pipeline's key, so a batch breaks
   where it changes and neither shader carries the other's code. The likely list of the warm-up holds the
@@ -259,7 +260,8 @@ pixel and every picture is still the one the walk draws.
   one drawn by an image draw, from the atlas, and by an image shader, which tiles a texture of its own.
 - **Bad:** a small image drawn both at `Low` and at `Medium` is on a page of each kind, and the first small
   image at `Medium` takes a page of 5.6 MB.
-- **Bad:** one translucent texel in blocks the device samples has the whole image walked.
+- **Bad:** one translucent texel in blocks the device samples has the whole image walked, and so has an
+  `ASTC` block whose ends carry an alpha, though it be one.
 - **Bad:** the blocks of a `KTX2` image are read once more, as it is parsed.
 - **Bad:** a gain between two texels is the gain of their mean and not the mean of their gains: an edge
   under a steep map moves by a fraction of a texel. The reference of a gain map is its image at its own

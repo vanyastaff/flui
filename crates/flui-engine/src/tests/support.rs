@@ -785,6 +785,7 @@ thread_local! {
 /// `image`, which every draw on this thread uploads with its texels as they are given. With a
 /// translucent texel in it, a draw then walks them, as it does those of translucent blocks the
 /// device samples, over texels a test chooses one by one (ADR-0501 §1).
+#[cfg(feature = "testing")]
 pub(crate) fn walked(image: flui_painting::paint::Image) -> flui_painting::paint::Image {
     WALKED.with_borrow_mut(|walked| walked.push(image.clone()));
     image

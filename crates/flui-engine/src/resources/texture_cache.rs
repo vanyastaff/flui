@@ -88,7 +88,8 @@ const MAX_ATLAS_PAGES: usize = 4;
 pub(crate) struct TextureKey {
     image: Image,
     mipmapped: bool,
-    /// Whether the upload premultiplies the texels ([`Self::drawn`]).
+    /// Whether the reader takes the texels premultiplied ([`Self::drawn`]): the upload multiplies
+    /// them but in blocks the device samples ([`Self::entry`]).
     premultiplied: bool,
     /// Whether the texture holds the image's texels and nothing past them, where a draw's
     /// ([`Self::drawn`]) lies in the atlas or in whole cells.
@@ -137,12 +138,29 @@ impl TextureKey {
         self.tile
     }
 
-    /// The key of the cache entry that holds this key's texture: tile `0`.
-    fn entry(&self) -> Cow<'_, Self> {
-        if self.tile == 0 {
+    /// The key of the cache entry that holds this key's texture on a device with `features`: tile
+    /// `0`, and, for blocks the device samples, which no upload multiplies, the texels as given.
+    fn entry(&self, features: wgpu::Features) -> Cow<'_, Self> {
+        let keeps_blocks = self.premultiplied
+            && matches!(self.image.content(), ImageContent::Ktx2(ktx2)
+                if ktx2.format().block_dimensions() != (1, 1)
+                    && sampled_format(ktx2, features).is_some());
+        if self.tile == 0 && !keeps_blocks {
             Cow::Borrowed(self)
         } else {
-            Cow::Owned(self.with_tile(0))
+            Cow::Owned(Self {
+                premultiplied: self.premultiplied && !keeps_blocks,
+                ..self.with_tile(0)
+            })
+        }
+    }
+
+    /// The key a refusal of this key's image stands under: a level that does not decode does so
+    /// for none of its readers.
+    fn refusal(&self) -> Self {
+        Self {
+            premultiplied: false,
+            ..self.with_tile(0)
         }
     }
 
@@ -537,6 +555,8 @@ pub(crate) struct TextureCache {
     cache_misses: usize,
     device: Arc<Device>,
     queue: Arc<Queue>,
+    /// What `device` can do, which says whether it samples a `KTX2` image's blocks.
+    features: wgpu::Features,
     /// The draw the cache serves.
     now: DrawTick,
     /// The textures and pages evicted since the last report, which work
@@ -593,6 +613,7 @@ impl TextureCache {
             unsampled: Vec::new(),
             cache_hits: 0,
             cache_misses: 0,
+            features: device.features(),
             device,
             queue,
             now: DrawTick::default(),
@@ -665,7 +686,7 @@ impl TextureCache {
     /// `generation` names.
     pub(crate) fn is_placed(&self, key: &TextureKey, generation: Generation) -> bool {
         self.textures
-            .get(key.entry().as_ref())
+            .get(key.entry(self.features).as_ref())
             .is_some_and(|cached| cached.generation == generation)
     }
 
@@ -696,7 +717,7 @@ impl TextureCache {
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn textures_contains_test(&self, id: &TextureKey) -> bool {
-        self.textures.contains_key(id)
+        self.textures.contains_key(id.entry(self.features).as_ref())
     }
 
     /// Uploads no texture wider or taller than `side` from now on, below the
@@ -848,6 +869,11 @@ impl TextureCache {
                 max_side: self.max_side,
             });
         }
+        let entry = match key.entry(self.features) {
+            Cow::Owned(entry) => Some(entry),
+            Cow::Borrowed(_) => None,
+        };
+        let key = entry.unwrap_or(key);
         let wants_mipmaps = key.mipmapped;
 
         if self.textures.contains_key(&key) {
@@ -864,7 +890,7 @@ impl TextureCache {
             // A `KTX2` image carries no range (`Image::try_with_range` refuses
             // one): its entry is charged its blocks alone.
             ImageContent::Ktx2(ktx2) => {
-                if let Some(&mut error) = self.refused.get(&key) {
+                if let Some(&mut error) = self.refused.get(&key.refusal()) {
                     return Err(TextureLoadError::Refused(error));
                 }
                 self.cache_misses += 1;
@@ -878,7 +904,7 @@ impl TextureCache {
                     Err(TextureLoadError::Refused(error)) => {
                         self.ktx2_work.images_refused =
                             self.ktx2_work.images_refused.saturating_add(1);
-                        self.refused.insert(key, error);
+                        self.refused.insert(key.refusal(), error);
                         // Last: the refusal stands if a subscriber panics.
                         tracing::warn!(
                             event = "ktx2_image_refused",
@@ -1288,15 +1314,8 @@ impl TextureCache {
             ));
         }
 
-        let native_format = ktx2_native_format(ktx2, self.device.features());
-
         let (bw, bh) = ktx2.format().block_dimensions();
-        // WebGPU requires compressed texture base dimensions to be multiples of block size.
-        let base_aligned = ktx2.width().is_multiple_of(bw) && ktx2.height().is_multiple_of(bh);
-
-        if let Some(gpu_format) = native_format
-            && base_aligned
-        {
+        if let Some(gpu_format) = sampled_format(ktx2, self.features) {
             let levels = ktx2.levels();
             let planned_bytes: usize = levels.iter().map(|level| level.bytes().len()).sum();
             admit_ledger(ledger, "KTX2 image texture bytes", planned_bytes as u64)?;
@@ -1323,8 +1342,7 @@ impl TextureCache {
             });
 
             let block_bytes = ktx2.format().block_bytes();
-            // A device samples blocks as they are; plain texels are ours to multiply.
-            let alpha = TexelAlpha::uploaded(ktx2.is_opaque(), premultiplied && (bw, bh) == (1, 1));
+            let alpha = TexelAlpha::uploaded(ktx2.is_opaque(), premultiplied);
             let mut total_bytes = 0usize;
             for (mip_idx, level) in levels.iter().enumerate() {
                 let phys_w = level.width().div_ceil(bw) * bw;
@@ -1466,7 +1484,7 @@ impl TextureCache {
     /// by the current draw, for a test that reads it.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn get(&mut self, id: &TextureKey) -> Option<&CachedTexture> {
-        let cached = self.textures.get_mut(id.entry().as_ref())?;
+        let cached = self.textures.get_mut(id.entry(self.features).as_ref())?;
         cached.record_use(self.now);
         Some(cached)
     }
@@ -1483,7 +1501,7 @@ impl TextureCache {
     ) -> Option<&CachedTexture> {
         let cached = self
             .textures
-            .get_mut(id.entry().as_ref())
+            .get_mut(id.entry(self.features).as_ref())
             .filter(|cached| cached.generation == generation)?;
         cached.record_use(self.now);
         self.cache_hits += 1;
@@ -1503,7 +1521,7 @@ impl TextureCache {
         placements.into_iter().all(|(key, generation)| {
             let Some(cached) = self
                 .textures
-                .get_mut(key.entry().as_ref())
+                .get_mut(key.entry(self.features).as_ref())
                 .filter(|cached| cached.generation == generation)
             else {
                 return false;
@@ -1583,7 +1601,7 @@ impl TextureCache {
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn evict_entry(&mut self, id: &TextureKey) -> bool {
-        let Some(removed) = self.textures.remove(id.entry().as_ref()) else {
+        let Some(removed) = self.textures.remove(id.entry(self.features).as_ref()) else {
             return false;
         };
         let freed = if let Some(slot) = removed.atlas_slot {
@@ -1702,6 +1720,18 @@ impl MemoryHolder for TextureCache {
             return Evicted::default();
         }
         self.evict(before, need)
+    }
+}
+
+/// The texture format in which a device with `features` samples `ktx2`'s levels as they are, or
+/// `None` where they decode to `RGBA8` on the CPU: by their format ([`ktx2_native_format`]) and by
+/// their extent, since WebGPU asks for whole blocks at level zero.
+fn sampled_format(ktx2: &Ktx2Image, features: wgpu::Features) -> Option<TextureFormat> {
+    let (width, height) = ktx2.format().block_dimensions();
+    if ktx2.width().is_multiple_of(width) && ktx2.height().is_multiple_of(height) {
+        ktx2_native_format(ktx2, features)
+    } else {
+        None
     }
 }
 
