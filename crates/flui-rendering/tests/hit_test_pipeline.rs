@@ -249,12 +249,14 @@ pub(crate) fn a_subtree_walk_from_under_a_hidden_follower_hits_nothing() {
             &mut owner,
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(RenderFlex::row()).child(
-                    box_node(RenderFollowerLayer::new(link).with_show_when_unlinked(shown))
-                        .label("follower")
-                        .child(
-                            box_node(RenderPadding::all(5.0))
-                                .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("under")),
-                        ),
+                    box_node(Mounted::new(
+                        RenderFollowerLayer::new(link).with_show_when_unlinked(shown),
+                    ))
+                    .label("follower")
+                    .child(
+                        box_node(RenderPadding::all(5.0))
+                            .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("under")),
+                    ),
                 ),
             ),
         );

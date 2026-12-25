@@ -108,7 +108,7 @@ fn leader_and_follower() -> TreeNode {
     let link = LayerLink::new();
     box_node(RenderStack::new())
         .child(
-            box_node(RenderLeaderLayer::new(link))
+            box_node(Mounted::new(RenderLeaderLayer::new(link)))
                 .with_stack_parent_data(StackParentData::new().with_top(5.0).with_left(5.0))
                 .child(leaf()),
         )
@@ -307,8 +307,8 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderDecoratedBox", || {
-        box_node(RenderDecoratedBox::new(BoxDecoration::with_color(
-            Color::RED,
+        box_node(Mounted::new(RenderDecoratedBox::new(
+            BoxDecoration::with_color(Color::RED),
         )))
         .child(leaf())
     }),
@@ -331,27 +331,30 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(RenderShaderMask::new(Shader::solid(Color::WHITE))).child(leaf())
     }),
     ("RenderBackdropFilter", || {
-        box_node(RenderBackdropFilter::new(ImageFilter::blur(
+        box_node(Mounted::new(RenderBackdropFilter::new(ImageFilter::blur(
             FilterLength::new(5.0),
-        )))
+        ))))
         .child(leaf())
     }),
     ("RenderColorFiltered", || {
-        box_node(RenderColorFiltered::new(ColorFilter::sepia())).child(leaf())
+        box_node(Mounted::new(RenderColorFiltered::new(ColorFilter::sepia()))).child(leaf())
     }),
     ("RenderImageFiltered", || {
-        box_node(
+        box_node(Mounted::new(
             RenderImageFiltered::new(ImageFilter::blur(FilterLength::new(5.0)))
                 .with_alignment(Alignment::CENTER)
                 .with_enabled(false),
-        )
+        ))
         .child(leaf())
     }),
     ("RenderAnnotatedRegion", || {
-        box_node(RenderAnnotatedRegion::new(Arc::new("toolbar"))).child(leaf())
+        box_node(Mounted::new(RenderAnnotatedRegion::new(Arc::new(
+            "toolbar",
+        ))))
+        .child(leaf())
     }),
     ("RenderLeaderLayer", || {
-        box_node(RenderLeaderLayer::new(LayerLink::new())).child(leaf())
+        box_node(Mounted::new(RenderLeaderLayer::new(LayerLink::new()))).child(leaf())
     }),
     ("RenderFollowerLayer", leader_and_follower),
     ("RenderPhysicalModel", || {
@@ -553,7 +556,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         ))
     }),
     ("RenderIgnoreBaseline", || {
-        box_node(RenderIgnoreBaseline::new()).child(leaf())
+        box_node(Mounted::new(RenderIgnoreBaseline)).child(leaf())
     }),
     ("RenderListener", || {
         box_node(RenderListener::new(None, HitTestBehavior::Opaque)).child(leaf())

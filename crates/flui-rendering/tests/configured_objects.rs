@@ -3,24 +3,28 @@
 //! `Through` answers in a box tree and in a sliver tree.
 
 use std::any::TypeId;
+use std::sync::Arc;
 
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Point, Rect, Size};
+use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
+use flui_layer::Layer;
 use flui_objects::{RenderColoredBox, RenderParagraph, RenderSliverToBoxAdapter, RenderViewport};
+use flui_painting::paint::{BlendMode, ColorFilter, Paint};
+use flui_painting::styling::Color;
 use flui_painting::typography::TextSpan;
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry};
 use flui_rendering::input_regions::InputRegionKind;
 use flui_rendering::layout::{
-    Boundary, Hit, Hooks, Mounted, Render, RenderConfig, Targets, Through,
+    Boundary, Hit, Hooks, Line, Mounted, Render, RenderConfig, Targets, Through,
 };
 use flui_rendering::parent_data::{BoxParentData, SliverPhysicalParentData};
 use flui_rendering::protocol::{BoxProtocol, Protocol, SliverProtocol};
 use flui_rendering::testing::{BoxQueryRun, Probe, RenderTester, TreeNode, box_node, sliver_node};
-use flui_rendering::traits::{PaintEffects, PaintOpacity, RenderObject, TextBaseline};
+use flui_rendering::traits::{PaintEffects, PaintFilter, PaintOpacity, RenderObject, TextBaseline};
 use flui_semantics::SemanticsConfiguration;
 
 /// A value equal to every other of its number, whatever its `copy`: which of two equal values a
@@ -639,4 +643,214 @@ fn a_shape_cuts_the_box_and_an_area_reaches_past_it() {
     .run_layout();
     assert_eq!(run.hit(19.0, 5.0), [run.id("child"), run.id("shape")]);
     assert_eq!(run.hit(21.0, 5.0), []);
+}
+
+/// Draws a mark in its own size before its child, which it paints itself.
+#[derive(Debug, RenderConfig, Inspect)]
+struct Plate {}
+
+impl Render for Plate {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.paint(|shown, ctx| {
+        assert_eq!(shown.size, ctx.size(), "both say the committed size");
+        let plate = Rect::from_origin_size(Point::ZERO, shown.size);
+        ctx.canvas().draw_rect(plate, &Paint::fill(Color::GREEN));
+        ctx.paint_child();
+    });
+}
+
+/// The paint hook stands in place of the paint of the child: it draws, and paints the child where
+/// it says, in a box tree and in a sliver tree. Without a child it still draws.
+#[test]
+fn a_paint_hook_paints_the_node_and_its_child_in_both_trees() {
+    let red = || box_node(RenderColoredBox::red(100.0, 40.0));
+    let in_box = RenderTester::mount(box_node(Mounted::new(Plate {})).child(red()))
+        .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+        .run_frame();
+    assert_eq!(in_box.draw_list().colors(), [Color::GREEN, Color::RED]);
+
+    let sliver = sliver_node(Mounted::new(Plate {}))
+        .child(sliver_node(RenderSliverToBoxAdapter::new()).child(red()));
+    let in_sliver = RenderTester::mount(
+        box_node(RenderViewport::new(AxisDirection::TopToBottom)).child(sliver),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .run_frame();
+    assert_eq!(in_sliver.draw_list().colors(), [Color::GREEN, Color::RED]);
+
+    let childless = RenderTester::mount(box_node(Mounted::new(Plate {})))
+        .with_size(Size::new(10.0, 10.0))
+        .run_frame();
+    assert_eq!(childless.draw_list().colors(), [Color::GREEN]);
+}
+
+/// Fills what it paints, and the transparent pixels around it, with one colour.
+#[derive(Debug, RenderConfig, Inspect)]
+struct Dyed {}
+
+fn dye() -> PaintEffects {
+    let fill = ColorFilter::mode(Color::BLUE, BlendMode::SrcOver);
+    PaintEffects::NONE.with_filter(PaintFilter::color(Arc::new(fill)))
+}
+
+impl Render for Dyed {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.effects(|_| dye());
+}
+
+/// The same around a plate of its own.
+#[derive(Debug, RenderConfig, Inspect)]
+struct DyedPlate {}
+
+impl Render for DyedPlate {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.effects(|_| dye()).paint(|shown, ctx| {
+        let plate = Rect::from_origin_size(Point::ZERO, shown.size);
+        ctx.canvas().draw_rect(plate, &Paint::fill(Color::GREEN));
+    });
+}
+
+/// A filter is a layer around a child or around what the node draws itself. Around neither there
+/// is none: it would colour the pixels up to the clip.
+#[test]
+fn a_filter_with_nothing_under_it_is_no_layer() {
+    let layers = |node: TreeNode| {
+        let run = RenderTester::mount(node)
+            .with_size(Size::new(40.0, 40.0))
+            .run_frame();
+        let filters = |tree: &flui_layer::LayerTree| {
+            tree.iter()
+                .filter(|(_, node)| matches!(node.layer(), Layer::ColorFilter(_)))
+                .count()
+        };
+        run.layer_tree().map_or(0, filters)
+    };
+    let red = || box_node(RenderColoredBox::red(40.0, 40.0));
+    assert_eq!(layers(box_node(Mounted::new(Dyed {})).child(red())), 1);
+    assert_eq!(layers(box_node(Mounted::new(Dyed {}))), 0);
+    assert_eq!(layers(box_node(Mounted::new(DyedPlate {}))), 1);
+}
+
+/// Is hit itself in its left half, behind its child.
+#[derive(Debug, RenderConfig, Inspect)]
+struct LeftSide {}
+
+impl Render for LeftSide {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .hit(|_| Hit::behind_child(HitTestBehavior::Opaque))
+        .hit_self(|shown, at| at.dx < shown.size.width / 2.0);
+}
+
+/// The child is asked first and everywhere in the box; where it is not hit the node is, inside
+/// its own shape alone. The shape lets nothing out of the box.
+#[test]
+fn a_node_is_hit_in_its_own_shape_behind_its_child() {
+    let over = |child: Hit| {
+        RenderTester::mount(
+            box_node(Mounted::new(LeftSide {})).label("node").child(
+                box_node(meets(child))
+                    .label("child")
+                    .child(box_node(RenderColoredBox::red(40.0, 30.0))),
+            ),
+        )
+        .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+        .run_layout()
+    };
+    let hit = over(Hit::ABSORB);
+    let both = [hit.id("child"), hit.id("node")];
+    assert_eq!(hit.hit(5.0, 5.0), both, "the child, in the shape");
+    assert_eq!(hit.hit(35.0, 5.0), both, "the child, outside the shape");
+    assert_eq!(hit.hit(45.0, 5.0), [], "outside the box");
+
+    let let_through = over(Hit::NOTHING);
+    assert_eq!(let_through.hit(5.0, 5.0), [let_through.id("node")]);
+    assert_eq!(let_through.hit(35.0, 5.0), []);
+    assert_eq!(let_through.hit(-5.0, 5.0), []);
+
+    let node = Mounted::new(LeftSide {});
+    assert!(RenderObject::<BoxProtocol>::hit_test_stays_in_size(&node));
+}
+
+/// Asks its child wherever the position is, and is hit itself where its child is not.
+#[derive(Debug, RenderConfig)]
+struct Elsewhere {
+    #[affects(none)]
+    hit: Hit,
+}
+
+impl Inspect for Elsewhere {
+    fn kind(&self) -> &'static str {
+        "Elsewhere"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl Render for Elsewhere {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .hit(|node| node.hit)
+        .asks_child_outside_size();
+}
+
+/// With the flag a position outside the node's size reaches the child, and never the node itself.
+/// A node whose child is not asked is not hit there either.
+#[test]
+fn a_child_shown_elsewhere_is_asked_outside_the_size() {
+    const SIZE: Size = Size::new(40.0, 30.0);
+    /// The outcome at `(x, 5)`, over a child hit everywhere from 50 on.
+    fn outcome(node: &dyn RenderObject<BoxProtocol>, x: f64) -> (bool, bool) {
+        let outcome = node.hit_test_raw(Offset::new(x, 5.0), 1, SIZE, &mut |_, at, _| {
+            at.is_some_and(|at| at.dx >= 50.0)
+        });
+        (outcome.add_self, outcome.blocks_below)
+    }
+    let opaque = Hit::behind_child(HitTestBehavior::Opaque);
+    let elsewhere = Mounted::new(Elsewhere { hit: opaque });
+    assert_eq!(outcome(&elsewhere, 60.0), (true, true), "the child");
+    assert_eq!(outcome(&elsewhere, 45.0), (false, false), "neither");
+    assert_eq!(outcome(&elsewhere, 5.0), (true, true), "the node itself");
+    assert_eq!(outcome(&meets(opaque), 60.0), (false, false), "no flag");
+    let shut = Mounted::new(Elsewhere { hit: Hit::ABSORB });
+    assert_eq!(outcome(&shut, 60.0), (false, false), "the child not asked");
+
+    assert!(!RenderObject::<BoxProtocol>::hit_test_stays_in_size(
+        &elsewhere
+    ));
+}
+
+/// Has no line, whatever its child has.
+#[derive(Debug, RenderConfig, Inspect)]
+struct Lineless {}
+
+impl Render for Lineless {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.line(Line::None);
+}
+
+/// A box without a line answers no baseline before a layout and forwards none after it.
+#[test]
+fn a_box_without_a_line_has_no_baseline() {
+    let text = RenderParagraph::new(TextSpan::new("line"), TextDirection::Ltr);
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(Lineless {}))
+            .label("lineless")
+            .child(box_node(text).label("child")),
+    )
+    .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+    .run_layout();
+    let (lineless, child) = (run.id("lineless"), run.id("child"));
+    let loose = BoxConstraints::loose(Size::new(100.0, 100.0));
+    assert!(
+        run.dry_baseline(child, loose, TextBaseline::Alphabetic)
+            .is_some(),
+        "a text has a baseline"
+    );
+    assert_eq!(
+        run.dry_baseline(lineless, loose, TextBaseline::Alphabetic),
+        None
+    );
+    let node = Mounted::new(Lineless {});
+    assert!(!RenderObject::<BoxProtocol>::forwards_baseline_to_only_child(&node));
 }

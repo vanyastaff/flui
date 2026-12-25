@@ -5,7 +5,7 @@ use flui_objects::RenderDecoratedBox;
 use flui_painting::styling::BoxDecoration;
 use flui_painting::styling::Color;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Paints a solid `color` filling its bounds, behind its child.
 ///
@@ -48,36 +48,19 @@ impl ColoredBox {
         self.child = Child::some(child.into_view());
         self
     }
-
-    fn decoration(&self) -> BoxDecoration {
-        BoxDecoration::<f64>::with_color(self.color)
-    }
 }
 
-impl RenderView for ColoredBox {
+impl ConfiguredView for ColoredBox {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderDecoratedBox;
+    type Render = RenderDecoratedBox;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let mut render_object = RenderDecoratedBox::new(self.decoration());
-        // The impact is dropped deliberately: there is nothing to invalidate
-        // before this node joins a tree.
-        let _ = render_object.set_anti_alias(self.anti_alias);
-        render_object
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_decoration(self.decoration());
-        impact |= render_object.set_anti_alias(self.anti_alias);
-        impact
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderDecoratedBox>,
+    ) -> RenderDecoratedBox {
+        RenderDecoratedBox::new(BoxDecoration::with_color(self.color))
+            .with_anti_alias(self.anti_alias)
     }
 
     flui_view::single_child_view_children!();

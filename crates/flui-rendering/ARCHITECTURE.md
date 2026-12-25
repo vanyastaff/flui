@@ -108,10 +108,16 @@ with `Children = Through` (`src/layout/`, ADR-0521 §1, §3, §6), not a `Render
 of its own. `Mounted<T>` implements `RenderObject` for both protocols, so it serves a box tree and a
 sliver tree from one declaration and has no forwarding to leave out. `T::HOOKS` adds what the type
 does beyond that. A hook answers both trees alike. A sliver is hit in its hit test extent and has
-no shape or area of its own, so a type with `hit_shape` or `hit_area` does not compile in a sliver
-tree. What follows from another answer has no hook: a node is a barrier to expanded hit areas when
-its `hit` takes the position without asking the child, and a box finds its hits inside its size
-unless it has a `hit_area`.
+no shape or area of its own, so a type with `hit_shape`, `hit_self`, `hit_area` or
+`asks_child_outside_size` does not compile in a sliver tree. What follows from another answer has no
+hook: a node is a barrier to expanded hit areas when its `hit` takes the position without asking the
+child, and a box finds its hits inside its size unless it has a `hit_area` or asks its child outside
+it.
+
+`RenderObject::draws_itself` answers whether a node paints more than its child: a wrapper says so by
+its `paint` hook, and every other object by the default. `RenderNode` leaves out the filter of a
+node that has neither a child nor content, since a colour filter over nothing fills the clip
+(`a_filter_with_nothing_under_it_is_no_layer`).
 
 The configuration is reached for writing by `Mounted::update` alone. It answers the impact from the
 fields that differ and leaves what they replaced in its argument; the element of a
@@ -946,7 +952,7 @@ this.
 
 | Producer | Why not now | Trigger | Shape when reopened |
 |---|---|---|---|
-| `RenderBackdropFilter` filter/blend (`enabled` -> `PAINT`) | `BackdropFilter` pushes its layer through `with_backdrop_filter` on repaint | animated backdrop-filter property updates without boundary re-record | `backdrop_filter:` field at a fixed position (alpha does not commute, position decided at the field) |
+| `RenderBackdropFilter` filter/blend (each field -> `PAINT`) | `BackdropFilter` pushes its layer through `with_backdrop_filter` on repaint | animated backdrop-filter property updates without boundary re-record | `backdrop_filter:` field at a fixed position (alpha does not commute, position decided at the field) |
 | `RenderShaderMask` | no widget; its shader is lane-resolved like a path clipper | the `ShaderMask` widget | `shader_mask:` field with a walk-resolved target, as `PathTarget` |
 | `RenderPhysicalModel`/`RenderPhysicalShape` | shadow + fill are display-list content, and a descriptor clip wraps own draws | `Material` implicit elevation/shape animation (`_MaterialInterior`) | seal a drawing scope-owner's own draw runs into a picture of their own and re-record only that picture on a property change; measure the layered shape first; needs an ADR |
 | `RenderFlow` per-child transforms | variable fragment | an animated `Flow` delegate in the catalog | re-record the flow's own fragment (a per-node picture re-record, not a layer patch); the `paint_effects` clip stays the prefix outside it |
@@ -1650,7 +1656,7 @@ effects its content holds with their render ids and the origin they paint at. In
 `LeaderClip::Hide`, or a degenerate chain) is recorded as hidden. The hit-test walk, gated on the
 tables being non-empty, pushes the transform's inverse on the result's transform stack and maps
 the position through it for a follower's subtree, and skips a hidden follower's subtree.
-`RenderFollowerLayer::hit_test` stays a plain structural forward; `hit_test_transform`'s
+`RenderFollowerLayer`'s hit test stays a plain structural forward; `hit_test_transform`'s
 signature is unchanged (`harness_follower_layer_hit_tests_under_a_scaled_leader`,
 `harness_follower_layer_hides_with_a_clipped_leader`). The subtree under a follower is recorded
 with its accumulated paint origin `o` baked in and the engine applies the resolved transform `M`

@@ -15,11 +15,12 @@ use flui_painting::paint::{
 use flui_painting::styling::Color;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
-use flui_rendering::layout::Mounted;
+use flui_rendering::layout::{Mounted, Render, Through};
+use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::{
     FrameRun, Probe, RenderReads, RenderTester, TreeNode, box_node, update_render_object,
 };
-use flui_rendering::traits::RenderBox;
+use flui_rendering::traits::RenderObject;
 
 /// What a frame that patches a layer paints: no node.
 const PATCHED: u64 = 0;
@@ -63,16 +64,13 @@ fn image_filters(run: &FrameRun) -> Vec<ImageFilter> {
     layers(run).into_iter().map(image).collect()
 }
 
-/// Updates the filtered node as a rebuild of its widget does, runs a frame, and answers what the
-/// update asked for and how many nodes the frame painted.
-fn updated<T: 'static>(
-    run: &mut FrameRun,
-    update: impl FnOnce(&mut T) -> RenderUpdateImpact,
-) -> (RenderUpdateImpact, u64) {
+/// Updates the filtered node to `next` as a rebuild of its widget does, runs a frame, and answers
+/// what the update asked for and how many nodes the frame painted.
+fn updated<T: Render>(run: &mut FrameRun, mut next: T) -> (RenderUpdateImpact, u64) {
     let id = run.id("filtered");
     let mut asked = RenderUpdateImpact::NONE;
-    update_render_object::<T>(run.owner_mut(), id, |node| {
-        asked = update(node);
+    update_render_object::<Mounted<T>>(run.owner_mut(), id, |node| {
+        asked = node.update(&mut next);
         asked
     });
     let before = run.owner().counters().nodes_painted;
@@ -86,7 +84,7 @@ pub(super) fn harness_color_filtered_changes_its_filter_without_a_paint_of_the_c
         ColorFilter::grayscale(),
         ColorFilter::mode(Color::BLUE, BlendMode::SrcIn),
     );
-    let mut run = mounted(box_node(RenderColorFiltered::new(gray)));
+    let mut run = mounted(box_node(Mounted::new(RenderColorFiltered::new(gray))));
     let stated = |run: &FrameRun| {
         layers(run)
             .into_iter()
@@ -98,32 +96,31 @@ pub(super) fn harness_color_filtered_changes_its_filter_without_a_paint_of_the_c
     };
     assert_eq!(stated(&run), [gray]);
 
-    let changed = updated::<RenderColorFiltered>(&mut run, |node| node.set_filter(tint));
+    let changed = updated(&mut run, RenderColorFiltered::new(tint));
     assert_eq!(
         changed,
         (RenderUpdateImpact::COMPOSITED_LAYER_UPDATE, PATCHED)
     );
     assert_eq!(stated(&run), [tint]);
 
-    let same = updated::<RenderColorFiltered>(&mut run, |node| node.set_filter(tint));
+    let same = updated(&mut run, RenderColorFiltered::new(tint));
     assert_eq!(same, (RenderUpdateImpact::NONE, 0));
 }
 
 /// A blur that stays on one step of its reach is another layer around the same pictures, and one that
 /// leaves the step is a paint of its boundary.
 pub(super) fn harness_image_filtered_changes_its_filter_without_a_paint_of_the_child() {
-    let mut run = mounted(box_node(RenderImageFiltered::new(blur(4.0))));
+    let mut run = mounted(box_node(Mounted::new(RenderImageFiltered::new(blur(4.0)))));
     assert_eq!(image_filters(&run), [blur(4.0)]);
 
-    let changed = updated::<RenderImageFiltered>(&mut run, |node| node.set_filter(blur(6.0)));
+    let changed = updated(&mut run, RenderImageFiltered::new(blur(6.0)));
     assert_eq!(
         changed,
         (RenderUpdateImpact::COMPOSITED_LAYER_UPDATE, PATCHED)
     );
     assert_eq!(image_filters(&run), [blur(6.0)]);
 
-    let (asked, painted) =
-        updated::<RenderImageFiltered>(&mut run, |node| node.set_filter(blur(20.0)));
+    let (asked, painted) = updated(&mut run, RenderImageFiltered::new(blur(20.0)));
     assert_eq!(asked, RenderUpdateImpact::COMPOSITED_LAYER_UPDATE);
     assert!(
         painted > PATCHED,
@@ -134,46 +131,56 @@ pub(super) fn harness_image_filtered_changes_its_filter_without_a_paint_of_the_c
 
 /// A filter that is off is no layer, and its value changes nothing until it is on again.
 pub(super) fn harness_image_filtered_pushes_no_layer_while_disabled() {
-    let mut run = mounted(box_node(
+    let mut run = mounted(box_node(Mounted::new(
         RenderImageFiltered::new(blur(4.0)).with_enabled(false),
-    ));
+    )));
     assert!(layers(&run).is_empty());
     assert!(run.painted(), "the child is painted as it is");
 
-    let hidden = updated::<RenderImageFiltered>(&mut run, |node| {
-        node.set_filter(blur(8.0)) | node.set_alignment(Alignment::CENTER)
-    });
+    let turned = |enabled| {
+        RenderImageFiltered::new(blur(8.0))
+            .with_alignment(Alignment::CENTER)
+            .with_enabled(enabled)
+    };
+    let hidden = updated(&mut run, turned(false));
     assert_eq!(hidden, (RenderUpdateImpact::NONE, 0));
 
-    let (asked, _) = updated::<RenderImageFiltered>(&mut run, |node| node.set_enabled(true));
+    let (asked, _) = updated(&mut run, turned(true));
     assert_eq!(asked, RenderUpdateImpact::PAINT);
     assert_eq!(image_filters(&run), [blur(8.0)]);
 
-    let (asked, _) = updated::<RenderImageFiltered>(&mut run, |node| node.set_enabled(false));
+    let (asked, _) = updated(&mut run, turned(false));
     assert!(asked.needs_paint());
     assert!(layers(&run).is_empty());
 }
 
 /// With no child there is nothing to filter: a filter that colours transparent pixels would fill
-/// the window.
+/// the window. Another filter changes nothing of that.
 pub(super) fn harness_a_filter_with_no_child_pushes_no_layer() {
-    let tint = ColorFilter::mode(Color::BLUE, BlendMode::SrcOver);
-    for node in [
-        box_node(RenderColorFiltered::new(tint)),
-        box_node(RenderImageFiltered::new(blur(4.0))),
-    ] {
-        let run = RenderTester::mount(box_node(Mounted::new(RenderRepaintBoundary)).child(node))
-            .with_size(Size::new(200.0, 200.0))
-            .run_frame();
-        let filters = run.layer_tree().map_or(0, |tree| {
-            tree.iter()
-                .filter(|(_, node)| {
-                    matches!(node.layer(), Layer::ColorFilter(_) | Layer::ImageFilter(_))
-                })
-                .count()
-        });
-        assert_eq!(filters, 0);
+    fn unfiltered<T: Render<Children = Through>>(shown: T, next: T) {
+        let node = box_node(Mounted::new(shown)).label("filtered");
+        let mut run =
+            RenderTester::mount(box_node(Mounted::new(RenderRepaintBoundary)).child(node))
+                .with_size(Size::new(200.0, 200.0))
+                .run_frame();
+        let filters = |run: &FrameRun| {
+            run.layer_tree().map_or(0, |tree| {
+                tree.iter()
+                    .filter(|(_, node)| {
+                        matches!(node.layer(), Layer::ColorFilter(_) | Layer::ImageFilter(_))
+                    })
+                    .count()
+            })
+        };
+        assert_eq!(filters(&run), 0);
+        let (asked, _) = updated(&mut run, next);
+        assert_eq!(asked, RenderUpdateImpact::COMPOSITED_LAYER_UPDATE);
+        assert_eq!(filters(&run), 0);
     }
+    let tint = |color| RenderColorFiltered::new(ColorFilter::mode(color, BlendMode::SrcOver));
+    unfiltered(tint(Color::BLUE), tint(Color::RED));
+    let blurred = |sigma| RenderImageFiltered::new(blur(sigma));
+    unfiltered(blurred(4.0), blurred(6.0));
 }
 
 /// A filter moves pixels and nothing else: the child is hit where it was laid out.
@@ -189,12 +196,17 @@ pub(super) fn harness_a_filtered_subtree_is_hit_where_it_is_laid_out() {
     for (what, node) in [
         (
             "a colour filter",
-            box_node(RenderColorFiltered::new(ColorFilter::invert())),
+            box_node(Mounted::new(
+                RenderColorFiltered::new(ColorFilter::invert()),
+            )),
         ),
-        ("a blur", box_node(RenderImageFiltered::new(blur(8.0)))),
+        (
+            "a blur",
+            box_node(Mounted::new(RenderImageFiltered::new(blur(8.0)))),
+        ),
         (
             "a magnifier",
-            box_node(RenderImageFiltered::new(magnifier(3.0))),
+            box_node(Mounted::new(RenderImageFiltered::new(magnifier(3.0)))),
         ),
     ] {
         let run = filtered(node);
@@ -215,8 +227,10 @@ pub(super) fn harness_a_filtered_subtree_is_hit_where_it_is_laid_out() {
 /// painted and whatever its size becomes.
 pub(super) fn harness_image_filtered_keeps_its_pivot_in_the_box() {
     let node = || {
-        box_node(RenderImageFiltered::new(magnifier(2.0)).with_alignment(Alignment::CENTER))
-            .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child"))
+        box_node(Mounted::new(
+            RenderImageFiltered::new(magnifier(2.0)).with_alignment(Alignment::CENTER),
+        ))
+        .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child"))
     };
     let still = |run: &FrameRun, (x, y): (f64, f64)| {
         let filters = image_filters(run);
@@ -250,12 +264,14 @@ pub(super) fn harness_image_filtered_keeps_its_pivot_in_the_box() {
 /// is an error it drops, so the frame changes nothing and the node keeps the filter of the step
 /// before.
 pub(super) fn harness_an_animated_filter_keeps_its_filter_at_a_step_that_is_not_finite() {
-    let mut run = mounted(box_node(RenderImageFiltered::new(blur(4.0))));
-    let step = |run: &mut FrameRun, sample: f64| {
-        updated::<RenderImageFiltered>(run, |node| match FilterLength::try_new(sample) {
-            Ok(sigma) => node.set_filter(ImageFilter::blur(sigma)),
-            Err(NonFiniteParameter) => RenderUpdateImpact::NONE,
-        })
+    let mut run = mounted(box_node(Mounted::new(RenderImageFiltered::new(blur(4.0)))));
+    let mut kept = blur(4.0);
+    let mut step = |run: &mut FrameRun, sample: f64| {
+        kept = match FilterLength::try_new(sample) {
+            Ok(sigma) => ImageFilter::blur(sigma),
+            Err(NonFiniteParameter) => kept.clone(),
+        };
+        updated(run, RenderImageFiltered::new(kept.clone()))
     };
     let patched = (RenderUpdateImpact::COMPOSITED_LAYER_UPDATE, PATCHED);
     assert_eq!(step(&mut run, 5.0), patched);
@@ -278,18 +294,21 @@ pub(super) fn harness_an_animated_filter_keeps_its_filter_at_a_step_that_is_not_
 /// The walk, a patch and every coordinate query read a node's effects: the read of a filter clones
 /// a reference count and allocates nothing.
 pub(super) fn harness_a_filtered_nodes_effects_read_allocates_nothing() {
-    fn requests<R: RenderBox>(node: &R) -> u64 {
+    fn requests<R: RenderObject<BoxProtocol>>(node: &R) -> u64 {
         let before = HeapCounts::now();
-        let effects = std::hint::black_box(RenderBox::paint_effects(node, Size::new(40.0, 30.0)));
+        let effects =
+            std::hint::black_box(RenderObject::paint_effects(node, Size::new(40.0, 30.0)));
         let asked = HeapCounts::now().since(before).allocations;
         assert!(effects.filter.is_some(), "the read states the filter");
         asked
     }
     let chain = ImageFilter::Compose(vec![blur(4.0), ImageFilter::matrix(ColorMatrix::sepia())]);
-    let image = mounted(box_node(RenderImageFiltered::new(chain)))
-        .read_all::<RenderImageFiltered, u64>(requests);
-    let color = mounted(box_node(RenderColorFiltered::new(ColorFilter::sepia())))
-        .read_all::<RenderColorFiltered, u64>(requests);
+    let image = mounted(box_node(Mounted::new(RenderImageFiltered::new(chain))))
+        .read_all::<Mounted<RenderImageFiltered>, u64>(requests);
+    let color = mounted(box_node(Mounted::new(RenderColorFiltered::new(
+        ColorFilter::sepia(),
+    ))))
+    .read_all::<Mounted<RenderColorFiltered>, u64>(requests);
     let asked = [image, color].map(|reads| {
         let counts = reads.into_iter().map(|(_, asked)| asked);
         counts.collect::<Vec<u64>>()

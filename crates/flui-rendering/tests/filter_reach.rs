@@ -60,7 +60,7 @@ fn scaled() -> PaintTransform {
 }
 
 fn blurred(sigma: f64) -> TreeNode {
-    box_node(RenderImageFiltered::new(blur(sigma))).label("filtered")
+    box_node(Mounted::new(RenderImageFiltered::new(blur(sigma)))).label("filtered")
 }
 
 fn node(stage: &Stage, label: &'static str) -> RenderId {
@@ -70,8 +70,8 @@ fn node(stage: &Stage, label: &'static str) -> RenderId {
 /// Gives the node labelled `filtered` a blur of `sigma`, as a rebuild of its widget does.
 fn set_sigma(stage: &mut Stage, sigma: f64) {
     let id = node(stage, "filtered");
-    update_render_object::<RenderImageFiltered>(&mut stage.owner, id, |node| {
-        node.set_filter(blur(sigma))
+    update_render_object::<Mounted<RenderImageFiltered>>(&mut stage.owner, id, |node| {
+        node.update(&mut RenderImageFiltered::new(blur(sigma)))
     });
 }
 
@@ -151,7 +151,7 @@ fn a_disabled_image_filter_pushes_no_layer() {
     for (enabled, layers) in [(true, 1), (false, 0)] {
         let mut stage = over_a_row(Window::new(), Strips::default(), |strips| {
             let node = RenderImageFiltered::new(blur(4.0)).with_enabled(enabled);
-            box_node(node).child(strips.next())
+            box_node(Mounted::new(node)).child(strips.next())
         });
         assert_eq!(layers_of(&stage.tree(), "ImageFilter"), layers);
         assert_eq!(stage.drawn(), [strip_at(0, 0.0), strip_at(1, 0.0)]);
@@ -187,7 +187,7 @@ fn a_blurred_row_far_from_its_clip_is_left_out() {
     for _ in 0..500 {
         let paints = Rc::clone(&paints);
         root = root.child(
-            box_node(RenderImageFiltered::new(blur(1.0))).child(drawn(move |ctx| {
+            box_node(Mounted::new(RenderImageFiltered::new(blur(1.0)))).child(drawn(move |ctx| {
                 paints.set(paints.get() + 1);
                 draw_line(ctx, 0.0);
             })),

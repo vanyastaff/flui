@@ -43,5 +43,5 @@ mod through;
 pub use children::{Children, Through};
 pub use config::RenderConfig;
 pub use hit::{Hit, Targets};
-pub use hooks::{Boundary, Hooks, Shown};
+pub use hooks::{Boundary, Hooks, Line, Shown};
 pub use mounted::{Mounted, Render};

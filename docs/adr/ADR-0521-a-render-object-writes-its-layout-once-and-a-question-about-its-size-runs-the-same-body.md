@@ -302,12 +302,13 @@ delegates cannot be compared. Only the derive implements the trait: its method i
 |---|---|
 | `line` | `compute_distance_to_actual_baseline`, `forwards_baseline_to_only_child`: `None`, `Child`, `First`, `Highest` or `Own(fn)`; by default the child's for `One` and `Through`, none for `Many` |
 | `answers` | none: the size for a room without running the body, or a refusal |
-| `paint`, `skip_paint` | the same |
+| `paint`, `skip_paint` | the same; `paint` stands in place of painting the child, which it paints itself, and answers `RenderObject::draws_itself` |
 | `hit` | `hit_test`, `hit_test_children`, `hit_test_self`, `joins_hits_below`; `blocks_hit_slop` follows from it: the child is not asked and the node blocks |
-| `hit_shape`, `hit_area` | the part of the box `hit_test` accepts; `hit_slop_area`. Of a box alone: a type with either does not compile in a sliver tree |
+| `hit_shape`, `hit_self`, `hit_area` | the part of the box `hit_test` accepts; `hit_test_self` where the node is hit in a part of what its child is asked in; `hit_slop_area`. Of a box alone: a type with one of them does not compile in a sliver tree |
+| `asks_child_outside_size` | the child of a box is asked at a position outside its size, where the child is shown elsewhere, and the node itself is not hit there. Of a box alone too |
 | `targets` | `pointer_target`, `scroll_target`, `pan_zoom_target`, `smart_zoom_target`, `mouse_cursor`, `mouse_tracker_annotation`, `metadata` |
 | `adds_regions`, `passes_presses` | `describe_input_regions`; `REPORTS_INPUT_REGIONS` holds for a type with the first |
-| `effects` | `paint_effects` |
+| `effects` | `paint_effects`. A filter is left out while the node has no child and no `paint`: it would colour the empty pixels around it |
 | `clip` | `describe_approximate_paint_clip`, `describe_semantics_clip` |
 | `boundary` | `is_repaint_boundary`, `is_paint_anchor`: a constant, `Repaint` or `PaintAnchor` |
 | `present` | `drawn_transform`, `apply_paint_transform`, `hit_test_transform` |
@@ -315,7 +316,7 @@ delegates cannot be compared. Only the derive implements the trait: its method i
 | `semantics`, `excludes_semantics` | `describe_semantics_configuration` and `semantics_regions`; `excludes_semantics_subtree` |
 | `visits` | `visits_child_for_semantics` |
 | `inspect` | `inspect_layout` |
-| `stays_inside` | `HIT_TEST_STAYS_IN_SIZE` (ADR-0440) of a type that places its children; a `Through` box holds it unless it has `hit_area` |
+| `stays_inside` | `HIT_TEST_STAYS_IN_SIZE` (ADR-0440) of a type that places its children; a `Through` box holds it unless it has `hit_area` or `asks_child_outside_size` |
 | `same_room` | `constraints_hold`: two rooms the node cannot tell apart |
 | `identity` | `attach`, `detach`: a listener told the node's id when it is attached, moved or detached |
 | `track` | `track_settled`: the motion the raster may draw alone |

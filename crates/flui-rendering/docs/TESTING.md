@@ -361,10 +361,11 @@ Offset dx=0.00 dy=0.00
 
 ```rust
 use flui_objects::RenderDecoratedBox;
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{RenderTester, box_node};
 use flui_foundation::geometry::Size;
 
-let run = RenderTester::mount(box_node(RenderDecoratedBox::new(/* decoration */)))
+let run = RenderTester::mount(box_node(Mounted::new(RenderDecoratedBox::new(/* decoration */))))
     .with_size(Size::new(80.0, 60.0))
     .run_to_paint();                    // or .run_frame()
 

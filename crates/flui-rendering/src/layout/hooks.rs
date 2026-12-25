@@ -2,11 +2,13 @@
 
 use std::fmt;
 
+use flui_foundation::Single;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_interaction::events::PointerKind;
 use flui_semantics::SemanticsConfiguration;
 
 use super::{Hit, Targets};
+use crate::context::PaintContext;
 use crate::input_regions::InputRegionSink;
 use crate::traits::PaintEffects;
 
@@ -39,6 +41,20 @@ pub enum Boundary {
     PaintAnchor,
 }
 
+/// Where a box's line of text is, for a parent that aligns its children by their baselines. The
+/// answer belongs to the type: it is a constant of its hooks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Line {
+    /// Where the child's is. Without a child there is none.
+    Child,
+    /// Nowhere: the box has no baseline, whatever its child has.
+    None,
+}
+
+/// The paint of a node, its child included, by [`Hooks::paint`].
+type Paint<T> = fn(&Shown<'_, T>, &mut PaintContext<'_, Single>);
+
 /// The area a pointer of a kind reaches a node from, by [`Hooks::hit_area`].
 type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
 
@@ -61,15 +77,19 @@ type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
 ///
 /// A hook is a function of its arguments alone: it is asked outside a paint too, and its answer
 /// is kept until an update of the configuration marks what the hook feeds. The hooks of a hit
-/// test ([`hit`](Self::hit), [`hit_shape`](Self::hit_shape), [`hit_area`](Self::hit_area),
-/// [`targets`](Self::targets)) are asked at every one instead, so a field that feeds them alone
-/// marks nothing.
+/// test ([`hit`](Self::hit), [`hit_shape`](Self::hit_shape), [`hit_self`](Self::hit_self),
+/// [`hit_area`](Self::hit_area), [`targets`](Self::targets)) are asked at every one instead, so a
+/// field that feeds them alone marks nothing.
 pub struct Hooks<T> {
     pub(super) effects: Option<fn(&Shown<'_, T>) -> PaintEffects>,
+    pub(super) paint: Option<Paint<T>>,
     pub(super) skip_paint: Option<fn(&T) -> bool>,
     pub(super) boundary: Option<Boundary>,
+    pub(super) line: Line,
     pub(super) hit: Option<fn(&T) -> Hit>,
     pub(super) hit_shape: Option<fn(&Shown<'_, T>, Offset) -> bool>,
+    pub(super) hit_self: Option<fn(&Shown<'_, T>, Offset) -> bool>,
+    pub(super) asks_child_outside_size: bool,
     pub(super) hit_area: Option<HitArea<T>>,
     pub(super) targets: Option<fn(&T) -> Targets>,
     pub(super) adds_regions: Option<fn(&Shown<'_, T>, &mut InputRegionSink)>,
@@ -83,10 +103,14 @@ impl<T> Hooks<T> {
     /// No hook: a node that adds nothing to what its kind of children does.
     pub const NONE: Self = Self {
         effects: None,
+        paint: None,
         skip_paint: None,
         boundary: None,
+        line: Line::Child,
         hit: None,
         hit_shape: None,
+        hit_self: None,
+        asks_child_outside_size: false,
         hit_area: None,
         targets: None,
         adds_regions: None,
@@ -96,12 +120,44 @@ impl<T> Hooks<T> {
         excludes_semantics: None,
     };
 
-    /// The opacity the node paints its children under. Without the hook,
-    /// [`PaintEffects::NONE`]. A clip or a transform here would change the picture alone: hits
-    /// and semantics do not read this hook.
+    /// The opacity and the filter the node's picture is shown under, its own paint included.
+    /// Without the hook, [`PaintEffects::NONE`]. A clip or a transform here would change the
+    /// picture alone: hits and semantics do not read this hook.
+    ///
+    /// A filter can colour pixels nothing is drawn on, up to the clip around the node, so the
+    /// pipeline leaves it out while the node has no child and no [`paint`](Self::paint) hook.
     #[must_use]
     pub const fn effects(mut self, hook: fn(&Shown<'_, T>) -> PaintEffects) -> Self {
         self.effects = Some(hook);
+        self
+    }
+
+    /// The paint of the node, in its own coordinates, in place of the paint of its child alone:
+    /// the hook paints the child itself, by [`PaintContext::paint_child`], which does nothing
+    /// where there is none. A field that changes the picture marks a paint. Without the hook, the
+    /// child is painted and nothing else.
+    ///
+    /// ```
+    /// # use flui_foundation::geometry::{Point, Rect};
+    /// # use flui_foundation::inspect::Inspect;
+    /// # use flui_painting::paint::Paint;
+    /// # use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
+    /// /// Draws a plate behind its child.
+    /// # #[derive(RenderConfig, Inspect)]
+    /// struct RenderPlate {}
+    ///
+    /// impl Render for RenderPlate {
+    ///     type Children = Through;
+    ///     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.paint(|shown, ctx| {
+    ///         let plate = Rect::from_origin_size(Point::ZERO, shown.size);
+    ///         ctx.canvas().draw_rect(plate, &Paint::default());
+    ///         ctx.paint_child();
+    ///     });
+    /// }
+    /// ```
+    #[must_use]
+    pub const fn paint(mut self, hook: fn(&Shown<'_, T>, &mut PaintContext<'_, Single>)) -> Self {
+        self.paint = Some(hook);
         self
     }
 
@@ -117,6 +173,14 @@ impl<T> Hooks<T> {
     #[must_use]
     pub const fn boundary(mut self, boundary: Boundary) -> Self {
         self.boundary = Some(boundary);
+        self
+    }
+
+    /// Where the line of text of a box is, for a question before a layout and one after it.
+    /// Without it, [`Line::Child`]. A sliver has no line, so there it says nothing.
+    #[must_use]
+    pub const fn line(mut self, line: Line) -> Self {
+        self.line = line;
         self
     }
 
@@ -152,6 +216,62 @@ impl<T> Hooks<T> {
     #[must_use]
     pub const fn hit_shape(mut self, hook: fn(&Shown<'_, T>, Offset) -> bool) -> Self {
         self.hit_shape = Some(hook);
+        self
+    }
+
+    /// Whether the node itself is hit at a position in its area where its child is not, in the
+    /// node's own coordinates. It narrows what [`hit`](Self::hit) says of the node: where it
+    /// answers `false` the node lets the position through. The child is asked whatever it
+    /// answers, unlike with [`hit_shape`](Self::hit_shape). Without the hook, the node is hit in
+    /// its whole area.
+    ///
+    /// A sliver has no such shape, so a type with the hook does not compile in a sliver tree:
+    ///
+    /// ```compile_fail
+    /// # use flui_foundation::geometry::Offset;
+    /// # use flui_foundation::inspect::Inspect;
+    /// # use flui_rendering::layout::{Hooks, Mounted, Render, RenderConfig, Through};
+    /// # use flui_rendering::{RenderObject, protocol::SliverProtocol};
+    /// # #[derive(RenderConfig, Inspect)]
+    /// # struct LeftHalf {}
+    /// impl Render for LeftHalf {
+    ///     type Children = Through;
+    ///     const HOOKS: Hooks<Self> =
+    ///         Hooks::<Self>::NONE.hit_self(|shown, at: Offset| at.dx < shown.size.width / 2.0);
+    /// }
+    ///
+    /// let node: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(LeftHalf {}));
+    /// ```
+    #[must_use]
+    pub const fn hit_self(mut self, hook: fn(&Shown<'_, T>, Offset) -> bool) -> Self {
+        self.hit_self = Some(hook);
+        self
+    }
+
+    /// Asks the child at a position outside the node's own size too, for a node whose child is
+    /// shown elsewhere than it was laid out. The node itself is hit inside its size alone, and
+    /// [`hit_shape`](Self::hit_shape) cuts nothing outside it. A type with the flag is not held
+    /// to its size when a hit test looks for the child under a position (ADR-0440).
+    ///
+    /// A sliver is entered at a position in its hit test extent alone, so a type with the flag
+    /// does not compile in a sliver tree:
+    ///
+    /// ```compile_fail
+    /// # use flui_foundation::inspect::Inspect;
+    /// # use flui_rendering::layout::{Hooks, Mounted, Render, RenderConfig, Through};
+    /// # use flui_rendering::{RenderObject, protocol::SliverProtocol};
+    /// # #[derive(RenderConfig, Inspect)]
+    /// # struct Elsewhere {}
+    /// impl Render for Elsewhere {
+    ///     type Children = Through;
+    ///     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.asks_child_outside_size();
+    /// }
+    ///
+    /// let node: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Elsewhere {}));
+    /// ```
+    #[must_use]
+    pub const fn asks_child_outside_size(mut self) -> Self {
+        self.asks_child_outside_size = true;
         self
     }
 
@@ -226,10 +346,14 @@ impl<T> fmt::Debug for Hooks<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Hooks")
             .field("effects", &self.effects.is_some())
+            .field("paint", &self.paint.is_some())
             .field("skip_paint", &self.skip_paint.is_some())
             .field("boundary", &self.boundary)
+            .field("line", &self.line)
             .field("hit", &self.hit.is_some())
             .field("hit_shape", &self.hit_shape.is_some())
+            .field("hit_self", &self.hit_self.is_some())
+            .field("asks_child_outside_size", &self.asks_child_outside_size)
             .field("hit_area", &self.hit_area.is_some())
             .field("targets", &self.targets.is_some())
             .field("adds_regions", &self.adds_regions.is_some())

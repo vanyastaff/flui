@@ -335,6 +335,7 @@ mod tests {
     fn a_plugin_frame_publishes_its_leaders_attached() {
         use flui_layer::LayerLink;
         use flui_objects::{RenderLeaderLayer, RenderSizedBox};
+        use flui_rendering::layout::Mounted;
         use flui_rendering::testing::{box_node, tree};
 
         let root = KeyedRoot {
@@ -346,7 +347,7 @@ mod tests {
         pipeline.pipeline_owner.with_mut(|owner| {
             let (leader, _) = tree::mount(
                 owner,
-                box_node(RenderLeaderLayer::new(link))
+                box_node(Mounted::new(RenderLeaderLayer::new(link)))
                     .child(box_node(RenderSizedBox::fixed(10.0, 20.0))),
             );
             owner.set_root_id(Some(leader));

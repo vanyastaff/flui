@@ -248,9 +248,11 @@ impl Model {
             Kind::Opacity { alpha } => box_node(Mounted::new(RenderOpacity::new(*alpha))),
             Kind::Scaled { scale } => box_node(RenderTransform::new(scaling(*scale))),
             Kind::Blurred { sigma, tiled } => {
-                box_node(RenderImageFiltered::new(blur(*sigma, *tiled)))
+                box_node(Mounted::new(RenderImageFiltered::new(blur(*sigma, *tiled))))
             }
-            Kind::Tinted { fills } => box_node(RenderColorFiltered::new(tint(*fills))),
+            Kind::Tinted { fills } => {
+                box_node(Mounted::new(RenderColorFiltered::new(tint(*fills))))
+            }
             Kind::Window { scroll } => box_node(Window {
                 scroll: *scroll,
                 ..Window::new()
@@ -425,8 +427,8 @@ impl Retained {
         let (sigma, tiled) = self.model.blurred();
         self.model.items[item].kind = Kind::Blurred { sigma, tiled };
         let id = self.model.live(item);
-        update_render_object::<RenderImageFiltered>(&mut self.owner, id, |node| {
-            node.set_filter(blur(sigma, tiled))
+        update_render_object::<Mounted<RenderImageFiltered>>(&mut self.owner, id, |node| {
+            node.update(&mut RenderImageFiltered::new(blur(sigma, tiled)))
         });
         Some(format!("blur {item} by {sigma}, tiled {tiled}"))
     }
@@ -438,8 +440,8 @@ impl Retained {
         let fills = self.model.rng.next(2) == 0;
         self.model.items[item].kind = Kind::Tinted { fills };
         let id = self.model.live(item);
-        update_render_object::<RenderColorFiltered>(&mut self.owner, id, |node| {
-            node.set_filter(tint(fills))
+        update_render_object::<Mounted<RenderColorFiltered>>(&mut self.owner, id, |node| {
+            node.update(&mut RenderColorFiltered::new(tint(fills)))
         });
         Some(format!("tint {item}, filling {fills}"))
     }

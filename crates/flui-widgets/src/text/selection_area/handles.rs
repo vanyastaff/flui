@@ -24,7 +24,9 @@ use flui_platform::haptics::{HapticRequest, HapticTiming};
 use flui_rendering::pipeline::LeaderWatch;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, Child, RenderView, View, ViewExt, impl_render_view};
+use flui_view::{
+    BoxedView, Child, ConfiguredView, RenderObjectContext, View, ViewExt, impl_render_view,
+};
 
 use super::SelectionModel;
 use crate::interaction::{DragSlot, GestureDetector};
@@ -587,31 +589,21 @@ impl LinkFollower {
     }
 }
 
-impl RenderView for LinkFollower {
+impl ConfiguredView for LinkFollower {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderFollowerLayer;
+    type Render = RenderFollowerLayer;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderFollowerLayer>,
+    ) -> RenderFollowerLayer {
         RenderFollowerLayer::new(self.link)
             .with_show_when_unlinked(false)
             .with_leader_anchor(self.anchors.0)
             .with_follower_anchor(self.anchors.1)
             .with_offset(self.offset)
             .with_leader_clip(LeaderClip::Hide)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_link(self.link)
-            | render_object.set_leader_anchor(self.anchors.0)
-            | render_object.set_follower_anchor(self.anchors.1)
-            | render_object.set_offset(self.offset)
     }
 
     flui_view::single_child_view_children!();

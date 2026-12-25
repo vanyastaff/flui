@@ -279,7 +279,7 @@ fn a_nested_boundary_holding_a_follower_is_retained() {
                         .child(box_node(outer_tally.clone()))
                         .child(
                             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                                box_node(RenderFollowerLayer::new(link))
+                                box_node(Mounted::new(RenderFollowerLayer::new(link)))
                                     .child(box_node(inner_tally.clone())),
                             ),
                         ),
@@ -324,11 +324,14 @@ fn a_boundary_holding_a_leader_is_retained() {
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary))
                     .label("leading")
-                    .child(box_node(RenderLeaderLayer::new(link)).child(box_node(tally.clone()))),
+                    .child(
+                        box_node(Mounted::new(RenderLeaderLayer::new(link)))
+                            .child(box_node(tally.clone())),
+                    ),
             )
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary))
-                    .child(box_node(RenderFollowerLayer::new(link)).child(leaf())),
+                    .child(box_node(Mounted::new(RenderFollowerLayer::new(link))).child(leaf())),
             )
     };
     let follower_transform = |t: &LayerTree| {

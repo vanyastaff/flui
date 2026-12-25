@@ -620,9 +620,9 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
             "a backdrop filter over the fill behind the text",
             around(
                 move |ctx| fill(ctx, white),
-                box_node(RenderBackdropFilter::new(ImageFilter::blur(
+                box_node(Mounted::new(RenderBackdropFilter::new(ImageFilter::blur(
                     FilterLength::new(4.0),
-                )))
+                ))))
                 .child(leaf(nothing)),
                 write_black,
             ),
@@ -1285,9 +1285,9 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
             around(
                 move |ctx| fill(ctx, white),
                 box_node(RenderPadding::new(EdgeInsets::only_left(200.0))).child(
-                    box_node(RenderBackdropFilter::new(ImageFilter::blur(
+                    box_node(Mounted::new(RenderBackdropFilter::new(ImageFilter::blur(
                         FilterLength::new(4.0),
-                    )))
+                    ))))
                     .child(leaf(nothing)),
                 ),
                 write_black,
@@ -1317,8 +1317,9 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                         &Paint::fill(Color::WHITE),
                     );
                 },
-                box_node(RenderPadding::new(EdgeInsets::only_left(100.0)))
-                    .child(box_node(RenderLeaderLayer::new(link)).child(leaf(write_black))),
+                box_node(RenderPadding::new(EdgeInsets::only_left(100.0))).child(
+                    box_node(Mounted::new(RenderLeaderLayer::new(link))).child(leaf(write_black)),
+                ),
                 nothing,
             ),
             Expect::Meets(4.5),
@@ -1333,15 +1334,17 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                     );
                 },
                 box_node(RenderFlex::row())
-                    .child(box_node(RenderLeaderLayer::new(follow)).child(box_node(
-                        RenderCustomPaint::new(None, None, Size::new(40.0, 40.0)),
-                    )))
+                    .child(
+                        box_node(Mounted::new(RenderLeaderLayer::new(follow))).child(box_node(
+                            RenderCustomPaint::new(None, None, Size::new(40.0, 40.0)),
+                        )),
+                    )
                     .child(
                         box_node(Mounted::new(RenderRepaintBoundary)).child(
-                            box_node(
+                            box_node(Mounted::new(
                                 RenderFollowerLayer::new(follow)
                                     .with_offset(Offset::new(100.0, 0.0)),
-                            )
+                            ))
                             .child(leaf(write_black)),
                         ),
                     ),
