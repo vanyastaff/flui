@@ -453,6 +453,7 @@ impl<R: Routable> RouterState<R> {
             on_unknown: RefCell::new(router.on_unknown.clone()),
             unknown_depth: Cell::new(0),
             first_shells_popping: Cell::new(0),
+            outer_behind: Cell::new(false),
         });
         let observer = shared.observer();
         let url_owner: Rc<dyn UrlOwner> = Rc::new(RouterUrlOwner {
@@ -794,6 +795,9 @@ pub(super) struct RouterShared<R: Routable> {
     /// How many shells of the bottom entry have an entry to go back to, as the
     /// pages that show them were last told.
     first_shells_popping: Cell<usize>,
+    /// Whether the outer navigator may not show the entries yet, as
+    /// `RunRecord::behind` says of a run.
+    pub(super) outer_behind: Cell<bool>,
 }
 
 /// One running edit of a router, counted while it lives: see

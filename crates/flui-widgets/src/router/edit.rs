@@ -115,6 +115,9 @@ impl<R: Routable> RouterShared<R> {
         let navigator = self.navigator()?;
         let _told = self.announce_on_exit();
         self.require_current(within)?;
+        // It builds pages, whose code may navigate.
+        self.catch_up_outer();
+        self.require_current(within)?;
         let mut started = StartedRuns::new();
         let mut entry = RouterEntry {
             key: self.keys.entry(),

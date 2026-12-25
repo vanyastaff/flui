@@ -496,7 +496,9 @@ impl<R: Routable> RouterShared<R> {
         for &run in &placed {
             self.set_behind(run, true);
         }
+        self.outer_behind.set(true);
         self.sync_level(&outer, None, prepared);
+        self.outer_behind.set(false);
         for run in placed {
             self.sync_run_with(run, prepared);
         }
@@ -582,6 +584,16 @@ impl<R: Routable> RouterShared<R> {
     fn set_behind(&self, run: RunKey, behind: bool) {
         if let Some(record) = self.runs.borrow_mut().get_mut(&run) {
             record.behind = behind;
+        }
+    }
+
+    /// End the sync of the outer navigator a panic cut short, if one was.
+    pub(super) fn catch_up_outer(&self) {
+        if self.outer_behind.get()
+            && let Ok(outer) = self.navigator()
+        {
+            self.sync_level(&outer, None, &mut PreparedPages::default());
+            self.outer_behind.set(false);
         }
     }
 
@@ -891,10 +903,12 @@ impl<R: Routable> RouterShared<R> {
         }
     }
 
-    /// End the sync of the top run a panic cut short, if one was. The pages
+    /// End the syncs a panic cut short, if one was: that of the outer navigator
+    /// and those of the top runs. The pages
     /// it builds run route code that may navigate: the run on top then is
     /// caught up too.
     fn end_cut_sync(&self) {
+        self.catch_up_outer();
         while let Some(top) = self.top_entry() {
             for &run in &top.runs {
                 self.catch_up(run);

@@ -647,3 +647,39 @@ fn an_entry_of_the_shells_own_history_waits_for_the_runs_last_page() {
     assert!(removed.get(), "then the shell's own");
     assert_eq!(router.stack(), [AppRoute::Home, index()]);
 }
+
+#[test]
+fn an_edit_ends_the_go_a_panic_cut_short_on_the_outer_pages() {
+    let edits: [(&str, Back); 3] = [
+        ("pop", |seen, _, _| seen.router().pop() == Ok(false)),
+        ("a system Back", |_, _, app| !app.back()),
+        ("push", |seen, _, app| {
+            assert_eq!(seen.router().push(AppRoute::Note { id: 0 }), Ok(()));
+            settle(app);
+            assert!(page(&seen.index).is_current());
+            seen.router().pop() == Ok(true)
+        }),
+    ];
+    for (name, edit) in edits {
+        let seen = Rc::new(Seen::default());
+        let notes = [1, 2].map(|id| AppRoute::Note { id });
+        let mut stack = vec![AppRoute::Home];
+        stack.extend(notes);
+        let mut app = open(stack, &seen);
+        *seen.on_leave.borrow_mut() = Some(Box::new(|| panic!("the page fails")));
+        let router = seen.router();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0287: the test observes the panic a page's callback raises in an edit"
+        )]
+        let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go("/")));
+        assert!(gone.is_err(), "{name}: the page's panic reaches the caller");
+        assert_eq!(seen.stack(), [AppRoute::Home], "{name}");
+        assert!(edit(&seen, &seen.index, &mut app), "{name}");
+        settle(&mut app);
+        assert_eq!(seen.stack(), [AppRoute::Home], "{name}");
+        for cell in [&seen.privacy, &seen.note] {
+            assert!(!page(cell).is_current(), "{name}: the notes have left");
+        }
+    }
+}
