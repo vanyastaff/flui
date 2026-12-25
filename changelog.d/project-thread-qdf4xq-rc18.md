@@ -6,3 +6,4 @@
 - **`flui-painting`**: `ColorFilter::ModeThenMatrix` (`ColorFilter::mode_then_matrix`) blends a
   colour and then applies a colour matrix to the result, in one pass; the engine draws it on an
   image and as a filter layer.
+  `ColorFilter` stays exhaustive, so a `match` over it takes an arm for the new variant.

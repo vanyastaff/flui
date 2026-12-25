@@ -476,9 +476,10 @@ impl RenderBox for RenderImage {
         // local; its laid-out size comes from `ctx.size()`.
         let size = ctx.size();
         // The engine filters the image's colour before it multiplies by the
-        // paint's colour, so the tint applies first and the opacity after it,
-        // as Flutter 3.50.1's Impeller draws an image with a colour filter
-        // (`Canvas::DrawImageRect` defers the opacity to the filter).
+        // paint's colour, so the tint and the inversion apply first and the
+        // opacity after them, as Flutter 3.50.3's Impeller draws an image with
+        // a colour filter (`Canvas::DrawImageRect` defers the opacity to the
+        // filter).
         let filter = self.color_filter();
         let paint = (self.opacity < 1.0 || self.filter_quality != FilterQuality::Low).then(|| {
             Paint::fill(Color::WHITE.with_opacity(self.opacity))

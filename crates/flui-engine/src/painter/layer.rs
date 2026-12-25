@@ -203,7 +203,9 @@ impl FramePainter {
     }
 
     /// Open a compositing layer routed through a multi-stage
-    /// [`LayerFilterChain`] before compositing.
+    /// [`LayerFilterChain`] before compositing. The layer's region is `bounds`
+    /// as given; [`Self::save_layer_with_filter_stages`] cuts it to the clip
+    /// in force and composites under that clip.
     pub(crate) fn save_layer_with_filter_chain(
         &mut self,
         bounds: Option<Rect<f64>>,
