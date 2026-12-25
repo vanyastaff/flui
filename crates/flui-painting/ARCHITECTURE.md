@@ -1121,9 +1121,9 @@ painted paragraph's; `an_empty_paragraph_measures_a_line_of_its_style`
 Roboto and binds sans-serif, serif, cursive, fantasy, monospace and system-ui
 to it. A host feed (decision 17) binds only a generic the collection leaves
 unbound, so it rebinds none of these. A host face of "Roboto" joins the
-bundled family only at SemiBold or heavier, with a width, style and weight
-the bundle lacks (ADR-0451), so a host's Roboto Bold joins and its Regular,
-Medium, Light and Italic do not.
+bundled family only at SemiBold or heavier, in a width and style the bundle
+has, with a weight it lacks (ADR-0451), so a host's Roboto Bold joins and its
+Regular, Medium, Light and Bold Italic do not.
 Text whose style names no family, names "Roboto" or names a generic is
 measured, painted and given carets in the bundled Roboto Regular on every host
 below SemiBold; at SemiBold and heavier it takes the host's heavier Roboto
@@ -1187,7 +1187,7 @@ read and the registration is not covered. The scan is fontdb's: the platform's f
 directories, and fontconfig's configuration where there is one. The
 collection holds the bundled faces, then every face the scan found whose
 family it does not already hold, or whose family is the bundled Roboto and
-which adds a SemiBold or heavier face Roboto lacks (decision 16), and that is
+which adds a SemiBold or heavier weight to a style Roboto has (decision 16), and that is
 not "Material Icons" or "CupertinoIcons" (ADR-0397 §2: an icon draws the face
 the build embeds or the app registers, never a host copy), read from the same
 files. A generic it
@@ -1261,9 +1261,10 @@ paint and carets, so one set of lists, FLUI's, decides the face everywhere.
   warning per collection and family naming the feature (`report_missing_icon_face`).
 - The first frame renders with the bundled faces; the host's arrive when
   the feed lands, and text measured before is laid out again then, as after
-  a registration. A family the collection holds when the feed starts is not
-  fed; one the app registers while it runs may also take the host's faces
-  of that name.
+  a registration. A family the collection holds when the feed starts takes
+  no host face, except the bundled Roboto, which takes a SemiBold or heavier
+  weight in a style it has (ADR-0451); one the app registers while it runs
+  may also take the host's faces of that name.
 - The feed adds one file per registration, so fontique's lock is held for
   one file at a time, and reads each source on a scratch collection inside
   `flui_foundation::panic::catch` first: a source that panics or holds no family is skipped
