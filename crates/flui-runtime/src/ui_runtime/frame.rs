@@ -748,6 +748,7 @@ impl UiRuntime {
         };
 
         presentation.enter_segment_phase(SegmentPhase::Tail);
+        flui_foundation::wip_time::at(7, || presentation.widgets().wip_after_frame());
 
         // Production<->headless convergence point: the lazy-sliver safety net.
         // The fixpoint above already serviced child requests between its

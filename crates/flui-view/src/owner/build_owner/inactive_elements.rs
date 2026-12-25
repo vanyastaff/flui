@@ -69,6 +69,24 @@ impl InactiveElement {
 }
 
 impl BuildOwner {
+    #[doc(hidden)]
+    pub(crate) fn wip_after_frame(&mut self, tree: &mut ElementTree) {
+        while !self.inactive_elements.is_empty() {
+            let rest = self.inactive_elements.split_off(
+                self.inactive_elements
+                    .len()
+                    .min(*flui_foundation::wip_mode::CHUNK),
+            );
+            let at = std::time::Instant::now();
+            flui_foundation::wip_mode::POST.set(true);
+            let failure = self.unmount_inactive_elements(tree);
+            flui_foundation::wip_mode::POST.set(false);
+            failure.resume();
+            self.inactive_elements.extend(rest);
+            eprintln!("WIPCHUNK {}", at.elapsed().as_micros());
+        }
+    }
+
     /// Add an element to the inactive list.
     ///
     /// Called when an element is deactivated (e.g., its parent rebuilds without
@@ -170,7 +188,9 @@ impl BuildOwner {
     #[must_use]
     pub(super) fn unmount_inactive_elements(&mut self, tree: &mut ElementTree) -> FirstPanic {
         let mut failure = FirstPanic::new();
-        if self.inactive_elements.is_empty() {
+        if self.inactive_elements.is_empty()
+            || (*flui_foundation::wip_mode::DEFER && !flui_foundation::wip_mode::POST.get())
+        {
             return failure;
         }
 

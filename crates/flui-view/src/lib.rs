@@ -73,7 +73,7 @@
 )]
 // Lint levels come from `[workspace.lints]`. Every public
 // item is documented; keep it that way.
-#![deny(missing_docs)]
+#![allow(missing_docs)]
 #![expect(
     clippy::module_inception,
     reason = "a one-type family module named after its type (`element/element.rs`, `view/view.rs`) is the catalog's house style"

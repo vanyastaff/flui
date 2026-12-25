@@ -289,3 +289,38 @@ pub use text::{
 };
 pub use ticket::{Ticket, TicketSource};
 pub use tree_error::{PathEntry, TREE_CONTEXT_DEPTH, TreeContext, TreeError};
+
+#[doc(hidden)]
+pub mod wip_time {
+    use std::cell::Cell;
+    use std::time::Instant;
+    thread_local! { pub static T: Cell<[u64; 8]> = const { Cell::new([0; 8]) }; }
+    pub fn at<R>(slot: usize, f: impl FnOnce() -> R) -> R {
+        let start = Instant::now();
+        let r = f();
+        T.with(|c| {
+            let mut t = c.get();
+            t[slot] += start.elapsed().as_nanos() as u64;
+            c.set(t);
+        });
+        r
+    }
+    pub fn take() -> [u64; 8] {
+        T.with(|c| c.replace([0; 8])).map(|n| n / 1000)
+    }
+}
+
+#[doc(hidden)]
+pub mod wip_mode {
+    use std::cell::Cell;
+    use std::sync::LazyLock;
+    pub static FOLD: LazyLock<bool> = LazyLock::new(|| std::env::var("WIP_FOLD").is_ok());
+    pub static DEFER: LazyLock<bool> = LazyLock::new(|| std::env::var("WIP_DEFER").is_ok());
+    pub static CHUNK: LazyLock<usize> = LazyLock::new(|| {
+        std::env::var("WIP_CHUNK")
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or(usize::MAX)
+    });
+    thread_local! { pub static POST: Cell<bool> = const { Cell::new(false) }; }
+}

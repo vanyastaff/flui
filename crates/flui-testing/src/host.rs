@@ -696,7 +696,17 @@ impl HeadlessHost {
             dropped,
             escaped,
             findings,
-        } = self.turn(dt);
+        } = {
+            let at = std::time::Instant::now();
+            let turn = self.turn(dt);
+            let end = std::time::Instant::now();
+            eprintln!(
+                "WIP {} {:?} {at:?} {end:?}",
+                (end - at).as_micros(),
+                flui_foundation::wip_time::take()
+            );
+            turn
+        };
         if let Some(failure) = dropped {
             if let Some(payload) = escaped.into_payload() {
                 tracing::error!(

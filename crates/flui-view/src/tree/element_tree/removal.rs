@@ -225,7 +225,7 @@ impl ElementTree {
         // Soft-remove for keyed elements: push to inactive queue
         // without slab-removing. State stays intact for same-frame
         // remount.
-        if self.nodes[index].registered_global_key.is_some() {
+        if self.nodes[index].registered_global_key.is_some() || *flui_foundation::wip_mode::DEFER {
             let depth = self.nodes[index].depth();
             let former_parent = self.nodes[index].parent;
             let mut relocation = RenderRelocation {
@@ -395,7 +395,9 @@ impl ElementTree {
                 .get(id)
                 .is_some_and(|node| node.registered_global_key().is_some());
 
-        if root_is_keyed {
+        if root_is_keyed
+            || (mode == SubtreeRemoval::DeactivateKeyed && *flui_foundation::wip_mode::DEFER)
+        {
             self.remove(id, owner);
             return;
         }
@@ -411,6 +413,7 @@ impl ElementTree {
         // loses the state the key exists to preserve. Not descending is the
         // other half: a retaken element keeps its own children, so hard-
         // removing them deepest-first would hand the retake an empty subtree.
+        let mut wip_pipeline: Option<flui_rendering::pipeline::PipelineCell>;
         let mut scratch = std::mem::take(&mut self.removal_scratch);
         let RemovalScratch {
             subtree,
@@ -419,20 +422,37 @@ impl ElementTree {
             render_members,
         } = &mut scratch;
         {
-            work_stack.push(id);
-            while let Some(node_id) = work_stack.pop() {
-                if mode == SubtreeRemoval::DeactivateKeyed
-                    && node_id != id
-                    && self
-                        .get(node_id)
-                        .is_some_and(|node| node.registered_global_key().is_some())
-                {
-                    keyed_descendants.push(node_id);
-                    continue;
+            wip_pipeline = None;
+            flui_foundation::wip_time::at(1, || {
+                work_stack.push(id);
+                while let Some(node_id) = work_stack.pop() {
+                    if mode == SubtreeRemoval::DeactivateKeyed
+                        && node_id != id
+                        && self
+                            .get(node_id)
+                            .is_some_and(|node| node.registered_global_key().is_some())
+                    {
+                        keyed_descendants.push(node_id);
+                        continue;
+                    }
+                    subtree.push(node_id);
+                    if *flui_foundation::wip_mode::FOLD
+                        && let Some(element) = self.get(node_id).map(ElementNode::element)
+                        && let Some(render_id) = element.render_id()
+                        && let Some(cell) = element.pipeline_owner()
+                    {
+                        if wip_pipeline.as_ref().is_none_or(
+                            |first: &flui_rendering::pipeline::PipelineCell| first.ptr_eq(&cell),
+                        ) {
+                            render_members.push(render_id);
+                        }
+                        if wip_pipeline.is_none() {
+                            wip_pipeline = Some(cell);
+                        }
+                    }
+                    self.stack_owned_children(node_id, owner.child_manager_registry, work_stack);
                 }
-                subtree.push(node_id);
-                self.stack_owned_children(node_id, owner.child_manager_registry, work_stack);
-            }
+            });
         }
 
         // Admit the whole finalized portion before any keyed detach or teardown.
@@ -440,19 +460,29 @@ impl ElementTree {
         // walk: an exhausted ancestor would refuse after its children were freed.
         // Keyed boundaries excluded above survive DeactivateKeyed and need no
         // generation advance, including every node under those boundaries.
-        self.preflight_unmount(subtree);
+        flui_foundation::wip_time::at(2, || self.preflight_unmount(subtree));
 
         // The subtree's render objects leave the tree with their topmost one
         // (`PipelineCell::with_teardown`): every element below still finds its
         // own render object present when it unmounts.
         let mut failure = FirstPanic::new();
-        match self.teardown_members(subtree, render_members) {
+        let wip_members = flui_foundation::wip_time::at(3, || {
+            if *flui_foundation::wip_mode::FOLD {
+                wip_pipeline.take().filter(|_| render_members.len() > 1)
+            } else {
+                self.teardown_members(subtree, render_members)
+            }
+        });
+        match wip_members {
             Some(pipeline) => {
                 let mut teardown = FirstPanic::new();
                 teardown.contain(|| {
-                    pipeline.with_teardown(render_members, || {
-                        failure =
-                            self.unmount_snapshot(id, owner, mode, subtree, keyed_descendants);
+                    flui_foundation::wip_time::at(6, || {
+                        pipeline.with_teardown(render_members, || {
+                            failure = flui_foundation::wip_time::at(5, || {
+                                self.unmount_snapshot(id, owner, mode, subtree, keyed_descendants)
+                            });
+                        })
                     });
                 });
                 failure.absorb(teardown);
@@ -524,7 +554,9 @@ impl ElementTree {
             })
             .is_none()
         {}
-        failure.contain(|| self.retire_sparse_children(subtree, owner.child_manager_registry));
+        flui_foundation::wip_time::at(4, || {
+            failure.contain(|| self.retire_sparse_children(subtree, owner.child_manager_registry))
+        });
 
         // Free descendants deepest-first -- `subtree[0]` is the root itself
         // (removed below, last); iterating the rest in reverse visits each

@@ -640,7 +640,9 @@ fn remove_child(tree: &mut ElementTree, id: ElementId, owner: &mut crate::Elemen
     //
     // `remove_subtree` handles the keyed-top case identically (it soft-removes
     // and returns without walking), so delegating loses nothing.
-    tree.remove_subtree(id, owner, super::SubtreeRemoval::DeactivateKeyed);
+    flui_foundation::wip_time::at(0, || {
+        tree.remove_subtree(id, owner, super::SubtreeRemoval::DeactivateKeyed)
+    });
 }
 
 /// The new view at `index`; every index the reconciler reads stays below

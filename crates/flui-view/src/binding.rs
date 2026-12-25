@@ -897,6 +897,17 @@ impl WidgetsBinding {
     /// lifecycle panics the frame's first build left stay for the frame's
     /// drain. [`BuildOwner::last_frame_build_report`] then describes this
     /// pass.
+    #[doc(hidden)]
+    pub fn wip_after_frame(&self) {
+        let mut inner = self.inner.write_in(TreePhase::Building);
+        let WidgetsBindingInner {
+            ref mut build_owner,
+            ref mut element_tree,
+            ..
+        } = *inner;
+        build_owner.wip_after_frame(element_tree);
+    }
+
     pub fn rebuild_within_frame(&self) {
         self.draw_frame_impl(BuildPass::Repeat, || {});
     }
