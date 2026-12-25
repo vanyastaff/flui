@@ -13,7 +13,8 @@
   [ADR-0258](ADR-0258-owner-turn-panic-boundary-and-terminal-exit.md) §6 (the backoff of a
   dropped frame),
   [ADR-0463](ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md)
-  (the engine side: a panic there stays a frame error),
+  and [ADR-0540](ADR-0540-a-display-list-whose-recording-panics-is-left-out-and-its-frame-is-drawn-again-at-once.md)
+  (the engine side: a list the engine panics on is left out of its frame too),
   [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   (the raster side's contained panic)
 - **Revised:** 2026-12-23: §1 states where a panicked recording drops and what a panic in a measure
@@ -74,7 +75,7 @@ when is it painted again, and how does the panic reach the application and its t
   reaches, whatever happens to the frame after paint, and the reports are bounded.
 - **A test fails on a paint panic** unless it takes it.
 - **A frame without a panic costs what it costs today:** no allocation, no extra pass.
-- **The engine side is unchanged:** a panic there is the engine's defect (ADR-0463 §2).
+- **The engine side is not this record's:** a panic there is the engine's defect (ADR-0540).
 
 ## Considered options
 
@@ -418,9 +419,6 @@ of a dropped frame's retry take other drivers:
   (`render_object_harness.rs`) and the scenario tester's
   `a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester`
   (`crates/flui-testing/tests/tester_scenario.rs`).
-
-The engine's own entry in `docs/gaps.md` ("a panic in one layer's paint fails the whole frame")
-stays: it is the engine side, which ADR-0463 §2 keeps a frame error.
 
 ## Pros and cons of the options
 
