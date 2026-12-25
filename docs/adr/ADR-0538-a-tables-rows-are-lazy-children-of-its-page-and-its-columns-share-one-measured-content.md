@@ -241,10 +241,10 @@ layout alone.
 While the record is open:
 
 1. A table measures its cells into a local buffer. When every column has answered, it commits the
-   buffer to the record, column by column the larger of the two. A width that is not finite, or a
-   sum that would not be, widens nothing. An error that ends the table's layout (text still being
-   prepared) commits nothing; any other failure of a cell is contained by the layout walk, which
-   answers zero for it.
+   buffer to the record, column by column the larger of the two. A cell that answers more than 2^53,
+   past which a pixel is not counted, counts as zero for every table, the measuring one included. An
+   error that ends the table's layout (text still being prepared) commits nothing; any other failure
+   of a cell is contained by the layout walk, which answers zero for it.
 2. In the same step the commit marks every other table of the record for layout, the header included,
    if a column grew. The marks go through the `LocalRenderInvalidationHandle` each table took when it
    was attached, cloned out of the record first, with no borrow of it held.

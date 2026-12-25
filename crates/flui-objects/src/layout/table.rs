@@ -43,7 +43,7 @@ use flui_painting::styling::{BoxDecoration, TableBorder};
 use flui_rendering::parent_data::TableCellVerticalAlignment;
 use smallvec::SmallVec;
 
-use super::column_content::{ColumnContent, ContentWidths};
+use super::column_content::{ColumnContent, ContentWidths, shared_extent};
 use super::tracks::{self, IntrinsicQuery, TrackSize};
 use crate::decoration_paint::paint_decoration;
 
@@ -382,10 +382,14 @@ impl RenderTable {
             return Ok(content.width(x, kind));
         }
         let own = widest_cell(x, self.column_count, row_count, kind, cell_width)?;
+        let Some(content) = shared else {
+            return Ok(own);
+        };
+        let own = shared_extent(own);
         if let Some(measured) = measured {
             measured.widen(x, kind, own);
         }
-        Ok(shared.map_or(own, |content| content.width(x, kind).max(own)))
+        Ok(content.width(x, kind).max(own))
     }
 
     /// The `TrackSize` in effect for column `x` (an explicit override,

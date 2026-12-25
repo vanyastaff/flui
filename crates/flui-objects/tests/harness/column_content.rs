@@ -120,16 +120,15 @@ fn row(content: Option<&Rc<ColumnContent>>, first: &Rc<Knobs>, second: &Rc<Knobs
         .child(box_node(Measured(second.clone())))
 }
 
-/// `tables` in a stack of 400 by 100, the first two of them labelled.
-fn shown(tables: [TreeNode; 2]) -> FrameRun {
-    let [a, b] = tables;
-    let mut run = RenderTester::mount(
-        box_node(RenderStack::new())
-            .child(a.label("a"))
-            .child(b.label("b")),
-    )
-    .with_size(Size::new(400.0, 100.0))
-    .run_frame();
+/// `tables` in a stack of 400 by 100, labelled "a", "b" and "c".
+fn shown<const TABLES: usize>(tables: [TreeNode; TABLES]) -> FrameRun {
+    let mut stack = box_node(RenderStack::new());
+    for (table, label) in tables.into_iter().zip(["a", "b", "c"]) {
+        stack = stack.child(table.label(label));
+    }
+    let mut run = RenderTester::mount(stack)
+        .with_size(Size::new(400.0, 100.0))
+        .run_frame();
     run.pump();
     run
 }
@@ -198,11 +197,10 @@ fn a_width_no_column_can_have_widens_none() {
         row(Some(&content), &cells[0], &cells[1]),
         row(Some(&content), &cells[2], &cells[3]),
     ]);
-    // The stack gives a table 400, so the first one is laid out whatever its cells would like.
     for (first, second, least, starts) in [
         (90.0, f64::INFINITY, 10.0, 90.0),
         (f64::MAX, f64::MAX, 10.0, 90.0),
-        (95.0, 20.0, f64::MAX, 90.0),
+        (95.0, 20.0, f64::MAX, 95.0),
         (100.0, 20.0, 10.0, 100.0),
     ] {
         cells[0].width.set(first);
@@ -210,12 +208,13 @@ fn a_width_no_column_can_have_widens_none() {
         cells[0].least.set(Some(least));
         cells[1].least.set(Some(least));
         lay_out_again(&mut run, "a");
-        let (dx, width) = columns(&run, "b");
-        assert_eq!(
-            (dx, width),
-            (starts, starts + 20.0),
-            "after {first} beside {second}, at least {least}"
-        );
+        for at in ["a", "b"] {
+            assert_eq!(
+                columns(&run, at),
+                (starts, starts + 20.0),
+                "{at} after {first} beside {second}, at least {least}"
+            );
+        }
     }
 }
 
@@ -255,6 +254,7 @@ fn a_wake_that_panics_fails_no_table() {
     let mut run = shown([
         row(Some(&content), &cells[0], &cells[1]),
         row(Some(&content), &cells[2], &cells[3]),
+        row(Some(&content), &cells[2], &cells[3]),
     ]);
     cells[0].width.set(70.0);
     mark_cells(&mut run, "a");
@@ -270,7 +270,9 @@ fn a_wake_that_panics_fails_no_table() {
     assert!(!armed.load(Ordering::Relaxed), "the mark woke the host");
     assert_eq!(columns(&run, "a"), (70.0, 90.0));
     run.pump();
-    assert_eq!(columns(&run, "b"), (70.0, 90.0), "its mark was kept");
+    for at in ["b", "c"] {
+        assert_eq!(columns(&run, at), (70.0, 90.0), "the mark of {at} was kept");
+    }
 }
 
 /// A table moved with its element, as a `GlobalKey` moves it, is told of a column again.

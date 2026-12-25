@@ -9,6 +9,16 @@ use smallvec::SmallVec;
 
 use super::tracks::{INLINE_TRACKS, IntrinsicQuery};
 
+/// The largest extent of a cell that counts as a width: past it, neighbouring floating point
+/// numbers are more than a pixel apart. The sum of any columns within it is finite.
+const WIDEST_CELL: f64 = 9_007_199_254_740_992.0;
+
+/// What a cell that answers `extent` adds to a shared column: nothing for an extent no column can
+/// have.
+pub(super) fn shared_extent(extent: f64) -> f64 {
+    if extent <= WIDEST_CELL { extent } else { 0.0 }
+}
+
 /// The widest intrinsic widths of one column's cells.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct ContentWidth {
@@ -44,11 +54,6 @@ impl ContentWidths {
             IntrinsicQuery::Max => width.max = extent,
         }
         true
-    }
-
-    fn has_finite_sum(&self) -> bool {
-        let sum = |of: fn(&ContentWidth) -> f64| self.0.iter().map(of).sum::<f64>();
-        sum(|width| width.min).is_finite() && sum(|width| width.max).is_finite()
     }
 }
 
@@ -95,9 +100,7 @@ impl ColumnContent {
         self.widths.borrow().get(column, kind)
     }
 
-    /// Widens the columns to `measured`, and marks each table but `by` for layout if one grew. A
-    /// width that is not finite widens nothing, and neither does a measurement past which the
-    /// columns would have no finite sum.
+    /// Widens the columns to `measured`, and marks each table but `by` for layout if one grew.
     pub(super) fn widen(&self, measured: &ContentWidths, by: Option<RenderId>) {
         if !self.is_open() {
             return;
@@ -109,10 +112,10 @@ impl ColumnContent {
                 (IntrinsicQuery::Min, width.min),
                 (IntrinsicQuery::Max, width.max),
             ] {
-                grew |= extent.is_finite() && wider.widen(column, kind, extent);
+                grew |= wider.widen(column, kind, extent);
             }
         }
-        if !grew || !wider.has_finite_sum() {
+        if !grew {
             return;
         }
         self.widths.replace(wider);
@@ -126,8 +129,8 @@ impl ColumnContent {
             .collect();
         for table in others {
             // This runs in the layout of the table that grew, which a panic of the host's wake would
-            // fail for no defect of its own. The mark is kept before the wake, and the frame being
-            // laid out lays it out.
+            // fail for no defect of its own. The mark is kept before the wake, so the next pass of the
+            // pipeline lays the table out, in this frame or in the one after it.
             let mut wake = FirstPanic::new();
             // Refused by a table that left since: it has no columns to lay out.
             let _ = wake.contain(|| table.mark_needs_layout());
