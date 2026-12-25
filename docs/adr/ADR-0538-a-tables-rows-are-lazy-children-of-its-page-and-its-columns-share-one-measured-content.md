@@ -16,7 +16,7 @@
   the shown row does when rows are inserted above it),
   [ADR-0453](ADR-0453-lazy-children-are-requested-by-a-typed-key.md) (Proposed: how a lazy child is
   requested; this record builds on the index form of `main` and holds with either),
-  [ADR-0541](https://github.com/vanyastaff/flui/pull/4580) (the cost of removing rows that were
+  [ADR-0541](ADR-0541-a-removed-element-is-disposed-in-the-build-and-its-memory-is-freed-after-the-frame.md) (the cost of removing rows that were
   mounted)
 - **Sources:** `flutter/flutter@fd84ba6d` (3.50.4), `flutter/packages@61a1f4f4`, Flutter issues
   [#134616](https://github.com/flutter/flutter/issues/134616),
