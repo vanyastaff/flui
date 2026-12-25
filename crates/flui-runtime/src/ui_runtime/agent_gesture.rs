@@ -47,6 +47,7 @@ use super::agent::{
 };
 use super::agent_held::{Attempt, AttemptContext, HeldAct, Holding};
 use super::agent_input::{self, Injecting};
+use super::agent_lease::{InputThrough, hold};
 use super::agent_serve::{Answer, Serve, ServeContext};
 use crate::input_lowering::Script;
 use crate::presentation::PresentationState;
@@ -328,8 +329,8 @@ fn window_defaults(settings: &WindowGestures, composed: &Composed) -> Result<Def
 
 /// What a gesture does once its target is ready.
 pub(super) enum Perform {
-    /// Pointer input composed from where it lands.
-    Input(Composed),
+    /// Pointer input composed from where it lands, and whose held input it plays through.
+    Input(Composed, InputThrough),
     /// A semantics action on the element.
     Semantic(ActionName),
 }
@@ -374,7 +375,7 @@ impl GestureAct {
                 };
                 semantic_act(ctx, reply, element, *action, snapshot)
             }
-            Perform::Input(composed) => {
+            Perform::Input(composed, through) => {
                 // Pointer input needs a point to land on.
                 let Some(aim) = aim else {
                     return not_yet(ctx, reply, no_point());
@@ -384,7 +385,7 @@ impl GestureAct {
                     .sequence(aim, to, &settings)
                     .and_then(|sequence| agent_input::lower(&sequence))
                 {
-                    Ok(script) => inject(ctx, reply, element, script, snapshot),
+                    Ok(script) => inject(ctx, *through, reply, element, script, snapshot),
                     Err(error) => answer(reply, Err(error)),
                 }
             }
@@ -417,21 +418,21 @@ fn names_no_element() -> AgentError {
     }
 }
 
-/// Queue `script` in `ctx`'s window through the act's lease; the injection answers `reply`.
+/// Queue `script` in `ctx`'s window through `through`; the injection answers `reply`.
 fn inject(
     ctx: &AttemptContext<'_>,
+    through: InputThrough,
     reply: &ReplySender<ActOutcome>,
     element: Option<ElementRef>,
     script: Script,
     snapshot: Snapshot,
 ) -> Attempt {
-    let lease = ctx.lease;
     let before = match agent::tree_before(ctx.state, ctx.window, snapshot) {
         Ok(before) => before,
         Err(error) => return answer(reply, Err(error)),
     };
     let injecting = Injecting {
-        lease,
+        through,
         script,
         element,
         snapshot,
@@ -585,7 +586,10 @@ struct Asked<'p> {
 }
 
 /// Hold the gesture `asked` in `ctx`'s window.
-fn hold(ctx: &mut ServeContext<'_, ActOutcome>, asked: Asked<'_>) -> Answer<ActOutcome> {
+fn hold_gesture<K>(
+    ctx: &mut ServeContext<'_, ActOutcome, K>,
+    asked: Asked<'_>,
+) -> Answer<ActOutcome> {
     let Asked {
         target,
         to,
@@ -623,7 +627,7 @@ fn hold(ctx: &mut ServeContext<'_, ActOutcome>, asked: Asked<'_>) -> Answer<ActO
 
 /// Hold a gesture whose input is composed from where it lands and that no semantics action does.
 fn hold_input(
-    ctx: &mut ServeContext<'_, ActOutcome>,
+    ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
     target: &Target,
     to: Option<&Target>,
     options: &GestureOptions,
@@ -632,13 +636,13 @@ fn hold_input(
     if let Err(error) = takes_semantic_path(options, Forms::Synthetic) {
         return Answer::Now(Err(error));
     }
-    hold(
+    hold_gesture(
         ctx,
         Asked {
             target,
             to,
             options,
-            perform: Perform::Input(composed),
+            perform: Perform::Input(composed, ctx.held.through()),
             checks: Checks::All,
         },
     )
@@ -654,9 +658,14 @@ macro_rules! records_its_element {
 }
 
 impl Serve for method::ElementTap {
+    type Hold = hold::Input;
+
     records_its_element!();
 
-    fn serve(ctx: &mut ServeContext<'_, ActOutcome>, params: TapParams) -> Answer<ActOutcome> {
+    fn serve(
+        ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
+        params: TapParams,
+    ) -> Answer<ActOutcome> {
         let invoke = gestures::tap_action(params.button);
         let target = match Aimed::try_new(&params.target, ctx.window) {
             Ok(target) => target,
@@ -673,9 +682,9 @@ impl Serve for method::ElementTap {
         };
         let perform = match invoke {
             Some(action) if semantic => Perform::Semantic(action),
-            _ => Perform::Input(Composed::Tap(params.button)),
+            _ => Perform::Input(Composed::Tap(params.button), ctx.held.through()),
         };
-        hold(
+        hold_gesture(
             ctx,
             Asked {
                 target: &params.target,
@@ -689,19 +698,26 @@ impl Serve for method::ElementTap {
 }
 
 impl Serve for method::ElementDoubleTap {
+    type Hold = hold::Input;
+
     records_its_element!();
 
-    fn serve(ctx: &mut ServeContext<'_, ActOutcome>, params: TapParams) -> Answer<ActOutcome> {
+    fn serve(
+        ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
+        params: TapParams,
+    ) -> Answer<ActOutcome> {
         let composed = Composed::DoubleTap(params.button);
         hold_input(ctx, &params.target, None, &params.options, composed)
     }
 }
 
 impl Serve for method::ElementLongPress {
+    type Hold = hold::Input;
+
     records_its_element!();
 
     fn serve(
-        ctx: &mut ServeContext<'_, ActOutcome>,
+        ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
         params: LongPressParams,
     ) -> Answer<ActOutcome> {
         let composed = Composed::LongPress(params.duration_ms);
@@ -710,9 +726,14 @@ impl Serve for method::ElementLongPress {
 }
 
 impl Serve for method::ElementDragTo {
+    type Hold = hold::Input;
+
     records_its_element!();
 
-    fn serve(ctx: &mut ServeContext<'_, ActOutcome>, params: DragParams) -> Answer<ActOutcome> {
+    fn serve(
+        ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
+        params: DragParams,
+    ) -> Answer<ActOutcome> {
         hold_input(
             ctx,
             &params.target,
@@ -725,7 +746,7 @@ impl Serve for method::ElementDragTo {
 
 /// Serve `element.swipe` (`fling` false) or `element.fling`.
 fn serve_stroke(
-    ctx: &mut ServeContext<'_, ActOutcome>,
+    ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
     params: &SwipeParams,
     fling: bool,
 ) -> Answer<ActOutcome> {
@@ -739,31 +760,48 @@ fn serve_stroke(
 }
 
 impl Serve for method::ElementSwipe {
+    type Hold = hold::Input;
+
     records_its_element!();
 
-    fn serve(ctx: &mut ServeContext<'_, ActOutcome>, params: SwipeParams) -> Answer<ActOutcome> {
+    fn serve(
+        ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
+        params: SwipeParams,
+    ) -> Answer<ActOutcome> {
         serve_stroke(ctx, &params, false)
     }
 }
 
 impl Serve for method::ElementFling {
+    type Hold = hold::Input;
+
     records_its_element!();
 
-    fn serve(ctx: &mut ServeContext<'_, ActOutcome>, params: SwipeParams) -> Answer<ActOutcome> {
+    fn serve(
+        ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
+        params: SwipeParams,
+    ) -> Answer<ActOutcome> {
         serve_stroke(ctx, &params, true)
     }
 }
 
 impl Serve for method::ElementPinch {
+    type Hold = hold::Input;
+
     records_its_element!();
 
-    fn serve(ctx: &mut ServeContext<'_, ActOutcome>, params: PinchParams) -> Answer<ActOutcome> {
+    fn serve(
+        ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
+        params: PinchParams,
+    ) -> Answer<ActOutcome> {
         let composed = Composed::Pinch(params.scale);
         hold_input(ctx, &params.target, None, &params.options, composed)
     }
 }
 
 impl Serve for method::ElementScrollIntoView {
+    type Hold = hold::Nothing;
+
     records_its_element!();
 
     /// The semantics action that scrolls each scrollable ancestor, once the target is attached:
@@ -780,7 +818,7 @@ impl Serve for method::ElementScrollIntoView {
         if let Err(error) = takes_semantic_path(&params.options, Forms::Semantic) {
             return Answer::Now(Err(error));
         }
-        hold(
+        hold_gesture(
             ctx,
             Asked {
                 target: &params.target,

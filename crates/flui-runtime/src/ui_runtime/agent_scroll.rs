@@ -63,6 +63,7 @@ use super::agent_gesture::{
 };
 use super::agent_held::{Attempt, AttemptContext, HeldAct, Holding};
 use super::agent_input::{self, widen};
+use super::agent_lease::{InputThrough, hold};
 use super::agent_serve::{Answer, Serve, ServeContext};
 use super::agent_step::{Step, Stepped};
 use super::agent_trail::ActTrail;
@@ -110,6 +111,8 @@ impl Content {
 /// `element.scroll_until_visible`, held while it scrolls.
 pub(super) struct ScrollSearch {
     scrollable: Aimed,
+    /// Whose held input it turns the wheel through.
+    through: InputThrough,
     until: Locator,
     /// The one way it goes, for a call that names it.
     named: Option<Direction>,
@@ -340,7 +343,7 @@ impl ScrollSearch {
         if self.trail.is_none() {
             self.trail = ActTrail::begin(ctx.state);
         }
-        self.stepping = Some(Step::queue(ctx, script, Some(scrollable)));
+        self.stepping = Some(Step::queue(ctx, self.through, script, Some(scrollable)));
         self.sent_over = Some(content);
         self.uncovered |= shown.is_some();
         Attempt::Hold
@@ -562,12 +565,14 @@ fn names_no_scrollable() -> AgentError {
 }
 
 impl Serve for method::ElementScrollUntilVisible {
+    type Hold = hold::Input;
+
     fn record(outcome: &ActOutcome, issued: &mut IssuedHandles) {
         record_issued_outcome(outcome, issued);
     }
 
     fn serve(
-        ctx: &mut ServeContext<'_, ActOutcome>,
+        ctx: &mut ServeContext<'_, ActOutcome, hold::Input>,
         params: ScrollUntilVisibleParams,
     ) -> Answer<ActOutcome> {
         if matches!(params.target, Target::Point { .. }) {
@@ -588,6 +593,7 @@ impl Serve for method::ElementScrollUntilVisible {
         };
         let search = ScrollSearch {
             scrollable,
+            through: ctx.held.through(),
             until: params.until,
             named: params.direction,
             ways: Ways::default(),

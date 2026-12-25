@@ -23,7 +23,6 @@ use std::sync::Arc;
 
 use flui_foundation::MonotonicClock as _;
 use flui_protocol::act::JournalSpan;
-use flui_protocol::error::HandleKind;
 use flui_protocol::events::{
     Event, EventFilter, EventName, FrameEvent, FrameWork, SemanticsEvent, SubscribeParams,
     Subscription, SubscriptionNumber, WindowEvent,
@@ -38,7 +37,7 @@ use web_time::{Duration, Instant};
 
 use super::UiRuntime;
 use super::agent::AgentError;
-use super::agent_lease::MAX_LEASE_SUBSCRIPTIONS;
+use super::agent_lease::hold;
 use super::agent_serve::{Answer, Serve, ServeContext};
 use crate::presentation::{PresentationState, RECENT_SHOWN_CAP};
 use crate::semantics_host::SemanticsHandle;
@@ -74,6 +73,19 @@ pub(crate) struct Subscriber {
 }
 
 impl Subscriber {
+    /// Subscription `number` to what `filters` select, holding `semantics` while it lives.
+    pub(super) fn new(
+        number: SubscriptionNumber,
+        filters: Vec<EventFilter>,
+        semantics: Option<SemanticsHandle>,
+    ) -> Self {
+        Self {
+            number,
+            filters,
+            _semantics: semantics,
+        }
+    }
+
     /// The subscription's number in its window.
     pub(super) fn number(&self) -> SubscriptionNumber {
         self.number
@@ -385,9 +397,11 @@ fn refuse_filters(window: WindowId, filters: &[EventFilter]) -> Option<AgentErro
 }
 
 impl Serve for method::EventsSubscribe {
+    type Hold = hold::Subscription;
+
     /// Adds a subscription to the call's lease, numbered in the window (module docs).
     fn serve(
-        ctx: &mut ServeContext<'_, Subscription>,
+        ctx: &mut ServeContext<'_, Subscription, hold::Subscription>,
         params: SubscribeParams,
     ) -> Answer<Subscription> {
         let window = ctx.window;
@@ -399,38 +413,8 @@ impl Serve for method::EventsSubscribe {
             .iter()
             .any(|filter| filter.event == EventName::WindowSnapshotChanged);
         let semantics = wants_tree.then(|| ctx.state.semantics_host().ensure_semantics());
-        let lease = ctx.lease;
-        let subscribed = UiRuntime::with_leases(ctx.state, |leases| {
-            let held = leases
-                .each_observed()
-                .map(|(holds, _)| holds.subscriptions.len())
-                .sum::<usize>();
-            let Some((holds, _)) = leases.observed_mut(lease) else {
-                return Err(AgentError::LeaseEnded);
-            };
-            if held >= MAX_SUBSCRIPTIONS || holds.subscriptions.len() >= MAX_LEASE_SUBSCRIPTIONS {
-                return Err(AgentError::TooManySubscriptions);
-            }
-            // Minted once nothing refuses the request, so a refusal spends no number.
-            let number = leases.next_number().ok_or(AgentError::NumbersSpent {
-                kind: "subscription",
-            })?;
-            let number = SubscriptionNumber::new(number);
-            let (holds, _) = leases
-                .observed_mut(lease)
-                .expect("BUG: the lease was found in the table above");
-            holds.subscriptions.push(Subscriber {
-                number,
-                filters: params.events,
-                _semantics: semantics,
-            });
-            Ok(number)
-        });
-        let result = match subscribed {
-            Some(Ok(number)) => Ok(Subscription::new(Some(window), number)),
-            Some(Err(error)) => Err(error),
-            None => Err(AgentError::PresentationGone),
-        };
+        let subscribed = ctx.held.add(params.events, semantics);
+        let result = subscribed.map(|number| Subscription::new(Some(window), number));
         if wants_tree && result.is_ok() {
             // Collection starts at the next frame: ask for one once the answer is sent.
             ctx.state
@@ -443,32 +427,15 @@ impl Serve for method::EventsSubscribe {
 }
 
 impl Serve for method::EventsUnsubscribe {
+    type Hold = hold::Subscription;
+
     /// Ends one subscription of the call's lease; the lease's stream stays open.
-    fn serve(ctx: &mut ServeContext<'_, Empty>, params: Subscription) -> Answer<Empty> {
-        let lease = ctx.lease;
-        let taken = UiRuntime::with_leases(ctx.state, |leases| {
-            let Some((holds, _)) = leases.observed_mut(lease) else {
-                return Err(AgentError::LeaseEnded);
-            };
-            let at = holds
-                .subscriptions
-                .iter()
-                .position(|subscriber| subscriber.number == params.subscription)
-                .ok_or(AgentError::UnknownHold {
-                    kind: HandleKind::Subscription,
-                    number: params.subscription.get(),
-                })?;
-            Ok(holds.subscriptions.remove(at))
-        });
-        match taken {
-            Some(Ok(subscriber)) => {
-                // Its semantics handle may stop collection, which runs no code of the app's; it
-                // goes once the table is let go.
-                drop(subscriber);
-                Answer::Now(Ok(Empty::default()))
-            }
-            Some(Err(error)) => Answer::Now(Err(error)),
-            None => Answer::Now(Err(AgentError::PresentationGone)),
-        }
+    fn serve(
+        ctx: &mut ServeContext<'_, Empty, hold::Subscription>,
+        params: Subscription,
+    ) -> Answer<Empty> {
+        // The subscription's semantics handle may stop collection, which runs no code of the app's; it
+        // goes once the table is let go.
+        Answer::Now(ctx.held.take(params.subscription).map(|_| Empty::default()))
     }
 }

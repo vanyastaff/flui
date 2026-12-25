@@ -20,6 +20,8 @@
 //! lease that injected them: a window has one driver lease, so they have one holder, and the
 //! release names them beside the fields of [`DriverHolds`].
 
+pub(super) mod hold;
+
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -32,6 +34,8 @@ use flui_protocol::session::{ClientRole, WindowHolds};
 use flui_protocol::tree::WindowId;
 use flui_view::__runtime::{LeaseEnd, LeaseId, LeaseLines, Reply};
 use flui_view::dev_agent::WindowLease;
+
+pub(super) use hold::{Held, InputThrough, Kind};
 
 use super::UiRuntime;
 use super::agent::{AgentError, window_of};
@@ -237,10 +241,7 @@ impl Leases {
     }
 
     /// What lease `id` holds as an observer would, and its stream.
-    pub(super) fn observed_mut(
-        &mut self,
-        id: LeaseId,
-    ) -> Option<(&mut ObserverHolds, &Arc<LeaseLines>)> {
+    fn observed_mut(&mut self, id: LeaseId) -> Option<(&mut ObserverHolds, &Arc<LeaseLines>)> {
         if let Some(lease) = self.driver.as_mut().filter(|lease| lease.id == id) {
             return Some((&mut lease.holds.observed, &lease.lines));
         }
@@ -251,7 +252,7 @@ impl Leases {
     }
 
     /// What the driver lease `id` holds, while it is the window's driver lease.
-    pub(super) fn driver_mut(&mut self, id: LeaseId) -> Option<&mut DriverHolds> {
+    fn driver_mut(&mut self, id: LeaseId) -> Option<&mut DriverHolds> {
         self.driver
             .as_mut()
             .filter(|lease| lease.id == id)
@@ -270,18 +271,13 @@ impl Leases {
             )
     }
 
-    /// As [`Self::each_observed`], mutably.
-    pub(super) fn each_observed_mut(
-        &mut self,
-    ) -> impl Iterator<Item = (&mut ObserverHolds, &Arc<LeaseLines>)> {
+    /// The perf span of every lease that holds one, to take the frame that has passed.
+    pub(super) fn spans_mut(&mut self) -> impl Iterator<Item = &mut PerfSpan> {
         self.driver
             .iter_mut()
-            .map(|lease| (&mut lease.holds.observed, &lease.lines))
-            .chain(
-                self.observers
-                    .iter_mut()
-                    .map(|lease| (&mut lease.holds, &lease.lines)),
-            )
+            .map(|lease| &mut lease.holds.observed)
+            .chain(self.observers.iter_mut().map(|lease| &mut lease.holds))
+            .filter_map(|holds| holds.span.as_mut())
     }
 
     /// What each observer's lease holds.
@@ -295,13 +291,8 @@ impl Leases {
     }
 
     /// The next number of a recording or a subscription in the window.
-    pub(super) fn next_number(&self) -> Option<NonZeroU32> {
+    fn next_number(&self) -> Option<NonZeroU32> {
         self.numbers.next().ok()
-    }
-
-    /// Lease `id` set the build status the window draws; `None` when its report cleared it.
-    pub(super) fn set_overlay(&mut self, id: Option<LeaseId>) {
-        self.overlay = id;
     }
 
     /// What lease `id`'s record holds in `window`, every kind of [`DriverHolds`] and
@@ -378,6 +369,15 @@ impl Taken {
             Self::Driver(lease) => lease.id,
             Self::Observer(lease) => lease.id,
         }
+    }
+}
+
+/// A lease taken out of its table: what lets its input go. Only the end of a lease makes one.
+pub(super) struct EndedLease(LeaseId);
+
+impl EndedLease {
+    pub(super) const fn id(&self) -> LeaseId {
+        self.0
     }
 }
 
@@ -629,7 +629,7 @@ fn release_lease(
             redraw |= state.build_banner.clear();
         }
         if clock.is_some() {
-            first.absorb(runtime.release_lease_input(state, id));
+            first.absorb(runtime.release_lease_input(state, &EndedLease(id)));
         }
         first.absorb(answer_parked(state, id));
     }
