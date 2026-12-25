@@ -860,9 +860,12 @@ pub enum PopOutcome { Popped, Refused }
   `an_outlet_of_another_child_type_shows_nothing`, `an_outlet_reports_the_line_that_made_it`.
   The shell's local history and `can_pop`: `the_runs_bottom_page_can_pop_when_back_would_pop_the_shell`,
   `each_way_back_takes_one_entry_and_the_shell_with_the_last` and
-  `a_swipe_takes_one_entry_wherever_it_starts`. The handle per level, the levels below the first,
-  popups opened from an inner page and the report of a run without an `Outlet` are confirmed by
-  the tests of the change that builds each.
+  `a_swipe_takes_one_entry_wherever_it_starts`. Popups opened from an inner page:
+  `a_popup_of_a_page_in_an_outlet_covers_the_bar_of_the_shell`,
+  `each_way_back_takes_the_popup_and_leaves_the_stack` and
+  `an_edit_that_moves_an_entry_takes_the_popup_with_it`. The handle per level, the levels below
+  the first and the report of a run without an `Outlet` are confirmed by the tests of the change
+  that builds each.
 - §3: `back_pops_the_innermost_entry_first` (rows: two levels, a branch, a popup open, a vetoing
   scope on the shell, a local Router in the top page, a local Router in the shell's chrome, two
   sibling local Routers with no focus, a hidden one; each row driven by the Back key, by

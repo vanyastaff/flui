@@ -235,6 +235,13 @@ type ClosedCallback<T> = Rc<dyn Fn(Result<Option<T>, RouteResultError>)>;
 /// its stack and location. The page below stays in the tree while the open
 /// page covers it, as under any popup.
 ///
+/// From a page inside an [`Outlet`](flui_sdk::widgets::Outlet) the open page
+/// covers the shell too (ADR-0443 §2). The open page, and the closed copy the
+/// morph draws, are built there: a `Theme` or a `Router::<C>::of` handle the
+/// shell provides does not reach either builder, while the surface colours are
+/// those of the theme the container reads in place. Under a shell with a theme
+/// of its own, read it in the page and wrap both contents in it.
+///
 /// # Focus and hit testing
 ///
 /// While the page is open the source is frozen offstage: it is not laid out at

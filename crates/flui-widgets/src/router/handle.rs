@@ -32,6 +32,9 @@ use crate::navigator::{NavigatorHandle, RouteResult};
 /// stack, [`RouterError::Disposed`], and the reads answer the value its shell
 /// was last built from.
 ///
+/// A popup one of these pages opens is built on the outer navigator, above the
+/// shell, where `Router::<C>::of` finds no run: move the page's handle into it.
+///
 /// # Listening
 ///
 /// It is [`Listenable`]: its listeners are told when the [`stack`](Self::stack)

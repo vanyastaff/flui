@@ -5,6 +5,8 @@
 - **Supersedes:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §7 only (the
   convergence bound, its debug panic and the claim that nesting fits a pass count), and the §8
   sentence that a growing band "must not trip the fixpoint's `BUG:` bound"
+- **Superseded-by:** [ADR-0538](ADR-0538-a-tables-rows-are-lazy-children-of-its-page-and-its-columns-share-one-measured-content.md) §3, in §1
+  only: a pass that rebuilt nothing but leaves a layout mark pending is charged
 - **Related:** [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) (lazy slivers share
   the fixpoint and its band budget), [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (the
   fixpoint itself, unchanged)
