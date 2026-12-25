@@ -884,6 +884,13 @@ impl HeadlessHost {
         }
     }
 
+    /// The time the raster side samples the scene presented last at the clock's reading now;
+    /// `None` before a scene stated a cadence.
+    pub(crate) fn shown_at(&self) -> Option<flui_layer::TrackTime> {
+        let now = flui_layer::TrackTime::from_nanos(self.event_now().as_nanos());
+        Some(self.sink.cadence()?.tick_drawn_at(now))
+    }
+
     /// Hands the UI runtime the sink's report that the frame presented last shows every
     /// track settled ([`HeadlessSink::cadence`]'s ticks reached the version's settle time),
     /// for each open window, as a raster host hands on its executor's report

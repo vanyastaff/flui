@@ -124,14 +124,15 @@ pub enum TransformMotion {
     },
 }
 
-/// The whole motion of the value a [`TransformMotion`] follows, in that value's units.
+/// The whole motion of an animated value in that value's units: of what a [`TransformMotion`]
+/// follows, or of an alpha.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "a transform motion's value is one number or two"
+    reason = "an animated value is one number or two"
 )]
 pub enum ValueTrack {
-    /// Of a scale factor or a count of turns.
+    /// Of a scale factor, a count of turns or an alpha.
     Scalar(MotionTrack),
     /// Of an offset, across and down.
     Pair(MotionTrack, MotionTrack),

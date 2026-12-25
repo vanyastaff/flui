@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-11-10)
 - **Date:** 2026-11-10
+- **Revised:** 2026-12-25: §1, the sample names the time it reads motion tracks at.
 - **Superseded-by:** [ADR-0447](ADR-0447-a-subtrees-filter-and-its-group-blend-are-paint-effects.md) §3 for the
   factors §1's `opacity` is the product of only
 - **Related:** [ADR-0243](ADR-0243-one-testing-kit-per-layer.md) (the gate is part of the
@@ -50,7 +51,7 @@ Chosen option: 1, because it is the only source that has both an identity that l
 frames and every property paint applies.
 
 §1. **The sample.** `flui-rendering` gives
-`PipelineOwner::presented_nodes(&self) -> Vec<PresentedNode>`:
+`PipelineOwner::presented_nodes(&self, at: TrackTime) -> Vec<PresentedNode>`:
 
 ```rust
 #[non_exhaustive]
@@ -69,7 +70,8 @@ pub struct PresentedNode {
 }
 ```
 
-The walk keeps the paint walk's gates (a hidden follower, `skip_paint`, a node that needs layout,
+A motion track of a node (ADR-0439 §2), of its transform or its alpha, is read at `at`; the gate names
+the tick the window shows. The walk keeps the paint walk's gates (a hidden follower, `skip_paint`, a node that needs layout,
 an invisible sliver, a child its parent left out of the last paint: the children each parent
 painted are what it visits, not the semantics predicate, which drops a page a popup covers but
 still shows), maps a node's own box through `RenderObject::drawn_transform` (the transform its

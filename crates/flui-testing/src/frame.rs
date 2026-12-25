@@ -203,9 +203,7 @@ where
     /// stated a cadence, when every track is drawn at rest.
     #[must_use]
     pub fn shown_at(&self) -> Option<TrackTime> {
-        let host = self.tester.connection().host()?;
-        let now = TrackTime::from_nanos(host.event_now().as_nanos());
-        Some(host.sink().cadence()?.tick_drawn_at(now))
+        self.tester.connection().host()?.shown_at()
     }
 
     /// Every draw command of the scene the window presented last, in paint order, each placed in

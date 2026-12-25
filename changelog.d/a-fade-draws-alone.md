@@ -10,3 +10,9 @@
 - **`flui-objects`**: `RenderAnimatedOpacity::set_track` states the whole motion of the alpha.
 - **`flui-rendering`**: `PaintEffects::fade`, an alpha that follows a motion track.
 - **`flui-testing`**: `Frame::opacities`, the alpha of each opacity layer as the window shows it.
+
+### Fixed
+
+- **`flui-rendering`, `flui-testing`, `flui-runtime`**: a node a motion track moves is reported where the window
+  shows it, not where it comes to rest: `PipelineOwner::presented_nodes` takes the time, so the motion gate finds
+  a scale, a turn or a slide smooth and `inspect.render_tree` answers the place on the screen.

@@ -7,7 +7,8 @@
 //! the product of the shown alpha ([`GroupComposite::shown_alpha`](flui_layer::GroupComposite::shown_alpha))
 //! of the scopes a parent painted the child in and of the
 //! [`PaintEffects::opacity`](crate::traits::PaintEffects::opacity) of the node and its ancestors: 0 under a
-//! mode that shows no colour of its group.
+//! mode that shows no colour of its group. A motion track of a node, of its transform or its alpha,
+//! is read at the time the walk is asked about (ADR-0439 §2).
 //! The hooks it calls are the render objects' own and answer from `(self, size)` as it is now, so
 //! a property that changed since the paint is already the new one, and one that panics unwinds out
 //! of the walk. A node whose paint panicked is asked for no effect, transform or clip: it is the
@@ -15,9 +16,11 @@
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Point, Rect};
+use flui_layer::TrackTime;
 
 use crate::input_regions::map_rect;
 use crate::storage::RenderNode;
+use crate::traits::PaintEffects;
 
 use super::PipelineOwner;
 use super::paint::painted_box;
@@ -70,12 +73,15 @@ struct Inherited {
     slot: usize,
     placement: PresentedPlacement,
     opacity: f64,
+    /// The time the walk reads tracks at.
+    at: TrackTime,
 }
 
 impl PipelineOwner {
     /// Every node the last paint drew, in paint order (a node before its descendants), with
-    /// the geometry and opacity the window shows it at (ADR-0321 §1). Empty before the root's
-    /// first layout.
+    /// the geometry and opacity the window shows it at (ADR-0321 §1), its motion tracks where
+    /// they stand at `at`: the tick the raster side shows, or [`TrackTime::REST`] for the place
+    /// everything comes to. Empty before the root's first layout.
     ///
     /// A node whose transform to the window is not finite, or whose corners reach the
     /// perspective horizon, is left out with its subtree: no non-finite geometry is published.
@@ -87,7 +93,7 @@ impl PipelineOwner {
     /// `describe_approximate_paint_clip`). Of these a node whose paint panicked is asked only the
     /// first two.
     #[must_use]
-    pub fn presented_nodes(&self) -> Vec<PresentedNode> {
+    pub fn presented_nodes(&self, at: TrackTime) -> Vec<PresentedNode> {
         let mut nodes = Vec::new();
         let Some(root) = self.root_id() else {
             return nodes;
@@ -100,6 +106,7 @@ impl PipelineOwner {
             slot: 0,
             placement,
             opacity: 1.0,
+            at,
         };
         self.collect_presented(root, inherited, &mut nodes);
         nodes
@@ -131,20 +138,20 @@ impl PipelineOwner {
         // offset its paint applies itself); its children reach theirs through
         // `apply_paint_transform` below. Its depth goes with the placement, which takes none.
         let mut content = inherited.placement.transform;
-        if !hole && let Some(own) = drawn_transform(node, size) {
+        let effects = if hole {
+            PaintEffects::NONE
+        } else {
+            node.paint_effects()
+        };
+        let tracked = effects.tracked_matrix(inherited.at);
+        if !hole && let Some(own) = tracked.or_else(|| drawn_transform(node, size)) {
             content *= own;
         }
         let own_box = painted_box(node).unwrap_or(Rect::from_origin_size(Point::ZERO, size));
         let Ok(rect) = map_rect(&content, own_box) else {
             return;
         };
-        let own_opacity = if hole {
-            None
-        } else {
-            node.paint_effects().opacity
-        };
-        let opacity =
-            inherited.opacity * own_opacity.map_or(1.0, |group| group.composite().shown_alpha());
+        let opacity = inherited.opacity * effects.shown_alpha(inherited.at);
         let visible = inherited
             .placement
             .clip
@@ -181,9 +188,13 @@ impl PipelineOwner {
             let Some(child) = self.render_tree.get(child_id) else {
                 continue;
             };
-            let Some(placement) =
-                self.child_placement((id, node), slot, (child_id, child), inherited.placement)
-            else {
+            let Some(placement) = self.child_placement(
+                (id, node),
+                slot,
+                (child_id, child),
+                inherited.placement,
+                tracked,
+            ) else {
                 continue;
             };
             self.collect_presented(
@@ -193,6 +204,7 @@ impl PipelineOwner {
                     slot,
                     placement,
                     opacity: opacity * scope_opacity,
+                    at: inherited.at,
                 },
                 out,
             );

@@ -23,7 +23,7 @@
 //! enclosing capture; no node is promoted to a boundary".
 //!
 //! **Which seam a tick takes matters, and it is not the setter one.** This type
-//! has no impact-returning setter at all: an animation tick runs through the
+//! has no setter of the alpha: an animation tick runs through the
 //! listener, and `recompute_alpha` pokes a [`LocalRenderInvalidationHandle`]
 //! directly. A plain alpha move updates the composited layer; crossing the
 //! layered threshold also asks for a paint; crossing alpha zero

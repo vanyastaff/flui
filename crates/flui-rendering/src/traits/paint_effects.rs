@@ -182,12 +182,26 @@ impl PaintEffects {
     /// [`Self::track`] comes to rest, since a coordinate query names no time (ADR-0439 §4). `None`
     /// without either.
     pub(crate) fn matrix_at_rest(&self) -> Option<Matrix4> {
-        let matrix = self.transform.map(|transform| *transform.matrix());
-        let Some(track) = &self.track else {
-            return matrix;
+        self.tracked_matrix(TrackTime::REST)
+            .or_else(|| self.transform.map(|transform| *transform.matrix()))
+    }
+
+    /// The matrix the node's content is drawn under at `at` while [`Self::track`] moves it;
+    /// `None` without a track.
+    pub(crate) fn tracked_matrix(&self, at: TrackTime) -> Option<Matrix4> {
+        let moved = self.track.as_ref()?.matrix_at(at);
+        Some(self.transform.map_or(moved, |base| moved * *base.matrix()))
+    }
+
+    /// The alpha the window shows the node's group at, at `at`: that of [`Self::fade`] then, or of
+    /// [`Self::opacity`].
+    pub(crate) fn shown_alpha(&self, at: TrackTime) -> f64 {
+        let group = match (&self.fade, self.opacity) {
+            (Some(fade), _) => PaintOpacity::new(fade.evaluate(at).value),
+            (None, Some(group)) => group,
+            (None, None) => return 1.0,
         };
-        let moved = track.matrix_at(TrackTime::REST);
-        Some(matrix.map_or(moved, |matrix| moved * matrix))
+        group.composite().shown_alpha()
     }
 }
 

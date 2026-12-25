@@ -405,7 +405,7 @@ fn a_paint_panic_fills_its_box_and_presents_the_frame() {
              across its own cross extent when it has one"
         );
         assert_eq!(run.paint_panics().len(), 1, "{axis:?}");
-        let shown = run.owner().presented_nodes();
+        let shown = run.owner().presented_nodes(flui_layer::TrackTime::REST);
         assert_eq!(
             shown.last().map(|node| (node.id, node.rect)),
             Some((run.id("sliver"), filled)),

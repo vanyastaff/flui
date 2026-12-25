@@ -26,6 +26,7 @@ use flui_protocol::{
 };
 
 use flui_foundation::RenderId;
+use flui_layer::TrackTime;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_view::__runtime::LeaseId;
 use rustc_hash::FxHashMap;
@@ -91,7 +92,7 @@ pub(super) fn inspect(
         InspectTarget::Render => {
             let taken = state.pipeline().inspect_render(query);
             let places = match taken {
-                Ok(_) => places_in(state.pipeline()),
+                Ok(_) => places_in(state.pipeline(), state.hit_time(None)),
                 Err(_) => Places::default(),
             };
             reading_from(taken, &places)
@@ -107,11 +108,11 @@ pub(super) fn inspect(
 /// Where the window shows each render object its last frame drew.
 type Places = FxHashMap<RenderId, InspectShown>;
 
-/// The places in the window `pipeline` draws. None while its layout is withdrawn, since a frame
+/// The places in the window `pipeline` draws, its motion tracks at `at`. None while its layout is withdrawn, since a frame
 /// that stopped part-way leaves places no window showed, and none when a paint hook of a render
 /// object panics: the tree is still answered, as it is when a description panics.
-fn places_in(pipeline: &PipelineCell) -> Places {
-    match catch(|| pipeline.try_with_layout(places_of)) {
+fn places_in(pipeline: &PipelineCell, at: TrackTime) -> Places {
+    match catch(|| pipeline.try_with_layout(|owner| places_of(owner, at))) {
         Ok(places) => places.unwrap_or_default(),
         Err(panic) => {
             tracing::warn!(
@@ -126,9 +127,9 @@ fn places_in(pipeline: &PipelineCell) -> Places {
 
 /// One walk over what the last paint drew, whatever part of the tree is asked for: a node's place
 /// in the paint order is known only from the whole.
-fn places_of(pipeline: &PipelineOwner) -> Places {
+fn places_of(pipeline: &PipelineOwner, at: TrackTime) -> Places {
     (0..)
-        .zip(pipeline.presented_nodes())
+        .zip(pipeline.presented_nodes(at))
         .map(|(order, node)| {
             let mut shown = InspectShown::new(rect_to_wire(node.rect), order);
             shown.visible = node.visible.map(rect_to_wire);

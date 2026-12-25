@@ -1107,7 +1107,7 @@ pub(crate) fn an_unsettled_parent_is_neither_hit_nor_published_until_it_settles(
     );
     assert!(
         !run.owner()
-            .presented_nodes()
+            .presented_nodes(flui_layer::TrackTime::REST)
             .iter()
             .any(|n| n.id == healthy),
         "precondition: paint skipped the unsettled parent"

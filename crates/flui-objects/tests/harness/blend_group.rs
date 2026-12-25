@@ -186,7 +186,7 @@ pub(super) fn harness_mask_shows_its_first_child_inside_its_box() {
     let moved = box_node(RenderTransform::new(Matrix4::translation(30.0, 0.0, 0.0))).child(child());
     let shape = box_node(RenderColoredBox::blue(40.0, 30.0)).label("shape");
     let run = mounted(mask().child(moved).child(shape));
-    let presented = run.owner().presented_nodes();
+    let presented = run.owner().presented_nodes(flui_layer::TrackTime::REST);
     let shown = |label: &str| {
         let id = run.id(label);
         let node = presented

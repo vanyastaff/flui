@@ -123,7 +123,7 @@ fn a_box_under_two_turns_is_answered_where_it_is_drawn() {
             case,
             "presented_placement",
         );
-        let nodes = owner.presented_nodes();
+        let nodes = owner.presented_nodes(flui_layer::TrackTime::REST);
         let node = nodes
             .iter()
             .find(|node| node.id == card)
