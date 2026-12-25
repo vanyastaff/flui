@@ -285,11 +285,46 @@ pub fn pointer_to(display: &str, x: i16, y: i16) {
         .expect("a round trip");
 }
 
+/// Waits until button 1 is down on `display`.
+pub fn wait_for_press(display: &str) {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask};
+    let (server, screen) = x11rb::rust_connection::RustConnection::connect(Some(display))
+        .expect("the X server answers");
+    let root = server.setup().roots[screen].root;
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let pointer = server
+            .query_pointer(root)
+            .expect("request")
+            .reply()
+            .expect("the pointer");
+        if pointer.mask.contains(KeyButMask::BUTTON1) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "no button went down");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// The one top-level window shown on `server`'s screen, which no window manager reparents: the
-/// app's.
+/// app's. Waited for, since the app answers before the server shows its window, which is mapped
+/// once its first frame is on the screen.
 pub fn app_window(server: &impl x11rb::connection::Connection, screen: usize) -> u32 {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        match shown_windows(server, screen)[..] {
+            [app] => return app,
+            [] if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            ref shown => panic!("one window shown on the server: {shown:?}"),
+        }
+    }
+}
+
+/// The top-level windows shown on `server`'s screen.
+fn shown_windows(server: &impl x11rb::connection::Connection, screen: usize) -> Vec<u32> {
     use x11rb::protocol::xproto::{ConnectionExt as _, MapState};
-    let shown: Vec<u32> = server
+    server
         .query_tree(server.setup().roots[screen].root)
         .expect("request")
         .reply()
@@ -303,11 +338,7 @@ pub fn app_window(server: &impl x11rb::connection::Connection, screen: usize) ->
                 .reply()
                 .is_ok_and(|attributes| attributes.map_state == MapState::VIEWABLE)
         })
-        .collect();
-    let [app] = shown[..] else {
-        panic!("one window shown on the server: {shown:?}");
-    };
-    app
+        .collect()
 }
 
 /// Gives the app's window on `display` the keyboard, as the window manager of a person's desktop
