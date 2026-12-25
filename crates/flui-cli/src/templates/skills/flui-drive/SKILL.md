@@ -61,8 +61,9 @@ application does and survives the application restarting.
    the background: then it stays until `flui drive session stop`.
 12. To turn what you did into a test, start that session with `--trace login.flui-trace --keep-text`,
    do it with `flui drive` commands (handles are fine), end it with `flui drive session stop`, and run
-   `flui drive trace codegen login.flui-trace -o tests/login.rs`. Each wait that held is an assertion,
-   so wait for what the act should show. `flui drive trace replay login.flui-trace` does it again in
+   `flui drive trace codegen login.flui-trace -o tests/login.rs`: a scenario of `flui::testing`, which
+   starts the application, or with `--root <function that answers its view>` runs in memory. Each wait
+   that held is an assertion, so wait for what the act should show. `flui drive trace replay login.flui-trace` does it again in
    a freshly started application and says where the answers differ. When a run failed,
    `flui drive trace show login.flui-trace` lists its steps and marks what failed, and `--step 6` shows
    the elements before that step and what it changed. A server started with

@@ -486,8 +486,18 @@ the lines of those it changed, with a `-` before what was and a `+` before what 
 that keeps captures has a picture of the window for each, and `--step` says in which file. `--json`
 gives both as one event.
 
-The test is written against `flui-driver` (a dev-dependency) and starts the
-package's own binary, unless `--launch` gives another expression. An element that
+The test is a scenario of `flui::testing`, the form a widget's own test has:
+
+```rust
+fn login<C: Connection>(t: &mut Tester<C>) {
+    t.tap(&find::button("Sign in"));
+    t.expect(&Find::from_locator(…), matcher::exists());
+}
+```
+
+It runs on the package's own binary, which it starts through `flui-driver`, unless `--launch` gives
+another expression. With `--root shop::app`, a function that answers the application's view, it runs in
+memory, with no window and no waiting for real time. An element that
 was named by its handle is found by what tells it from the others in the window:
 its identifier, its role and name, or those of what it stands in, such as the
 "Delete" of the list item with "Alice" in it. A wait that held is an assertion. A

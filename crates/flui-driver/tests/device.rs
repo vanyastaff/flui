@@ -8,10 +8,11 @@
 
 use std::time::Duration;
 
+use flui_driver::protocol::client::CallError;
 use flui_driver::protocol::error::ErrorCode;
 use flui_driver::protocol::method::{self, Method};
 use flui_driver::testing::{Reply, ScriptedAgent};
-use flui_driver::{Driver, Launch};
+use flui_driver::{Driver, Launch, call_by_name};
 use flui_testing::scenario::matcher::{checked, name, value};
 use flui_testing::scenario::{Connection, TestError, Tester, WindowSpec, find};
 use serde_json::json;
@@ -48,6 +49,56 @@ fn a_press_on_the_pad_counts<C: Connection>(t: &mut Tester<C>) {
     t.expect(&find::id("pad"), name("Pad: 1"));
 }
 
+/// A command is sent by its name over any connection: what a generated test does where the tester has no
+/// verb. What is not of the window the connection drives is refused, and nothing is sent.
+fn a_command_is_sent_by_its_name<C: Connection>(t: &mut Tester<C>) {
+    let window = t.window();
+    let like = json!({ "target": { "locator": { "identifier": "like" } } });
+    let answer = call_by_name(t.connection_mut(), "element.tap", like).expect("a tap");
+    assert_ne!(answer["effect"]["kind"], "declined", "{answer}");
+    t.expect(&find::id("likes"), name("Likes: 1"));
+
+    let typed = json!({ "sources": [{ "type": "text", "text": "good" }] });
+    t.press_keys_on(&find::id("comment"), &["End"]);
+    let params = json!({ "window": window, "actions": typed });
+    let answer = call_by_name(t.connection_mut(), "input.perform_actions", params).expect("typing");
+    assert!(answer["via"].is_string(), "{answer}");
+    t.expect(&find::id("comment"), value("good"));
+
+    let refused = [
+        ("session.close", json!({}), "is not a method of a window"),
+        (
+            "element.tap",
+            json!({ "target": 1 }),
+            "not those of `element.tap`",
+        ),
+        (
+            "input.perform_actions",
+            json!({ "window": "w999", "actions": typed }),
+            "the call names window w999",
+        ),
+        (
+            "input.perform_actions",
+            json!({ "window": window, "actions": typed, "via": { "prefer": "os" } }),
+            "the connection chooses the path",
+        ),
+        (
+            "input.perform_actions",
+            json!({ "window": window, "actions": typed, "snapshot": "full" }),
+            "the connection chooses the path",
+        ),
+    ];
+    for (method, params, why) in refused {
+        let error = call_by_name(t.connection_mut(), method, params).expect_err(why);
+        let CallError::Failed(error) = error else {
+            panic!("{method} is refused for what it is asked: {error:?}");
+        };
+        assert_eq!(error.code, ErrorCode::InvalidArgument, "{error:?}");
+        assert!(error.message.contains(why), "{error:?}");
+    }
+    t.expect(&find::id("comment"), value("good"));
+}
+
 flui_testing::scenarios! {
     root: controls,
     window: WINDOW,
@@ -56,6 +107,7 @@ flui_testing::scenarios! {
         a_tap_turns_the_subscription_on,
         typed_text_reaches_the_comment,
         a_press_on_the_pad_counts,
+        a_command_is_sent_by_its_name,
     ]
 }
 

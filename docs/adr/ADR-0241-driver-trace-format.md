@@ -132,8 +132,12 @@ versioned header (ADR-0215 §3).
      trace is.
 
 7. Codegen emits a Rust test that claims what the trace shows and nothing more.
+   - The test is a scenario of the testing kit (ADR-0400 §1), `fn name<C: Connection>(t: &mut Tester<C>)`,
+     run in the app a `Launch` starts, or in the test's own process on the view a function answers. What
+     the `Tester` has no verb for is sent as recorded, by its name. A command that is not done to a window
+     and an input that asks for a path have no place in a scenario, and are comments.
    - A command that succeeded and a check that held become statements. A check is asserted: a wait
-     by the `expect` that sends it or by its recorded condition and its end, a wait for the app to
+     by the matcher that asks the same or by its recorded condition and its end, a wait for the app to
      settle or for frames by its end, an accessibility audit by its verdict. Any other call that
      repeats (ADR-0421 §4) is left out, since the test reads what it asserts, and so is the reading of
      the tree an act was asked for with (`snapshot`).

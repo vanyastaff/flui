@@ -726,8 +726,8 @@ Text is redacted unless `keep_text` is set, and the captures that show it are le
   recordings and subscriptions) are paired by first appearance. It answers a divergence report
   (first divergent seq, expected against actual); captures and events are not compared
   (ADR-0241 §6).
-- `trace::codegen(trace)` emits a Rust test using the API above: locators become `Locator`
-  builders, an element named by handle becomes the locator the trace holds beside it (ADR-0497),
+- `trace::codegen(trace)` emits a Rust test, a scenario over `flui_testing`'s `Tester`: locators become
+  `find` calls, an element named by handle becomes the locator the trace holds beside it (ADR-0497),
   checks become assertions, and what cannot be written, a capture among it, is a marked
   comment (ADR-0241 §7).
 

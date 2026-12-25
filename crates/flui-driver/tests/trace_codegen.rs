@@ -186,7 +186,7 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
         "{marked}"
     );
     assert!(
-        marked.contains("needs `flui-driver` and `serde_json`"),
+        marked.contains("`flui` with its feature `testing`, `flui-driver`, `serde_json`."),
         "{marked}"
     );
     assert!(
@@ -300,7 +300,7 @@ fn codegen_writes_no_statement_the_trace_does_not_bear_out() {
     let test = once("wait.until", sent, json!({ "end": "idle" }));
     assert_eq!(code(&test), NOTHING, "{test}");
     assert!(
-        !test.contains("it would be") && !test.contains("needs `flui-driver` and `serde_json`"),
+        !test.contains("it would be") && !test.contains("`serde_json`"),
         "a statement of several lines is not quoted: {test}"
     );
 }

@@ -152,9 +152,9 @@ fn what_a_model_does_is_written_as_a_test() {
 
     let options = CodegenOptions::new("it_buys", "Launch::headless(|| Shop)");
     let test = codegen(&trace, &options).expect("a test");
-    let body = "    driver.main_window()?.locate(Locator::role(Role::Button).name(\"Buy\")).tap()?;
-    expect(driver.main_window()?.locate(Locator::named(\"Saved\"))).to_appear()?;
-    Ok(())
+    let body = "    t.tap(&find::button(\"Buy\"));
+    t.expect(&find::text(\"Saved\").all(), matcher::exists());
+}
 ";
     assert!(test.contains(body), "{test}");
     assert!(!test.contains("not generated"), "{test}");

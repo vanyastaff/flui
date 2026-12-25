@@ -166,11 +166,26 @@ fn a_session_becomes_a_test_that_finds_what_was_named_by_handle() {
     let written = project.ended(&[&codegen[..], &headless].concat());
     let test = said(&written.stdout);
     assert!(written.status.success(), "{}", said(&written.stderr));
-    let body = "fn it_buys() -> flui_driver::Result<()> {
-    let mut driver = Driver::launch(Launch::headless(|| Shop))?;
-    driver.main_window()?.locate(Locator::role(Role::Button).name(\"Buy\")).tap()?;
+    let scenario = "fn it_buys<C: Connection>(t: &mut Tester<C>) {
+    t.tap(&find::button(\"Buy\"));
 ";
-    assert!(test.contains(body), "{test}");
+    assert!(test.contains(scenario), "{test}");
+    assert!(
+        test.contains("Driver::launch(Launch::headless(|| Shop))"),
+        "{test}"
+    );
+
+    let in_memory = ["--name", "it_buys", "--root", "shop::app"];
+    let written = succeeded(project.drive(&[&codegen[..], &in_memory].concat()));
+    let test = said(&written.stdout);
+    assert!(test.contains(scenario), "{test}");
+    assert!(
+        test.contains("flui::testing::scenarios! {\n    root: shop::app,"),
+        "{test}"
+    );
+    assert!(!test.contains("Driver"), "nothing is started: {test}");
+    let both = [&codegen[..], &in_memory, &headless[2..]].concat();
+    refused(&project.ended(&both), 2);
 
     let nowhere = refused(&project.ended(&codegen), 2);
     assert!(
@@ -187,9 +202,8 @@ fn a_session_becomes_a_test_that_finds_what_was_named_by_handle() {
     assert_eq!(event["file"], "buy.rs", "{event}");
     let file = project.dir.path().join("buy.rs");
     let test = std::fs::read_to_string(&file).expect("the test");
-    let starts = "fn buy_now() -> flui_driver::Result<()> {
-    let mut driver = Driver::launch(Launch::executable(env!(\"CARGO_BIN_EXE_shop\")))?;
-";
+    let starts = "fn buy_now_in_the_app() {
+    let app = Driver::launch(Launch::executable(env!(\"CARGO_BIN_EXE_shop\")))";
     assert!(test.contains(starts), "{test}");
 
     std::fs::write(&file, "edited").expect("an edit");
@@ -426,8 +440,8 @@ fn what_a_model_did_through_the_server_becomes_a_test() {
     let launch = ["--launch", "Launch::headless(|| Shop)"];
     let written = project.ended(&[&["trace", "codegen", trace], &launch[..]].concat());
     let test = said(&written.stdout);
-    let body = "    driver.main_window()?.locate(Locator::role(Role::Button).name(\"Buy\")).tap()?;
-    expect(driver.main_window()?.locate(Locator::named(\"Saved\"))).to_appear()?;
+    let body = "    t.tap(&find::button(\"Buy\"));
+    t.expect(&find::text(\"Saved\"), matcher::exists());
 ";
     assert!(test.contains(body), "{test}{}", said(&written.stderr));
 
