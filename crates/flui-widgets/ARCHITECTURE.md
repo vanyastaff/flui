@@ -3760,8 +3760,9 @@ An edit builds every page it adds first, then commits the entries, then
 brings each navigator to what they say it shows (`src/router/placement.rs`):
 user code that panics while a page is built (a route's `Clone`, `to_path` or
 label) leaves the stack and the pages as they were, though the popups `replace`
-and `go` pop first are gone. A sync of an
-`Outlet`'s navigator that such a panic cuts short is ended by the next push or
+and `go` pop first are gone. A sync of the outer navigator or of an
+`Outlet`'s that user code (a page's, or a scope of one that leaves) cuts short
+by a panic is ended by the next push or
 pop. The pages shared
 from the bottom stay, one added on top is pushed, a replaced top page is
 replaced, pages above the shared part pop, and any other change replaces the
