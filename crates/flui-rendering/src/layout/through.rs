@@ -5,11 +5,10 @@ use std::any::TypeId;
 use flui_foundation::Single;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_interaction::events::PointerKind;
-use flui_interaction::pointer::HitMetadata;
 use flui_painting::paint::Clip;
 use flui_semantics::SemanticsConfiguration;
 
-use super::{Boundary, Hit, Line, Mounted, Render, Shown, Through};
+use super::{Boundary, Hit, Line, Mounted, Render, Shown, Targets, Through};
 use crate::RenderResult;
 use crate::constraints::{BoxConstraints, SliverGeometry};
 use crate::context::proxy_queries::{
@@ -30,6 +29,15 @@ use crate::traits::{HitTestOutcome, PaintClip, PaintEffects, RenderObject, TextB
 impl<T: Render> Mounted<T> {
     const fn shown(&self, size: Size) -> Shown<'_, T> {
         Shown::new(self.configuration(), size)
+    }
+
+    /// The size of a box without a child.
+    fn size_alone(constraints: BoxConstraints) -> Size {
+        if T::HOOKS.fills_without_child {
+            constraints.biggest()
+        } else {
+            constraints.smallest()
+        }
     }
 
     /// The clip that cuts the node now; `None` without the hook, and at [`Clip::None`].
@@ -56,12 +64,15 @@ impl<T: Render> Mounted<T> {
     ) -> HitTestOutcome {
         let hit = self.hit();
         if hit.asks_child && hit_child() {
-            return HitTestOutcome::from_hit(true);
+            return HitTestOutcome::new(true, !hit.lets_through);
         }
         if !hit_self() {
             return HitTestOutcome::miss();
         }
-        HitTestOutcome::new(hit.own.registers_self(), hit.own.blocks_below())
+        HitTestOutcome::new(
+            hit.own.registers_self(),
+            hit.own.blocks_below() && !hit.lets_through,
+        )
     }
 }
 
@@ -121,10 +132,10 @@ macro_rules! answers_of_both_protocols {
             self.hit().is_barrier()
         }
 
-        fn metadata(&self) -> Option<HitMetadata> {
+        fn targets(&self) -> Targets {
             T::HOOKS
                 .targets
-                .and_then(|targets| targets(self.configuration()).metadata)
+                .map_or(Targets::NONE, |targets| targets(self.configuration()))
         }
 
         fn reports_input_regions(&self) -> bool {
@@ -134,6 +145,12 @@ macro_rules! answers_of_both_protocols {
         fn describe_input_regions(&self, size: Size, regions: &mut InputRegionSink) {
             if let Some(adds_regions) = T::HOOKS.adds_regions {
                 adds_regions(&self.shown(size), regions);
+            }
+            if T::HOOKS
+                .claims_presses
+                .is_some_and(|claims_presses| claims_presses(self.configuration()))
+            {
+                regions.claim_presses();
             }
             if T::HOOKS
                 .passes_presses
@@ -173,7 +190,7 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
         let mut ctx = BoxLayoutContext::<Single, BoxParentData>::from_erased(ctx);
         let constraints = *ctx.constraints();
         if ctx.child_count() == 0 {
-            return Ok(constraints.smallest());
+            return Ok(Self::size_alone(constraints));
         }
         // A child nobody positions stands at the origin.
         ctx.layout_child(0, constraints)
@@ -254,6 +271,9 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
         constraints: BoxConstraints,
         ctx: &mut BoxDryLayoutContext<'_>,
     ) -> RenderResult<Size> {
+        if ctx.child_count() == 0 {
+            return Ok(Self::size_alone(constraints));
+        }
         forward_dry_layout(constraints, ctx)
     }
 

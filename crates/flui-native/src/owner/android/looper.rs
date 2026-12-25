@@ -1098,7 +1098,7 @@ impl host::Loop for AndroidLoop {
                                 w.request_insets();
                                 // The request rode on the window that is gone. The
                                 // host sends its demand again on
-                                // `PrimarySurfaceRestored` as well: this one covers
+                                // `SurfaceRestored` as well: this one covers
                                 // a window that is replaced without the host
                                 // noticing, that one covers hosts whose windows
                                 // do not remember. Sending twice is idempotent.

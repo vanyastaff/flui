@@ -33,17 +33,22 @@ pub(super) struct ThreadLink {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ThreadLink {
-    /// The wait for `address`'s slot to come down, when a raster thread
-    /// holds it.
-    pub(super) fn detach_wait(&self, address: PresentationAddress) -> Option<DetachWait> {
+    /// The wait for the thread to let go of `leaving` of `address`'s window, when a
+    /// raster thread holds it.
+    pub(super) fn wait_for(
+        &self,
+        address: PresentationAddress,
+        leaving: Leaving,
+    ) -> Option<SlotWait> {
         let (handle, sender, redraws) = self.thread.as_ref()?;
         let (slot, target) = self.slots.get(&address)?;
-        Some(DetachWait {
+        Some(SlotWait {
             handle: handle.upgrade()?,
             sender: sender.clone(),
             slot: *slot,
             redraws: redraws.clone(),
             target: Arc::clone(target),
+            leaving,
         })
     }
 
@@ -59,10 +64,21 @@ impl ThreadLink {
     }
 }
 
-/// A window's detach a raster thread has to answer before the window's
-/// surface is given back.
+/// What a raster thread is to let go of.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) struct DetachWait {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Leaving {
+    /// The window's slot, which closes.
+    Slot,
+    /// The window's surface, which the platform takes back; the slot stays for another.
+    Surface,
+}
+
+/// What a raster thread has to let go of before the window's surface is
+/// given back.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct SlotWait {
+    pub(super) leaving: Leaving,
     pub(super) handle: Rc<flui_engine::ExecutorHandle>,
     pub(super) sender: RasterSender,
     pub(super) slot: SlotId,
@@ -75,19 +91,21 @@ pub(super) struct DetachWait {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl DetachWait {
-    /// Wait until the thread took the slot down, as long as it gets something
-    /// done every [`flui_engine::executor::WEDGED_AFTER`]; answers whether it
+impl SlotWait {
+    /// Wait until the thread took the slot down, or let go of its surface, as long as it
+    /// gets something done every [`flui_engine::executor::WEDGED_AFTER`]; answers whether it
     /// did. A thread that does not dies: the window's native window is kept past its
     /// close and the target is leaked, and every window still attached is
     /// asked for a frame, whose wake quarantines it (ADR-0305 §9). A panic of
     /// the host's keep, the log's subscriber or a window's redraw requester
     /// is held in `caught`, and the target is leaked after any of them.
     pub(super) fn wait(self, caught: &mut FirstPanic) -> bool {
-        match self
-            .handle
-            .detach(&self.sender, self.slot, flui_engine::executor::WEDGED_AFTER)
-        {
+        let bound = flui_engine::executor::WEDGED_AFTER;
+        let let_go = match self.leaving {
+            Leaving::Slot => self.handle.detach(&self.sender, self.slot, bound),
+            Leaving::Surface => self.handle.release(&self.sender, self.slot, bound),
+        };
+        match let_go {
             Ok(()) => true,
             Err(failure) => {
                 // First, before any code that is not the host's: the native
@@ -95,7 +113,7 @@ impl DetachWait {
                 // the close.
                 let _kept = caught.contain(|| self.target.keep_past_close());
                 let _logged = caught.contain(|| {
-                    tracing::error!(%failure, "raster host: the raster thread did not take a window's slot down");
+                    tracing::error!(%failure, leaving = ?self.leaving, "raster host: the raster thread did not let go of a window");
                 });
                 let _woken = caught.contain(|| self.redraws.wake());
                 // The target lives until the process exits, so the handles

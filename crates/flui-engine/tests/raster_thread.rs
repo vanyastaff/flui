@@ -17,6 +17,7 @@ use flui_engine::{
         ExecutorFailure, ExecutorHealth, FrameOutcome, FrameStatus, RasterCommand, RasterSendError,
         SendOutcome, SlotChange, SlotConfig, SlotId, SlotPhase, SlotTarget, WEDGED_AFTER,
     },
+    surface::SurfaceState,
     testing::{ScriptedAnswer, ScriptedSlots, SlotCall},
 };
 use flui_foundation::{
@@ -922,6 +923,77 @@ fn the_owner_waits_for_the_threads_answer_to_an_attach() {
         );
         release.join().expect("the release thread ends");
     }
+}
+
+/// A window's surface goes back to the platform once the thread let go of it: the owner's
+/// wait outlasts a frame the thread is in the middle of, whether the owner sent the release
+/// itself or leaves it to the wait, and the slot takes another surface afterwards. A
+/// thread that does not get on is given up at the deadline, as for a detach.
+///
+/// Red-check: answer `ExecutorHandle::release` once the record reads `Released`, and the wait
+/// for a release already sent ends with the frame still in the thread's hands.
+#[test]
+fn the_owner_waits_for_the_thread_to_let_go_of_a_surface() {
+    for sent_before in [false, true] {
+        let thread = spawn();
+        let at = attach(&thread.sender);
+        let held = thread.backend.hold_next_render();
+        thread
+            .sender
+            .send(frame(at, 1))
+            .expect("the frame is accepted");
+        assert!(held.has_begun_within(PATIENCE), "the thread renders");
+        if sent_before {
+            thread
+                .sender
+                .send(RasterCommand::Release { slot: at.slot })
+                .expect("the release is accepted");
+        }
+        let let_go = Arc::new(AtomicBool::new(false));
+        let ending = Arc::clone(&let_go);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            ending.store(true, Ordering::SeqCst);
+            held.release();
+        });
+        assert_eq!(
+            thread.handle.release(&thread.sender, at.slot, WEDGED_AFTER),
+            Ok(())
+        );
+        assert!(
+            let_go.load(Ordering::SeqCst),
+            "the wait ended inside the frame; sent before: {sent_before}"
+        );
+        let record = thread.sender.slot_status(at.slot).expect("held");
+        assert_eq!(record.phase, SlotPhase::Attached);
+        assert_eq!(record.surface.state, SurfaceState::Released);
+        assert_eq!(record.pending_releases, 0);
+        assert_eq!(record.in_flight, 0, "the frame settled before the release");
+        release.join().expect("the releasing thread ends");
+        // Nothing is left to let go of: no wait, and no second release.
+        assert_eq!(
+            thread
+                .handle
+                .release(&thread.sender, at.slot, Duration::ZERO),
+            Ok(())
+        );
+    }
+
+    let thread = spawn();
+    let at = attach(&thread.sender);
+    let held = thread.backend.hold_next_render();
+    thread
+        .sender
+        .send(frame(at, 1))
+        .expect("the frame is accepted");
+    assert!(held.has_begun_within(PATIENCE), "the thread renders");
+    let waited = Duration::from_millis(50);
+    assert_eq!(
+        thread.handle.release(&thread.sender, at.slot, waited),
+        Err(ExecutorFailure::Wedged { waited })
+    );
+    assert_eq!(thread.handle.health(), ExecutorHealth::Died);
+    held.release();
 }
 
 /// The owner waits until its window's frames are settled, for as long as it says

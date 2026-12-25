@@ -208,7 +208,7 @@ impl ParagraphLayout {
                 || {
                     // Nothing follows the break: the caret is on the last line, or
                     // past it on the one left out of the paragraph.
-                    let whole = self.kept() == self.layout().len();
+                    let whole = self.keeps_every_line();
                     let next = lines.len() - usize::from(whole);
                     (lines.get(next).map_or(0.0, |line| line.start), next)
                 },
@@ -518,7 +518,7 @@ impl ParagraphLayout {
             .shown_lines()
             .enumerate()
             .map(|(number, shown)| {
-                let hang = if self.shaping.layout.is_rtl() {
+                let hang = if self.shaping.is_rtl() {
                     shown.hang
                 } else {
                     0.0
@@ -626,7 +626,11 @@ mod tests {
                 })
                 .expect("valid fixture shapes");
             let mut marked = BTreeSet::new();
-            for line in paragraph.layout().lines() {
+            for line in paragraph
+                .parley_lines()
+                .expect("a layout holds the text")
+                .lines()
+            {
                 for run in line.runs() {
                     for cluster in run.clusters() {
                         if cluster.is_word_boundary() {

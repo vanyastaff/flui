@@ -185,10 +185,10 @@ impl WindowFixture for WaylandFixture {
             metrics,
             focused: has(ACTIVATED),
             active: has(ACTIVATED),
-            // A toplevel is shown until it closes; whether the compositor
+            // A toplevel is shown while it is one; whether the compositor
             // draws it is its occlusion. A window it has not shown yet is on
             // no output and waits for its first frame unoccluded.
-            visible: true,
+            visible: report.toplevel,
             occluded: Some(
                 report.configures == 0
                     || has(SUSPENDED)
@@ -479,6 +479,43 @@ fn a_window_opens_where_the_last_run_left_it() {
         let state = next.window.state();
         assert_eq!(state.mode, Normal);
         Place::of(&next.platform, &state).assert_same(&was, "in normal mode");
+    }
+}
+
+/// A compositor takes a window that hides off every output, and maps it again
+/// as it is shown, with the content size and the title it had: it takes the
+/// surface's second role, and its frames. Sway says of no output that the hidden
+/// surface left it, so what it is on is asked of a shown window alone.
+#[test]
+fn a_hidden_window_leaves_the_screen_and_comes_back() {
+    let Some(platform) = platform("a_hidden_window_leaves_the_screen_and_comes_back") else {
+        return;
+    };
+    let mut fixture = WaylandFixture::open(platform, "hidden and shown");
+    let on_screen = |fixture: &WaylandFixture| {
+        let report = compositor_report(fixture.window.as_ref()).expect("a Wayland window");
+        report.shown && !report.outputs.is_empty()
+    };
+    let before = fixture.window.state();
+    for round in 0..3 {
+        assert!(on_screen(&fixture), "round {round}: shown");
+        for (command, shown) in [(WindowCommand::Hide, false), (WindowCommand::Show, true)] {
+            fixture.window.admit_and_apply(command).expect("admitted");
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while on_screen(&fixture) != shown {
+                assert!(
+                    Instant::now() < deadline,
+                    "round {round}: the window is on a screen: {}",
+                    !shown
+                );
+                fixture.settle();
+            }
+        }
+        let after = fixture.window.state();
+        assert_eq!(
+            (&after.title, after.content_size, after.mode),
+            (&before.title, before.content_size, before.mode)
+        );
     }
 }
 

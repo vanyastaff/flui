@@ -5,25 +5,30 @@
 
 use std::sync::Arc;
 
-use flui_foundation::geometry::{EdgeInsets, Offset, Rect};
-use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
+use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size};
+use flui_interaction::events::CursorIcon;
+use flui_interaction::pointer::{
+    CursorRequest, HitMetadata, HitTestBehavior, InteractionLane, MouseRegionCallbacks,
+    MouseRegionTarget, PathClipTarget, PointerTarget, ShaderMaskTarget,
+};
 use flui_layer::{BackdropGroupKey, LayerLink, LeaderClip};
 use flui_objects::{
-    DecorationPosition, HitShape, RSuperellipseClip, RectClip, RenderAbsorbPointer,
-    RenderAnnotatedRegion, RenderBackdropFilter, RenderClipOval, RenderClipRRect,
-    RenderClipRSuperellipse, RenderClipRect, RenderColorFiltered, RenderContentShape,
-    RenderDecoratedBox, RenderExcludeSemantics, RenderFollowerLayer, RenderHitSlop,
-    RenderIgnoreBaseline, RenderIgnorePointer, RenderImageFiltered, RenderIndexedSemantics,
-    RenderInputRegion, RenderLeaderLayer, RenderMergeSemantics, RenderMetadata, RenderPaintAnchor,
+    ClipSourceToken, DecorationPosition, HitShape, OvalClip, PathClip, RRectClip,
+    RSuperellipseClip, RectClip, RenderAbsorbPointer, RenderAnnotatedRegion, RenderBackdropFilter,
+    RenderClipOval, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse, RenderClipRect,
+    RenderColorFiltered, RenderContentShape, RenderDecoratedBox, RenderExcludeSemantics,
+    RenderFollowerLayer, RenderHitSlop, RenderIgnoreBaseline, RenderIgnorePointer,
+    RenderImageFiltered, RenderIndexedSemantics, RenderInputRegion, RenderLeaderLayer,
+    RenderListener, RenderMergeSemantics, RenderMetadata, RenderMouseRegion, RenderPaintAnchor,
     RenderPressPassThrough, RenderRepaintBoundary, RenderShaderMask,
     RenderSliverSemanticsAnnotations, RenderTapRegionScope, RenderVisibility,
 };
 use flui_painting::Alignment;
-use flui_painting::paint::{BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Shader};
+use flui_painting::paint::{BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Path, Shader};
 use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::input_regions::InputRegionKind;
-use flui_rendering::layout::{Mounted, Render};
+use flui_rendering::layout::{Mounted, Render, Targets};
 
 /// What going from `shown` to `next` asks for.
 fn change<T: Render>(shown: T, mut next: T) -> Impact {
@@ -67,6 +72,41 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
         }};
     }
 
+    let lane = InteractionLane::try_new().expect("interaction lane");
+    let owner = lane.dispatch_handle();
+    let registered = "the lane is entered";
+    let outline = |size: Size| Path::rectangle(Rect::from_origin_size(Point::ZERO, size));
+    let (
+        path_target,
+        other_path_target,
+        mask_target,
+        other_mask_target,
+        pointer_target,
+        mouse_target,
+    ) = lane.enter(|| {
+        (
+            owner.register_path_clipper(outline).expect(registered),
+            owner.register_path_clipper(outline).expect(registered),
+            owner
+                .register_shader_mask(|_| Shader::solid(Color::WHITE))
+                .expect(registered),
+            owner
+                .register_shader_mask(|_| Shader::solid(Color::WHITE))
+                .expect(registered),
+            owner.register_pointer(|_| {}).expect(registered),
+            owner
+                .register_mouse_region(MouseRegionCallbacks::default())
+                .expect(registered),
+        )
+    });
+    let (source, other_source) = (ClipSourceToken::fresh(), ClipSourceToken::fresh());
+    let path = |(target, source): (&PathClipTarget, &ClipSourceToken)| {
+        RenderClipPath::of(
+            PathClip::new(target.clone()).with_source(source.clone()),
+            Clip::AntiAlias,
+        )
+    };
+
     let (first, second) = (LayerLink::new(), LayerLink::new());
     let follower = || RenderFollowerLayer::new(first);
     let (blurred, group) = (
@@ -79,7 +119,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let (seven, other_seven) = (Arc::new(7), Arc::new(7));
     let annotated = |value: &Arc<u32>| RenderAnnotatedRegion::new(Arc::clone(value));
 
-    let table: [(&str, [Impact; 4], Impact); 39] = [
+    let table: [(&str, [Impact; 4], Impact); 49] = [
         (
             "RenderAbsorbPointer",
             marks!(RenderAbsorbPointer::new, false, true),
@@ -302,6 +342,40 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
             Impact::COMPOSITED_LAYER_UPDATE | SEM,
         ),
         (
+            "RenderClipRRect.shape",
+            marks!(
+                |radius| RenderClipRRect::of(
+                    RRectClip(BorderRadius::circular(radius)),
+                    Clip::AntiAlias
+                ),
+                1.0,
+                2.0
+            ),
+            Impact::COMPOSITED_LAYER_UPDATE | SEM,
+        ),
+        (
+            "RenderClipOval.shape",
+            marks!(
+                |width| RenderClipOval::of(
+                    OvalClip(Some(Rect::from_xywh(0.0, 0.0, width, 9.0))),
+                    Clip::AntiAlias
+                ),
+                1.0,
+                2.0
+            ),
+            Impact::COMPOSITED_LAYER_UPDATE | SEM,
+        ),
+        (
+            "RenderClipPath.shape, the function",
+            marks!(path, (&path_target, &source), (&other_path_target, &source)),
+            Impact::COMPOSITED_LAYER_UPDATE | SEM,
+        ),
+        (
+            "RenderClipPath.shape, the identity of its path",
+            marks!(path, (&path_target, &source), (&path_target, &other_source)),
+            Impact::COMPOSITED_LAYER_UPDATE | SEM,
+        ),
+        (
             "RenderClip.clip_behavior, both cut",
             marks!(RenderClipRRect::new, Clip::HardEdge, Clip::AntiAlias),
             Impact::COMPOSITED_LAYER_UPDATE,
@@ -319,6 +393,59 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
                 Color::BLACK
             ),
             PAINT,
+        ),
+        (
+            "RenderShaderMask.target",
+            marks!(
+                |target: &ShaderMaskTarget| RenderShaderMask::new(Shader::solid(Color::WHITE))
+                    .with_shader_target(target.clone()),
+                &mask_target,
+                &other_mask_target
+            ),
+            PAINT,
+        ),
+        (
+            "RenderListener.targets",
+            marks!(
+                |pointer: Option<&PointerTarget>| RenderListener::new(opaque)
+                    .with_targets(Targets::NONE.with_pointer(pointer.cloned())),
+                None,
+                Some(&pointer_target)
+            ),
+            NONE,
+        ),
+        (
+            "RenderListener.behavior",
+            marks!(RenderListener::new, defer, opaque),
+            NONE,
+        ),
+        (
+            "RenderListener.claims_presses",
+            marks!(
+                |claims| RenderListener::new(opaque).with_claims_presses(claims),
+                false,
+                true
+            ),
+            PAINT,
+        ),
+        (
+            "RenderMouseRegion.target",
+            marks!(
+                |target: Option<&MouseRegionTarget>| RenderMouseRegion::new()
+                    .with_target(target.cloned()),
+                None,
+                Some(&mouse_target)
+            ),
+            NONE,
+        ),
+        (
+            "RenderMouseRegion.cursor",
+            marks!(
+                |cursor| RenderMouseRegion::new().with_cursor(cursor),
+                CursorRequest::Defer,
+                CursorRequest::Show(CursorIcon::Pointer.into())
+            ),
+            NONE,
         ),
         (
             "RenderShaderMask.blend_mode",

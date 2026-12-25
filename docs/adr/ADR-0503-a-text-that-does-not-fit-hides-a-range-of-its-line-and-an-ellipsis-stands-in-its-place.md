@@ -53,7 +53,7 @@ width?
 
 ## Decision drivers
 
-- A width shapes nothing (ADR-0491). A column of cut labels is dragged at the cost of one of whole labels.
+- A width shapes nothing where a text may be cut (ADR-0491). A column of cut labels is dragged at the cost of one of whole labels.
 - One decision per cut. What a paragraph says of its size, its kept text and its glyphs comes from one place,
   whether its lines are placed or only counted.
 - The reader is told that there is more, and what is shown fills the place there is.

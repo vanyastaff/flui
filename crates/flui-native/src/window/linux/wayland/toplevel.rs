@@ -3,6 +3,7 @@
 mod dispatch;
 mod export;
 mod record;
+mod role;
 #[cfg(any(test, feature = "testing"))]
 mod said;
 mod surface;
@@ -26,21 +27,18 @@ use flui_platform::{
 use flui_platform::{PortalParent, PortalParentAnswer};
 use flui_semantics::platform::PlatformAccessibility;
 use wayland_client::{Connection, Proxy, QueueHandle};
-use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
 use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
-use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::{
-    self, ZxdgToplevelDecorationV1,
-};
+use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1;
 use wayland_protocols::xdg::foreign::zv2::client::zxdg_exporter_v2::ZxdgExporterV2;
-use wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface;
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 
 use web_time::Instant;
 
 use export::{Exports, PendingExport};
-use record::{Told, ToplevelRecord};
+use record::{Stage, Told, ToplevelRecord};
+use role::{RoleMaker, Roles, ShownToplevels};
 use surface::{PresentedTo, SurfaceHandle, WaylandDisplay, WaylandRedraw, WaylandSurface};
 
 use super::activation::{TokenPurpose, TokenRequest, token_requests};
@@ -63,12 +61,11 @@ use crate::owner::OpenWindowError;
 use crate::owner::frame_hold::FrameHold;
 use crate::owner::frame_timing::{frame_request_now, frame_request_of};
 use crate::owner::linux::PortalSlot;
-use crate::owner::linux::wayland::SUSPENSION_VERSION;
 use crate::owner::linux::wayland::activation::ActivationToken;
 use crate::owner::linux::wayland::{
-    DragWindow, LastInput, LiveOutputs, LoopWaker, LoopWindow, OutputFacts, PointerOffer,
-    PresentationTime, SeatInput, SeatWindow, ToplevelIcons, WaylandDisplays, WaylandDrag,
-    WaylandInput, WaylandLoop, WaylandState, WindowSeed, WindowTable,
+    DragWindow, LastInput, LiveOutputs, LoopWaker, LoopWindow, OutputFacts, OutputName,
+    PointerOffer, PresentationTime, SeatInput, SeatWindow, ToplevelIcons, WaylandDisplays,
+    WaylandDrag, WaylandInput, WaylandLoop, WaylandState, WindowSeed, WindowTable,
 };
 use crate::owner::window_delivery::{Publication, WindowDelivery};
 use crate::text::WindowTextInput;
@@ -79,35 +76,6 @@ use crate::window::state::{
     MODE_ANSWER_LIMIT, ReportedFacts, SampledGeometry, WindowStateCell, not_carried_out,
     system_frame_or_none,
 };
-
-/// The role objects of a window, destroyed once its handler let go.
-struct Roles {
-    xdg_surface: XdgSurface,
-    toplevel: XdgToplevel,
-    viewport: Option<WpViewport>,
-    /// The frame's negotiation, where the compositor offers one.
-    decoration: Option<ZxdgToplevelDecorationV1>,
-    /// The fractional scale's reports, where the compositor gives them.
-    fractional_scale: Option<WpFractionalScaleV1>,
-}
-
-impl Roles {
-    /// Destroy every object, the decoration before its toplevel (the
-    /// protocol's order).
-    fn destroy(self) {
-        if let Some(decoration) = self.decoration {
-            decoration.destroy();
-        }
-        if let Some(fractional_scale) = self.fractional_scale {
-            fractional_scale.destroy();
-        }
-        if let Some(viewport) = self.viewport {
-            viewport.destroy();
-        }
-        self.toplevel.destroy();
-        self.xdg_surface.destroy();
-    }
-}
 
 /// One window as its window-level positions are made for it
 /// (`host::Window::Ref`). No position of the Wayland table needs anything
@@ -133,6 +101,8 @@ struct Applied {
     /// The window asked for normal mode out of fullscreen, and leaves a
     /// maximized mode the compositor puts it back in.
     leaving_maximized: bool,
+    /// The icon the window was given; `None` for the desktop entry's.
+    icon: Option<WindowIcon>,
     /// The window last asked for a frame.
     decoration_requested: bool,
     /// The compositor answered that request.
@@ -188,6 +158,38 @@ impl Applied {
             .map_or(0.0, |frame| frame.header())
     }
 
+    /// Hold `toplevel` to the window's size limits: its constraints, or its own
+    /// size both ways where it is not resizable, each the content's plus the
+    /// title bar the window draws itself, as the limits bound the window
+    /// geometry.
+    fn send_limits(&self, toplevel: &XdgToplevel) {
+        let extent = |size: Option<Size<f64>>| {
+            size.map_or((0, 0), |size: Size<f64>| {
+                let height = protocol_extent(size.height);
+                (
+                    protocol_extent(size.width),
+                    if height > 0 {
+                        height.saturating_add(client_frame::rounded(self.limits_header))
+                    } else {
+                        height
+                    },
+                )
+            })
+        };
+        let constraints = self.constraints;
+        let (min, max) = if self.resizable {
+            (
+                extent(constraints.min.map(flui_platform::WindowExtent::get)),
+                extent(constraints.max.map(flui_platform::WindowExtent::get)),
+            )
+        } else {
+            let own = extent(Some(self.sizing.own_size(constraints)));
+            (own, own)
+        };
+        toplevel.set_min_size(min.0, min.1);
+        toplevel.set_max_size(max.0, max.1);
+    }
+
     /// The frame the window reports: the application's title bar where
     /// the window draws the margins around it, otherwise whether it has
     /// a frame at all.
@@ -209,7 +211,24 @@ pub struct WaylandWindow {
     state: Arc<WindowStateCell>,
     facets: WindowFacets,
     surface: Arc<SurfaceHandle>,
+    /// The window's role, while it is shown.
     roles: RefCell<Option<Roles>>,
+    /// What its role is made with, each time it is shown.
+    maker: RoleMaker,
+    /// The window it belongs to, whose toplevel is its parent.
+    owner: Option<WindowId>,
+    /// Whether the window is asked to be shown; its role follows at the
+    /// owner's turn ([`Self::settle_role`]).
+    visible: Cell<bool>,
+    /// The handler was told to let go of its swap chain, and has not been told
+    /// to make another.
+    surface_released: Cell<bool>,
+    /// The output it goes fullscreen on as it is next shown, if it is shown
+    /// fullscreen: where it was opened to be, or was as it hid. `None` leaves the
+    /// compositor to choose.
+    opens_on: Cell<Option<OutputName>>,
+    /// The windows it owns are to be named its own once it is mapped.
+    adopts: Cell<bool>,
     connection: Connection,
     queue: QueueHandle<WaylandState>,
     displays: Arc<dyn WaylandDisplays>,
@@ -262,8 +281,8 @@ pub struct WaylandWindow {
     /// Drag and drop, which the window joined as it opened.
     drag: Rc<dyn WaylandDrag>,
     applied: RefCell<Applied>,
-    /// Shared open toplevel map so `retire` removes this window's id.
-    toplevels: Rc<RefCell<rustc_hash::FxHashMap<WindowId, XdgToplevel>>>,
+    /// The host's shown windows, this one among them while it has its role.
+    toplevels: ShownToplevels,
     closed: Cell<bool>,
     /// Whether the accessibility bridge was last told the window is the
     /// active one.
@@ -302,14 +321,15 @@ struct Sample<'a> {
     pointer: PointerOffer,
     /// What the window holds of the pointer, as the seats' input holds it.
     cursor_grab: CursorGrab,
-    /// The window's `xdg_toplevel` is version 6 or newer: the compositor
-    /// tells it when it suspends it.
+    /// The compositor's xdg-shell is version 6 or newer: it tells the window
+    /// when it suspends it.
     tells_suspension: bool,
     /// The compositor takes an icon of the window's own.
     takes_icon: bool,
     /// The compositor keeps a surface's outputs from idling.
     inhibits_idling: bool,
-    closed: bool,
+    /// The window is asked to be shown, and is open.
+    visible: bool,
     /// The compositor answered a frame callback of the window's: it
     /// mapped the window at least once.
     shown: bool,
@@ -373,9 +393,7 @@ impl Sample<'_> {
         crate::window::state::Sample::read(geometry, |state| {
             let state = state
                 .with_mode(mode)
-                // A toplevel has no hidden state of its own: it is shown
-                // until it closes.
-                .with_visible(!self.closed)
+                .with_visible(self.visible)
                 .with_title(Some(applied.title.clone()))
                 .with_constraints(applied.constraints)
                 .with_resizable(applied.resizable)
@@ -393,13 +411,15 @@ impl Sample<'_> {
                 // the compositor has not shown yet enters no output until it
                 // draws its first frame, so it is not occluded: it would
                 // otherwise never be given that frame.
-                occluded: Sight {
-                    configured: applied.configured,
-                    shown: self.shown,
-                    on_output: entered.is_some(),
-                    suspended: states.suspended,
-                }
-                .occluded(),
+                // A hidden window stands nowhere another could cover it.
+                occluded: self.visible
+                    && Sight {
+                        configured: applied.configured,
+                        shown: self.shown,
+                        on_output: entered.is_some(),
+                        suspended: states.suspended,
+                    }
+                    .occluded(),
                 hovered: self.hovered,
                 // xdg-shell has one `activated` state for both.
                 focus: flui_platform::WindowFocus::reported(states.activated, states.activated),
@@ -487,14 +507,7 @@ impl WaylandWindow {
         let surface = protocol
             .compositor
             .create_surface(&queue, Arc::clone(&record));
-        let xdg_surface = protocol
-            .wm_base
-            .get_xdg_surface(&surface, &queue, Arc::clone(&record));
-        let toplevel = xdg_surface.get_toplevel(&queue, Arc::clone(&record));
-        let viewport = protocol
-            .viewporter
-            .as_ref()
-            .map(|viewporter| viewporter.get_viewport(&surface, &queue, ()));
+
         // A title bar of the application's the window cannot take (it
         // draws no frame of its own) opens with the system's frame; one it
         // takes asks the compositor for none and keeps its own margins.
@@ -508,58 +521,19 @@ impl WaylandWindow {
             WindowFrame::AppTitleBar(bar) => Some(bar),
             _ => None,
         };
-        // Asked before the first commit, so the first configure says who
-        // draws the frame.
-        let decoration = protocol.decoration.as_ref().map(|manager| {
-            let decoration =
-                manager.get_toplevel_decoration(&toplevel, &queue, Arc::clone(&record));
-            decoration.set_mode(frame_mode(decorated_at_open));
-            decoration
-        });
-        let fractional_scale = protocol
-            .fractional_scale
-            .as_ref()
-            .map(|manager| manager.get_fractional_scale(&surface, &queue, Arc::clone(&record)));
-        // Before the first commit, so the shell matches the window to its
-        // desktop entry from its first configure.
-        toplevel.set_app_id(windows.class.name().to_owned());
-        toplevel.set_title(options.title.clone());
-        if let Some(parent) = options
-            .owner
-            .and_then(|owner_id| windows.toplevel_of(owner_id))
-        {
-            toplevel.set_parent(Some(&parent));
-        }
-        let registered_toplevel = toplevel.clone();
-        let size = clamp(content.get(), constraints);
-        match options.mode {
-            WindowMode::Maximized => toplevel.set_maximized(),
-            WindowMode::Fullscreen => {
-                let output = options
-                    .position
-                    .and_then(|position| owner.output_for_display(position.display()));
-                toplevel.set_fullscreen(output.as_ref());
-            }
-            // A client cannot open its window minimized: it is minimized
-            // once mapped, which needs a frame.
-            _ => {}
-        }
-        let roles = Roles {
-            xdg_surface,
-            toplevel,
-            viewport,
-            decoration,
-            fractional_scale,
-        };
-        // A compositor that offers no frames leaves the frame to the
-        // window from the start: its limits carry the title bar already.
+        let mut sizing = Sizing::new(clamp(content.get(), constraints));
+        // A client cannot open its window minimized: it is minimized once
+        // mapped, which needs a frame.
+        sizing.keep_mode(options.mode, constraints);
+        let size = sizing.content();
         let applied = Applied {
             title: options.title.clone(),
-            sizing: Sizing::new(size),
+            sizing,
             constraints,
             resizable: options.resizable,
             configured: false,
             leaving_maximized: false,
+            icon: options.icon.clone(),
             decoration_requested: decorated_at_open,
             app_title_bar,
             decoration_answered: false,
@@ -567,32 +541,6 @@ impl WaylandWindow {
             geometry: None,
             told: Told::default(),
         };
-        let applied = Applied {
-            limits_header: applied
-                .own_frame(
-                    applied.decoration(protocol.decoration.is_some(), frame_globals.is_some()),
-                    ToplevelStates {
-                        fullscreen: options.mode == WindowMode::Fullscreen,
-                        ..ToplevelStates::default()
-                    },
-                    protocol.viewporter.is_some(),
-                )
-                .map_or(0.0, |frame| frame.header()),
-            ..applied
-        };
-        send_limits(
-            &roles.toplevel,
-            size,
-            constraints,
-            options.resizable,
-            applied.limits_header,
-        );
-        if let Some(viewport) = &roles.viewport {
-            set_destination(viewport, size);
-        }
-        // The first commit carries no buffer: the compositor answers it
-        // with the first configure, which the window waits for.
-        surface.commit();
         let surface = Arc::new(SurfaceHandle(surface));
         let window = Rc::new(Self {
             id,
@@ -611,7 +559,15 @@ impl WaylandWindow {
             })),
             record,
             surface,
-            roles: RefCell::new(Some(roles)),
+            roles: RefCell::new(None),
+            maker: RoleMaker::of(&protocol),
+            owner: options.owner,
+            visible: Cell::new(options.visible),
+            surface_released: Cell::new(false),
+            opens_on: Cell::new(
+                (options.position).and_then(|at| owner.output_for_display(at.display())),
+            ),
+            adopts: Cell::new(false),
             connection: protocol.connection,
             queue,
             viewported: protocol.viewporter.is_some(),
@@ -638,7 +594,7 @@ impl WaylandWindow {
             input,
             drag,
             applied: RefCell::new(applied),
-            toplevels: Rc::clone(&windows.toplevels),
+            toplevels: windows.toplevels.clone(),
             closed: Cell::new(false),
             bridge_focus: Cell::new(false),
             cursor_scale: Cell::new(1.0),
@@ -646,6 +602,9 @@ impl WaylandWindow {
             #[cfg(any(test, feature = "testing"))]
             shm: protocol.shm,
         });
+        if options.visible {
+            window.give_role();
+        }
         window.facets.accessibility.title_changed(&options.title);
         // The input gives the window its capabilities before the handler
         // hears its snapshot, and its input from the compositor's first
@@ -665,21 +624,13 @@ impl WaylandWindow {
             text: Rc::clone(&window.facets.text).seat_text(),
         });
         // From here a failure retires the window like any other close.
-        windows
-            .toplevels
-            .borrow_mut()
-            .insert(id, registered_toplevel);
         if let Err(error) = owner.roundtrip() {
             window.release();
             return Err(error);
         }
         // The sizes the compositor wants came before the configure; the
         // window's first frame shows the icon with it.
-        if let Some(icon) = &options.icon
-            && let Err(error) = window.show_icon(Some(icon))
-        {
-            tracing::warn!(%error, "a Wayland window opens without its icon");
-        }
+        window.show_kept_icon();
         window.carry_out_protocol();
         // The window's first snapshot holds the first configure; the
         // handler hears nothing before its capability snapshot.
@@ -725,14 +676,10 @@ impl WaylandWindow {
             },
             pointer: self.input.pointer_offer(),
             cursor_grab: self.input.pointer_grab(self.id),
-            tells_suspension: self
-                .roles
-                .borrow()
-                .as_ref()
-                .is_some_and(|roles| roles.toplevel.version() >= SUSPENSION_VERSION),
+            tells_suspension: self.maker.tells_suspension(),
             takes_icon: self.icons.is_some(),
             inhibits_idling: self.idle_inhibit.is_some(),
-            closed: self.closed.get(),
+            visible: self.visible.get() && !self.closed.get(),
             shown: self.record.frame_shown.load(Ordering::Acquire),
         }
         .state()
@@ -761,7 +708,7 @@ impl WaylandWindow {
             tells_suspension: false,
             takes_icon: false,
             inhibits_idling: false,
-            closed: false,
+            visible: false,
             shown: false,
         }
         .output_and_scale()
@@ -775,7 +722,7 @@ impl WaylandWindow {
     /// the window draws none, a frame it drew is hidden. Returns whether
     /// the content surface needs a commit to show it. No handler runs.
     fn sync_frame(&self) -> bool {
-        if self.closed.get() {
+        if self.closed.get() || !self.has_role() {
             return false;
         }
         {
@@ -793,19 +740,14 @@ impl WaylandWindow {
         let Some(globals) = &self.frame_globals else {
             return false;
         };
-        let (frame, scale, title, resizable) = {
+        let (frame, scale, title) = {
             let applied = self.applied.borrow();
             let frame = applied.own_frame(
                 self.decoration(&applied),
                 applied.sizing.states(),
                 self.viewported,
             );
-            (
-                frame,
-                self.buffer_scale(&applied),
-                applied.title.clone(),
-                applied.resizable,
-            )
+            (frame, self.buffer_scale(&applied), applied.title.clone())
         };
         let mut committed = false;
         {
@@ -865,13 +807,7 @@ impl WaylandWindow {
         if limits_changed {
             let applied = self.applied.borrow();
             if let Some(roles) = self.roles.borrow().as_ref() {
-                send_limits(
-                    &roles.toplevel,
-                    applied.sizing.content(),
-                    applied.constraints,
-                    resizable,
-                    header,
-                );
+                applied.send_limits(&roles.toplevel);
             }
         }
         committed || geometry_changed || limits_changed
@@ -1095,9 +1031,12 @@ impl WaylandWindow {
         let mapped = {
             let applied = self.applied.borrow();
             applied.configured
-                && (!applied.told.outputs.is_empty()
+                && (applied.told.stage == Stage::Entered
                     || self.record.frame_shown.load(Ordering::Acquire))
         };
+        if mapped {
+            self.adopt_owned();
+        }
         let due = self.record.tokens.lock().take_due(mapped);
         if let Some(activation) = &self.activation {
             #[cfg(any(test, feature = "testing"))]
@@ -1259,6 +1198,10 @@ impl WaylandWindow {
     /// buffer: a commit that moved the surface without it would apply a
     /// size the compositor has no acknowledgement for.
     fn commit_without_frame(&self) {
+        // A hidden window is given all it is asked to be with its role.
+        if !self.has_role() {
+            return;
+        }
         let held = {
             let mut configure = self.record.configure_commit.lock();
             let held = self.viewported.then(|| configure.release()).flatten();
@@ -1310,13 +1253,7 @@ impl WaylandWindow {
     fn send_limits(&self) {
         let applied = self.applied.borrow();
         if let Some(roles) = self.roles.borrow().as_ref() {
-            send_limits(
-                &roles.toplevel,
-                applied.sizing.content(),
-                applied.constraints,
-                applied.resizable,
-                applied.limits_header,
-            );
+            applied.send_limits(&roles.toplevel);
         }
         self.commit_without_frame();
     }
@@ -1346,6 +1283,10 @@ impl WaylandWindow {
     /// back in it as it leaves fullscreen is asked again once it has
     /// (`leaving_maximized`).
     fn leave_compositor_modes(&self) {
+        if !self.has_role() {
+            self.keep_mode(WindowMode::Normal);
+            return;
+        }
         self.expect_mode(WindowMode::Normal);
         {
             let mut applied = self.applied.borrow_mut();
@@ -1391,7 +1332,7 @@ impl WaylandWindow {
         // `closed` is already set, so nothing later releases what this
         // close skips. The first panic resumes at the end.
         let mut failure = flui_foundation::panic::FirstPanic::new();
-        self.toplevels.borrow_mut().remove(&self.id);
+        self.toplevels.remove(self.id);
         failure.contain(|| self.facets.accessibility.detach());
         failure.contain(|| self.facets.text.detach());
         failure.contain(|| self.delivery.dispatch_close());
@@ -1407,13 +1348,13 @@ impl WaylandWindow {
         // and the role objects always go and the handler is always let go
         // of. The first panic resumes at the end.
         let mut failure = flui_foundation::panic::FirstPanic::new();
-        self.toplevels.borrow_mut().remove(&self.id);
+        self.toplevels.remove(self.id);
         // No later request names a serial the closed window took.
         failure.contain(|| self.last_input.surface_gone(&self.surface.0));
         // Before the surface goes, which the inhibitor names.
         failure.contain(|| self.screen_on.let_go());
         // Before the role objects go: no export outlives its toplevel.
-        failure.contain(|| Exports::close(&self.exports));
+        failure.contain(|| Exports::release(&self.exports));
         failure.contain(|| self.input.detach(self.id));
         failure.contain(|| self.drag.detach(self.id));
         if let Some(client_frame) = self.client_frame.borrow_mut().take() {
@@ -1434,42 +1375,6 @@ impl WaylandWindow {
         });
         failure.resume();
     }
-}
-
-/// The size limits `toplevel` is held to: `constraints`, or `size` both
-/// ways for a window that is not resizable, each the content's plus the
-/// `header` of a title bar the window draws itself, as the limits bound
-/// the window geometry.
-fn send_limits(
-    toplevel: &XdgToplevel,
-    size: Size<f64>,
-    constraints: SizeConstraints,
-    resizable: bool,
-    header: f64,
-) {
-    let extent = |size: Option<Size<f64>>| {
-        size.map_or((0, 0), |size: Size<f64>| {
-            let height = protocol_extent(size.height);
-            (
-                protocol_extent(size.width),
-                if height > 0 {
-                    height.saturating_add(client_frame::rounded(header))
-                } else {
-                    height
-                },
-            )
-        })
-    };
-    let (min, max) = if resizable {
-        (
-            extent(constraints.min.map(flui_platform::WindowExtent::get)),
-            extent(constraints.max.map(flui_platform::WindowExtent::get)),
-        )
-    } else {
-        (extent(Some(size)), extent(Some(size)))
-    };
-    toplevel.set_min_size(min.0, min.1);
-    toplevel.set_max_size(max.0, max.1);
 }
 
 /// The frame mode a window asks the compositor for.
@@ -1594,6 +1499,7 @@ impl PlatformWindow for WaylandWindow {
             WindowCommand::SetIcon(icon) => {
                 self.show_icon(icon.as_ref())
                     .map_err(ApplyError::Platform)?;
+                self.applied.borrow_mut().icon = icon;
                 self.commit_or_draw();
                 return Ok(());
             }
@@ -1637,12 +1543,14 @@ impl PlatformWindow for WaylandWindow {
                     drop(roles);
                     // What the compositor said before this request
                     // answers the one before it.
-                    {
-                        let mut told = self.record.protocol.lock();
-                        told.frame_answered = false;
-                        told.frame_asked = true;
-                    }
+                    self.record.protocol.lock().asks_frame();
                     self.applied.borrow_mut().decoration_answered = false;
+                } else if self.offers_decorations {
+                    // Hidden: the compositor is asked as the window is
+                    // shown, and has not said who draws this one.
+                    drop(roles);
+                    self.record.protocol.lock().frame = None;
+                    self.applied.borrow_mut().told.frame = None;
                 } else if self.frame_globals.is_none() {
                     return Err(not_carried_out(&WindowCommand::SetFrame(frame)));
                 } else {
@@ -1658,7 +1566,16 @@ impl PlatformWindow for WaylandWindow {
                 }
                 self.show_frame_change();
             }
+            // The compositor's requests follow at the owner's turn, once the
+            // handler has let go of what it draws with.
+            WindowCommand::Hide | WindowCommand::Show => {
+                self.visible.set(command == WindowCommand::Show);
+                if let Some(waker) = self.waker.upgrade() {
+                    waker.wake();
+                }
+            }
             WindowCommand::SetMode(WindowMode::Normal) => self.leave_compositor_modes(),
+            WindowCommand::SetMode(mode) if !self.has_role() => self.keep_mode(mode),
             WindowCommand::SetMode(mode) => {
                 self.expect_mode(mode);
                 let fullscreen = {
@@ -1779,15 +1696,16 @@ impl PlatformWindow for WaylandWindow {
     /// the answer comes with the compositor's handle, as
     /// `wayland:<handle>`, and holds the export, which its drop releases,
     /// so the handle names the window only while the request lasts. A
-    /// compositor with no exporter, or a closed window, answers no window.
+    /// compositor with no exporter, or a closed or hidden window, answers no
+    /// window.
     fn portal_parent(&self, answer: PortalParentAnswer) {
         match &self.exporter {
-            Some(exporter) if !self.closed.get() => {
-                let pending = Arc::new(PendingExport {
-                    answer: CrossThreadMutex::new(Some(answer)),
-                    connection: self.connection.clone(),
-                    exports: Arc::clone(&self.exports),
-                });
+            Some(exporter) if self.has_role() => {
+                let pending = Arc::new(PendingExport::new(
+                    answer,
+                    self.connection.clone(),
+                    Arc::clone(&self.exports),
+                ));
                 // The proxy is held by the answer once the handle comes;
                 // until then the compositor's event reaches it through
                 // `pending`.
@@ -1836,6 +1754,10 @@ impl HostWindow for WaylandWindow {
 
 impl LoopWindow for WaylandWindow {
     fn settle(&self) {
+        if self.closed.get() {
+            return;
+        }
+        self.settle_role();
         if self.closed.get() {
             return;
         }
@@ -1939,9 +1861,8 @@ pub struct WaylandWindows {
     title_fonts: TitleFonts,
     /// The class every window carries as its app id.
     class: AppClass,
-    /// Open toplevels by `WindowId`, used by `WindowOptions::owner` to set
-    /// `xdg_toplevel.set_parent` before the first commit.
-    toplevels: Rc<RefCell<rustc_hash::FxHashMap<WindowId, XdgToplevel>>>,
+    /// The windows shown now, by which one names its owner.
+    toplevels: ShownToplevels,
 }
 
 impl std::fmt::Debug for WaylandWindows {
@@ -1958,12 +1879,8 @@ impl WaylandWindows {
             positions,
             title_fonts: TitleFonts::default(),
             class,
-            toplevels: Rc::new(RefCell::new(rustc_hash::FxHashMap::default())),
+            toplevels: ShownToplevels::default(),
         }
-    }
-
-    fn toplevel_of(&self, id: WindowId) -> Option<XdgToplevel> {
-        self.toplevels.borrow().get(&id).cloned()
     }
 }
 

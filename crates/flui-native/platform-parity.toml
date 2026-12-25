@@ -353,8 +353,8 @@ id = "show-without-a-blank-first-frame"
 nightly = { windows = "windows_window_commands::native_window_commands", macos = "a_window_is_unseen_until_its_first_frame_is_presented", wayland = "wayland_window::a_window_waits_for_its_first_frame_unoccluded", x11 = "an_uncovered_window_is_asked_for_a_frame_that_draws_it_again" }
 feature = 'Show without a blank first frame'
 status = { windows = "partial", macos = "yes", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "na", headless = "yes" }
-note = 'Windows and X11 create the window hidden and show it after the first presented frame; Wayland maps with the first buffer, so nothing is deferred, and `show` is refused.'
-evidence = 'Windows creates the window hidden, puts it in its opening mode and shows it after the first presented frame (checked against the real system, no run watching the first frame); X11 creates the window unmapped and maps it after the first frame, in its opening mode and position (ran on an Xvfb server, map state read back, not yet by eye on a desktop); Wayland maps with the first buffer, so nothing is deferred, and `show` is refused. macOS run: deferred first reveal'
+note = 'Windows and X11 create the window hidden and show it after the first presented frame; Wayland maps with the first buffer, so nothing is deferred.'
+evidence = 'Windows creates the window hidden, puts it in its opening mode and shows it after the first presented frame (checked against the real system, no run watching the first frame); X11 creates the window unmapped and maps it after the first frame, in its opening mode and position (ran on an Xvfb server, map state read back, not yet by eye on a desktop); Wayland maps with the first buffer, so nothing is deferred. macOS run: deferred first reveal'
 
 [[group.section.row]]
 id = "launch-screen-handoff-the-first-frame-matches-the-os-splash"

@@ -54,7 +54,8 @@ mod cases {
     use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
     use flui_platform::{
         Attention, Availability, FrameRequest, IconImage, PlatformInput, SettledFrames,
-        SwapChainStatistics, WindowCapability, WindowCommand, WindowIcon, WindowOptions,
+        SizeConstraints, SurfaceChange, SwapChainStatistics, WindowCapability, WindowCommand,
+        WindowIcon, WindowOptions, WindowPosition,
     };
     use flui_testing::window_commands::AdmitAndApply as _;
     use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
@@ -205,6 +206,38 @@ mod cases {
             (
                 "a_window_asks_for_attention_with_a_token_that_names_no_input",
                 a_window_asks_for_attention_with_a_token_that_names_no_input,
+            ),
+            (
+                "a_hidden_window_is_shown_again_as_it_was_asked_to_be",
+                a_hidden_window_is_shown_again_as_it_was_asked_to_be,
+            ),
+            (
+                "a_window_opened_hidden_has_no_toplevel_until_it_is_shown",
+                a_window_opened_hidden_has_no_toplevel_until_it_is_shown,
+            ),
+            (
+                "a_window_shown_again_waits_for_nothing_it_drew_before",
+                a_window_shown_again_waits_for_nothing_it_drew_before,
+            ),
+            (
+                "an_owner_shown_again_is_the_parent_of_its_windows",
+                an_owner_shown_again_is_the_parent_of_its_windows,
+            ),
+            (
+                "an_owner_that_never_left_its_output_is_named_once_it_is_mapped",
+                an_owner_that_never_left_its_output_is_named_once_it_is_mapped,
+            ),
+            (
+                "a_fullscreen_window_is_shown_on_its_own_output",
+                a_fullscreen_window_is_shown_on_its_own_output,
+            ),
+            (
+                "a_maximized_window_is_held_to_its_own_size",
+                a_maximized_window_is_held_to_its_own_size,
+            ),
+            (
+                "a_window_hidden_and_shown_in_one_turn_stays_as_it_is",
+                a_window_hidden_and_shown_in_one_turn_stays_as_it_is,
             ),
             (
                 "a_window_keeps_its_output_from_idling",
@@ -536,6 +569,405 @@ mod cases {
             "a closed window names no parent"
         );
         assert_eq!(session.compositor.heard().exports, 3, "and is not exported");
+    }
+
+    /// The changes of its surface the window's handler heard of, in order.
+    fn surface_changes(session: &Session) -> Vec<SurfaceChange> {
+        (session.handler.calls().into_iter())
+            .filter_map(|call| match call {
+                HandlerCall::SurfaceChanged(change) => Some(change),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn apply(session: &Session, command: WindowCommand) {
+        let said = format!("{command:?}");
+        (session.window.admit_and_apply(command))
+            .unwrap_or_else(|refused| panic!("{said} was refused: {refused:?}"));
+    }
+
+    /// A window that hides destroys its toplevel once its handler let go of its
+    /// swap chain, and no request reaches the compositor for it meanwhile. Shown
+    /// again, it is a toplevel with all it was asked to be before and since: its
+    /// title, its limits, its icon and its mode, a mode still on its way
+    /// included. A portal is given no parent of a hidden window, and an export
+    /// another request holds goes with the toplevel it names.
+    fn a_hidden_window_is_shown_again_as_it_was_asked_to_be() {
+        use flui_platform::WindowMode::{Fullscreen, Maximized, Normal};
+
+        let session = Session::open(
+            Offer::default().exporter().frames().toplevel_icons([16]),
+            WindowOptions::default().title("before"),
+        );
+        session.turn_until("the first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let exported = portal_parent(&session);
+        apply(
+            &session,
+            WindowCommand::SetIcon(Some(picture(16, [255; 4]))),
+        );
+        session.turn_until("the icon", |session| {
+            !session.compositor.heard().icon.is_empty()
+        });
+        let size = session.window.state().content_size;
+        let framed =
+            |session: &Session| (session.compositor.heard().toplevel).map(|asked| asked.framed);
+        assert_eq!(framed(&session), Some(Some(true)), "a system title bar");
+        // The compositor never answers this one.
+        apply(&session, WindowCommand::SetMode(Maximized));
+        assert_eq!(session.window.state().mode, Normal);
+        let configures = session.compositor.heard().acknowledged.len();
+        session.handler.take_calls();
+
+        apply(&session, WindowCommand::Hide);
+        let state = session.window.state();
+        assert!(!state.visible && !state.is_seen(), "{state:?}");
+        let heard = session.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        assert_eq!(surface_changes(&session), [SurfaceChange::Release]);
+        assert!(heard.exported.is_empty(), "no export outlives its toplevel");
+        assert!(portal_parent(&session).is_none(), "nothing to name");
+        drop(exported);
+        let state = session.window.state();
+        assert_eq!(state.mode, Maximized, "it is shown in the mode asked for");
+        assert!(!state.occluded && !state.visible, "{state:?}");
+
+        let limits =
+            SizeConstraints::try_new(Some(Size::new(210.0, 120.0)), None).expect("finite limits");
+        let frames = heard.frames;
+        session.handler.take_calls();
+        apply(&session, WindowCommand::SetTitle("since".to_owned()));
+        apply(
+            &session,
+            WindowCommand::SetFrame(flui_platform::WindowFrame::None),
+        );
+        apply(&session, WindowCommand::SetConstraints(limits));
+        apply(&session, WindowCommand::SetMode(Fullscreen));
+        assert_eq!(session.window.state().mode, Fullscreen);
+        apply(&session, WindowCommand::SetMode(Normal));
+        assert_eq!(
+            session.window.state().content_size,
+            size,
+            "the size it had before"
+        );
+        apply(&session, WindowCommand::SetMode(Maximized));
+        session.window.request_redraw();
+        for _ in 0..20 {
+            run_for(&session.platform, Duration::from_millis(5)).expect("the loop turns");
+            session.draw();
+        }
+        let heard = session.compositor.heard();
+        assert_eq!((heard.frames, heard.toplevels), (frames, 1), "{heard:?}");
+        assert!(
+            !(session.handler.calls().iter())
+                .any(|call| matches!(call, HandlerCall::FrameRequested(_))),
+            "a hidden window is asked for no frame"
+        );
+
+        apply(&session, WindowCommand::Show);
+        assert!(session.window.state().visible);
+        session.turn_until("a frame of the new toplevel", |session| {
+            session.compositor.heard().frames > frames
+        });
+        assert_eq!(surface_changes(&session), [SurfaceChange::Rebuild]);
+        let heard = session.compositor.heard();
+        let toplevel = heard.toplevel.expect("a toplevel");
+        assert_eq!(toplevel.title.as_deref(), Some("since"));
+        assert!(toplevel.app_id.is_some_and(|id| !id.is_empty()));
+        assert!(toplevel.maximized && !toplevel.fullscreen);
+        assert_eq!(toplevel.min_size.0, 210);
+        assert_eq!(
+            toplevel.framed,
+            Some(false),
+            "the window draws its own frame"
+        );
+        assert_eq!(shown(&session.compositor.heard()), [(16, 1, u32::MAX)]);
+        assert_eq!(heard.toplevels, 2);
+        assert!(heard.acknowledged.len() > configures);
+        assert_eq!(heard.errors, []);
+    }
+
+    /// A window opened hidden is no toplevel, so no compositor maps it, and
+    /// takes commands all the same. Its handler has made no swap chain it was
+    /// told to let go of, and is told to make none.
+    fn a_window_opened_hidden_has_no_toplevel_until_it_is_shown() {
+        let session = Session::open(
+            Offer::default(),
+            WindowOptions::default().title("hidden").visible(false),
+        );
+        assert!(!session.window.state().visible);
+        apply(&session, WindowCommand::SetTitle("shown".to_owned()));
+        session.window.request_redraw();
+        run_for(&session.platform, Duration::from_millis(100)).expect("the loop turns");
+        let heard = session.compositor.heard();
+        assert_eq!((heard.toplevels, heard.frames), (0, 0), "{heard:?}");
+
+        apply(&session, WindowCommand::Show);
+        session.turn_until("the first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let heard = session.compositor.heard();
+        let title = heard.toplevel.and_then(|toplevel| toplevel.title);
+        assert_eq!(title.as_deref(), Some("shown"));
+        assert_eq!(surface_changes(&session), []);
+        assert_eq!(heard.errors, []);
+    }
+
+    /// The frame callback of a commit made before the window hid is not waited
+    /// for once it is shown, and is no word that the compositor shows it: its
+    /// first frame starts as its first configure comes.
+    fn a_window_shown_again_waits_for_nothing_it_drew_before() {
+        let session = Session::open(
+            Offer::default().withhold_frame_callbacks(),
+            WindowOptions::default().title("unanswered"),
+        );
+        session.turn_until("the first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        apply(&session, WindowCommand::Hide);
+        session.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        session.handler.take_calls();
+        let configures = session.compositor.heard().configures.len();
+        apply(&session, WindowCommand::Show);
+        let asked = Instant::now();
+        while !(session.handler.calls().iter())
+            .any(|call| matches!(call, HandlerCall::FrameRequested(_)))
+        {
+            run_for(&session.platform, Duration::from_millis(5)).expect("the loop turns");
+            assert!(asked.elapsed() < PATIENCE, "no frame was asked for");
+        }
+        assert!(
+            asked.elapsed() < Duration::from_millis(500),
+            "the frame waited {:?} for one drawn before",
+            asked.elapsed()
+        );
+        assert!(session.compositor.heard().configures.len() > configures);
+        // The compositor answers late, for a commit of the hidden window.
+        session.compositor.play(Step::WithholdFrameCallbacks(false));
+        run_for(&session.platform, Duration::from_millis(100)).expect("the loop turns");
+        let report = compositor_report(session.window.as_ref()).expect("a Wayland window");
+        assert!(
+            report.toplevel && !report.shown,
+            "the callbacks answered were the hidden window's: {report:?}"
+        );
+        assert_eq!(session.compositor.heard().errors, []);
+    }
+
+    /// The compositor forgets who owns a window as the owner's toplevel goes:
+    /// the owner shown again is named again, once it is mapped.
+    fn an_owner_shown_again_is_the_parent_of_its_windows() {
+        let session = Session::open(Offer::default(), WindowOptions::default().title("owner"));
+        session.turn_until("the owner's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        apply(&session, WindowCommand::Hide);
+        session.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        let owned = session
+            .platform
+            .open_window(
+                WindowOptions::default()
+                    .title("owned")
+                    .owner(Some(session.window.id())),
+                RecordingWindowHandler::new() as _,
+            )
+            .expect("an owned window opens");
+        run_for(&session.platform, Duration::from_millis(50)).expect("the loop turns");
+        assert_eq!(session.compositor.heard().owned, 0, "its owner is hidden");
+        apply(&session, WindowCommand::Show);
+        session.turn_until("the owned window's parent", |session| {
+            session.compositor.heard().owned == 1
+        });
+        owned.close_for_cleanup();
+        run_for(&session.platform, Duration::from_millis(50)).expect("the loop turns");
+        assert_eq!(session.compositor.heard().errors, []);
+    }
+
+    /// The owner is named again only once it is mapped: a compositor that never told
+    /// it that it left its output, as sway does not, has not mapped it by its first
+    /// configure.
+    fn an_owner_that_never_left_its_output_is_named_once_it_is_mapped() {
+        let session = Session::open(Offer::default(), WindowOptions::default().title("owner"));
+        session.compositor.play(Step::Enter(0));
+        session.turn_until("the owner on its output", |session| {
+            compositor_report(session.window.as_ref())
+                .is_some_and(|report| report.shown && report.outputs.len() == 1)
+        });
+        apply(&session, WindowCommand::Hide);
+        session.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        let owned = session
+            .platform
+            .open_window(
+                WindowOptions::default()
+                    .title("owned")
+                    .owner(Some(session.window.id())),
+                RecordingWindowHandler::new() as _,
+            )
+            .expect("an owned window opens");
+        apply(&session, WindowCommand::Show);
+        session.turn_until("the owned window's parent", |session| {
+            session.compositor.heard().owned == 1
+        });
+        owned.close_for_cleanup();
+        run_for(&session.platform, Duration::from_millis(50)).expect("the loop turns");
+        assert_eq!(session.compositor.heard().errors, []);
+    }
+
+    /// A window opened hidden to be fullscreen on a display is so on that one once
+    /// it is shown, and one hidden as it covered an output covers that one again.
+    fn a_fullscreen_window_is_shown_on_its_own_output() {
+        let outputs = [
+            OutputOffer::new(1920, 1080, 1),
+            OutputOffer::new(2560, 1440, 2),
+        ];
+        let session = Session::open(
+            Offer::default().outputs(outputs),
+            WindowOptions::default().title("another"),
+        );
+        let second = |session: &Session| {
+            let snapshot = session.platform.display_snapshot().ok()?;
+            (snapshot.displays().iter())
+                .find(|display| display.scale_factor.get() == 2.0)
+                .cloned()
+        };
+        session.turn_until("both outputs in the snapshot", |session| {
+            second(session).is_some()
+        });
+        let display = second(&session).expect("just seen");
+        let at = WindowPosition::try_new(display.id, display.bounds.usable().origin())
+            .expect("a finite point");
+        let fullscreen_on = |session: &Session| {
+            let heard = session.compositor.heard();
+            heard
+                .toplevel
+                .filter(|toplevel| toplevel.fullscreen)
+                .map(|toplevel| toplevel.fullscreen_on)
+        };
+        let handler = RecordingWindowHandler::new();
+        let window = session
+            .platform
+            .open_window(
+                WindowOptions::default()
+                    .title("covering")
+                    .visible(false)
+                    .mode(flui_platform::WindowMode::Fullscreen)
+                    .position(Some(at)),
+                Rc::clone(&handler) as _,
+            )
+            .expect("a window opens");
+        let covering = Session {
+            window,
+            handler,
+            ..session
+        };
+        assert_eq!(fullscreen_on(&covering), None, "it is hidden");
+        apply(&covering, WindowCommand::Show);
+        covering.turn_until("the window on the second output", |session| {
+            fullscreen_on(session) == Some(Some(1))
+        });
+        let hidden_and_shown = || {
+            covering.configure(Configure::default().state(ToplevelState::Fullscreen));
+            covering.turn_until("the window fullscreen", |session| {
+                session.window.state().mode == flui_platform::WindowMode::Fullscreen
+            });
+            apply(&covering, WindowCommand::Hide);
+            covering.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+            apply(&covering, WindowCommand::Show);
+            covering.turn_until("the window on the second output again", |session| {
+                fullscreen_on(session) == Some(Some(1))
+            });
+        };
+        // Before the compositor said where it is, then after it said the first
+        // output too, and that it left none.
+        hidden_and_shown();
+        // Hidden on its way to cover the output it is on.
+        covering.configure(Configure::default());
+        covering.compositor.play(Step::Enter(1));
+        covering.turn_until("the window's output", |session| {
+            compositor_report(session.window.as_ref())
+                .is_some_and(|report| report.outputs.len() == 1)
+        });
+        apply(
+            &covering,
+            WindowCommand::SetMode(flui_platform::WindowMode::Fullscreen),
+        );
+        apply(&covering, WindowCommand::Hide);
+        covering.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        apply(&covering, WindowCommand::Show);
+        covering.turn_until("the output it was on", |session| {
+            fullscreen_on(session) == Some(Some(1))
+        });
+        hidden_and_shown();
+        covering.compositor.play(Step::Enter(0));
+        covering.compositor.play(Step::Enter(1));
+        covering.turn_until("the window's outputs", |session| {
+            compositor_report(session.window.as_ref())
+                .is_some_and(|report| report.outputs.len() == 2)
+        });
+        hidden_and_shown();
+        assert_eq!(covering.compositor.heard().errors, []);
+    }
+
+    /// A window that is not resizable is held to its own size, not to the one the
+    /// compositor gives it while it is maximized: shown again, or told so, in that
+    /// mode.
+    fn a_maximized_window_is_held_to_its_own_size() {
+        let session = Session::open(
+            Offer::default(),
+            WindowOptions::default()
+                .title("fixed")
+                .size(
+                    flui_platform::WindowExtent::try_new(Size::new(400.0, 300.0))
+                        .expect("an extent"),
+                )
+                .resizable(false),
+        );
+        let limits = |session: &Session| {
+            (session.compositor.heard().toplevel).map(|asked| (asked.min_size, asked.max_size))
+        };
+        session.turn_until("the first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let own = limits(&session).expect("a toplevel");
+        assert_eq!(own.0, own.1, "both ways");
+        assert_eq!(own.0.0, 400);
+        session.compositor.play(Step::Configure(
+            Configure::default()
+                .size(1920, 1080)
+                .state(ToplevelState::Maximized),
+        ));
+        session.turn_until("the maximized size", |session| {
+            session.window.state().content_size.width() == 1920.0
+        });
+        apply(&session, WindowCommand::SetResizable(true));
+        session.turn_until("no limits", |session| {
+            limits(session) == Some(((0, 0), (0, 0)))
+        });
+        apply(&session, WindowCommand::SetResizable(false));
+        session.turn_until("the limits told while it is maximized", |session| {
+            limits(session) == Some(own)
+        });
+        apply(&session, WindowCommand::Hide);
+        session.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        apply(&session, WindowCommand::Show);
+        session.turn_until("the toplevel's limits", |session| {
+            (session.compositor.heard().toplevel).is_some_and(|asked| asked.maximized)
+                && limits(session) == Some(own)
+        });
+        assert_eq!(session.compositor.heard().errors, []);
+    }
+
+    /// Hidden and shown within one turn, the window stays the toplevel it is.
+    fn a_window_hidden_and_shown_in_one_turn_stays_as_it_is() {
+        let session = Session::open(Offer::default(), WindowOptions::default().title("twice"));
+        session.turn_until("the first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        apply(&session, WindowCommand::Hide);
+        apply(&session, WindowCommand::Show);
+        run_for(&session.platform, Duration::from_millis(50)).expect("the loop turns");
+        assert_eq!(session.compositor.heard().toplevels, 1);
+        assert_eq!(surface_changes(&session), []);
     }
 
     /// Where the compositor offers no exporter, a request is answered at once
@@ -2263,7 +2695,7 @@ mod cases {
     /// breaks it with that rule's protocol error: what makes a host that
     /// passes the cases above one that keeps the rules.
     fn the_compositor_refuses_each_request_a_strict_compositor_refuses() {
-        use wayland_protocols::xdg::shell::client::xdg_surface;
+        use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_wm_base};
         use wrong_client::Wrong;
 
         let xdg_surface = |error: xdg_surface::Error| ("xdg_surface", error as u32);
@@ -2299,6 +2731,13 @@ mod cases {
                 (
                     "wl_surface",
                     wayland_client::protocol::wl_surface::Error::InvalidSize as u32,
+                ),
+            ),
+            (
+                Wrong::RoleOnABuffer,
+                (
+                    "xdg_wm_base",
+                    xdg_wm_base::Error::InvalidSurfaceState as u32,
                 ),
             ),
         ] {
@@ -2365,6 +2804,8 @@ mod cases {
             CursorOnToplevel,
             /// Commits a 63-pixel buffer at buffer scale 2.
             BufferItsScaleDoesNotDivide,
+            /// Makes a surface that holds a buffer an `xdg_surface`.
+            RoleOnABuffer,
         }
 
         /// The globals the client bound as they were announced, and the
@@ -2514,6 +2955,12 @@ mod cases {
                     surface.set_buffer_scale(2);
                     surface.attach(Some(&buffer(63)), 0, 0);
                     surface.commit();
+                }
+                Wrong::RoleOnABuffer => {
+                    let held = wl_compositor.create_surface(&handle, ());
+                    held.attach(Some(&buffer(64)), 0, 0);
+                    held.commit();
+                    let _refused = base.get_xdg_surface(&held, &handle, ());
                 }
             }
             queue.roundtrip(&mut heard).is_err()

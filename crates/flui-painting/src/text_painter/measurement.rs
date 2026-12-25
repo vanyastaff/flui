@@ -11,7 +11,7 @@ use super::sizing::{INLINE_REQUESTS, Policy};
 use super::{
     DEFAULT_FONT_SIZE, TextBaseline, TextConstraints, TextMeasurementError, TextPainter, TextSizing,
 };
-use crate::parley_text::{Dropped, Moved, ParagraphLayout};
+use crate::parley_text::{Dropped, Moved, ParagraphLayout, Purpose};
 use crate::typography::TextStyle;
 use crate::{TextContext, TextLayoutError};
 
@@ -57,8 +57,11 @@ impl<'a> TextMeasurement<'a> {
             && (cache.constraints.is_same(&constraints) || cache.move_to_box(constraints, shaped))
         {
             sizing.retain_resolved(&cache.answers);
-            // What a measurement under other fonts or another sizing left is not asked for again.
-            painter.next_shaping = NextShaping::default();
+            // What a measurement under other fonts or another sizing left is not asked for again. The
+            // lines of a label are: a box it does not fit is asked of them.
+            if !cache.layout.is_label() {
+                painter.next_shaping = NextShaping::default();
+            }
             return Ok(());
         }
         let resolved = match resolved(painter, &sizing, self.context) {
@@ -97,6 +100,8 @@ impl<'a> TextMeasurement<'a> {
             .filter(|cache| cache.fonts.matches(&fonts) && cache.sizing.matches(&sizing));
         // The sizes a probe was shaped at stay resolved until its text is prepared again.
         let mut held = None;
+        // A label answers for the boxes it fits, and a probe that has its lines for the others.
+        let is_label = laid_out.is_some_and(|cache| cache.layout.is_label());
         let before = if let Some(cache) = laid_out {
             sizing.retain_resolved(&cache.answers);
             let Probed::In(shaped) = shaped else {
@@ -107,7 +112,13 @@ impl<'a> TextMeasurement<'a> {
                 return Ok(Some(read(&layout)));
             }
             Some(Dropped::Shaping(layout))
-        } else if let Some(mut probe) = painter.next_shaping.take_measured(&fonts, &sizing) {
+        } else {
+            None
+        };
+        let measured = (is_label || laid_out.is_none())
+            .then(|| painter.next_shaping.take_measured(&fonts, &sizing))
+            .flatten();
+        let before = if let Some(mut probe) = measured {
             sizing.retain_resolved(&probe.answers);
             let answers = match shaped {
                 Probed::Anywhere => true,
@@ -121,7 +132,7 @@ impl<'a> TextMeasurement<'a> {
             held = Some(probe.answers);
             Some(Dropped::Shaping(probe.layout))
         } else {
-            None
+            before
         };
 
         let resolved = prepare(text, &sizing, self.context.spare_spans())?;
@@ -132,10 +143,10 @@ impl<'a> TextMeasurement<'a> {
             Probed::In(shaped) => shaped,
         };
         let spec = painter.paragraph_spec(&resolved, shaped);
-        let layout = self.context.relayout(&spec, before)?;
+        let layout = self.context.relayout(&spec, before, Purpose::Measure)?;
         self.context.keep_spans(resolved.spans);
         let answer = read(&layout);
-        if laid_out.is_none() {
+        if is_label || laid_out.is_none() {
             painter.next_shaping.keep(Box::new(Probe {
                 fonts,
                 sizing: sizing.0,

@@ -107,10 +107,10 @@ pub use shimmer::{ShimmerBand, ShimmerSweep};
 
 // --- flat re-exports (interaction) ---
 pub use interaction::{
-    FocusRingStyle, HitShape, MinTarget, MouseRegionCallback, RenderAbsorbPointer,
-    RenderContentShape, RenderHitSlop, RenderIgnorePointer, RenderInputRegion, RenderInteractive,
-    RenderListener, RenderMetadata, RenderMouseRegion, RenderOffstage, RenderPressPassThrough,
-    RenderTapRegion, RenderTapRegionScope,
+    FocusRingStyle, HitShape, MinTarget, RenderAbsorbPointer, RenderContentShape, RenderHitSlop,
+    RenderIgnorePointer, RenderInputRegion, RenderInteractive, RenderListener, RenderMetadata,
+    RenderMouseRegion, RenderOffstage, RenderPressPassThrough, RenderTapRegion,
+    RenderTapRegionScope,
 };
 
 // --- flat re-exports (text) ---

@@ -2182,6 +2182,18 @@ pub(crate) fn a_common_style_allocates_nothing() {
     );
 }
 
+/// A style is compared by what it sets, whether or not a copy shares it: one that holds a NaN
+/// equals neither its copy nor another made alike.
+pub(crate) fn a_shared_style_compares_as_one_made_alike() {
+    use flui_painting::typography::TextStyle;
+    let make = || TextStyle::new().with_word_spacing(f64::NAN);
+    let style = make();
+    for other in [style.clone(), make()] {
+        assert_ne!(style, other);
+        assert!(!style.layout_affecting_eq(&other));
+    }
+}
+
 /// A style serializes as the record of its properties, whichever block keeps them.
 #[cfg(feature = "serde")]
 pub(crate) fn a_style_serializes_as_its_properties() {

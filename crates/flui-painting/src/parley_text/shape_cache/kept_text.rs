@@ -39,6 +39,8 @@ impl KeptText {
     /// one of its rules, and of those one whose lines the box of `spec` leaves as they are.
     pub(super) fn held(&mut self, spec: &ParagraphSpec<'_>) -> Held {
         let (rules, within) = (LineRules::of(spec), BoxSides::of(spec));
+        // The first whose lines stand in the box, then the first a box can break: a label is
+        // shaped again for that.
         let mut start: Option<(usize, bool)> = None;
         for (at, layout) in self.layouts.iter_mut().enumerate() {
             if !layout.is_by(rules) {
@@ -48,6 +50,9 @@ impl KeptText {
                 return Held::Paragraph(layout.found());
             }
             let stands = layout.stands_at(spec.max_width);
+            if !stands && layout.is_label() {
+                continue;
+            }
             if start.is_none_or(|(_, before)| stands && !before) {
                 start = Some((at, stands));
             }
@@ -55,21 +60,39 @@ impl KeptText {
         if let Some((at, _)) = start {
             return Held::InAnotherBox(self.layouts[at].found());
         }
-        let first = self.layouts.first_mut();
+        let set = self.layouts.iter().position(|layout| !layout.is_label());
+        let first = self.layouts.get_mut(set.unwrap_or_default());
         first.map_or(Held::Nothing, |layout| Held::ByOtherRules(layout.found()))
     }
 
-    /// Makes room for one more layout: where there is none, of the one kept first of those no painter
-    /// holds. `false` where painters hold them all.
-    pub(super) fn make_room(&mut self) -> bool {
+    /// Whether it is kept in a layout that has its lines, which any box and any rules can be found from.
+    pub(super) fn has_lines(&self) -> bool {
+        self.layouts.iter().any(|layout| !layout.is_label())
+    }
+
+    /// Makes room for one more layout, one that has the lines where `for_lines`: where there is none, of
+    /// the one kept first of those no painter holds, but for the last lines of the text where a label asks,
+    /// and for its first lines of any label. `false` where there is none to take.
+    pub(super) fn make_room(&mut self, for_lines: bool) -> bool {
         if self.layouts.len() < MAX_LAYOUTS {
             return true;
         }
-        let idle = self.layouts.iter().position(|layout| !layout.is_lent());
-        if let Some(idle) = idle {
-            self.layouts.remove(idle);
+        // A text without its lines is shaped by each painter that needs them.
+        let with_lines = self
+            .layouts
+            .iter()
+            .filter(|layout| !layout.is_label())
+            .count();
+        let idle = self.layouts.iter().position(|layout| {
+            let is_needed = with_lines == 1 && !for_lines && !layout.is_label();
+            !layout.is_lent() && !is_needed
+        });
+        let label = (for_lines && with_lines == 0).then_some(0);
+        let gone = idle.or(label);
+        if let Some(gone) = gone {
+            self.layouts.remove(gone);
         }
-        idle.is_some()
+        gone.is_some()
     }
 
     /// Keeps `layout` too, of a spec [`held`](Self::held) had none for, in the room

@@ -259,6 +259,10 @@ fn native_linux() {
                 native_linux::a_timer_goes_on_in_a_suspended_wayland_window as fn(),
             ),
             (
+                "native_linux::a_wayland_window_hidden_and_shown_draws_again",
+                native_linux::a_wayland_window_hidden_and_shown_draws_again as fn(),
+            ),
+            (
                 "native_linux::a_drivers_process_runs_beside_the_running_instance",
                 native_linux::a_drivers_process_runs_beside_the_running_instance as fn(),
             ),

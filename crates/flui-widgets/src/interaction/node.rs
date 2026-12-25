@@ -38,6 +38,7 @@ use flui_objects::{FocusRingStyle, RenderInteractive, RenderListener, SubtreeAnc
 use flui_platform::TargetPlatform;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
+use flui_view::ConfiguredView as _;
 use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
 use flui_view::{
@@ -1073,7 +1074,7 @@ impl StatefulRenderView for InteractiveNode {
         state: &Self::State,
         ctx: &RenderObjectContext<'_>,
     ) -> Self::RenderObject {
-        let mut object = RenderInteractive::new(RenderListener::new(None, self.behavior));
+        let mut object = RenderInteractive::new(RenderListener::new(self.behavior));
         let _: RenderUpdateImpact = state.update_render_object(self, ctx, &mut object);
         object
     }
@@ -1083,8 +1084,8 @@ impl StatefulRenderView for InteractiveNode {
         ctx: &RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) {
-        release_targets(ctx, render_object.pointer_mut());
-        if let Some(part) = render_object.mouse_mut() {
+        release_targets(ctx, render_object.pointer().targets());
+        if let Some(part) = render_object.mouse() {
             super::mouse_region::release_part(ctx, part);
         }
         if let Some(part) = render_object.semantics_mut() {
@@ -1199,11 +1200,10 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
         ctx: &RenderObjectContext<'_>,
         render_object: &mut RenderInteractive,
     ) -> RenderUpdateImpact {
-        let mut impact = RenderView::update_render_object(
-            &self.listener(view),
-            ctx,
-            render_object.pointer_mut(),
-        );
+        let pointer = self
+            .listener(view)
+            .configure(ctx, Some(render_object.pointer()));
+        let mut impact = render_object.set_pointer(pointer);
         // Nothing reads a description while the window collects no semantics
         // (ADR-0322 §8): the part is not built, and neither are the handlers
         // it would offer. A window that starts collecting marks every
@@ -1242,48 +1242,45 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
                 .map_or_else(MouseRegion::new, MouseRegion::hovering)
                 .cursor_request(cursor.clone())
         };
-        match (wants_part, render_object.mouse_mut()) {
+        let shown = render_object.mouse();
+        let next = match shown {
             // The part's callbacks already write to this controller, through
             // the owner's writer, which an element keeps while it is mounted:
             // registering them again would only allocate. A part whose
             // callbacks the lane did not take is not recorded, so the next
             // update tries again. A mouse part's update invalidates nothing,
             // and its cursor is read at the next hit.
-            (true, Some(part))
+            Some(part)
                 if hover.is_some_and(|states| {
                     bound.as_ref().is_some_and(|bound| bound.is_same(states))
                 }) =>
             {
-                let _changed: bool = part.set_cursor(cursor);
                 self.mouse_writes_to.set(bound);
+                Some(part.clone().with_cursor(cursor))
             }
-            (true, Some(part)) => {
+            _ if wants_part => {
                 // A part with no reader of `Hovered` (a control that cannot
                 // be operated but asks for a cursor) keeps no target: the
                 // tracker then counts no pointer inside it, and a reader that
                 // returns under a pointer that stayed is entered at the next
                 // hit, as a part created then would be.
-                if hover.is_none() {
+                let kept = shown.filter(|_| hover.is_some());
+                if let (Some(part), None) = (shown, kept) {
                     super::mouse_region::release_part(ctx, part);
                 }
-                let installed = region().update_part(ctx, part);
+                let (part, installed) = region().part(ctx, kept);
                 self.mouse_writes_to
                     .set(hover.filter(|_| installed).cloned());
+                Some(part)
             }
-            (true, None) => {
-                let (part, installed) = region().create_part(ctx);
-                let replaced = render_object.set_mouse(Some(part));
-                debug_assert!(replaced.is_none(), "BUG: the mouse part was absent");
-                self.mouse_writes_to
-                    .set(hover.filter(|_| installed).cloned());
-            }
-            (false, Some(_)) => {
-                if let Some(mut previous) = render_object.set_mouse(None) {
-                    super::mouse_region::release_part(ctx, &mut previous);
+            _ => {
+                if let Some(part) = shown {
+                    super::mouse_region::release_part(ctx, part);
                 }
+                None
             }
-            (false, None) => {}
-        }
+        };
+        render_object.set_mouse(next);
         let ring = view.focus_ring
             && self
                 .focus_node()

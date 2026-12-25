@@ -107,6 +107,11 @@ impl KeptParagraph {
         self.shared.paragraph.lines_stand_at(max_width)
     }
 
+    /// Whether it is held as a label, which no box breaks without a shaping.
+    pub(super) fn is_label(&self) -> bool {
+        self.shared.paragraph.is_label()
+    }
+
     /// The paragraph for the painter that laid it out.
     pub(super) fn lend(&self) -> ParagraphLayout {
         self.shared.own.lend();

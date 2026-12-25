@@ -17,9 +17,9 @@
 //!
 //! # What the compositor decides
 //!
-//! A Wayland client neither places its window nor reads where it is; it
-//! cannot hide or show it either, and never hears that it was minimized. The
-//! window's capabilities say so, and the commands are refused at admission.
+//! A Wayland client neither places its window nor reads where it is, and
+//! never hears that it was minimized. The window's capabilities say so, and
+//! the commands are refused at admission.
 //! It cannot focus it: an activation is a request with a token, which the
 //! compositor grants or turns into a request for the user's attention
 //! ([`activation`]). What the compositor tells the window comes in a configure:
@@ -30,8 +30,12 @@
 //! starts, so that frame's present commits it ([`frame::ConfigureCommit`]),
 //! and any other is acknowledged and committed at once. A window is
 //! shown once the compositor maps it, with its first frame, which the
-//! surface's entering an output says; one opened with `visible: false` stays
-//! unshown until it draws, since no command shows it later.
+//! surface's entering an output says.
+//!
+//! No request of xdg-shell hides a window. A hidden one is a surface without
+//! the toplevel role, which its client destroys and makes again
+//! (`toplevel::role`); one opened with `visible: false` has none until it is
+//! first shown.
 //!
 //! # Size and scale
 //!
