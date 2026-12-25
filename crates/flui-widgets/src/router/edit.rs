@@ -13,14 +13,14 @@ use super::handle::RouterError;
 use super::placement::StartedRuns;
 use super::routable::Routable;
 use super::router::{Editing, RouterEntry, RouterRetiredValues, RouterShared};
-use super::run::{PushedPage, RunKey, RunPath, ShellFace, ShellRoute, Shown};
+use super::run::{PushedPage, RunKey, RunPath, ShellRoute, Shown};
 use crate::navigator::NavigatorHandle;
 
 /// The run a nested handle's edit is made in, with the route its shell is
 /// built from.
 pub(super) struct Within<'a, R> {
     pub(super) run: RunKey,
-    pub(super) shell: &'a ShellRoute<R>,
+    pub(super) shell: &'a Rc<ShellRoute<R>>,
 }
 
 impl<R> Clone for Within<'_, R> {
@@ -30,19 +30,6 @@ impl<R> Clone for Within<'_, R> {
 }
 
 impl<R> Copy for Within<'_, R> {}
-
-impl<R: Routable> Within<'_, R> {
-    /// What the shell is built from once the stack is `next`, when that is
-    /// not what it is built from now: the edit replaces the run's bottom
-    /// entry. Runs the route's `semantics_label`, so before the commit.
-    fn next_face(&self, next: &[RouterEntry<R>]) -> Option<ShellFace<R>> {
-        let bottom = next
-            .iter()
-            .find(|entry| entry.runs.first() == Some(&self.run))?;
-        (!Rc::ptr_eq(&bottom.route, &self.shell.route()))
-            .then(|| ShellFace::new(Rc::clone(&bottom.route)))
-    }
-}
 
 impl<R: Routable> RouterShared<R> {
     /// Whether an edit may run now: the router is mounted and its UI runtime
@@ -231,7 +218,10 @@ impl<R: Routable> RouterShared<R> {
         if self.popup_on_top(&navigator) {
             return Ok(pop(&navigator));
         }
-        if let Some(inner) = self.inner_pop_target() {
+        let inner = self.inner_pop_target();
+        // It may have ended a sync a panic cut short, which builds pages.
+        self.require_current(within)?;
+        if let Some(inner) = inner {
             return Ok(pop(&inner));
         }
         if self.stack.borrow().len() <= 1 {
@@ -298,7 +288,9 @@ impl<R: Routable> RouterShared<R> {
             (kept, kept.saturating_sub(base), stack.len())
         };
         let mut prefix = kept();
-        if prefix.1 != target.0.len() {
+        // An edit that moves an entry dismisses the popups first, whichever
+        // navigator the entry is on.
+        if prefix.1 != target.0.len() || prefix.0 != prefix.2 {
             self.require_current(within)?;
             self.dismiss_popups(&navigator);
             self.require_current(within)?;
@@ -342,22 +334,44 @@ impl<R: Routable> RouterShared<R> {
         within: Option<Within<'_, R>>,
     ) -> Result<(), RouterError> {
         let mut prepared = self.prepare(&next.0);
-        let face = within.and_then(|within| within.next_face(&next.0));
         // The routes' code ran: a run it covered or dropped takes no edit.
         self.require_current(within)?;
         let retired = self.commit(std::mem::take(&mut next.0), started);
-        // The shell follows its run's bottom entry, on a page that keeps its
-        // state.
-        let replaced = within.zip(face).map(|(within, face)| {
-            if let Ok(outer) = self.navigator() {
-                outer.rebuild_pages();
-            }
-            within.shell.set(face)
-        });
+        let replaced = within.and_then(|within| self.follow_bottom(within));
         let synced = self.sync(&mut prepared);
         drop(prepared);
-        drop(retired);
+        // Before `retired`, which then drops the last hold on each route that
+        // left, one contained after another.
         drop(replaced);
+        drop(retired);
         synced
+    }
+
+    /// Build the shell of the run edited `within` from its bottom entry, on
+    /// a page that keeps its state, when the edit replaced that entry. The
+    /// shell is the one whose `Outlet` shows the run, which another handle's
+    /// may not be: a route's code can drop a run an edit then brings back
+    /// under a new shell.
+    fn follow_bottom(&self, within: Within<'_, R>) -> Option<Rc<R>> {
+        let bottom = self
+            .stack
+            .borrow()
+            .iter()
+            .find(|entry| entry.runs.first() == Some(&within.run))
+            .map(|entry| Rc::clone(&entry.route))?;
+        let shell = self
+            .runs
+            .borrow()
+            .get(&within.run)
+            .and_then(|record| record.shell.clone())
+            .unwrap_or_else(|| Rc::clone(within.shell));
+        if Rc::ptr_eq(&bottom, &shell.route()) {
+            return None;
+        }
+        let replaced = shell.set(bottom);
+        if let Ok(outer) = self.navigator() {
+            outer.rebuild_pages();
+        }
+        Some(replaced)
     }
 }

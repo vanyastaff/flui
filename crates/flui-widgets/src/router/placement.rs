@@ -23,8 +23,8 @@ use smallvec::smallvec;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
 use super::run::{
-    LeaveResult, PushedPage, RunKey, RunPath, RunPlacement, RunRecord, RunScopeData, ShellRoute,
-    Shown,
+    LeaveResult, PageContent, PushedPage, RunKey, RunPath, RunPlacement, RunRecord, RunScopeData,
+    ShellContent, ShellRoute, Shown,
 };
 use crate::navigator::lifecycle::Terminal;
 use crate::navigator::{
@@ -181,16 +181,21 @@ impl<R: Routable> RouterShared<R> {
             level: site.level(self.this.clone(), run, Rc::clone(&shell)),
             scope: site.scope(),
         });
-        let builder = Terminal::new(Rc::clone(&self.page));
         let label = Rc::clone(&shell);
+        let builder = Terminal::new(Rc::clone(&self.page));
+        let content: PageContent = Rc::new(move |ctx: &dyn BuildContext| {
+            let page = builder.borrow().clone();
+            page(&shell.route(), ctx)
+        });
         RoutedPage::new(
-            move |ctx| {
-                let page = builder.borrow().clone();
-                let route = shell.route();
-                (scope.scope)(&scope, page(&route, ctx))
+            move |_ctx| {
+                let content = ShellContent {
+                    build: Rc::clone(&content),
+                };
+                (scope.scope)(&scope, content.boxed())
             },
             route.to_path().as_str(),
-            move || label.label(),
+            move || label.route().semantics_label(),
             &self.transitions,
             self.transition_duration.get(),
         )

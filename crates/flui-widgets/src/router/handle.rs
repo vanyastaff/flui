@@ -258,7 +258,7 @@ pub enum RouterError {
     },
     /// The Router this handle names has unmounted, or the run it names has left
     /// the stack.
-    #[error("the Router this handle names has been disposed")]
+    #[error("the Router or the run this handle names has been disposed")]
     Disposed,
     /// The location did not produce a route.
     #[error(transparent)]

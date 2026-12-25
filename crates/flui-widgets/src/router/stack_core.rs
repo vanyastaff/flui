@@ -169,12 +169,17 @@ impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
         })
     }
 
-    /// The Router's state, when an edit of the run may run.
-    fn owner(&self) -> Result<Rc<RouterShared<R>>, RouterError> {
+    /// Run `edit` on the Router's state when an edit of the run may run, as
+    /// one edit of the Router: the route code that wraps a child included.
+    fn edit<O>(
+        &self,
+        edit: impl FnOnce(&RouterShared<R>, Option<Within<'_, R>>) -> Result<O, RouterError>,
+    ) -> Result<O, RouterError> {
         let shared = self.shared.upgrade().ok_or(RouterError::Disposed)?;
-        drop(shared.editable()?);
-        shared.require_current(Some(self.within()))?;
-        Ok(shared)
+        let _editing = shared.editable()?;
+        let within = Some(self.within());
+        shared.require_current(within)?;
+        edit(&shared, within)
     }
 
     /// `children` as entries of this run: the variant with the run's prefix
@@ -251,25 +256,23 @@ impl<R: Nest<M>, M: 'static> StackCore<R::Child> for NestLevel<R, M> {
     }
 
     fn push(&self, route: R::Child, pushed: &mut dyn PushedPage) -> Result<(), RouterError> {
-        let shared = self.owner()?;
-        shared.push(self.wrap_one(route), Some(self.within()), pushed)
+        self.edit(|shared, within| shared.push(self.wrap_one(route), within, pushed))
     }
 
     fn replace(&self, route: R::Child) -> Result<(), RouterError> {
-        let shared = self.owner()?;
-        shared.replace(self.wrap_one(route), Some(self.within()))
+        self.edit(|shared, within| shared.replace(self.wrap_one(route), within))
     }
 
     fn pop(&self, pop: &mut dyn FnMut(&NavigatorHandle) -> bool) -> Result<bool, RouterError> {
-        self.owner()?.pop_top(Some(self.within()), pop)
+        self.edit(|shared, within| shared.pop_top(within, pop))
     }
 
     fn go(&self, location: &str) -> Result<(), RouterError> {
-        let shared = self.owner()?;
-        let _editing = shared.editable()?;
-        let path = RoutePath::parse(location)?;
-        let target = self.wrap(<R::Child as Routable>::back_stack(&path)?);
-        shared.go_to(target, &path, Some(self.within()))
+        self.edit(|shared, within| {
+            let path = RoutePath::parse(location)?;
+            let target = self.wrap(<R::Child as Routable>::back_stack(&path)?);
+            shared.go_to(target, &path, within)
+        })
     }
 
     fn listen(&self, listener: ListenerCallback) -> Subscription {

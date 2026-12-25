@@ -22,7 +22,7 @@ use flui_foundation::Listenable;
 use flui_testing::scenario::Tester;
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
-use flui_widgets::{Nested, Outlet, PageHandle, PopupRoute, RouterError, SizedBox};
+use flui_widgets::{Nested, Outlet, PageHandle, PopScope, PopupRoute, RouterError, SizedBox};
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -51,8 +51,8 @@ enum PaneRoute {
 }
 
 thread_local! {
-    /// The Router the next `Detour` printed sends to `/login`.
-    static DETOUR: RefCell<Option<RouterHandle<AppRoute>>> = const { RefCell::new(None) };
+    /// What the next `Detour` printed does: it navigates.
+    static DETOUR: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
 }
 
 /// A route parameter that navigates when it is printed, while [`DETOUR`] is
@@ -70,11 +70,9 @@ impl FromStr for Detour {
 
 impl fmt::Display for Detour {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let router = DETOUR.take();
-        if let Some(router) = router {
-            router
-                .push(AppRoute::Login)
-                .expect("the Router takes the detour");
+        let detour = DETOUR.take();
+        if let Some(detour) = detour {
+            detour();
         }
         f.write_str("by")
     }
@@ -413,22 +411,151 @@ fn a_run_opened_again_is_not_the_one_a_handle_names() {
     assert_eq!(seen.settings().push(PaneRoute::Privacy), Ok(()));
 }
 
+/// Each edit of a run's handle that moves an entry of `[Index, Privacy]`,
+/// with the run it leaves.
+fn edits() -> [(&'static str, Edit, Vec<PaneRoute>); 4] {
+    use PaneRoute::{Index, Log, Privacy};
+    [
+        ("push", |run| run.push(Log), vec![Index, Privacy, Log]),
+        ("replace", |run| run.replace(Log), vec![Index, Log]),
+        (
+            "go deeper",
+            |run| run.go("/privacy/log"),
+            vec![Index, Privacy, Log],
+        ),
+        ("go back", |run| run.go("/"), vec![Index]),
+    ]
+}
+
+type Edit = fn(&RouterHandle<PaneRoute>) -> Result<(), RouterError>;
+
+/// A run of two panes over Home.
+fn open_two_panes() -> (Tester, Rc<Seen>) {
+    open(vec![
+        AppRoute::Home,
+        settings(PaneRoute::Index),
+        settings(PaneRoute::Privacy),
+    ])
+}
+
+/// Push a popup on the outer navigator, which runs `popped` as it pops.
+fn push_popup(seen: &Seen, popped: impl Fn() + 'static) {
+    let popped = Rc::new(popped);
+    let outer = seen.outer.borrow().clone().expect("a page was built");
+    drop(outer.push(PopupRoute::<()>::new(
+        move |_ctx, _animation, _secondary| {
+            let popped = Rc::clone(&popped);
+            PopScope::new(SizedBox::new(10.0, 10.0))
+                .on_pop_invoked(move |_ctx, _did_pop| popped())
+                .boxed()
+        },
+    )));
+}
+
 #[test]
 fn a_nested_edit_dismisses_the_popup_above_its_shell() {
-    let (mut t, seen) = open(vec![AppRoute::Home, settings(PaneRoute::Index)]);
+    for (name, edit, left) in edits() {
+        let (mut t, seen) = open_two_panes();
+        let run = seen.settings();
+        push_popup(&seen, || {});
+        settle(&mut t);
+        assert_eq!(seen.outer_ids().len(), 3, "Home, the shell and the popup");
+        assert_eq!(edit(&run), Ok(()), "{name}");
+        settle(&mut t);
+        assert_eq!(seen.outer_ids().len(), 2, "{name}: the popup went first");
+        assert_eq!(run.stack(), left, "{name}");
+    }
+}
+
+#[test]
+fn a_nested_edit_whose_popup_covers_the_run_moves_nothing_more() {
+    for (name, edit, _) in edits() {
+        let (mut t, seen) = open_two_panes();
+        let run = seen.settings();
+        let router = seen.router();
+        push_popup(&seen, move || {
+            assert_eq!(router.push(AppRoute::Login), Ok(()));
+        });
+        settle(&mut t);
+        assert_eq!(edit(&run), Err(RouterError::NotCurrent), "{name}");
+        settle(&mut t);
+        assert_eq!(
+            run.stack(),
+            [PaneRoute::Index, PaneRoute::Privacy],
+            "{name}"
+        );
+        assert_eq!(seen.stack().last(), Some(&AppRoute::Login), "{name}");
+    }
+}
+
+#[test]
+fn a_nested_go_that_leaves_the_bottom_entry_keeps_its_shell_which_follows_it() {
+    let (mut t, seen) = open(vec![AppRoute::Home, settings(PaneRoute::Privacy)]);
     let run = seen.settings();
-    let outer = seen.outer.borrow().clone().expect("a page was built");
-    drop(
-        outer.push(PopupRoute::<()>::new(|_ctx, _animation, _secondary| {
-            SizedBox::new(10.0, 10.0).boxed()
-        })),
+    let outer = seen.outer_ids();
+    assert_eq!(run.go("/"), Ok(()));
+    settle(&mut t);
+    assert_eq!(run.stack(), [PaneRoute::Index]);
+    assert_eq!(seen.outer_ids(), outer, "the shell page stayed");
+    let (built_from, _) = seen.shells.borrow().last().expect("a shell built").clone();
+    assert_eq!(built_from, settings(PaneRoute::Index));
+}
+
+#[test]
+fn a_run_brought_back_under_a_new_shell_is_followed_by_that_shell() {
+    let (mut t, seen) = open(vec![
+        AppRoute::Home,
+        settings(PaneRoute::Index),
+        settings(PaneRoute::Privacy),
+    ]);
+    let run = seen.settings();
+    // The value's own code drops the run, and the replacement, whose entries
+    // were read before, brings it back.
+    let router = seen.router();
+    DETOUR.set(Some(Box::new(move || assert_eq!(router.go("/"), Ok(())))));
+    assert_eq!(
+        seen.router()
+            .replace(settings(PaneRoute::Detour { by: Detour })),
+        Ok(())
     );
     settle(&mut t);
-    assert_eq!(seen.outer_ids().len(), 3, "Home, the shell and the popup");
-    assert_eq!(run.push(PaneRoute::Privacy), Ok(()));
+    assert_eq!(run.go("/privacy/log"), Ok(()));
+    assert_eq!(run.pop(), Ok(true));
+    assert_eq!(run.pop(), Ok(true));
+    assert_eq!(run.replace(PaneRoute::Log), Ok(()));
     settle(&mut t);
-    assert_eq!(seen.outer_ids().len(), 2, "the popup went first");
-    assert_eq!(run.stack(), [PaneRoute::Index, PaneRoute::Privacy]);
+    assert_eq!(run.stack(), [PaneRoute::Log]);
+    let (built_from, _) = seen.shells.borrow().last().expect("a shell built").clone();
+    assert_eq!(
+        built_from,
+        settings(PaneRoute::Log),
+        "the shell shown follows"
+    );
+}
+
+#[test]
+fn a_nested_edit_from_build_is_refused() {
+    let outcome = Rc::new(RefCell::new(None));
+    let refused = Rc::clone(&outcome);
+    let router = Router::new(
+        settings(PaneRoute::Index),
+        move |_route: &AppRoute, ctx: &dyn BuildContext| {
+            // The page function itself runs in its run's scope.
+            let run = Router::<PaneRoute>::of(ctx).expect("a shell is in its run's scope");
+            *refused.borrow_mut() = Some((run.stack(), run.push(PaneRoute::Privacy)));
+            Outlet::new(|_pane: &PaneRoute, _ctx: &dyn BuildContext| {
+                SizedBox::new(10.0, 10.0).boxed()
+            })
+            .boxed()
+        },
+    );
+
+    let mut t = Tester::mount(router);
+    settle(&mut t);
+    assert_eq!(
+        outcome.take(),
+        Some((vec![PaneRoute::Index], Err(RouterError::DuringBuild)))
+    );
 }
 
 #[test]
@@ -437,7 +564,10 @@ fn an_edit_whose_route_covers_the_run_moves_nothing_more() {
     for edit in ["push", "replace", "go"] {
         let (mut t, seen) = open(vec![AppRoute::Home, settings(PaneRoute::Index)]);
         let run = seen.settings();
-        DETOUR.set(Some(seen.router()));
+        let router = seen.router();
+        DETOUR.set(Some(Box::new(move || {
+            assert_eq!(router.push(AppRoute::Login), Ok(()));
+        })));
         // The new page's name is its printed path, which navigates.
         let outcome = match edit {
             "push" => run.push(detour()),
@@ -464,6 +594,11 @@ fn a_nested_handles_listener_hears_of_its_run_alone() {
         let told = Rc::clone(&told);
         run.listen(Rc::new(move || told.set(told.get() + 1)))
     };
+    let relayed = Rc::new(Cell::new(0));
+    let _relay = {
+        let relayed = Rc::clone(&relayed);
+        run.listen_with_recovery(Rc::new(move |_scope| relayed.set(relayed.get() + 1)))
+    };
     seen.router()
         .push(AppRoute::Login)
         .expect("the Router takes the push");
@@ -486,6 +621,7 @@ fn a_nested_handles_listener_hears_of_its_run_alone() {
     assert_eq!(run.pop(), Ok(true));
     settle(&mut t);
     assert_eq!(told.get(), 3, "the run left the stack");
+    assert_eq!(relayed.get(), 3, "a relay hears the same changes");
 
     let capture = Rc::new(());
     let _inert = {

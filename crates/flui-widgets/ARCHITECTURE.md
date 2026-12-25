@@ -3814,7 +3814,7 @@ page of the run resolve the run's handle.
 A run's core keeps no stack. It reads the entries its `RunKey` holds, and an
 edit wraps the child in the run's variant with the run's prefix parameters
 and runs the outer Router's edit `Within` the run (`src/router/edit.rs`): one
-check of the build phase, one announcement, one commit. Within a run a value
+`Editing` span, one announcement, one commit. Within a run a value
 stays in it whatever is replaced, so a replaced bottom entry keeps the shell
 page, which `ShellRoute` hands the new bottom to; the outer Router's `replace`
 of a bottom entry starts a run, as before. A run that does not hold the top
