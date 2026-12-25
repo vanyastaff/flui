@@ -1243,44 +1243,38 @@ section removes its bullet and rewrites the records it makes untrue.
 
 | Superseded | By | For |
 |---|---|---|
-| [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) §2 | §2 | `request_child_build(logical_index)`, `emit_retain_band(first, last)` and the answers of `ChildLayout` |
+| [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) §2 | §2, §3 | `request_child_build(logical_index)` and `emit_retain_band(first, last)`; a child "built after the pass that asked for it and laid out in the next pass of the same frame", which the cap of a service makes true of the first 1,000 it builds. `ChildLayout` keeps its three answers |
 | ADR-0003 §3 | §3 | eviction by `SparseChildren::retain_band` over an index band |
 | [ADR-0052](ADR-0052-lazy-sliver-child-identity-and-recovery.md) items 1 and 2 | §3, §4, §5 | the index-keyed map and `relocate_sparse_child` writing the tree slot; the reconcile stands |
 | [ADR-0053](ADR-0053-one-lazy-child-lifecycle-for-multi-box-slivers.md) items 1 and 2 | §3 | the members of `LazyMultiBoxRender` and the delegate `{ config, item_count, builder, find_index_by_key }` |
 | [ADR-0056](ADR-0056-keep-alive-is-an-element-side-lease.md), "Releasing the last hold does not itself schedule anything" | §6 | the release of a hold that is no pin; its other consequences stand, "The parked set is unbounded and user-controlled" among them |
 | [ADR-0265](ADR-0265-pinned-lazy-children-and-the-focusable-list.md) §1 | §6 | `set_pinned_indices(&mut self, &BTreeSet<usize>)`, a watch registered on each service, a mark for pins alone and one walk of the watchers for each |
 
-**One pair is the owner's to place.** §10 adds the kind `Cells` to the kinds of
-[ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
-§3, whose list is closed by a sealed trait and a compile-fail case. Accepting this record with
-that addition supersedes §3's list of kinds, and the accepting change then writes that pair too.
-Accepting it without leaves §10's table of owners in force and the kind to the record of the
-two-axis viewport. Nothing else in ADR-0521 changes either way: `Lazy<E, D>`, `Rows` and
-`Rows::keep(band, also)` stand as written, and §10 says what they hold.
-
-This record supersedes nothing of ADR-0494, ADR-0483, ADR-0490 or ADR-0529. It builds on the
-first (no element keeps a copy of a place), reads the second's kept record through a `LazySlot`,
-and leaves the frame the last two describe as it is.
+This record supersedes nothing of ADR-0521, ADR-0494, ADR-0483, ADR-0490 or ADR-0529. Of the
+first, `Lazy<E, D>`, `Rows` and `Rows::keep(band, also)` stand as written, §10 says what they
+hold, and the kind of a box that builds on demand is added to it by the record of the two-axis
+viewport. It builds on the second (no element keeps a copy of a place), reads the third's kept
+record through a `LazySlot`, and leaves the frame the last two describe as it is.
 
 **The bullets the accepting change adds to `docs/gaps.md`,** each removed by the change named:
 
 | Bullet | Removed by |
 |---|---|
-| ADR-0453 §1, the index forms: `LazyKey`, `KeyRegion`, `IndexBand` | the first change |
-| ADR-0453 §2: the demand, the set of hosts, the cap and `ChildLayout::Deferred` | the first change |
-| ADR-0453 §3: `LazyChildren<K>`, `LazyRender`, the key-free `ChildManager` | the first change |
+| ADR-0453 §1, the index forms: `LazyKey`, `KeyRegion` and the keys it shows, `IndexBand` | the first change |
+| ADR-0453 §2: the demand, its bound, the set of hosts and the declined keys | the first change |
+| ADR-0453 §3: `LazyChildren<K>`, `LazyRender`, the key-free `ChildManager`, the cap of a service | the first change |
 | ADR-0453 §4: `LazySlot`, `ChildPlace`, a lazy child's tree slot, the host's `lazy_slot_of` | the first change |
 | ADR-0453 §5: `FindKey<K>`, the reconcile over a key | the first change |
 | ADR-0453 §6: the watch, the release of a hold, `set_pinned`, the kept key in the region | the first change |
 | ADR-0453 §1 and §4, the cell forms: `CellIndex`, `CellRegion` and `LazySlot::Cell` have no render object | the second change |
-| ADR-0453 §10: the demand held by `Mounted`, lent by `Rows` and by `Cells` | the change that moves the slivers and the viewports to the form of ADR-0521 (its §8) |
+| ADR-0453 §10: the demand held by `Mounted` and lent by `Rows` | the change that moves the slivers and the viewports to the form of ADR-0521 (its §8) |
 
 **The records the first change makes untrue and rewrites.** Their decisions stand; a sentence of
 each names a form that is gone. Lines are those of the head "Context" names:
 
 | Record | Sentence | What it becomes |
 |---|---|---|
-| [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (`:36`, `:150-151`) | "the arena exposes sinks (`take_pending_child_requests`, `take_pending_retain_bands`)"; `service_child_requests_evict_only` "applies the last pass's retain bands with no builds" while "the build requests stay queued" | the walk records the hosts that committed a demand; the evict-only pass applies the region of each, and the wanted keys stay in the demand |
+| [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (`:36`, `:150-152`) | "the arena exposes sinks (`take_pending_child_requests`, `take_pending_retain_bands`)"; `service_child_requests_evict_only` "applies the last pass's retain bands with no builds" while "the build requests stay queued for the post-frame service, which builds them for the next frame" | the walk records the hosts that committed a demand; the evict-only pass applies the region of each, the wanted keys stay in the demand, and the service after the frame builds up to its cap of them |
 | [ADR-0048](ADR-0048-frame-transaction-boundary.md), "Lazy delegates are bounded separately" (`:167-168`) | "A mounted-item builder records the host and logical index; `find_index_by_key` records the host with no index" | the builder records the host and the position, a `LazySlot`; the key lookup records the host with none |
 | ADR-0053 item 4 (`:63-64`) | "The frame owns the committed band" and "outside the last committed band" | the committed region |
 | ADR-0056 (`:131-133`, `:195-196`) | `retain_band`, in "Holds gate band eviction only" and in "`ItemCount::Unknown` can strand a hold" | the eviction of §3 |
@@ -1292,7 +1286,7 @@ each names a form that is gone. Lines are those of the head "Context" names:
 | `crates/flui-foundation/src/observe.rs` (`:34`, `:71-72`, `:81`) | `ElementMounted::slot`, "Slot index under `parent` (0 for the root)"; `ElementMoved`, "Consumers holding a mirror update the element's parent/slot edge" and "Its slot under `parent` after the move" | each adds that the slot is 0 for a child a lazy host builds on demand, whose position is the host's and is in no event: a mirror orders such children by the order they mount in or asks the tree |
 | `ElementTree::replay_mounts`, `crates/flui-view/src/tree/element_tree.rs:268-294` | "Replay the live tree as synthetic `ElementMounted` events, in pre-order (parent before children, `child_ids` slot order)" | the replay walks a host's owned children after its listed ones, in key order, each with slot 0. On `main` the sentence is untrue already: the walk reads `child_ids` alone (`:292`), which a lazy host leaves empty, so its residents are not replayed |
 | `Harness::children_of`, `crates/flui-testing/src/widgets/harness.rs:462-473` | its documentation and its sort by `node.slot()` | children of a lazy host in key order, by the host's `lazy_slot_of` (§4) |
-| The module documentation of `child_manager.rs`, `sparse_children.rs`, `keep_alive.rs`, `render_place.rs`, `context/layout.rs`, `protocol/erased_layout.rs` and `sliver_grid.rs` (`:87-109`) | the index forms, the two sinks, the watch for pins, the slot a place carries, the window of a thousand as the transport's bound | rewritten with the code |
+| The module documentation of `child_manager.rs`, `sparse_children.rs`, `keep_alive.rs`, `render_place.rs`, `context/layout.rs`, `protocol/erased_layout.rs`, `sliver_protocol.rs` (`:156-185`), `sliver_grid.rs` (`:75-109`) and `layout_builder.rs` (`:72-79`) | the index forms, the two sinks, the watch for pins, the slot a place carries, `ChildLayout` as the outcome of `request_child_build` with a `NoChild` no context answers, a window of any size that one service builds in its frame, the band passes as headroom for an estimate that shifts | rewritten with the code: a window that lacks more than 1,000 children spends a band pass for each thousand |
 
 **The spec lines the accepting change edits,** since this record decides what they left
 *proposed*:
@@ -1301,14 +1295,15 @@ each names a form that is gone. Lines are those of the head "Context" names:
 |---|---|---|
 | `requirements.md`, the two-axis requirement; `design-parity.md`, "The two-axis viewport" | a vicinity "(column, row)", `Vicinity { column, row }`, "a small list of vicinity rectangles" | `CellIndex { row, column }` and a region that is a product of runs (§1) |
 | The same two | a released kept-alive child "is removed in the same pass" | it is removed in the frame its release schedules (§6) |
-| `design-parity.md`, the same section | the viewport is a `RenderBox` | the form §10 names for the change that brings it |
+| `design-parity.md`, the same section | the viewport is a `RenderBox` | the form the record of the two-axis viewport names (§10) |
 | `requirements.md`, the acceptance rows | `harness_two_axis_viewport_keeps_a_pinned_vicinity` | `harness_two_axis_viewport_keeps_a_pinned_cell` |
 | The same | `harness_two_axis_viewport_swaps_children_moved_onto_each_other` and `harness_two_axis_viewport_removes_a_released_keep_alive_child` among the rows of the flui-objects harness | tests of the two-axis host in flui-view, where the map and a lease exist ("Confirmation") |
 | The same | the cost row, "children built and laid out are counted" | the harness row counts keys wanted and children laid out; the builds are held by the two perf scenarios of flui-widgets |
 | `tasks.md`, the task "The request strategy takes a key type": its tests | the three tests "in `flui-rendering`'s tests" | tests of flui-view, which owns the map; flui-rendering's are those of "Confirmation" |
 | The same task: its files | `context/layout.rs` "and the erased context behind them", `sliver_adaptor.rs`, `sparse_children.rs` | the file set of the first change below; `sparse_children.rs` is replaced by `lazy_children.rs` |
 | The same task | "The set kept outside the band (RC38, if it has landed) becomes a set of keys the retain set names" | RC38 has landed: the one index a list keeps is part of its region, and the held children stay resolved from their leases |
-| `tasks.md`, the task "Two-axis viewport": its files | no file of flui-rendering, and no test in flui-view | unchanged for flui-rendering, since the first change lands the cell forms there; it gains `crates/flui-view/tests/two_axis_host.rs` and the two perf scenarios with their baseline files, and the form of §10 |
+| `tasks.md`, the task "Two-axis viewport": its files | no file of flui-rendering, and no test in flui-view | unchanged for flui-rendering, since the first change lands the cell forms there; it gains `crates/flui-view/tests/two_axis_host.rs` and the four perf scenarios with their baseline files ("What each change builds") |
+| `tasks.md`, the same task: what it depends on | the key task and the task of the box layouts | it also depends on the record of the two-axis viewport, a task the accepting change adds: what a table lays out for a cell with no child, what it publishes from a cell's key, the form of the viewport and the kind that record adds to ADR-0521 (§3, §4, §10) |
 | `tasks.md`, "Order and parallelism" | `sliver_adaptor.rs` has one writer at a time, the key task "before or after" the item-effect task | the key task first: nothing but this record holds it back, and the item-effect task waits for two more. The two also meet in `band_parts.rs`, `sliver_list.rs`, `sliver_varied_extent_list.rs`, `sliver_fixed_extent_list.rs` and `sliver_grid.rs`, so the rule of one writer covers those five files too |
 
 ### What each change builds
@@ -1316,7 +1311,8 @@ each names a form that is gone. Lines are those of the head "Context" names:
 1. **The key and the demand,** in one change, since the two entries every lazy object calls are
    removed by it. Its files:
    - flui-rendering: `lazy.rs` (new), `context/layout.rs`, `protocol/erased_layout.rs` (the two
-     entries and the leaf context), `protocol/sliver_protocol.rs` (the sinks and `ChildLayout`)
+     entries and the leaf context), `protocol/sliver_protocol.rs` (the sinks, and what the
+     documentation of `ChildLayout` says answers it)
      and `protocol/box_protocol.rs`, `storage/entry.rs`, `pipeline/owner.rs`,
      `pipeline/owner/layout.rs`, `subtree_arena.rs`, `construction.rs` and the removal of a node,
      `semantics.rs` and `semantics/kept.rs`, `parent_data/lazy_slot.rs` (new),
@@ -1329,10 +1325,13 @@ each names a form that is gone. Lines are those of the head "Context" names:
      `binding.rs`, `tree/element_tree.rs`,
      `tree/element_tree/{mounting,render_children,render_place,global_key_retake,removal}.rs`,
      `owner/build_owner/{child_requests,build_pass}.rs`, `owner/element_owner.rs`,
-     `owner/keep_alive.rs`, `owner/recovered_panic.rs`, `inspect.rs`, and `ARCHITECTURE.md`.
+     `owner/keep_alive.rs`, `owner/recovered_panic.rs`, `owner/layout_builder.rs` (the
+     documentation of the band budget and its log), `inspect.rs`, one lazy render object of the
+     `testing` kit whose source does not end at a declined key, and `ARCHITECTURE.md`.
    - flui-objects: the seven files that call the two entries (`band_parts.rs`,
      `carousel/render.rs`, `sliver_fixed_extent_list.rs`, `sliver_grid.rs`, `sliver_list.rs`,
-     `sliver_tree/mod.rs`, `sliver_varied_extent_list.rs`), `virtualized_band.rs`,
+     `sliver_tree/mod.rs`, `sliver_varied_extent_list.rs`), each of which also states the run
+     its viewport shows, `virtualized_band.rs`,
      `logical_slot_map.rs`, `pinned.rs`, `answer_settlement.rs`, `sliver/mod.rs`, the harness
      files of "Confirmation", and `ARCHITECTURE.md`.
    - flui-foundation: the three documentation lines of `observe.rs`.
@@ -1346,8 +1345,20 @@ each names a form that is gone. Lines are those of the head "Context" names:
    harness and every lazy-list widget suite passing, with the expectations "Confirmation" lists
    as moved and no other.
 2. **The two-axis viewport.** The render object that implements `LazyRender<Key = CellIndex>`,
-   in the form §10 names, with its element and its widget. Written as a `RenderBox`, it edits no
-   file of flui-rendering.
+   in the form its record names (§10), with its element and its widget. Written as a
+   `RenderBox`, it edits no file of flui-rendering.
+
+   It lands on a measurement of `resident_slot` (§4), as a condition of the change and not as
+   a follow-up. `two_axis_scroll_to_end_small` and `two_axis_scroll_to_end_large` cannot show
+   the scan: they grow the table under one window, and the scan grows with the window. So the
+   change adds `two_axis_window_fill_small` and `two_axis_window_fill_large` to
+   `crates/flui-widgets/tests/perf.rs`: one table of 2,000 by 200 cells, mounted into a window
+   of 40 by 20 cells and into one of 160 by 80, which is 800 cells and 12,800, sixteen times
+   as many. Each is held by `Baselines::hold_measured` with the cells built as its work
+   counter and its instructions counted. The large window may cost sixteen times the
+   instructions of the small one and 5% more, the margin `Baselines::hold_scaling` allows a
+   flat cost (`crates/flui-testing/src/perf/baseline.rs:201-207`). If it costs more, the same
+   change gives `LazyChildren<K>` a second buffer sorted by child and measures again.
 
 The six lazy slivers move to the form of ADR-0521 in the change that moves their family (its
 §8), which is no change of this record: §10 says what that change replaces.
@@ -1371,9 +1382,19 @@ so the task that builds the section holds it, with the test or the search named:
   harness of flui-objects, and its documentation says a third takes what a host is owed (§3).
   It cannot be compiled out behind a `testing` feature: flui-view's implementations are
   production code in another crate. The preflight's search for the name lists its callers.
-- **The frame of a deferred pass may leave a painted resident blank** (§2). The first change
-  states it in the documentation of `ChildLayout::Deferred`, and its test asserts the resident
-  is shown again by the pass that reaches it.
+- **The cap counts builds, and no layout reads it.** `MAX_BUILT_PER_SERVICE` is named by
+  `LazyChildren<K>`, by the `const` assertion of `sliver_grid.rs` and by the harness helper
+  that plays the host, and the preflight's search for the name lists those three. A `want`
+  that counted keys against it would be option 27.
+- **Each of the six objects states the run its viewport shows** (§1), held by
+  `a_lazy_object_states_the_run_its_viewport_shows`, a contract over their rows.
+- **A frame that fills a window is no band that failed to settle.** The fixpoint warns when
+  its band passes run out (`layout_builder.rs:664-669`). The first change logs that at `debug`
+  when the frame's last service left keys unbuilt, and keeps the warning for a band whose
+  services each built all they took.
+- **The declined keys are forgotten where the delegate is replaced,** in `on_view_updated`
+  beside the write of the regrown count (`sliver_adaptor.rs:1182-1222`), and not in the
+  service: a pass between the two would read keys the new builder was never asked for.
 
 **The changelog fragment of the first change** (`changelog.d/<its branch>.md`), since it removes
 and renames public items:
@@ -1389,9 +1410,9 @@ and renames public items:
   `LazySlot`; `ElementNode::slot()`, and the `slot` an observer or a recovered panic reports,
   is 0 for a child of a lazy host, with its position in the record's `lazy_slot` and the host's
   `lazy_slot_of`; an observer attached to a running tree is replayed the residents of a lazy
-  host; a window that lacks more than 1,000 children fills over several passes, and past 6,000
-  over several frames, and a resident past the first thousand absent ones may be blank for
-  such a frame.
+  host; a host builds at most 1,000 children in one service, so a window that lacks more
+  fills over several passes of its frame, and one that lacks more than 6,000 over several
+  frames, each of which lays out and paints every child built so far.
 - `### Fixed`: a kept-alive child whose last hold is released leaves in the next frame, where it
   stayed attached until the next scroll.
 
