@@ -2,7 +2,8 @@
 //! recorded 2D primitive batches and compositing layers (ADR-0102 §6).
 
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::{BlendMode, TileMode};
+use flui_layer::GroupComposite;
+use flui_painting::paint::TileMode;
 
 use crate::record::command_ir::{
     DrawItem, DrawSegment, GroupClip, ImageFilterPass, LayerFilter, LayerFilterChain, ScissorRect,
@@ -258,7 +259,7 @@ pub(super) fn layer_content_bounds(
 /// the full `region`.
 pub(super) fn offscreen_layer_bounds(
     region: Rect<f64>,
-    blend: BlendMode,
+    composite: GroupComposite,
     filters: &LayerFilterChain,
     final_segment: &DrawSegment,
     items: &[DrawItem],
@@ -266,7 +267,7 @@ pub(super) fn offscreen_layer_bounds(
     if region.width() <= 0.0 || region.height() <= 0.0 {
         return Rect::ZERO;
     }
-    if !blend.keeps_destination_under_transparent_source()
+    if composite.reaches_past_its_content()
         || filters.iter().any(LayerFilter::modifies_transparent_black)
     {
         return region;

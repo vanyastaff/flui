@@ -299,7 +299,9 @@ pub(crate) fn track_damage(
                     footprints.add(before.entry_reach(key, entry));
                     footprints.add(after.entry_reach(key, entry));
                 }
-                Layer::Opacity(opacity) if opacity.alpha_at(from) != opacity.alpha_at(to) => {
+                Layer::Opacity(opacity)
+                    if opacity.composite_at(from) != opacity.composite_at(to) =>
+                {
                     footprints.add(after.entry_reach(key, entry));
                 }
                 _ => {}

@@ -6,7 +6,7 @@
 //! that.
 
 use flui_foundation::geometry::{Offset, RRect, Rect};
-use flui_layer::TransformLayer;
+use flui_layer::{GroupComposite, TransformLayer};
 use flui_painting::{
     paint::{Paint, Path},
     styling::Color,
@@ -198,19 +198,11 @@ impl LayerDispatcher<'_> {
         }
     }
 
-    /// Push an opacity layer with an explicit blend mode onto the effect stack.
-    pub(super) fn push_opacity_blend(
-        &mut self,
-        alpha: f32,
-        blend: flui_painting::paint::BlendMode,
-    ) {
+    /// Open the group of an opacity layer, with no bounds of its own: its region is
+    /// cut to what it holds where it closes.
+    pub(super) fn push_group(&mut self, composite: GroupComposite) {
         self.flush_active_transform();
-        // Propagate the explicit blend mode into the saveLayer paint so the
-        // compositor reads it from `paint.blend_mode`: a mode no blend state has takes
-        // the dst-read path, and any other mode composites the layer's whole
-        // region (the clip, as the layer is unbounded) with its own factors.
-        let paint = Paint::fill(Color::WHITE.with_opacity(f64::from(alpha))).with_blend_mode(blend);
-        self.painter.save_layer(None, &paint);
+        self.painter.save_group(None, composite);
     }
 
     /// Pop the most recent opacity from the effect stack.

@@ -43,12 +43,12 @@ struct Fade {
 
 impl Fade {
     fn is_painted(self) -> bool {
-        self.opacity.alpha() > 0.0
+        !self.opacity.composite().is_hidden()
     }
 
     /// Whether the child is painted into an opacity layer.
     fn is_layered(self) -> bool {
-        OpacitySample::is_layered(self.opacity.alpha())
+        OpacitySample::is_layered(self.opacity)
     }
 
     fn includes_semantics(self) -> bool {

@@ -966,10 +966,10 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
-    /// Applies continuous group opacity to the recorded content, including
-    /// child markers and repaint boundaries. Full opacity needs no layer.
+    /// Composites the recorded content, child markers and repaint boundaries
+    /// included, as one group. One whose composite is the identity needs no layer.
     pub fn with_opacity(&mut self, opacity: PaintOpacity, f: impl FnOnce(&mut Self)) {
-        if opacity.alpha() == 1.0 {
+        if opacity.composite().is_identity() {
             f(self);
             return;
         }

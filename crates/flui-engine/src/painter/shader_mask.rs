@@ -69,7 +69,6 @@ impl FramePainter {
         self.clip_rect(bounds, Clip::AntiAlias);
         let clip = self.captured_group_clip();
         self.save_layer_clipped(clip, device_bounds);
-        self.compositor.force_current_layer_isolation();
         Ok(true)
     }
 

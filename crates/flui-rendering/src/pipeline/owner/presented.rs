@@ -4,8 +4,10 @@
 //! The walk applies the paint walk's gate and composition step (the `placement` module, which
 //! the input-region walk and [`PipelineOwner::presented_placement`] share): a node the paint
 //! walk skips, and a child its parent left out of the last paint, are not reported. Opacity is
-//! the product of the group opacity of the scopes a parent painted the child in and the
-//! [`PaintEffects::opacity`](crate::traits::PaintEffects::opacity) of the node and its ancestors.
+//! the product of the shown alpha ([`GroupComposite::shown_alpha`](flui_layer::GroupComposite::shown_alpha))
+//! of the scopes a parent painted the child in and of the
+//! [`PaintEffects::opacity`](crate::traits::PaintEffects::opacity) of the node and its ancestors: 0 under a
+//! mode that shows no colour of its group.
 //! The hooks it calls are the render objects' own and answer from `(self, size)` as it is now, so
 //! a property that changed since the paint is already the new one, and one that panics unwinds out
 //! of the walk. A node whose paint panicked is asked for no effect, transform or clip: it is the
@@ -56,8 +58,8 @@ pub struct PresentedNode {
     /// The part of [`Self::rect`] inside every ancestor's clip and the window, `None` when it
     /// covers no area.
     pub visible: Option<Rect>,
-    /// The opacity the node is drawn at, `0.0..=1.0`: its own group opacity times every
-    /// ancestor's.
+    /// The opacity the node is drawn at, `0.0..=1.0`: the shown alpha of its own group
+    /// times every ancestor's, 0 under a mode that shows no colour of its group.
     pub opacity: f64,
 }
 
@@ -142,7 +144,7 @@ impl PipelineOwner {
             node.paint_effects().opacity
         };
         let opacity =
-            inherited.opacity * own_opacity.map_or(1.0, crate::traits::PaintOpacity::alpha);
+            inherited.opacity * own_opacity.map_or(1.0, |group| group.composite().shown_alpha());
         let visible = inherited
             .placement
             .clip

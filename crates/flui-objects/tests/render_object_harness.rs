@@ -51,6 +51,8 @@
 //! | `RenderClipPath` | `harness_clip_path_*` | yes | — | — | yes | — |
 //! | `RenderShaderMask` | `harness_shader_mask_*` | yes | yes | yes | yes | — |
 //! | `RenderBackdropFilter` | `harness_backdrop_filter_*` | yes | yes | yes | yes | — |
+//! | `RenderBlendGroup` | `harness_blend_group_*` | yes | yes | yes | yes | another composite patches |
+//! | `RenderMask` | `harness_mask_*`, `harness_a_mask*` | yes | yes | content | content | two children, the mask painted alone |
 //! | `RenderColorFiltered` | `harness_color_filtered_*`, `harness_a_filtered_*`, `harness_a_filter_with_no_child_*` | yes | yes | yes | yes | another filter patches |
 //! | `RenderImageFiltered` | `harness_image_filtered_*`, `harness_an_animated_filter_*`, `harness_a_filtered_*`, `harness_a_filter_with_no_child_*` | yes | yes | yes | yes | another filter patches, pivot in the box |
 //! | `RenderLeaderLayer` | `harness_leader_layer_*` | yes | yes | yes | yes | — |
@@ -168,6 +170,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 mod harness_snapshot;
 
 // The modules of `harness/`, listed in `FAMILY_FILES`.
+#[path = "harness/blend_group.rs"]
+mod blend_group;
 #[path = "harness/child_sized_header.rs"]
 mod child_sized_header;
 #[path = "harness/configuration.rs"]
@@ -343,6 +347,8 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderClipPath",
     "RenderShaderMask",
     "RenderBackdropFilter",
+    "RenderBlendGroup",
+    "RenderMask",
     "RenderColorFiltered",
     "RenderImageFiltered",
     "RenderAnnotatedRegion",
@@ -15794,6 +15800,7 @@ macro_rules! family_files {
 /// toward the catalog only when it is listed here and mounted
 /// (`family_files_are_mounted_and_listed`).
 const FAMILY_FILES: &[(&str, &str)] = family_files![
+    blend_group,
     child_sized_header,
     configuration,
     editable_lines,
@@ -20600,6 +20607,51 @@ fn sliver_band_steady_scroll_allocates_zero_heap() {
     assert_eq!(
         counts.allocations, 0,
         "steady-state RenderSliverList scroll pass within warm residents must allocate 0 heap blocks, got {counts:?}"
+    );
+}
+
+#[test]
+fn family_blend_group() {
+    run_family(
+        "blend_group",
+        &[
+            (
+                "blend_group_changes_its_composite_without_a_paint_of_the_child",
+                blend_group::harness_blend_group_changes_its_composite_without_a_paint_of_the_child,
+            ),
+            (
+                "blend_group_at_alpha_zero_is_hidden_unless_its_mode_reads_it",
+                blend_group::harness_blend_group_at_alpha_zero_is_hidden_unless_its_mode_reads_it,
+            ),
+            (
+                "blend_group_with_no_child_pushes_no_layer",
+                blend_group::harness_blend_group_with_no_child_pushes_no_layer,
+            ),
+            (
+                "mask_opens_a_clip_and_two_groups",
+                blend_group::harness_mask_opens_a_clip_and_two_groups,
+            ),
+            (
+                "mask_shows_its_first_child_inside_its_box",
+                blend_group::harness_mask_shows_its_first_child_inside_its_box,
+            ),
+            (
+                "a_flow_child_at_alpha_zero_is_drawn_under_a_mode_that_reads_it",
+                blend_group::harness_a_flow_child_at_alpha_zero_is_drawn_under_a_mode_that_reads_it,
+            ),
+            (
+                "mask_lays_its_mask_out_at_the_size_of_its_content",
+                blend_group::harness_mask_lays_its_mask_out_at_the_size_of_its_content,
+            ),
+            (
+                "a_masked_subtree_is_hit_where_its_content_is",
+                blend_group::harness_a_masked_subtree_is_hit_where_its_content_is,
+            ),
+            (
+                "a_mask_child_is_not_hit_or_published",
+                blend_group::harness_a_mask_child_is_not_hit_or_published,
+            ),
+        ],
     );
 }
 

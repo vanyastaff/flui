@@ -399,14 +399,14 @@ pub(crate) fn a_tracked_layer_samples_its_matrix_and_alpha() {
     let opacity = OpacityLayer::tracked(fade, Offset::ZERO);
     assert_eq!(opacity.alpha(), 1.0);
     assert_eq!(opacity.track(), Some(&fade));
-    assert_eq!(opacity.alpha_at(START), 0.0);
-    let rising = opacity.alpha_at(after(20.0));
+    assert_eq!(opacity.composite_at(START).alpha(), 0.0);
+    let rising = opacity.composite_at(after(20.0)).alpha();
     assert!(rising > 0.0 && rising < 1.0, "{rising}");
     let peak = after(105.0);
     assert!(fade.evaluate(peak).value > 1.0, "{:?}", fade.evaluate(peak));
-    assert_eq!(opacity.alpha_at(peak), 1.0);
-    assert_eq!(opacity.alpha_at(fade.settles_at()), 1.0);
-    assert_eq!(OpacityLayer::new(0.3).alpha_at(START), 0.3);
+    assert_eq!(opacity.composite_at(peak).alpha(), 1.0);
+    assert_eq!(opacity.composite_at(fade.settles_at()).alpha(), 1.0);
+    assert_eq!(OpacityLayer::new(0.3).composite_at(START).alpha(), 0.3);
 }
 
 fn chunk(owner: usize, version: flui_layer::ContentVersion) -> Arc<Chunk> {
@@ -558,7 +558,7 @@ pub(crate) fn sampling_a_track_allocates_nothing() {
             let at = START.saturating_add(Duration::from_nanos(tick * 8_333_333));
             let (matrix, _motion) = layer.sample(at);
             sum += matrix.transform_point(0.0, 0.0).0;
-            sum += opacity.alpha_at(at);
+            sum += opacity.composite_at(at).alpha();
             sum += curve.evaluate(at).value;
             sum += f64::from(u8::from(scene.tracks_settle_at() > Some(at)));
         }

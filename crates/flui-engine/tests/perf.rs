@@ -12,12 +12,12 @@ use flui_engine::wgpu;
 use flui_foundation::GpuWork;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
 use flui_layer::{
-    BackdropFilterLayer, ImageFilterLayer, Layer, LayerTree, OpacityLayer, PictureLayer, Scene,
-    TransformLayer,
+    BackdropFilterLayer, ClipRectLayer, GroupComposite, ImageFilterLayer, Layer, LayerTree,
+    OpacityLayer, PictureLayer, Scene, TransformLayer,
 };
 use flui_painting::{
     Canvas, DisplayList,
-    paint::{BlendMode, DashPattern, FilterLength, Image, ImageFilter, Paint, Path},
+    paint::{BlendMode, Clip, DashPattern, FilterLength, Image, ImageFilter, Paint, Path},
     styling::Color,
 };
 use flui_testing::perf::Baselines;
@@ -27,6 +27,7 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Every scenario that may hold a file, kept sorted.
 const SCENARIOS: &[&str] = &[
+    "blend_group_frame",
     "mixed_list_frame",
     "path_free_frame",
     "path_heavy_frame",
@@ -170,6 +171,52 @@ fn path_free_scene() -> Scene {
     Scene::new(tree)
 }
 
+/// A page under one group that multiplies at half opacity, and a mask of it below: the clip, the
+/// isolated group and the `DstIn` group `RenderMask` paints.
+fn blend_group_scene() -> Scene {
+    let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY)));
+    let root = tree.root();
+    tree.push_child(root, Layer::from(PictureLayer::new(path_free_content())));
+    layered(
+        &mut tree,
+        Layer::from(OpacityLayer::group(
+            GroupComposite::new(0.5, BlendMode::Multiply).isolated(),
+            Offset::ZERO,
+        )),
+        small_rects(300.0, Color::RED),
+    );
+    let clip = tree.push_child(
+        root,
+        Layer::from(ClipRectLayer::new(
+            Rect::from_xywh(16.0, 380.0, 400.0, 40.0),
+            Clip::HardEdge,
+        )),
+    );
+    let content = tree.push_child(
+        clip,
+        Layer::from(OpacityLayer::group(
+            GroupComposite::IDENTITY.isolated(),
+            Offset::ZERO,
+        )),
+    );
+    tree.push_child(
+        content,
+        Layer::from(PictureLayer::new(small_rects(380.0, Color::BLUE))),
+    );
+    let mask = tree.push_child(
+        content,
+        Layer::from(OpacityLayer::group(
+            GroupComposite::new(1.0, BlendMode::DstIn),
+            Offset::ZERO,
+        )),
+    );
+    tree.push_child(
+        mask,
+        Layer::from(PictureLayer::new(small_rects(390.0, Color::BLACK))),
+    );
+    Scene::new(tree)
+}
+
 /// The paths of the heavy frame: 200 icon fills under 256 px², 50 large
 /// concave fills, 200 strokes from 0.5 to 3 px wide and dashed strokes.
 fn paths() -> DisplayList {
@@ -306,6 +353,20 @@ fn path_free_frame() {
     let _held = baselines().hold("path_free_frame", &counts(&work));
     assert_eq!(work.multisample_passes, 0, "no path, no four-sample pass");
     assert_eq!(work.sample_downgrades, 0);
+    assert_eq!(work.texture_creations, 0, "a warm frame creates no texture");
+}
+
+/// A warm frame of one group and one mask creates no texture, and copies the page once: for the group
+/// under `Multiply`, since the device is asked for no second blend source (ADR-0527). The mask copies
+/// nothing.
+#[test]
+fn blend_group_frame() {
+    let Some((device, queue)) = try_device_and_queue() else {
+        return;
+    };
+    let work = warm_frame(&device, &queue, &blend_group_scene());
+    let _held = baselines().hold("blend_group_frame", &counts(&work));
+    assert_eq!(work.texture_copies, 1, "the group multiplies a copy");
     assert_eq!(work.texture_creations, 0, "a warm frame creates no texture");
 }
 

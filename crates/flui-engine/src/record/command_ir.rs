@@ -10,6 +10,7 @@
 //! and future batcher/compositor modules can import from one place.
 
 use flui_foundation::geometry::Rect;
+use flui_layer::GroupComposite;
 use flui_painting::paint::{BlendMode, CoverageClass};
 use smallvec::SmallVec;
 
@@ -432,24 +433,18 @@ impl ResidentMeshBatch {
 /// the parent surface with the layer's opacity applied as a group.
 // Saved draw-order owns nested effect payloads.
 pub(crate) struct SavedLayer {
-    pub(crate) force_isolation: bool,
     /// Previous draw order (restored on pop)
     pub(crate) saved_draw_order: Vec<DrawItem>,
     /// Previous segment (restored on pop)
     pub(crate) saved_segment: Box<DrawSegment>,
-    /// Opacity to apply when compositing the offscreen layer
-    pub(crate) layer_opacity: f32,
+    /// How the offscreen composites onto the parent.
+    pub(crate) composite: GroupComposite,
     /// The layer's region in device space `[x, y, w, h]`: its bounds mapped
     /// through the transform and already cut by the clip, which a composite
     /// changes in full (`ARCHITECTURE.md`, "Layers, effects and compositing"). `None` falls back
     /// to the full
     /// viewport, which only filter layers ask for.
     pub(crate) bounds: Option<[f32; 4]>,
-    /// Blend mode to apply when compositing this layer onto its parent.
-    ///
-    /// Stored on the record side so the compositor dispatch can read it without
-    /// coupling the flush path to the record path.  Defaults to `SrcOver`.
-    pub(crate) layer_blend: BlendMode,
     /// Color-filter chain applied to the rendered layer before compositing.
     ///
     /// Empty chain = a plain premultiplied composite (the common fast path).

@@ -5,7 +5,7 @@
 //! the condition that guards a push is read beside the one that guards its
 //! pop.
 
-use flui_layer::{ImageFilterLayer, Layer, OffsetLayer, OpacityLayer};
+use flui_layer::{ImageFilterLayer, Layer, OffsetLayer};
 
 use super::LayerDispatcher;
 use crate::record::filter_chain::DrawnKernels;
@@ -53,12 +53,12 @@ impl LayerDispatcher<'_> {
                 if layer.has_offset() {
                     self.push_offset(layer.offset());
                 }
-                // The alpha at this frame's tick: a tracked layer's sample, any
+                // The composite at this frame's tick: a tracked layer's sample, any
                 // other layer's own (ADR-0439 §2). Enter and exit of one frame
                 // read the same tick.
-                let alpha = layer.alpha_at(self.track_time());
-                if !opacity_is_identity(alpha, layer) {
-                    self.push_opacity_blend(alpha as f32, layer.blend());
+                let composite = layer.composite_at(self.track_time());
+                if !composite.is_identity() {
+                    self.push_group(composite);
                 }
             }
             Layer::ColorFilter(layer) => {
@@ -137,8 +137,7 @@ impl LayerDispatcher<'_> {
                 }
             }
             Layer::Opacity(layer) => {
-                let alpha = layer.alpha_at(self.track_time());
-                if !opacity_is_identity(alpha, layer) {
+                if !layer.composite_at(self.track_time()).is_identity() {
                     self.pop_opacity();
                 }
                 if layer.has_offset() {
@@ -190,13 +189,4 @@ impl LayerDispatcher<'_> {
             self.pop_transform();
         }
     }
-}
-
-/// Whether an opacity layer's composite is the identity (opaque, `SrcOver`),
-/// so no opacity group is pushed. An opaque layer in any other mode is still
-/// pushed: a mode such as `Overlay` mixes with the backdrop, a Porter-Duff mode such as
-/// `Src` or `DstOver` composites its whole region with its own factors, and
-/// neither is what painting the children straight onto the parent does.
-fn opacity_is_identity(alpha: f64, layer: &OpacityLayer) -> bool {
-    alpha >= 1.0 && layer.blend() == flui_painting::paint::BlendMode::SrcOver
 }
