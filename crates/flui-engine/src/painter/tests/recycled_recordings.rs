@@ -1,0 +1,318 @@
+//! A frame gives back every buffer it recorded into, whatever became of what
+//! it recorded: drawn, refused by the replay, or left out while the frame was
+//! still recorded.
+
+use std::sync::Arc;
+
+use flui_foundation::geometry::{Matrix4, Offset, Point};
+use flui_layer::MeshSurfaceLayer;
+use flui_painting::{
+    Canvas, SpatialPlacement,
+    paint::{BlendMode, Clip, Paint, Path, Shader, TileMode},
+    scene3d::{Card3d, CardScene3d, MeshSurfaceId},
+    styling::Color,
+};
+
+use super::clip_frames::{Stage, past_the_work_of_a_frame};
+use super::*;
+use crate::error::GeometryError;
+use crate::record::budget::BudgetVec;
+use crate::record::clip_chain::ClipOp;
+use crate::record::command_ir::{DrawSegment, ImageFilterSpec, RecordError};
+
+const SIZE: u32 = 96;
+
+/// The buffers of each kind the pool holds before a frame, more than any row
+/// takes, so a frame makes none of its own.
+const PARKED: usize = 16;
+
+/// The segments and the path shadow buffers a pool holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Buffers {
+    segments: usize,
+    shadows: usize,
+}
+
+impl Buffers {
+    fn parked_in(painter: &FramePainter) -> Self {
+        Self {
+            segments: painter.segment_pool.segments.len(),
+            shadows: painter.segment_pool.path_shadow_buffers.len(),
+        }
+    }
+}
+
+/// What a frame records.
+struct Row {
+    name: &'static str,
+    draw: fn(&mut FramePainter),
+    /// The buffers of the pool the frame holds once it is recorded: those of
+    /// what it left out are back by then.
+    holds: Buffers,
+    /// The segments the frame makes apart from the pool, which joins them to it.
+    made: usize,
+}
+
+fn fill(painter: &mut FramePainter, rect: Rect<f64>) {
+    painter.draw_rect(rect, &Paint::fill(Color::RED).with_anti_alias(false));
+}
+
+/// A shadow of a triangle in the middle of the frame, which is a draw of its own.
+fn shadow(painter: &mut FramePainter) {
+    let mut triangle = Path::new();
+    triangle.move_to(Point::new(48.0, 30.0));
+    triangle.line_to(Point::new(70.0, 66.0));
+    triangle.line_to(Point::new(28.0, 60.0));
+    triangle.close();
+    painter.draw_shadow(&triangle, Color::BLACK, 4.0);
+}
+
+fn blurred(painter: &mut FramePainter, draw: fn(&mut FramePainter)) {
+    painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
+        sigma_x: 2.0,
+        sigma_y: 2.0,
+        tile_mode: TileMode::Decal,
+    });
+    draw(painter);
+    painter.restore_layer();
+}
+
+/// A shadow, a blurred shadow and an open layer that holds another, in a list
+/// that then faults.
+fn faulted_list(painter: &mut FramePainter) {
+    let scope = painter.begin_list();
+    fill(painter, Rect::from_xywh(4.0, 4.0, 8.0, 8.0));
+    shadow(painter);
+    blurred(painter, shadow);
+    painter.save_layer(None, &Paint::fill(Color::WHITE));
+    fill(painter, Rect::from_xywh(4.0, 4.0, 8.0, 8.0));
+    shadow(painter);
+    painter
+        .current_segment
+        .budget
+        .record_error(RecordError::Geometry(GeometryError::InvalidExtent));
+    assert!(scope.finish(painter, None).is_some(), "the list faults");
+}
+
+/// One surface recorded twice under its id, which no scene samples.
+fn untaken_surface(painter: &mut FramePainter) {
+    let bounds = Rect::from_xywh(0.0, 0.0, 32.0, 32.0);
+    let surface = MeshSurfaceLayer::new(MeshSurfaceId::mint(), bounds, bounds);
+    for _ in 0..2 {
+        assert!(painter.begin_mesh_surface(&surface), "the surface opens");
+        fill(painter, Rect::from_xywh(0.0, 0.0, 8.0, 8.0));
+        painter.end_mesh_surface();
+    }
+    painter.end_mesh_surfaces();
+}
+
+fn picture_on_a_card(painter: &mut FramePainter) {
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+        &Paint::fill(Color::RED),
+    );
+    let card = Card3d::try_from_picture(Arc::new(canvas.finish()), 32.0, 32.0, Matrix4::IDENTITY)
+        .expect("a flat picture is a valid card");
+    let placement = SpatialPlacement::CardScene3d(Arc::new(CardScene3d::new().with_card(card)));
+    crate::painter::scene3d::record_spatial_draw(
+        painter,
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        &placement,
+        |painter, _| fill(painter, Rect::from_xywh(0.0, 0.0, 16.0, 16.0)),
+    );
+}
+
+const ROWS: [Row; 11] = [
+    Row {
+        name: "a group at half opacity over a shadow",
+        draw: |painter| {
+            painter.save_layer(None, &Paint::fill(Color::WHITE.with_opacity(0.5)));
+            fill(painter, Rect::from_xywh(8.0, 8.0, 60.0, 60.0));
+            shadow(painter);
+            fill(painter, Rect::from_xywh(20.0, 20.0, 60.0, 60.0));
+            painter.restore_layer();
+        },
+        holds: Buffers {
+            segments: 2,
+            shadows: 1,
+        },
+        made: 0,
+    },
+    Row {
+        name: "an image filter over a shadow",
+        draw: |painter| blurred(painter, shadow),
+        holds: Buffers {
+            segments: 1,
+            shadows: 1,
+        },
+        made: 0,
+    },
+    Row {
+        name: "a gradient under a mode that reads what is under it",
+        draw: |painter| {
+            fill(painter, Rect::from_xywh(0.0, 0.0, 60.0, 60.0));
+            painter.draw_rect(
+                Rect::from_xywh(20.0, 20.0, 40.0, 40.0),
+                &Paint::fill(Color::WHITE)
+                    .with_anti_alias(false)
+                    .with_shader(Shader::simple_linear(
+                        Offset::new(20.0, 0.0),
+                        Offset::new(60.0, 0.0),
+                        [Color::RED, Color::BLUE],
+                    ))
+                    .with_blend_mode(BlendMode::Darken),
+            );
+        },
+        holds: Buffers {
+            segments: 1,
+            shadows: 0,
+        },
+        made: 1,
+    },
+    Row {
+        name: "a shadow",
+        draw: shadow,
+        holds: Buffers {
+            segments: 0,
+            shadows: 1,
+        },
+        made: 0,
+    },
+    Row {
+        name: "a picture on a card",
+        draw: picture_on_a_card,
+        holds: Buffers {
+            segments: 1,
+            shadows: 0,
+        },
+        made: 0,
+    },
+    Row {
+        name: "a group that records nothing",
+        draw: |painter| {
+            painter.save_layer(None, &Paint::fill(Color::WHITE.with_opacity(0.5)));
+            painter.restore_layer();
+        },
+        holds: Buffers {
+            segments: 0,
+            shadows: 0,
+        },
+        made: 0,
+    },
+    Row {
+        name: "a group whose region holds none of its draws",
+        draw: |painter| {
+            painter.save_layer(
+                Some(Rect::from_xywh(0.0, 0.0, 8.0, 8.0)),
+                &Paint::fill(Color::WHITE.with_opacity(0.5)),
+            );
+            shadow(painter);
+            painter.restore_layer();
+        },
+        holds: Buffers {
+            segments: 0,
+            shadows: 0,
+        },
+        made: 0,
+    },
+    Row {
+        name: "an image filter nothing shows of",
+        draw: |painter| {
+            painter.save_layer(
+                Some(Rect::from_xywh(0.0, 0.0, 8.0, 8.0)),
+                &Paint::fill(Color::WHITE.with_opacity(0.5)),
+            );
+            blurred(painter, shadow);
+            painter.restore_layer();
+        },
+        holds: Buffers {
+            segments: 0,
+            shadows: 0,
+        },
+        made: 0,
+    },
+    Row {
+        name: "a list that faults",
+        draw: faulted_list,
+        holds: Buffers {
+            segments: 0,
+            shadows: 0,
+        },
+        made: 0,
+    },
+    Row {
+        name: "a surface no scene samples, recorded twice",
+        draw: untaken_surface,
+        holds: Buffers {
+            segments: 0,
+            shadows: 0,
+        },
+        made: 0,
+    },
+    Row {
+        name: "a list that faults inside a group",
+        draw: |painter| {
+            painter.save_layer(None, &Paint::fill(Color::WHITE.with_opacity(0.5)));
+            faulted_list(painter);
+            painter.restore_layer();
+        },
+        holds: Buffers {
+            segments: 0,
+            shadows: 0,
+        },
+        made: 0,
+    },
+];
+
+/// The pool holds after a frame what it held before it, and what the frame
+/// made: once the frame is drawn, and once its replay is refused at its first
+/// draw. What the frame left out is back before the replay.
+#[test]
+fn a_frame_gives_back_every_buffer_it_recorded_into() {
+    let window = Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE));
+    let refused_clip = past_the_work_of_a_frame();
+    let mut stage = Stage::new((SIZE, SIZE));
+    for row in ROWS {
+        for is_refused in [false, true] {
+            let pool = &mut stage.painter().segment_pool;
+            pool.clear();
+            for _ in 0..PARKED {
+                pool.park_segment(Box::new(DrawSegment::new()));
+                pool.park_path_shadow_buffers(BudgetVec::new(), BudgetVec::new());
+            }
+            let mut holds = None;
+            let frame = stage.frame(|painter| {
+                if is_refused {
+                    painter.save();
+                    painter.clip_path_operation(&refused_clip, Clip::AntiAlias, ClipOp::Intersect);
+                    fill(painter, window);
+                    painter.restore();
+                    painter.finish_current_segment();
+                }
+                let before = Buffers::parked_in(painter);
+                (row.draw)(painter);
+                let after = Buffers::parked_in(painter);
+                holds = Some((
+                    before.segments - after.segments,
+                    before.shadows - after.shadows,
+                ));
+            });
+            let case = (row.name, is_refused);
+            assert_eq!(frame.is_err(), is_refused, "{case:?}");
+            assert_eq!(
+                holds,
+                Some((row.holds.segments, row.holds.shadows)),
+                "{case:?}: held once recorded"
+            );
+            assert_eq!(
+                Buffers::parked_in(stage.painter()),
+                Buffers {
+                    segments: PARKED + row.made,
+                    shadows: PARKED,
+                },
+                "{case:?}: parked after the frame"
+            );
+        }
+    }
+}

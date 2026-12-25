@@ -1,7 +1,9 @@
 //! A path made as one shape is drawn and clipped as that shape.
 
 use super::{
-    clip_frames::{FOUR_SAMPLES, RAMP, Rendered, SAMPLED, Stage, contour_of},
+    clip_frames::{
+        FOUR_SAMPLES, RAMP, Rendered, SAMPLED, Stage, contour_of, past_the_work_of_a_frame,
+    },
     *,
 };
 use crate::record::clip_chain::ClipOp;
@@ -332,17 +334,7 @@ fn a_path_made_as_a_shape_clips_as_it_at_any_size() {
 #[test]
 fn a_path_clip_past_the_work_of_a_frame_is_refused_and_the_next_draws() {
     let window = Rect::from_ltrb(0.0, 0.0, 96.0, 96.0);
-    // Each curve crosses the window twice, some 200 pieces of it.
-    let mut scribble = Path::new();
-    scribble.move_to(Point::new(0.0, 0.0));
-    for _ in 0..20_000 {
-        scribble.cubic_to(
-            Point::new(300.0, 90.0),
-            Point::new(-200.0, 90.0),
-            Point::new(90.0, 0.0),
-        );
-        scribble.line_to(Point::new(0.0, 0.0));
-    }
+    let scribble = past_the_work_of_a_frame();
     let mut triangle = Path::new();
     triangle.move_to(Point::new(0.0, 0.0));
     triangle.line_to(Point::new(96.0, 0.0));
