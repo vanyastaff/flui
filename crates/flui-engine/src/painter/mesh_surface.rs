@@ -187,7 +187,9 @@ impl FramePainter {
             return;
         };
         let recorded = self.close_isolation(open.isolation);
-        self.mesh_surfaces.recorded.insert(open.id, recorded);
+        if let Some(replaced) = self.mesh_surfaces.recorded.insert(open.id, recorded) {
+            self.segment_pool.recycle_surface(replaced);
+        }
     }
 
     /// The recording of the surface `id` in this frame, taken: a scene of the frame drawn
@@ -198,12 +200,14 @@ impl FramePainter {
     }
 
     /// Ends a walk's mesh surfaces: closes, discarding, any a panic left open, outermost
-    /// last, so the frame's own recording is current again, and drops the recordings no scene
+    /// last, so the frame's own recording is current again, and gives back the recordings no scene
     /// took.
     pub(crate) fn end_mesh_surfaces(&mut self) {
         while let Some(open) = self.mesh_surfaces.open.pop() {
             self.abandon_isolation(open.isolation);
         }
-        self.mesh_surfaces.recorded.clear();
+        for (_, untaken) in self.mesh_surfaces.recorded.drain() {
+            self.segment_pool.recycle_surface(untaken);
+        }
     }
 }

@@ -45,6 +45,7 @@ use crate::{
     record::path_cache::PathCache,
     record::ramps::Ramps,
     record::run_order::RunOrder,
+    record::spatial::IsolatedSurface,
     record::state_stack::GpuStateStack,
     record::tessellator::Tessellator,
     record::vertex::Vertex,
@@ -203,10 +204,11 @@ impl SegmentPool {
         }
     }
 
-    /// Takes back every segment and path shadow buffer `items` hold, those of
-    /// nested layers, image filters and live surfaces included. A replay only
-    /// reads the items, so this is where a frame's recording returns, however
-    /// its replay ended.
+    /// Takes back the segments and path shadow buffers `items` hold, those of
+    /// nested layers, image filters and live surfaces included, up to
+    /// [`MAX_RECYCLED_SEGMENTS`] of each. Recorded items end here whether they
+    /// were replayed, refused by the replay or left out of the frame; the
+    /// replay only reads them.
     pub(crate) fn recycle_draw_items(
         &mut self,
         items: impl IntoIterator<Item = crate::record::command_ir::DrawItem>,
@@ -230,13 +232,19 @@ impl SegmentPool {
                 }
                 DrawItem::Spatial(op) => {
                     for surface in op.payload.into_surfaces() {
-                        self.recycle_draw_items(surface.items);
-                        self.park_segment(surface.final_segment.into_boxed());
+                        self.recycle_surface(surface);
                     }
                 }
                 DrawItem::Backdrop(_) => {}
             }
         }
+    }
+
+    /// Takes back what a surface recorded apart from the frame holds, as
+    /// [`Self::recycle_draw_items`] does.
+    pub(crate) fn recycle_surface(&mut self, surface: IsolatedSurface) {
+        self.recycle_draw_items(surface.items);
+        self.park_segment(surface.final_segment.into_boxed());
     }
 
     /// The segment that takes an open segment's place: a parked one cleared
