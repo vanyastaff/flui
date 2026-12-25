@@ -237,24 +237,20 @@ impl Inventory {
         displaced
     }
 
-    /// Drops idle textures returned before `before`, the oldest first,
-    /// until `need` bytes are gone.
-    fn evict(&mut self, before: DrawTick, need: u64) -> u64 {
-        let mut freed = 0u64;
-        while freed < need
-            && let Some(oldest) = self.available.first()
-            && oldest.returned < before
-        {
-            let retired = self.available.remove(0);
-            let bytes = retired.texture.desc.size_bytes();
-            freed = freed.saturating_add(bytes);
-            self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(bytes);
-            self.dropped.add(MemoryClass::Transient, bytes);
+    /// Takes out the oldest idle texture if it was returned before `before`,
+    /// for the pool to drop once the lock is released.
+    fn evict_one(&mut self, before: DrawTick) -> Option<GpuTexture> {
+        if self.available.first()?.returned >= before {
+            return None;
         }
+        let evicted = self.available.remove(0).texture;
+        let bytes = evicted.desc.size_bytes();
+        self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(bytes);
+        self.dropped.add(MemoryClass::Transient, bytes);
         if self.available.is_empty() {
             self.available.shrink_to_fit();
         }
-        freed
+        Some(evicted)
     }
 }
 
@@ -299,10 +295,10 @@ impl TexturePool {
         };
         let idle = self.shelf.lock().lend(&desc);
         let texture = idle.unwrap_or_else(|| {
+            tracing::trace!("Creating a pooled texture: {desc:?}");
             let created = self.create_gpu_texture(&desc);
             self.creations = self.creations.saturating_add(1);
             self.shelf.lock().lent_bytes += desc.size_bytes();
-            tracing::trace!("Created new texture: {desc:?}");
             created
         });
         PooledTexture {
@@ -370,6 +366,19 @@ impl TexturePool {
         std::mem::take(&mut self.creations)
     }
 
+    /// Drops idle textures returned before `before`, the oldest first,
+    /// until `need` bytes are gone.
+    fn evict(&self, before: DrawTick, need: u64) -> u64 {
+        let mut freed = 0u64;
+        while freed < need {
+            // A binding of its own: the guard ends before the texture drops.
+            let evicted = self.shelf.lock().evict_one(before);
+            let Some(texture) = evicted else { break };
+            freed = freed.saturating_add(texture.desc.size_bytes());
+        }
+        freed
+    }
+
     /// Idle GPU bytes currently retained by the pool.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn idle_bytes(&self) -> u64 {
@@ -407,7 +416,7 @@ impl MemoryHolder for TexturePool {
             return Evicted::default();
         }
         Evicted {
-            bytes: self.shelf.lock().evict(before, need),
+            bytes: self.evict(before, need),
         }
     }
 
@@ -501,7 +510,7 @@ mod tests {
     /// A pooled texture the pool drops, evicted or pushed out by a full
     /// pool, stays counted until the submission that may read it completes.
     ///
-    /// Red-check: drop the `dropped.add` in `evict` or in `take_back`,
+    /// Red-check: drop the `dropped.add` in `evict_one` or in `take_back`,
     /// and the transient class reads 0 while submission 4 is in flight.
     #[test]
     fn a_dropped_pool_texture_stays_counted_until_its_submission_completes() {
@@ -511,10 +520,7 @@ mod tests {
             (
                 "evicted",
                 (|pool: &mut TexturePool| {
-                    let _ = pool
-                        .shelf
-                        .lock()
-                        .evict(DrawTick::default().next(), u64::MAX);
+                    let _ = pool.evict(DrawTick::default().next(), u64::MAX);
                 }) as fn(&mut TexturePool),
             ),
             ("pushed out by a full pool", |pool| {
