@@ -188,5 +188,6 @@ was, it lost a pixel under a scale below 1, whose share of the ink's colour is a
 alike on both axes and up to a quarter under one of the axes far apart.
 
 A reader of the whole chain adds three pixels for a motion track that turns, whatever the maps around it.
-Where one of them scales an axis more than five times the other a turned pixel can stand further, which
-stays as [a gap](../gaps.md#a-turning-track-between-scales-far-apart).
+Between maps that scale the axes apart, about six times in one or three times in one above the track and
+in one below it together, a turned pixel can stand further, which stays as
+[a gap](../gaps.md#a-turning-track-between-scales-far-apart).

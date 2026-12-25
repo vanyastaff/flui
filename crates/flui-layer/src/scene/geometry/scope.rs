@@ -301,29 +301,35 @@ fn cut_by(clip: Rect<f64>, content: Scope, to: ToSurface) -> Scope {
         spread: if to.whole { 0.0 } else { content.spread },
         ..content
     };
-    let grown = if to.whole {
-        to.blur(content.spread)
+    let ink = if to.whole {
+        let Some(blur) = to.blur(content.spread) else {
+            return cut(clip);
+        };
+        outset(ink, blur)
     } else {
-        Some((0.0, 0.0))
-    };
-    let Some(ink) = grown.map(|blur| outset(ink, blur)) else {
-        return cut(clip);
+        ink
     };
     if open.contains_rect(&ink) {
         return content;
     }
-    let told = to.whole || content.spread == 0.0;
-    let Some((x, y)) = to.pixel().filter(|_| told) else {
+    let shown = Reach::rect(ink.shown_through(&open));
+    if !to.whole {
+        let sharp = content.spread == 0.0;
+        return cut(if sharp && to.bounds_distance() {
+            shown
+        } else {
+            clip
+        });
+    }
+    let Some((x, y)) = to.pixel() else {
         return cut(clip);
     };
-    if to.whole {
-        let off = content.turned * x.max(y);
-        let near = Reach::rect(outset(ink, (x + off, y + off)));
-        if clipped(near, clip) == Reach::Nothing {
-            return cut(Reach::Nothing);
-        }
-    }
-    cut(Reach::rect(ink.shown_through(&open)))
+    let off = content.turned * x.max(y);
+    let near = Reach::rect(outset(ink, (x + off, y + off)));
+    cut(match clipped(near, clip) {
+        Reach::Nothing => Reach::Nothing,
+        _ => shown,
+    })
 }
 
 #[cfg(test)]

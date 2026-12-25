@@ -369,6 +369,13 @@ pub(crate) fn rows_under_one_effect_keep_the_lists_bound() {
             vec![at_rest(Matrix4::scaling(0.11, 0.11 * (1.0 + 1e-10), 1.0))],
         ),
         (
+            "a clip under a scale whose area is past `f64`",
+            vec![
+                at_rest(Matrix4::scaling(1e200, 1e200, 1.0)),
+                clip(Rect::from_ltrb(-50.0, -50.0, 250.0, 200.0)),
+            ],
+        ),
+        (
             "a clip under a scale of the axes apart",
             vec![
                 at_rest(Matrix4::scaling(1.0, 0.1, 1.0)),

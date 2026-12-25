@@ -115,6 +115,12 @@ impl ToSurface {
         Some(to)
     }
 
+    /// Whether a distance on the surface is one in the space: not under a perspective, nor while
+    /// a motion track turns the space.
+    pub(super) fn bounds_distance(self) -> bool {
+        self.plane.is_some()
+    }
+
     /// How far apart along x and along y two points of one device pixel can lie
     /// in the space; `None` where the map collapses a direction or bounds no
     /// distance.
