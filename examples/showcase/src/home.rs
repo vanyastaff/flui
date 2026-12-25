@@ -19,7 +19,12 @@ use flui::painting::styling::{
 };
 use flui::painting::typography::FontWeight;
 use flui::prelude::*;
-use flui::widgets::{Animated, AnimatedAlign, AnimatedContainer, MotionBuilder};
+use flui::rendering::HitTestBehavior;
+use flui::semantics::Toggled;
+use flui::widgets::{
+    Animated, AnimatedAlign, AnimatedContainer, ExcludeSemantics, GestureDetector, MotionBuilder,
+    Semantics,
+};
 
 use crate::ScreenSize;
 use crate::ink::{icon, label, surface};
@@ -240,7 +245,7 @@ fn now_playing(playing: bool) -> impl View + Clone {
         )
 }
 
-/// A row that switches `on`, wherever it is tapped.
+/// A row that switches `on`, wherever it is tapped, and is announced with its state.
 fn switch_row(
     code: u32,
     tint: Color,
@@ -248,8 +253,16 @@ fn switch_row(
     on: Signal<bool>,
     ctx: &dyn BuildContext,
 ) -> BoxedView {
-    RawButton::new(row(code, tint, name, toggle(on.get(ctx))))
-        .on_pressed(move |ctx| on.update(ctx, |on| *on = !*on))
+    let shown = on.get(ctx);
+    Semantics::new()
+        .checkbox(Toggled::from_bool(shown))
+        .label(name)
+        .child(
+            GestureDetector::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_tap(move |ctx| on.update(ctx, |on| *on = !*on))
+                .child(ExcludeSemantics::new().child(row(code, tint, name, toggle(shown)))),
+        )
         .boxed()
 }
 

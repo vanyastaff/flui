@@ -1767,10 +1767,16 @@ the renderer `Goldens::renderer` gives. A golden's name and the held frame are c
 renderer, so a host without a GPU refuses what one with a GPU refuses, and a failure is the
 step's `TestError::Golden` with its capture, as every verb of the tester raises. The
 facade's own cases are its `golden` target (`tests/golden.rs`, `a_held_frame_holds_its_golden`).
-The README's pictures are goldens of `examples/showcase` (its `showcase_it` suite, feature
-`golden`): the README links its PNGs, so a change that moves
-a showcase screen blesses its picture in the same pull request. `FLUI_SHOWCASE_SHOTS=<dir>`
-writes each screen there on any adapter, to look at a change before the golden is taken.
+The screens of `examples/showcase` are goldens of its `showcase_it` suite (feature `golden`), so a
+change that moves one blesses its picture in the same pull request. `FLUI_SHOWCASE_SHOTS=<dir>`
+writes each screen there on any adapter, to look at a change before the golden is taken. The
+README shows `examples/showcase/hero.webp`, a film of the hero in use, and the hero's golden to a
+reader who asks for less motion. No check compares the film, so the same change shoots it again:
+
+```sh
+mkdir -p target/film && FLUI_SHOWCASE_FILM=$PWD/target/film cargo test -p flui-showcase --features golden --test showcase_it --locked -- film
+ffmpeg -y -framerate 30 -i target/film/%04d.png -c:v libwebp_anim -q:v 92 -compression_level 5 -loop 0 examples/showcase/hero.webp
+```
 
 `goldens.toml` names the canonical adapter: lavapipe's adapter name (its LLVM version and
 vector width), its driver info (the Mesa and LLVM versions), the backend and the rasteriser

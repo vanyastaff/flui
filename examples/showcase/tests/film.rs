@@ -1,8 +1,8 @@
 //! The hero, operated: the week switches, a swipe turns the carousel, the lights go out and come
 //! back, and the hero ends as it began, so the README's film of it loops.
 //!
-//! `FLUI_SHOWCASE_FILM=<dir>` also writes every second frame there as a PNG, which
-//! `examples/showcase/film.sh` encodes.
+//! `FLUI_SHOWCASE_FILM=<dir>` also writes every second frame there as a PNG, the pictures of
+//! `examples/showcase/hero.webp` (docs/testing.md, "Engine goldens").
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -10,8 +10,9 @@ use std::time::Duration;
 use flui::geometry::DevicePixelRatio;
 use flui::testing::golden::{self, Goldens};
 use flui::testing::scenario::{
-    HeldPointer, Matcher, TestWindow, Tester, WindowSpec, find, matcher,
+    Find, HeldPointer, Matcher, TestWindow, Tester, WindowSpec, find, matcher,
 };
+use flui::testing::{Locator, Role};
 use flui_showcase::hero;
 
 /// Two frames of a 60 Hz display between two pictures of the film.
@@ -52,9 +53,16 @@ impl Film {
         }
     }
 
-    /// Taps the button `name` and lets what it started end.
-    fn tap(&mut self, name: &str) {
-        let at = self.t.rect(&find::button(name)).center();
+    /// The pixels the hero shows now, where there is a renderer to draw them.
+    fn still(&mut self) -> Option<Vec<u8>> {
+        let frame = self.t.settle();
+        let renderer = self.goldens.renderer()?;
+        Some(frame.screenshot(renderer).rgba().to_vec())
+    }
+
+    /// Taps `control` and lets what it started end.
+    fn tap(&mut self, control: &Find) {
+        let at = self.t.rect(control).center();
         self.finger.press(&mut self.t, at);
         self.roll(4);
         self.finger.release(&mut self.t);
@@ -89,22 +97,25 @@ impl Film {
 #[test]
 fn the_hero_works_and_ends_as_it_began() {
     let mut film = Film::of_the_hero();
+    let lights = Find::from_locator(Locator::role(Role::CheckBox).name("Ceiling lights"));
+    let first = film.still();
     film.roll(18);
     film.shows("48 210", matcher::visible());
 
-    film.tap("Last week");
+    film.tap(&find::button("Last week"));
     film.shows("59 460", matcher::visible());
     film.shows("Long run", matcher::visible());
 
     film.turn_carousel("Dolomites", -110.0);
-    film.tap("Ceiling lights");
+    film.tap(&lights);
     film.roll(10);
-    film.tap("Ceiling lights");
+    film.tap(&lights);
 
     film.turn_carousel("Lofoten", 110.0);
-    film.tap("This week");
+    film.tap(&find::button("This week"));
     film.shows("48 210", matcher::visible());
     film.shows("Morning run", matcher::visible());
     film.roll(14);
+    assert!(film.still() == first, "the last picture is the first one");
     film.t.finish();
 }

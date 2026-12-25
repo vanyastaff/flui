@@ -136,4 +136,33 @@ mod tests {
             "a book sample compiles as a doctest; mark text that is not Rust `text`: {ignored:?}"
         );
     }
+
+    /// The root README's Rust samples are copies: each names its file on its first line and
+    /// stands in it word for word, so the README shows what the workspace compiles.
+    #[test]
+    fn every_rust_sample_of_the_readme_stands_in_the_file_it_names() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let read = |path: &str| {
+            std::fs::read_to_string(root.join(path))
+                .unwrap_or_else(|error| panic!("{path}: {error}"))
+                .replace("\r\n", "\n")
+        };
+        let readme = read("README.md");
+        let samples = readme
+            .split("```rust\n")
+            .skip(1)
+            .map(|rest| rest.split("```").next().unwrap_or(rest))
+            .collect::<Vec<&str>>();
+        assert!(!samples.is_empty(), "the README shows Rust");
+        for sample in samples {
+            let (path, body) = sample
+                .strip_prefix("// ")
+                .and_then(|named| named.split_once('\n'))
+                .unwrap_or_else(|| panic!("the first line names a file: {sample}"));
+            assert!(
+                read(path).contains(body),
+                "the sample is not in {path}:\n{body}"
+            );
+        }
+    }
 }
