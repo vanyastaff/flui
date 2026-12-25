@@ -19,8 +19,13 @@
 //!
 //! A mouse event Windows promotes from touch or pen carries the pointer signature instead of the
 //! tag, whether the lane's synthetic device or a digitizer sent the contact, so the mouse hook does
-//! not judge it: the pointer source check does. Touch and pen from a digitizer arrive as raw input
-//! from a device handle, while the lane's synthetic device sends none.
+//! not judge it: the pointer source check does. Touch and pen arrive as raw input that names the device
+//! it came from. The synthetic device the lane injects through is one of those, so the lane notes the
+//! handle of each it makes ([`LaneDevices`]), and any other device is the person's. Raw input that names
+//! no device is injected.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 /// What the lane writes into every event it sends (`dwExtraInfo`): `FLUI` in ASCII.
 pub const LANE_TAG: usize = 0x464C_5549;
@@ -45,6 +50,19 @@ pub enum MouseMotion {
     Button,
     /// The wheel turned.
     Wheel,
+}
+
+/// Who sent raw input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Sender {
+    /// It names no device, as injected input on some versions of Windows does; a touch screen and a pen
+    /// name themselves.
+    Unnamed,
+    /// A synthetic device the lane made.
+    Lane,
+    /// Any other device.
+    Device,
 }
 
 /// One event the guard saw.
@@ -73,9 +91,52 @@ pub enum Observed {
     Digitizer {
         /// A pen rather than touch.
         pen: bool,
-        /// Whether a device sent it: the raw input header names one.
-        from_device: bool,
+        /// Who sent it.
+        sender: Sender,
     },
+}
+
+/// The synthetic pointer devices the lane made, each by the handle Windows gives it, which raw input
+/// from it names too. The lane writes them, the watching thread reads them.
+#[derive(Debug, Clone, Default)]
+pub struct LaneDevices(Arc<[AtomicIsize; 2]>);
+
+impl LaneDevices {
+    /// None made.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The lane's touch device, or its pen, is `device` from now on.
+    pub fn made(&self, pen: bool, device: isize) {
+        self.0[usize::from(pen)].store(device, Ordering::Release);
+    }
+
+    /// Who sends raw input that names `device`; a null handle names none.
+    #[must_use]
+    pub fn sender(&self, device: isize) -> Sender {
+        if device == 0 {
+            Sender::Unnamed
+        } else if self
+            .0
+            .iter()
+            .any(|own| own.load(Ordering::Acquire) == device)
+        {
+            Sender::Lane
+        } else {
+            Sender::Device
+        }
+    }
+}
+
+/// The one device of `after` that is not in `before`: the one just made. None where nothing came, and
+/// none where several did, since a digitizer the person plugged in meanwhile is not the lane's.
+#[must_use]
+pub fn lone_arrival(before: &[isize], after: &[isize]) -> Option<isize> {
+    let mut arrived = after.iter().filter(|device| !before.contains(device));
+    let first = arrived.next()?;
+    arrived.next().is_none().then_some(*first)
 }
 
 /// The keys the lane sent while a guard watched, as the keyboard hook saw them: the ones a screen
@@ -125,8 +186,8 @@ impl LaneKeys {
                 let ours = injected && (extra == LANE_TAG || sent_on);
                 (!ours).then_some("a key press")
             }
-            Observed::Digitizer { pen, from_device } => {
-                from_device.then_some(if pen { "a pen" } else { "a touch" })
+            Observed::Digitizer { pen, sender } => {
+                (sender == Sender::Device).then_some(if pen { "a pen" } else { "a touch" })
             }
         }
     }
