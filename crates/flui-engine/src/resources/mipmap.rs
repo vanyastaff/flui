@@ -2,8 +2,8 @@
 //!
 //! One fullscreen downsample pipeline per texture format and way of averaging
 //! ([`MipmapPipeline`]). The [`TextureCache`](super::texture_cache::TextureCache) generates mip
-//! levels `1..mip_level_count` on the GPU by averaging the texels of the level before two by
-//! two: each channel by itself where the texels are opaque or premultiplied, and weighed by
+//! levels `1..mip_level_count` on the GPU as the mean of the texels each covers in the
+//! level before: each channel by itself where the texels are opaque or premultiplied, and weighed by
 //! their alpha where they are straight. A draw finds its pipeline as every other does
 //! (ADR-0513 §2): a warm-up built it, or the frame does.
 
@@ -31,10 +31,27 @@ pub(crate) fn can_mipmap_wide_images(adapter: &wgpu::Adapter) -> bool {
 /// A texture whose level zero is uploaded and whose other levels are not generated yet.
 pub(crate) struct PendingMipmaps {
     pub(crate) texture: wgpu::Texture,
+    /// The image's sides in level zero. Texels past them repeat its edge and are averaged into
+    /// no level: fewer than sixteen a side.
+    pub(crate) image: [u32; 2],
     /// The levels the texture has, level zero included.
     pub(crate) levels: u32,
     /// Whether a translucent texel's colour is not multiplied by its alpha.
     pub(crate) straight: bool,
+}
+
+/// How many texels of level `mip` the repeats past `image` take along each side of a texture of
+/// `size`, as `vs_main` reads them above the two low bits of a vertex index: in steps of 1/256 texel,
+/// twelve bits an axis.
+fn packed_repeats(size: [u32; 2], image: [u32; 2], mip: u32) -> u32 {
+    let [across, down] = [0, 1].map(|axis| {
+        let repeats = u64::from(size[axis].saturating_sub(image[axis]));
+        debug_assert!(repeats < 16, "BUG: repeats fill the rest of a cell");
+        let level = u64::from((size[axis] >> mip).max(1));
+        // Below 16 * 256, so it fits its bits.
+        ((repeats * level * 256) / u64::from(size[axis])).min(0xfff) as u32
+    });
+    (across | (down << 12)) << 2
 }
 
 /// A downsample pipeline, by the format it draws into and how it averages.
@@ -112,28 +129,53 @@ impl MipmapPipeline {
     }
 }
 
-/// The level before the one a draw writes.
+/// The level before the one a draw writes, and the sampler that reads it.
 fn bind_group_layout(gpu: PipelineDevice<'_>) -> GroupLayout {
     gpu.bind_group_layout(
         "FLUI Mipmap BindGroupLayout",
-        &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                multisampled: false,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+        &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    multisampled: false,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                },
+                count: None,
             },
-            count: None,
-        }],
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
     )
 }
+
+/// Reads the mean of four texels at the corner they share.
+const BETWEEN_TEXELS: wgpu::SamplerDescriptor<'static> = wgpu::SamplerDescriptor {
+    label: Some("FLUI Mipmap Sampler"),
+    address_mode_u: wgpu::AddressMode::ClampToEdge,
+    address_mode_v: wgpu::AddressMode::ClampToEdge,
+    address_mode_w: wgpu::AddressMode::ClampToEdge,
+    mag_filter: wgpu::FilterMode::Linear,
+    min_filter: wgpu::FilterMode::Linear,
+    mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+    lod_min_clamp: 0.0,
+    lod_max_clamp: 0.0,
+    compare: None,
+    anisotropy_clamp: 1,
+    border_color: None,
+};
 
 /// Draws the mip levels of the images a cache uploads.
 pub(crate) struct GpuMipmapGenerator {
     source: PipelineSource,
     demanded: BuildCount,
     layout: GroupLayout,
+    sampler: wgpu::Sampler,
     pipelines: [OnceCell<wgpu::RenderPipeline>; MipmapPipeline::COUNT],
 }
 
@@ -142,6 +184,7 @@ impl GpuMipmapGenerator {
     pub(crate) fn new(device: &wgpu::Device, source: PipelineSource) -> Self {
         Self {
             layout: bind_group_layout(source.ahead(device)),
+            sampler: device.create_sampler(&BETWEEN_TEXELS),
             source,
             demanded: BuildCount::default(),
             pipelines: Default::default(),
@@ -164,6 +207,7 @@ impl GpuMipmapGenerator {
     ) {
         let PendingMipmaps {
             texture,
+            image,
             levels,
             straight,
         } = pending;
@@ -196,10 +240,16 @@ impl GpuMipmapGenerator {
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("FLUI Mipmap Level BindGroup"),
                 layout: &self.layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&views[dst_mip - 1]),
-                }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&views[dst_mip - 1]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
             });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("FLUI Mipmap Downsample Pass"),
@@ -219,7 +269,12 @@ impl GpuMipmapGenerator {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bg, &[]);
-            pass.draw(0..3, 0..1);
+            let first = packed_repeats(
+                [texture.width(), texture.height()],
+                *image,
+                dst_mip as u32 - 1,
+            );
+            pass.draw(first..first + 3, 0..1);
         }
     }
 }
@@ -252,6 +307,7 @@ mod tests {
         });
         PendingMipmaps {
             texture,
+            image: [4, 4],
             levels: 2,
             straight,
         }

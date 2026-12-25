@@ -77,31 +77,19 @@ impl TexelWindow {
         }
     }
 
-    /// The texels of the next level of the chain that are averaged from this window's alone
-    /// (`mipmap_downsample.wgsl`), or `None` where one axis has none. A `KTX2` image brings
+    /// The texels of the next level of the chain that take nothing from the texels beside
+    /// this window (`mipmap_downsample.wgsl`; the repeats past an image stand for it), or `None`
+    /// where one axis has none. A `KTX2` image brings
     /// levels of its author's, whose filter may have reached further.
     fn halved(self) -> Option<Self> {
         let axis = |axis: usize| -> Option<(u32, u32, u32)> {
             let (size, first, end) = (self.size[axis], self.first[axis], self.end[axis]);
             let half = (size / 2).max(1);
-            // Texel `t` of the next level stands at `(t + 1/2) * size / half - 1/2` of this
-            // one and mixes the two texels about it. Twice that, over `half`:
-            let twice = |t: u32| (2 * i64::from(t) + 1) * i64::from(size) - i64::from(half);
-            let step = 2 * i64::from(half);
-            let lower = |t: u32| twice(t).div_euclid(step).max(0);
-            let upper = |t: u32| {
-                (twice(t).div_euclid(step) + i64::from(twice(t).rem_euclid(step) != 0))
-                    .min(i64::from(size) - 1)
-            };
-            // Each texel is one of the two or three about its double.
-            let mut start = (first / 2).saturating_sub(1).min(half - 1);
-            while start < half && lower(start) < i64::from(first) {
-                start += 1;
-            }
-            let mut past = (end / 2 + 1).min(half);
-            while past > start && upper(past - 1) >= i64::from(end) {
-                past -= 1;
-            }
+            // Texel `t` of the next level covers texels `2t` and `2t + 1`, and along an odd
+            // side a part of `2t + 2`; a side of one texel is its own next level.
+            let reach = if size == 1 { 1 } else { 2 + size % 2 };
+            let start = first.div_ceil(2);
+            let past = (end + 2).saturating_sub(reach) / 2;
             (start < past).then_some((half, start, past))
         };
         let (x, y) = (axis(0)?, axis(1)?);
@@ -517,16 +505,11 @@ mod tests {
         let half = (size / 2).max(1);
         let inside: Vec<u32> = (0..half)
             .filter(|&texel| {
-                // `taps_at` in `mipmap_downsample.wgsl`, in fractions of `2 * half`.
-                let place = (2 * i64::from(texel) + 1) * i64::from(size) - i64::from(half);
-                let step = 2 * i64::from(half);
-                let lower = place.div_euclid(step);
-                let weighs_upper = place.rem_euclid(step) != 0;
-                [Some(lower), weighs_upper.then_some(lower + 1)]
-                    .into_iter()
-                    .flatten()
-                    .map(|texel| texel.clamp(0, i64::from(size) - 1))
-                    .all(|texel| (i64::from(first)..i64::from(end)).contains(&texel))
+                // The part of the side texel `texel` covers, in fractions of `half`.
+                let (from, to) = (texel * size, (texel + 1) * size);
+                (0..size)
+                    .filter(|other| other * half < to && (other + 1) * half > from)
+                    .all(|other| (first..end).contains(&other))
             })
             .collect();
         Some((*inside.first()?, inside.last()? + 1))
