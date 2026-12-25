@@ -126,12 +126,9 @@ pub(crate) type SliverChildLayoutCallback<'a> =
 ///
 /// Layout invokes its borrowed callback synchronously on the owner thread.
 /// The trait object has no [`Sync`] bound, so its reference cannot be sent
-/// to another thread. The private `SubtreeArena`, `LayoutFrame` and `EnteredNode` types have
-/// separate `assert_not_impl_any!(...: Send, Sync)` assertions in
-/// `pipeline::owner::subtree_arena` and `storage::node_slab`; these examples exercise the public
-/// callback boundary.
-///
-/// `tests/compile_fail/box_child_layout_callback_stays_on_its_thread.rs` pins the diagnostic (`tests/compile_fail.rs`).
+/// to another thread. `assert_not_impl_any!(...: Send, Sync)` holds that of it and of the private
+/// `SubtreeArena`, `LayoutFrame` and `EnteredNode` in `pipeline::owner::subtree_arena` and
+/// `storage::node_slab`.
 ///
 /// Invoking the same closure on the owner thread is allowed:
 ///

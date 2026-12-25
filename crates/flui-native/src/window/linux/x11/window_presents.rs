@@ -17,8 +17,9 @@ use web_time::Instant;
 use super::presented::{Answer, Completion, PresentCount, PresentsInFlight, shows};
 use super::resize_sync::Drawn;
 use crate::owner::chain_presents::ChainPresents;
-use crate::owner::frame_hold::{FrameHold, RoomWait};
+use crate::owner::frame_hold::{Begun, FrameHold, RoomWait};
 use crate::owner::frame_lead::{Asked, ChainState};
+use crate::owner::frame_pace::FramePace;
 use crate::owner::frame_turns::{Awaits, FrameTurns};
 
 /// The presents of one window, and the frames they show. The renderer's thread makes them, and
@@ -36,7 +37,16 @@ pub(crate) struct WindowPresents {
     unchanged: Option<FrameStamp>,
     /// Whether the next refresh is the window's or that of an animation its renderer draws.
     pub(crate) turns: FrameTurns,
+    /// Whether the presents of the renderer's chain are to wait for the refresh.
+    waits_for_refresh: bool,
+    /// From when on another frame may start, if the one under way draws.
+    next_after: Option<Instant>,
+    /// From when on the next frame may start where no completion holds it back.
+    unheld_from: Option<Instant>,
 }
+
+/// How often the display of a window is taken to refresh where nothing tells.
+const UNKNOWN_REFRESH: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 /// What puts on the screen what a window drew last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,8 +68,9 @@ impl WindowPresents {
     }
 
     /// The renderer has another swap chain, which holds `latency` presents and made none, or
-    /// none.
-    pub(crate) fn swap_chain(&mut self, latency: Option<FrameLatency>) {
+    /// none. Its presents are to wait for the refresh, or not.
+    pub(crate) fn swap_chain(&mut self, latency: Option<FrameLatency>, waits_for_refresh: bool) {
+        self.waits_for_refresh = waits_for_refresh;
         self.in_flight.swap_chain(latency);
     }
 
@@ -72,6 +83,7 @@ impl WindowPresents {
     fn draws(&mut self, frame: Option<FrameStamp>) {
         self.drawn += 1;
         self.last_drawn = frame;
+        self.unheld_from = self.next_after.take().or(self.unheld_from);
     }
 
     /// The renderer is about to present `frame` at `now`, on the server's clock at `monotonic`;
@@ -111,6 +123,20 @@ impl WindowPresents {
         self.in_flight.may_name_frames()
     }
 
+    /// A frame of the window has `begun` at `now`.
+    ///
+    /// Where the server tells of no present, as Mesa's software driver makes none, nothing else
+    /// may keep a window that animates to its display, so after a frame that draws the next one
+    /// starts nine tenths of a refresh later at the soonest: a driver that does hold its frames
+    /// to the refresh, and numbers them its own way, still finds each on time. The renderer
+    /// spaces those of a chain that waits for none itself. The longer interval of an energy saver
+    /// is not kept here, as no host keeps it where it hears of no present (ADR-0518).
+    pub(crate) fn frame_starts(&mut self, begun: Begun, now: Instant) {
+        self.turns.frame_starts(begun.start, now);
+        let refresh = begun.pace.map_or(UNKNOWN_REFRESH, FramePace::refresh);
+        self.next_after = Some(now + refresh * 9 / 10);
+    }
+
     /// What holds back, by the `wait` of the window's frames, one asked for at `now` and
     /// `wanted` since then. The newest present the server took was taken at the refresh that
     /// `refreshed` began. One that `awaits` nothing starts whatever the chain holds.
@@ -137,8 +163,13 @@ impl WindowPresents {
         let hold = wait.hold(asked, self.turns.frames_took(), now);
         if chain.is_some() {
             self.turns.frame_asked(hold, wait.due(), now);
+            return hold;
         }
-        hold
+        let held = awaits && self.waits_for_refresh;
+        match self.unheld_from.filter(|&from| held && from > now) {
+            Some(from) => FrameHold::Until(from),
+            None => hold,
+        }
     }
 
     /// Whether the renderer may present at `now` what it draws of its own, one tick of an
@@ -302,7 +333,7 @@ mod tests {
                 made: 0,
                 start: Instant::now(),
             };
-            window.presents.swap_chain(Some(latency));
+            window.presents.swap_chain(Some(latency), true);
             window.presents_frame(1);
             window.shows(1);
             window
@@ -377,6 +408,42 @@ mod tests {
         assert!(window.starts(ms(4)));
     }
 
+    /// A window whose presents nobody completes starts no more frames than its display shows,
+    /// or some 60 a second where nothing tells its refresh; the frame a window manager waits for
+    /// starts at once, and so do one after a frame that drew nothing, which is how the raster
+    /// thread's end reaches a window that rests, and one of a chain that waits for no refresh.
+    #[test]
+    fn a_window_nobody_tells_of_keeps_to_its_display() {
+        let start = Instant::now();
+        let mut window = WindowPresents::default();
+        let mut wait = RoomWait::default();
+        window.swap_chain(Some(FrameLatency::Low), true);
+        let mut hold = |window: &mut WindowPresents, awaits, after| {
+            window.hold(&mut wait, awaits, start, None, start + after)
+        };
+        assert_eq!(hold(&mut window, true, ms(0)), FrameHold::Free, "the first");
+        for (epoch, pace, next) in [
+            (1, Some(FramePace::of(REFRESH, false)), ms(9)),
+            (2, Some(FramePace::of(ms(5), true)), ms(9) / 2),
+            (3, None, UNKNOWN_REFRESH * 9 / 10),
+        ] {
+            window.frame_starts(RoomWait::default().starts(pace, start), start);
+            window.presenting(Some(frame(epoch)), Some(epoch - 1), start, ms(1));
+            let held = FrameHold::Until(start + next);
+            assert_eq!(hold(&mut window, true, ms(1)), held, "{pace:?}");
+            assert_eq!(hold(&mut window, false, ms(1)), FrameHold::Free);
+            assert_eq!(hold(&mut window, true, next), FrameHold::Free);
+        }
+
+        let later = start + ms(20);
+        window.frame_starts(RoomWait::default().starts(None, later), later);
+        assert_eq!(hold(&mut window, true, ms(21)), FrameHold::Free, "a rest");
+        window.sent(frame(4));
+        assert_ne!(hold(&mut window, true, ms(21)), FrameHold::Free, "it drew");
+        window.swap_chain(Some(FrameLatency::Low), false);
+        assert_eq!(hold(&mut window, true, ms(21)), FrameHold::Free);
+    }
+
     /// The renderer's own tick has the room no frame of the window needs: none while one is on
     /// its way or waits, nor while the last one waits to be shown. The frame waits for a tick
     /// under way, and is told where that ends without a present. A chain the server has told
@@ -386,14 +453,14 @@ mod tests {
     #[test]
     fn a_tick_has_the_room_no_frame_needs() {
         let mut untold = WindowPresents::default();
-        untold.swap_chain(Some(FrameLatency::Low));
+        untold.swap_chain(Some(FrameLatency::Low), true);
         untold.presenting(Some(frame(1)), Some(0), Instant::now(), ms(1));
         assert!(untold.tick_has_room(Instant::now(), REFRESH));
 
         let mut window = Window::of(FrameLatency::Low);
         assert!(window.starts(ms(0)));
         let begun = window.wait.starts(None, window.start);
-        (window.presents.turns).frame_starts(begun.start, window.start);
+        window.presents.frame_starts(begun, window.start);
         window.presents.sent(frame(2));
         assert!(!window.ticks(ms(1)), "a frame is on its way");
         window.presents_frame(2);
@@ -416,7 +483,7 @@ mod tests {
         // A chain of two has room beside the frame, whose next may still be asked for.
         let mut deep = Window::of(FrameLatency::Balanced);
         let begun = deep.wait.starts(None, deep.start);
-        (deep.presents.turns).frame_starts(begun.start, deep.start);
+        deep.presents.frame_starts(begun, deep.start);
         deep.presents.sent(frame(2));
         deep.presents_frame(2);
         deep.presents.turns.window_rests();

@@ -897,12 +897,19 @@ impl WindowSlot {
         let reconfigured = self.reconfigure(gpu, config, self.swap.clone());
         // Committed once the surface took it, as a resize is.
         self.latency = latency;
+        let mode = reconfigured.config.present_mode;
         self.commit(reconfigured);
         // At once, not only with the next present: a change back before that one
         // would leave its host without word of what the chain gave meanwhile.
         if let Some(surface) = self.lease.surface().map(HeldSurface::surface) {
             let host_waits = self.lease.host_waits();
-            crate::surface::swap_chain::tell_host(&*self.target, surface, latency, host_waits);
+            crate::surface::swap_chain::tell_host(
+                &*self.target,
+                surface,
+                latency,
+                mode,
+                host_waits,
+            );
         }
     }
 
@@ -1215,7 +1222,13 @@ impl WindowSlot {
         // counts the present as made.
         if configured.presents == 0 {
             let host_waits = self.lease.host_waits();
-            crate::surface::swap_chain::tell_host(&*self.target, surface, self.latency, host_waits);
+            crate::surface::swap_chain::tell_host(
+                &*self.target,
+                surface,
+                self.latency,
+                configured.config.present_mode,
+                host_waits,
+            );
         }
         self.target.pre_present_notify(
             frame,

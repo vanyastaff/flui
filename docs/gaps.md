@@ -1353,9 +1353,10 @@ The limits of `flui-engine`, each stated where the code holds it:
   paint's colour; only an image shader is sampled at the mesh's texture coordinates, where Flutter
   samples any shader.
 - What the sampler cannot read is walked texel by texel, four to thirty-two loads a pixel (ADR-0501
-  §1): a block-compressed image whose format has an alpha channel, an opaque photograph in `BC3`,
-  `BC7`, `ETC2` RGBA or `ASTC` too, since no scan reads the blocks for their alpha, and a translucent
-  `Rgba16Float` or `KTX2` image of plain pixels.
+  §1): a translucent image of half floats, whose multiplication on the processor costs a first frame more
+  than it gives back, and one of blocks the device samples of which one holds a translucent texel.
+  `Ktx2Image::is_opaque` answers "translucent" too for an `ASTC` block whose ends carry an alpha, though it
+  be one at each.
 - An image drawn by an image draw and by a fragment program or a 3D material holds a texture for each of
   the two uses, an opaque one too: whether a decoded image is opaque is found at upload, in the frame that
   first draws it, and not by its decoder. A small image also drawn by an image shader holds one beside its

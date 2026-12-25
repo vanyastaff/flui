@@ -3,6 +3,8 @@
 use language_tags::LanguageTag;
 use std::{fmt, str::FromStr};
 
+use super::writing_direction::is_right_to_left;
+
 /// A malformed language identifier or component combination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("invalid language tag")]
@@ -167,16 +169,18 @@ impl Locale {
     pub fn to_language_tag(&self) -> String {
         self.0.as_str().to_owned()
     }
-    /// Whether the language's default text direction is left-to-right.
+    /// Whether text in this locale runs left to right.
     #[must_use]
     pub fn is_ltr(&self) -> bool {
         !self.is_rtl()
     }
-    /// Whether the language's default text direction is right-to-left.
-    /// This language-based policy does not infer direction from a script override.
+    /// Whether text in this locale runs right to left: its script says so
+    /// where the tag names one (`pa-Arab`, and not `ur-Latn`), and otherwise
+    /// the script its language is usually written in where its region is, by
+    /// CLDR (`pa-PK`, and not `pa-IN`).
     #[must_use]
     pub fn is_rtl(&self) -> bool {
-        matches!(self.language(), "ar" | "fa" | "he" | "ps" | "ur" | "yi")
+        is_right_to_left(self.language(), self.script(), self.country())
     }
     /// Parse a full language tag, returning `None` for malformed input.
     #[must_use]

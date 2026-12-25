@@ -937,8 +937,6 @@ pub enum OffsetWriteCause {
 ///
 /// `tests/compile_fail/scroll_offset_writer_cannot_be_cloned.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
-/// `tests/compile_fail/scroll_offset_writer_stays_on_its_thread.rs` pins the diagnostic (`tests/compile_fail.rs`).
-///
 /// A clone of the position cannot scroll:
 ///
 /// `tests/compile_fail/a_position_clone_cannot_scroll.rs` pins the diagnostic (`tests/compile_fail.rs`).
@@ -1153,6 +1151,8 @@ mod tests {
     use flui_scheduler::__runtime::DriveFrame as _;
 
     use super::*;
+
+    static_assertions::assert_not_impl_any!(ScrollOffsetWriter: Send, Sync);
 
     #[test]
     fn coalesces_multiple_apply_calls_into_one_flushed_notify() {

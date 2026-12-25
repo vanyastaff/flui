@@ -77,7 +77,7 @@ one:
 ```rust
 // flui-platform
 #[non_exhaustive]
-pub struct NewSwapChain { pub latency: FrameLatency, pub room: Option<RoomSignal> }
+pub struct NewSwapChain { pub latency: FrameLatency, pub room: Option<RoomSignal>, pub mode: PresentedMode }
 pub struct RoomSignal(/* an OwnedHandle on Windows, uninhabited elsewhere */);
 
 pub trait SurfaceTarget: /* … */ {
@@ -107,8 +107,10 @@ to `Low` would go on two presents deep.
 
 A window without that word (an X server without the extension or a driver that numbers its presents its
 own way, another graphics API than DX12 on Windows) has room always, and its frame ends in the
-presenter's wait as before. So does a window nobody sees: a hidden or minimized one presents nothing,
-and a covered Win32 one the frame a second it owes (ADR-0389). A present whose frame waited for nothing
+presenter's wait as before. On X11 it starts nine tenths of a refresh after the last one that drew at the
+soonest, since a software driver does not wait there; the frames of a chain in `Mailbox` or `Immediate`
+are the renderer's to space (ADR-0462 §2). A window nobody sees has room always too: a hidden or
+minimized one presents nothing, and a covered Win32 one the frame a second it owes (ADR-0389). A present whose frame waited for nothing
 takes its room of DXGI's object as it is made (`CountedRoom::presents`), since the object counts no
 further than its most: what a window covered for long left untaken would be lost to it. An X11 frame a
 window manager waits for as it resizes the window starts at once too, since it is drawn for a chain of

@@ -46,6 +46,7 @@ mod grants;
 mod java;
 mod launcher;
 mod message_box;
+#[cfg(not(target_arch = "wasm32"))]
 mod notifications;
 mod opened;
 mod os;

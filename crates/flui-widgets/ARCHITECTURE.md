@@ -4255,16 +4255,16 @@ after a live change in either direction:
 
 ### Global widgets localizations live in the catalog, not in a separate package
 
-**Choice:** `GlobalWidgetsLocalizations`, `GlobalWidgetsLocalizationsDelegate`
-and `RTL_LANGUAGES` live in `flui-widgets`' `localization` module, next to the
-`WidgetsLocalizations` contract they implement.
+**Choice:** `GlobalWidgetsLocalizations` and `GlobalWidgetsLocalizationsDelegate`
+live in `flui-widgets`' `localization` module, next to the
+`WidgetsLocalizations` contract they implement. Which way a locale runs is
+`Locale::is_rtl` in `flui-platform`, the one answer every layer reads.
 
 **Why not a separate package.** A separate package pays off when it carries
 translated strings. Here there are none: every string
-forwards to `DefaultWidgetsLocalizations`, and the only behavior is the RTL
-language table and the delegate. A separate crate held that one table in a
-layer of its own, which ADR-0081 deleted; the table moved down into the
-crate whose contract it implements.
+forwards to `DefaultWidgetsLocalizations`, and the only behavior is the
+direction and the delegate. A separate crate held these in a layer of its
+own, which ADR-0081 deleted.
 
 **Consequences:**
 

@@ -209,8 +209,7 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   `Unsettled` (`HostHalf::Complete`), его часы на шве `HostClock`; тесты агента `flui-app` на
   строках уходят к `flui_runtime::agent::Session` в тесты `flui-runtime`; переходят `flui-sdk`,
   `flui-devtools`, `flui-system`, корневые `tests/` (`facade_smoke.rs`,
-  `composited_layer_update_readback.rs`, `ui_pass/owner_callbacks.rs` и trybuild-фикстура
-  `ui/thread_boundary/owner_state_stays_on_its_thread.rs` со своим `.stderr`), бенчи
+  `composited_layer_update_readback.rs`, `ui_pass/owner_callbacks.rs`), бенчи
   `flui-widgets` и `flui-material`; `HeadlessHost` становится `pub(crate)` (линия `headless`
   драйвера держит его до TP18 через фичу `testing` кита); строка `HeadlessHost` в «Current forms»
   `AGENTS.md`, пункт моста хоста в `docs/gaps.md` и `Superseded-by` в ADR-0083, ADR-0264 и

@@ -253,7 +253,6 @@ support = [
     "PreviousFocusAction",
     "PreviousFocusIntent",
     "PushCompletion",
-    "RTL_LANGUAGES",
     "RawGestureDetectorState",
     "RawTextFieldState",
     "RawTextFormFieldState",
