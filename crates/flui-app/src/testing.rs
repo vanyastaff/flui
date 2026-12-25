@@ -31,8 +31,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_native::testing::{
-    HeadlessExitReevaluation, HeadlessHostEvents, HeadlessHostWindow, HeadlessOpenWindows,
-    HeadlessOwnerTurns, HeadlessPlatform,
+    HeadlessExitReevaluation, HeadlessHostEvents, HeadlessOpenWindows, HeadlessOwnerTurns,
 };
 use flui_platform::{SessionEndAnswer, SessionEndPhase};
 use flui_view::View;
@@ -48,6 +47,8 @@ pub use crate::app::runner::{StandInRenderer, TeardownStep};
 
 mod app_run;
 pub use app_run::AppRun;
+/// The platform an application under test runs on, and a window of it as its user has it.
+pub use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
 mod reload;
 pub use reload::{RestartReason, ScriptedOutcome, ScriptedReload};
 

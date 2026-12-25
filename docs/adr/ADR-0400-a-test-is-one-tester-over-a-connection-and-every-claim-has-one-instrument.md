@@ -130,11 +130,12 @@ pub trait Connection {
     fn finish(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck>;
 }
 
-// flui_testing
 /// A target whose clock the test moves; not a `Connection` bound.
 pub trait VirtualClock {
     fn advance(&mut self, by: Duration) -> Result<Advanced, CallError>;
 }
+
+// flui_testing
 pub struct Tester<C = Headless> { /* connection, window, report */ }
 impl<C> Tester<C> { pub fn connection_mut(&mut self) -> &mut C; }
 pub struct Headless<S = Observed> { /* the headless host, private */ }
@@ -155,6 +156,12 @@ contract with no behaviour of a runtime behind it, and no upstream type enters t
 surface (ADR-0089 §2). `CallError::Unanswered { may_have_run, released }` is a call whose answer
 did not arrive; the connection asks the agent to release the lease's input and to cancel what it
 holds, and `released` says whether the agent answered that it did, never assumes it.
+
+`AppRun` implements both traits in `flui-app`, below the kit, so `flui-app` has no edge to the kit:
+`VirtualClock` and what every connection asks at a test's end (`EndChecks::settled`,
+`EndChecks::audited`) stand in `flui_protocol::client` beside `Connection`. A connection to a run is
+a connection to one of its windows; `AppRun::next_window` is one more, to the window the
+application opens next, and the application ends with the last of them.
 
 `Headless<Unobserved>` is not a `Connection`: with no agent nothing resolves a locator (§4). It is
 a `VirtualClock`, as are `Headless<Observed>` and `AppRun`; `Device` is not.
@@ -602,7 +609,12 @@ the `TestError`s still alive. Every exit reads it:
   being hidden, assembles no semantics and retires no scene, so neither is read); close the
   window and retire the runtime; raise one `TestReport`. A window the application closed before the end has
   no agent to answer and no tree: its settle waits on the host's own list of causes, its audit
-  is not run, and its trees count as empty. A panic in a step
+  is not run, and its trees count as empty.
+  An `AppRun` settles and audits; it then tears the application down whole, so nobody reads what
+  the application left behind, and a callback that panicked, which the runtime contains and the
+  application outlives, fails the step it panicked in, or the end (the check `run`), as does a
+  panic that ended the run.
+  A panic in a step
   from the unmount on is held (`FirstPanic`) while the release steps still run; the checks after
   it are skipped, what the earlier ones found is written to the test's output, and the held panic
   is resumed as the test's failure. `Connection::finish`

@@ -924,7 +924,12 @@ flui-log = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [features]
-testing = ["dep:flui-testing", "flui-rendering/testing", "flui-platform/testing"]
+testing = [
+    "dep:flui-testing",
+    "flui-app/testing",
+    "flui-rendering/testing",
+    "flui-platform/testing",
+]
 # Goldens and screenshots of a held frame (`flui::testing::golden`, ADR-0400 §6):
 # the kit's `golden` feature drawn by flui-engine's headless renderer, which its
 # `testing` feature makes the kit's `Rasterize`.

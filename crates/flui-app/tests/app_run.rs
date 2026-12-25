@@ -318,7 +318,8 @@ pub(crate) fn an_application_that_does_not_start_says_why() {
     let application = Application::new().on_ready(|_, _| panic!("no database"));
     let error = AppRun::try_start(application, Text::new("Hello"), HeadlessPlatform::new())
         .expect_err("it has no window");
-    let why = "ended before it opened a window: the run failed: application on_ready callback panicked";
+    let why =
+        "ended before it opened a window: the run failed: application on_ready callback panicked";
     assert!(error.to_string().contains(why), "{error}");
 }
 
