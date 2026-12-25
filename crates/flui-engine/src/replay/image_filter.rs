@@ -12,10 +12,8 @@ use crate::{
     device::RenderTarget,
     error::Result,
     graph::PassTarget,
-    record::batches::SegmentPool,
     record::blur_plan::MAX_PASSES,
-    record::command_ir::PendingOpacityLayer,
-    record::command_ir::{ChainStep, FilterOp, ImageFilterPass, LayerFilterChain},
+    record::command_ir::{ChainStep, FilterOp, ImageFilterPass},
     resources::GpuResources,
 };
 
@@ -24,10 +22,9 @@ impl GpuReplay {
     /// content into the input, its chain, and the composite of the result.
     pub(crate) fn replay_filter(
         &mut self,
-        op: &mut FilterOp,
+        op: &FilterOp,
         ctx: &mut ReplayContext<'_>,
         target: RenderTarget<'_>,
-        segment_pool: Option<&mut SegmentPool>,
     ) -> Result<()> {
         // Admission refuses a frame past the device's texture limit before
         // the frame graph's textures are read; the lowering declares no stage
@@ -36,7 +33,7 @@ impl GpuReplay {
         admit_foreground_filter(ctx.device, ctx.resources, op.fb_dim, &op.passes, &steps)?;
         let frame_graph = ctx.replay_resources.frame_graph();
         let input = frame_graph.target(frame_graph.filter(op.stage).0);
-        self.render_filter_input(op, &input, ctx, segment_pool)?;
+        self.render_filter_input(op, &input, ctx)?;
         let Some(output) = self.apply_image_filter_passes(op, &steps, input, ctx) else {
             // A program filter pass failed closed (missing slot image or
             // pipeline failure): draw nothing for the content it covers
@@ -87,61 +84,20 @@ impl GpuReplay {
     /// encoded work. Restores CPU state on refusal.
     fn render_filter_input(
         &mut self,
-        op: &mut FilterOp,
+        op: &FilterOp,
         input: &PassTarget,
         ctx: &mut ReplayContext<'_>,
-        segment_pool: Option<&mut SegmentPool>,
     ) -> Result<()> {
         self.filter_attachment_depth += 1;
         let result = self.over_attachment(op.fb_origin, op.fb_dim, ctx, |replay, ctx| {
-            replay.render_filter_content(op, input, ctx, segment_pool)
+            replay.render_items_to_offscreen(
+                &op.items,
+                &op.input,
+                RenderTarget::sampleable(&input.view, &input.texture),
+                ctx,
+            )
         });
         self.filter_attachment_depth -= 1;
-        result
-    }
-
-    /// Draws the filter's segment, or its items and segment as a layer, into
-    /// `input`, the attachment its caller bound.
-    fn render_filter_content(
-        &mut self,
-        op: &mut FilterOp,
-        input: &PassTarget,
-        ctx: &mut ReplayContext<'_>,
-        mut segment_pool: Option<&mut SegmentPool>,
-    ) -> Result<()> {
-        let destination = RenderTarget::sampleable(&input.view, &input.texture);
-        if op.items.is_empty() {
-            let result = self.render_segment_to_offscreen(&op.input, destination, ctx);
-            if let Some(pool) = segment_pool {
-                let replacement = op.input.empty_successor();
-                let used = std::mem::replace(&mut op.input, replacement.seal());
-                pool.park_segment(used.into_boxed());
-            }
-            return result;
-        }
-        let mut layer = PendingOpacityLayer {
-            items: std::mem::take(&mut op.items),
-            final_segment: {
-                let replacement = op.input.empty_successor();
-                std::mem::replace(&mut op.input, replacement.seal())
-            },
-            opacity: 1.0,
-            bounds: op.input_support,
-            content: op.input_support,
-            blend: flui_painting::paint::BlendMode::SrcOver,
-            filters: LayerFilterChain::default(),
-            composite_clip: None,
-            stage: None,
-        };
-        let result = self.render_layer_to_offscreen(
-            &mut layer,
-            destination,
-            ctx,
-            segment_pool.as_deref_mut(),
-        );
-        if let Some(pool) = segment_pool {
-            pool.park_segment(layer.final_segment.into_boxed());
-        }
         result
     }
 

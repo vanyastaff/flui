@@ -263,6 +263,7 @@ mod routable_derive;
 #[path = "router.rs"]
 mod router;
 mod run_back;
+mod run_depth;
 mod run_popups;
 #[path = "scene3d_view.rs"]
 mod scene3d_view;

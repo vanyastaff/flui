@@ -408,9 +408,8 @@ impl FramePainter {
     ///
     /// Call once, including when rendering failed and the encoder was discarded.
     /// Rewinds the frame's pools and runs the memory ledger's one pass
-    /// (ADR-0461). Do not call between flushes of one frame: `render` runs
-    /// once per pass (backdrop-filter flushes invoke it mid-frame), and later
-    /// passes can still reference resources used by earlier passes.
+    /// (ADR-0461). Do not call between the passes a frame is rendered in: a later
+    /// one can still reference resources an earlier one used.
     pub fn finish_frame(&mut self) {
         // Whatever became of the frame, what its content measured ends with
         // it: the next frame measures its own.
@@ -893,7 +892,7 @@ impl FramePainter {
 
         self.finish_current_segment();
         encoder.count_work(self.send_glyphs()?);
-        let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
+        let items = &mut self.draw_order;
         let follow = self.fills_to_follow.take();
         // Triangles have no smooth edge where a pass has no four samples.
         let four_samples = crate::replay::sample_pass::serves_four_samples(
@@ -913,7 +912,7 @@ impl FramePainter {
             ledger: &mut self.resources.memory,
         };
         let (fills, triangles_uploaded) = self.batcher.settle_fills(
-            &mut items,
+            items,
             route,
             self.size,
             &|reached, size| policy.price(reached, size),
@@ -929,13 +928,13 @@ impl FramePainter {
                     pixels: PixelBox::of_size(self.size),
                     starts_opaque: matches!(initial_load, wgpu::LoadOp::Clear(c) if c.a >= 1.0),
                 };
-                StripedText::settle(order, &mut items, [whole]);
+                StripedText::settle(order, items, [whole]);
             } else {
                 let parts = partial_rects.iter().map(PartialRectRun::part);
-                StripedText::settle(order, &mut items, parts);
+                StripedText::settle(order, items, parts);
             }
         }
-        self.segment_pool.join_runs(&mut items);
+        self.segment_pool.join_runs(items);
 
         let resident_uploaded = self
             .batcher
@@ -956,9 +955,8 @@ impl FramePainter {
             encoder.count_uploaded_bytes(uploaded);
             encoder.with_debug_group("FLUI Frame", |encoder| {
                 self.replay.submit(
-                    &mut items,
+                    items,
                     &partial_rects,
-                    &mut self.segment_pool,
                     self.size,
                     self.surface_format,
                     &self.device,
@@ -991,10 +989,10 @@ impl FramePainter {
                 .saturating_add(self.glyph_atlas.take_bind_group_creations()),
         );
         encoder.count_uploaded_bytes(self.resources.take_uploaded_bytes());
-        // Restore the drained `draw_order` buffer so its capacity survives
-        // across flushes and frames.
-        items.clear();
-        self.draw_order = items;
+        // What the replay read goes back to the pool for the next recording,
+        // whether the replay finished or refused the frame, and the emptied
+        // order keeps its capacity across flushes and frames.
+        self.segment_pool.recycle_draw_items(items.drain(..));
         result?;
 
         Ok(())

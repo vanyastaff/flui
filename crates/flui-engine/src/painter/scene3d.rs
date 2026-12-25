@@ -118,7 +118,7 @@ pub(crate) fn record_spatial_draw(
             }
             let mut dedup = std::mem::take(&mut painter.batcher.spatial_dedup);
             dedup.clear();
-            let mut live_surfaces: smallvec::SmallVec<[Option<IsolatedSurface>; 2]> =
+            let mut live_surfaces: smallvec::SmallVec<[IsolatedSurface; 2]> =
                 smallvec::SmallVec::new();
             let mut layer_surfaces: smallvec::SmallVec<
                 [(flui_painting::scene3d::MeshSurfaceId, u16); 2],
@@ -144,7 +144,7 @@ pub(crate) fn record_spatial_draw(
                                 painter.record_isolated_2d_surface(w, h, *background, None, |p| {
                                     record_list(p, list);
                                 });
-                            live_surfaces.push(Some(recorded));
+                            live_surfaces.push(recorded);
                             dedup.insert(key, idx);
                             Some(idx)
                         } else {
@@ -162,7 +162,7 @@ pub(crate) fn record_spatial_draw(
                             painter.take_mesh_surface(surface.id),
                             u16::try_from(live_surfaces.len()),
                         ) {
-                            live_surfaces.push(Some(recorded));
+                            live_surfaces.push(recorded);
                             layer_surfaces.push((surface.id, idx));
                             Some(idx)
                         } else {
@@ -189,7 +189,7 @@ pub(crate) fn record_spatial_draw(
             let scale_y = (f64::from(px_h) / dst.height()).clamp(0.25, 8.0);
             let mut dedup = std::mem::take(&mut painter.batcher.spatial_dedup);
             dedup.clear();
-            let mut card_surfaces: smallvec::SmallVec<[Option<IsolatedSurface>; 2]> =
+            let mut card_surfaces: smallvec::SmallVec<[IsolatedSurface; 2]> =
                 smallvec::SmallVec::new();
             let mut card_surface_indices: smallvec::SmallVec<[Option<u16>; 16]> =
                 smallvec::SmallVec::with_capacity(group.cards().len());
@@ -234,7 +234,7 @@ fn record_card_2d_surface(
     card: &Card3d,
     (scale_x, scale_y): (f64, f64),
     dedup: &mut FxHashMap<SharedSurfaceKey, u16>,
-    card_surfaces: &mut smallvec::SmallVec<[Option<IsolatedSurface>; 2]>,
+    card_surfaces: &mut smallvec::SmallVec<[IsolatedSurface; 2]>,
     clamped: &mut u32,
     record_list: &mut impl FnMut(&mut crate::painter::FramePainter, &flui_painting::DisplayList),
 ) -> Option<u16> {
@@ -271,25 +271,25 @@ fn record_card_2d_surface(
                 return Some(existing);
             }
             let idx = u16::try_from(card_surfaces.len()).ok()?;
-            card_surfaces.push(Some(painter.record_isolated_2d_surface(
+            card_surfaces.push(painter.record_isolated_2d_surface(
                 cw,
                 ch,
                 *background,
                 None,
                 |p| record_list(p, list),
-            )));
+            ));
             dedup.insert(key, idx);
             Some(idx)
         }
         (SurfaceContent::Picture { list, background }, Some(shader)) => {
             let idx = u16::try_from(card_surfaces.len()).ok()?;
-            card_surfaces.push(Some(painter.record_isolated_2d_surface(
+            card_surfaces.push(painter.record_isolated_2d_surface(
                 cw,
                 ch,
                 *background,
                 Some(shader),
                 |p| record_list(p, list),
-            )));
+            ));
             Some(idx)
         }
         (SurfaceContent::Image(img), Some(shader)) => {
@@ -301,13 +301,13 @@ fn record_card_2d_surface(
             );
             let dl = c.finish();
             let idx = u16::try_from(card_surfaces.len()).ok()?;
-            card_surfaces.push(Some(painter.record_isolated_2d_surface(
+            card_surfaces.push(painter.record_isolated_2d_surface(
                 cw,
                 ch,
                 flui_painting::styling::Color::TRANSPARENT,
                 Some(shader),
                 |p| record_list(p, &dl),
-            )));
+            ));
             Some(idx)
         }
         _ => None,
