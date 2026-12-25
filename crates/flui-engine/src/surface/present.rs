@@ -98,6 +98,8 @@ impl AfterPresent<'_> {
         if self.owes_configure {
             backend.reconfigure();
             self.owed.has_answered_suboptimal = true;
+            // Once the state is settled, and with no image in hand: a subscriber is user code.
+            tracing::debug!("Surface suboptimal; reconfigured after its frame presented");
         }
         self.owes_configure
     }
@@ -215,20 +217,15 @@ where
     }
     loop {
         let answer = backend.acquire();
-        // Noted before any event: a subscriber that panics drops the image as well.
+        // No event is raised while the image is here: a subscriber that panics would drop it
+        // in an unwind, which Direct3D 12 does not get it back from either.
         owed.has_an_image_out = owed.loses_dropped_images && answer.lends_an_image();
         let (frame, owes_configure) = match answer {
             SurfaceAcquireOutcome::Success(frame) => {
                 owed.has_answered_suboptimal = false;
                 (frame, false)
             }
-            SurfaceAcquireOutcome::Suboptimal(frame) => {
-                let is_unanswered = !owed.has_answered_suboptimal;
-                if is_unanswered {
-                    tracing::debug!("Surface suboptimal; reconfiguring after this frame presents");
-                }
-                (frame, is_unanswered)
-            }
+            SurfaceAcquireOutcome::Suboptimal(frame) => (frame, !owed.has_answered_suboptimal),
             SurfaceAcquireOutcome::Timeout => return Err(Error::Timeout),
             SurfaceAcquireOutcome::Occluded => {
                 tracing::trace!("Surface occluded; skipping frame");
@@ -719,32 +716,44 @@ mod surface_acquisition_tests {
         }
     }
 
-    /// A subscriber that panics at the event of a suboptimal image drops the image with the
-    /// acquisition, and the next one configures the surface for it.
+    /// An acquisition raises no event while it has an image in hand, so a subscriber that panics
+    /// drops none in its unwind; the event of a suboptimal image comes once the surface is
+    /// configured for it, and the episode is answered then whatever the subscriber does.
     ///
-    /// Red-check: note the lent image after the match of `acquire_surface_texture_with` and the
-    /// second acquisition configures nothing.
+    /// Red-check: raise an event in the suboptimal arm of `acquire_surface_texture_with` and the
+    /// acquisition unwinds; raise the one of `AfterPresent::settle` before its configure and the
+    /// surface is not configured.
     #[cfg(feature = "testing")]
     #[test]
-    fn a_panic_at_an_acquisitions_event_leaves_its_configure_owed() {
+    fn no_event_is_raised_with_an_image_in_hand() {
         use flui_foundation::panic::{FirstPanic, discard_payload};
 
         use crate::tests::support::PanicAtEvent;
 
-        let mut surface = ScriptedSurface::new(vec![Suboptimal(1), Success(2)]);
-        let mut owed = OwedConfigures::on(wgpu::Backend::Vulkan);
-        let mut caught = FirstPanic::new();
-        let acquired =
-            tracing::subscriber::with_default(PanicAtEvent::new("Surface suboptimal"), || {
-                caught.contain(|| acquire_surface_texture_with(&mut surface, &mut owed).is_ok())
-            });
-        assert_eq!(acquired, None, "the event was raised");
-        discard_payload(caught.into_payload().expect("the subscriber's panic"));
+        /// Held by every message.
+        const ANY: &str = "";
 
-        surface.calls.clear();
-        let answer = acquire_surface_texture_with(&mut surface, &mut owed);
-        assert!(matches!(answer, Ok(Acquired::Texture(2, _))), "{answer:?}");
-        assert_eq!(surface.calls, CONFIGURED_BEFORE);
+        for backend in [wgpu::Backend::Vulkan, wgpu::Backend::Dx12] {
+            let mut surface = ScriptedSurface::new(vec![Suboptimal(1), Suboptimal(2)]);
+            let mut owed = OwedConfigures::on(backend);
+            let mut caught = FirstPanic::new();
+            tracing::subscriber::with_default(PanicAtEvent::new(ANY), || {
+                let answer = acquire_surface_texture_with(&mut surface, &mut owed);
+                let Ok(Acquired::Texture(1, after_present)) = answer else {
+                    panic!("{backend:?}: the image is lent");
+                };
+                let settled = caught.contain(|| after_present.settle(&mut surface));
+                assert_eq!(settled, None, "{backend:?}: the configure is told of");
+            });
+            discard_payload(caught.into_payload().expect("the subscriber's panic"));
+            assert_eq!(surface.calls, CONFIGURED_AFTER, "{backend:?}");
+
+            let answer = acquire_surface_texture_with(&mut surface, &mut owed);
+            let Ok(Acquired::Texture(2, after_present)) = answer else {
+                panic!("{backend:?}: the next image is lent");
+            };
+            assert!(!after_present.settle(&mut surface), "{backend:?}: answered");
+        }
     }
 
     /// The surface's answer about its own texture is the same answer about
