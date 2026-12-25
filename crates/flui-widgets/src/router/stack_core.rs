@@ -159,6 +159,16 @@ impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
         }
     }
 
+    /// The Router's state, while the run is on its mounted stack.
+    fn live_owner(&self) -> Option<Rc<RouterShared<R>>> {
+        self.shared.upgrade().filter(|shared| {
+            !matches!(
+                shared.require_current(Some(self.within())),
+                Err(RouterError::Disposed)
+            )
+        })
+    }
+
     /// The Router's state, when an edit of the run may run.
     fn owner(&self) -> Result<Rc<RouterShared<R>>, RouterError> {
         let shared = self.shared.upgrade().ok_or(RouterError::Disposed)?;
@@ -215,12 +225,7 @@ impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
 
 impl<R: Nest<M>, M: 'static> StackCore<R::Child> for NestLevel<R, M> {
     fn is_live(&self) -> bool {
-        self.shared.upgrade().is_some_and(|shared| {
-            !matches!(
-                shared.require_current(Some(self.within())),
-                Err(RouterError::Disposed)
-            )
-        })
+        self.live_owner().is_some()
     }
 
     fn paths(&self) -> Vec<String> {
@@ -268,7 +273,7 @@ impl<R: Nest<M>, M: 'static> StackCore<R::Child> for NestLevel<R, M> {
     }
 
     fn listen(&self, listener: ListenerCallback) -> Subscription {
-        let Some(shared) = self.shared.upgrade() else {
+        let Some(shared) = self.live_owner() else {
             return Subscription::inert();
         };
         let changed = self.changes();
@@ -283,7 +288,7 @@ impl<R: Nest<M>, M: 'static> StackCore<R::Child> for NestLevel<R, M> {
     }
 
     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
-        let Some(shared) = self.shared.upgrade() else {
+        let Some(shared) = self.live_owner() else {
             return Subscription::inert();
         };
         let changed = self.changes();
