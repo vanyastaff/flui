@@ -3,11 +3,13 @@
 - **Status:** Proposed (2026-12-25)
 - **Date:** 2026-12-25
 - **Related:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §8 (rows are built between
-  the layout passes of the frame that shows them, and §3 here adds a reason for another pass),
+  the layout passes of the frame that shows them),
   [ADR-0055](ADR-0055-table-rows-carry-identity.md) (a table row carries a key, which this record
   keeps),
   [ADR-0265](ADR-0265-pinned-lazy-children-and-the-focusable-list.md) (a focusable list is one Tab
   stop and pins its row, which §6 uses),
+  [ADR-0308](ADR-0308-layout-build-fixpoint-charges-only-passes-without-progress.md) §1 (when a
+  frame's fixpoint settles, which §3 here changes once accepted),
   [ADR-0417](ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md) (what
   the shown row does when rows are inserted above it),
   [ADR-0453](ADR-0453-lazy-children-are-requested-by-a-typed-key.md) (Proposed: how a lazy child is
@@ -89,7 +91,7 @@ For the rows:
 
 For the width of a column that follows its content:
 
-5. The header and the first band of rows are measured, and then the widths are closed.
+5. The header and the first window of rows are measured, and then the widths are closed.
 6. The header and a hidden second copy of some rows are measured.
 7. Every cell of the data is measured without being mounted.
 8. The rows on screen are measured for as long as the table lives.
@@ -127,6 +129,8 @@ impl SliverTable {
     pub fn header(self, row: TableRow) -> Self;
     /// Cells measured for the content columns and never shown (§2).
     pub fn widest(self, cells: TableRow) -> Self;
+    /// What the cells are styled by, or the version of the data: a new value measures again (§2).
+    pub fn measured_by(self, inputs: impl PartialEq + 'static) -> Self;
     pub fn vertical_alignment(self, alignment: TableCellVerticalAlignment) -> Self;
     pub fn border(self, border: TableBorder) -> Self;
     pub fn find_index_by_key(self, find: impl Fn(&dyn ViewKey) -> Option<usize> + 'static) -> Self;
@@ -161,38 +165,49 @@ Two rules of a table of many rows are restated for tables of one:
 
 - **A row fills the height it is given.** `RenderTable` sizes a row by its tallest cell and ignores a
   taller tight height, so a short row in a 48 px slot would paint a short decoration and align its
-  cells to the top. A table of one row takes the constraint's minimum height as the row's.
-- **A border is the whole table's.** `SliverTable` splits its `TableBorder`: every row draws the
-  outer vertical edges and the inner ones, every row but the first draws `horizontal_inside` as its
-  top edge, the header (or the first row without one) draws the top and the last row the bottom. The
-  row builder's wrapper knows the index and the count, and a change of either rebuilds it.
+  cells to the top. A table of one row *that shares its columns* takes the constraint's minimum height
+  as the row's. Any other table is laid out as today: a `DataTable` of a heading alone in an
+  `Expanded` does not stretch it.
+- **A border is the whole table's.** `SliverTable` splits its `TableBorder`. Every row draws the outer
+  and the inner vertical edges. The header draws the top, and `horizontal_inside` as its bottom edge,
+  so the line stays under it while it is stuck; without a header the first row draws the top. Every
+  later data row draws `horizontal_inside` as its top edge, the last one the bottom, and a header over
+  no rows the bottom in place of the inner line. The wrapper around the row builder knows the index
+  and the count, and a change of either rebuilds it.
 
 `flui-material` gets `SliverDataTable`, which has `DataTable`'s columns, theme and selection over
 `SliverTable`, with `DataTable`'s 48 px rows. `DataTable` stays for a table that is content: a
 handful of rows inside a card, sized by all of them. The documentation of each opens with which of
 the two to take.
 
-### §2 The first band of rows measures the content columns, and then they are closed
+### §2 The first window of rows measures the content columns, and then they are closed
 
 `TrackSize::Intrinsic` in a `SliverTable` is as wide as the widest of the header's cell, the cells of
-`widest` and the cells of the rows built before the table's first painted frame. A table whose
-columns all have another size measures nothing.
+`widest` and the cells of the first window of rows. A table whose columns all have another size
+measures nothing.
 
-- **The record of widths is open** from its creation to the end of the first painted frame in which a
-  row was measured. While it is open, every table of the group that is laid out widens it. An empty
-  table stays open, so data that arrives later is measured when its first rows are.
+- **The record of widths is open** from its creation to the end of the first painted frame in which
+  the rows laid out by it are together at least as tall as the viewport, or are all the rows there
+  are. While it is open, every table of the group that is laid out widens it. A table that peeks in
+  with one row at the bottom of a page stays open until a window of its rows was measured, and so does
+  an empty one until its data arrives; their columns can still widen while the first window scrolls in.
 - **Then it is closed.** A row that scrolls in, a filter or a sort measures nothing and moves no
-  column. The table's state closes it in a post-frame callback, which asks for no frame (ADR-0367);
-  a frame that failed leaves it open.
+  column. The table's state closes it from a post-frame callback, which asks for no frame (ADR-0367).
+  The callback holds the record it was registered for and registers itself again while that record is
+  open and the table is mounted, since rows arrive by a scroll that does not rebuild the table. A
+  frame that failed leaves the record open.
 - **A later row that is wider does not widen its column.** Its cell is laid out at the column's
   width, and its text takes the overflow the cell gives it; `SliverDataTable` gives its cells an
   ellipsis. An application that knows its widest values passes them to `widest`, one cell per column,
-  each from the row where it is widest. Those are views made to be measured: laid out under
-  `Offstage` and `ExcludeFocus` beside the header, not painted, hit, focused or announced.
-- **The record belongs to what was measured.** The table's state reads the columns, the text scaler,
-  the default text style, the locale and the text direction, and a change of any starts a new open
-  record, which the rows of the band measure. The application starts one with a key on the table when
-  the data becomes other data.
+  each from the row where it is widest. Those are views made to be measured, in a sliver of no extent
+  at the head of the group, under `Offstage` and `ExcludeFocus`: laid out, not painted, hit, focused
+  or announced.
+- **The record belongs to what was measured.** The table's state reads the columns, the `widest`
+  cells, the text scaler, the font weight adjustment, the default text style, the locale and the text
+  direction, and a change of any starts a new open record, which the rows of the band measure. What
+  the cells carry themselves the table cannot see, so it takes it as a value:
+  `measured_by(impl PartialEq + 'static)`. `SliverDataTable` passes its resolved text styles and
+  spacing; an application passes the version of its data when the data becomes other data.
 
 ### §3 Every row resolves the same tracks against one shared record
 
@@ -233,12 +248,16 @@ While the record is open:
    `settle_layout_with_builders` ends when no builder and no lazy list did work, and a mark made in
    its last pass is laid out by `PipelineCell::run_frame`, after the last build: a `LayoutBuilder` in
    a cell would paint what it built for the old width, and content rows that grew shorter would leave
-   a gap. The pass is charged as one without progress (ADR-0308), so its bound holds.
+   a gap. A pending mark turns only a pass that would have settled into a charged one; a pass that
+   advanced stays free, so every frame that converges today still converges (ADR-0308 §2). ADR-0308
+   §1 states when a fixpoint settles, and is rewritten with this change, as is the report of a frame
+   that did not settle, which names a layout builder as the one cause.
 4. It settles: a width is the largest of a finite set of cells, and a pass in which none grew marks
    nobody.
 
 `set_shared_content` with another record withdraws the table from the old one, joins the new one and
-answers `LAYOUT`; `detach` withdraws. The record so holds the tables of the band and nothing for the
+answers `LAYOUT`. `attach` joins the record the table has, so one moved by a `GlobalKey` hears it
+again, and `detach` withdraws. The record so holds the tables of the band and nothing for the
 data. The dry layout and the intrinsic queries of a table never write: they answer by the larger of
 the record and, while it is open, their own cells.
 
@@ -265,7 +284,8 @@ of its own, without focus, that both call:
 - it starts from the list's own place in the scroll view, whether or not a row of it is built;
 - it reads the row's offset from the list, `RenderSliverFixedExtentList` included, which has no such
   answer today;
-- it leaves out what stays over the rows: the header before the list in the group.
+- it leaves out what stays over the rows: the header before the list in the group, and the pinned
+  slivers before the table, such as an app bar, which the group reads as its overlap.
 
 With fixed rows one jump lands on the row. With content rows the jump goes to the estimated place
 and the pass that measures the row corrects it.
@@ -313,10 +333,11 @@ band is not in the tree: a reader reaches it by scrolling the page's node or by 
   rows are four texts without the avatar and the bar of the table above, so the two sets of numbers
   are not compared).
 - Good, because removing rows (ADR-0537) and shaping their text stop being costs of a long table.
-- Bad, because a cell wider than everything in the first band is cut. The application that minds
+- Bad, because a cell wider than everything in the first window is cut. The application that minds
   passes its widest values.
 - Bad, because the widths depend on the rows the table first showed: a page restored at row 4 000
-  measures those.
+  measures those. A table that first shows less than a window of rows can widen its columns while
+  the first window scrolls in.
 - Bad, because a font that arrives after the record closed does not reopen it. The columns keep the
   widths of the fallback until one of §2's inputs changes.
 - Bad, because scrolling builds rows: more work in total, inside 1.2 ms a frame in the scenario.
@@ -335,17 +356,19 @@ band is not in the tree: a reader reaches it by scrolling the page's node or by 
   `a_cell_that_fails_to_measure_commits_no_column`,
   `a_closed_record_asks_no_cell_for_an_intrinsic_width`, `a_dry_layout_writes_no_record`,
   `a_detached_table_leaves_the_record`, `another_record_moves_the_table_to_it` and
-  `a_table_of_one_row_fills_a_tight_height`.
+  `a_table_of_one_row_fills_a_tight_height_only_with_a_shared_record`.
 - `flui-view`: `a_mark_made_in_the_last_pass_is_laid_out_before_the_last_build`, with a
-  `LayoutBuilder` below the marked node.
+  `LayoutBuilder` below the marked node, and `a_mark_in_an_advancing_pass_is_not_charged`.
 - `flui-widgets`: `columns_agree_in_the_first_frame_and_after_a_scroll`,
-  `a_header_cell_that_grows_moves_every_row_in_the_same_frame`,
+  `while_open_a_header_cell_that_grows_moves_every_row_in_the_same_frame`,
   `a_later_wider_row_does_not_widen_its_column`, `a_sort_or_a_filter_moves_no_column`,
-  `rows_that_arrive_later_are_measured`, `a_smaller_text_scale_narrows_the_columns`,
+  `rows_that_arrive_later_are_measured`,
+  `a_table_that_opens_below_the_window_closes_after_its_first_window`,
+  `one_row_in_the_cache_does_not_close_the_columns`, `bold_text_widens_the_columns`, `a_smaller_text_scale_narrows_the_columns`,
   `a_row_is_created_once`, `widest_cells_are_not_painted_hit_focused_or_announced`,
-  `a_resize_builds_no_row`, `a_border_is_drawn_once_between_two_rows`,
+  `a_resize_builds_no_row`, `a_border_is_drawn_once_between_two_rows_and_under_the_header`,
   `reveal_puts_an_unbuilt_row_below_the_header_and_keeps_the_focus`,
-  `reveal_reaches_a_table_below_the_window`, `each_refusal_of_reveal_is_answered`,
+  `reveal_reaches_a_table_below_the_window`, `reveal_clears_a_pinned_app_bar`, `each_refusal_of_reveal_is_answered`,
   `a_focused_row_outlives_the_band`, `a_row_that_holds_its_editor_outlives_the_band`, and
   `the_semantics_tree_is_a_table_of_rows_of_cells`, with and without a header.
 - `flui-material`: `a_cell_wider_than_its_column_ends_in_an_ellipsis` and
@@ -386,7 +409,7 @@ SwiftUI's `LazyVStack` has this shape: a stack inside a `ScrollView`.
   multiplies the requests by the columns.
 - Bad, because it scrolls by itself, with option 2's problem.
 
-### 5. The first band is measured, and then the widths are closed
+### 5. The first window is measured, and then the widths are closed
 
 - Good, because the rows measured are the rows the reader sees, built once.
 - Good, because the columns are settled in the first frame and stay.
