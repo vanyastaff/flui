@@ -1,22 +1,28 @@
 //! A mark for paint inside a subtree that no paint draws is let go of. Where a render object keeps the
 //! subtree out of the picture on purpose, that is not a warning; where the pipeline lost it, it is.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::AxisDirection;
 use flui_foundation::geometry::Size;
+use flui_foundation::inspect::{Fields, Inspect};
+use flui_foundation::{RenderId, Variable};
 use flui_objects::{
-    RenderColoredBox, RenderOpacity, RenderRepaintBoundary, RenderSliverToBoxAdapter,
-    RenderTheater, RenderViewport,
+    RenderColoredBox, RenderIndexedStack, RenderOpacity, RenderRepaintBoundary,
+    RenderSliverToBoxAdapter, RenderTheater, RenderViewport,
 };
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::context::{BoxLayoutContext, PaintContext};
 use flui_rendering::layout::Mounted;
+use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{
     DrawList, SceneHost, TreeNode, box_node, sliver_node, tree, update_render_object,
 };
+use flui_rendering::traits::RenderBox;
 use flui_rendering::view::ScrollPosition;
 
 /// Counts the warnings of the paint.
@@ -134,6 +140,68 @@ fn a_mark_under_a_covered_page_is_not_warned_of() {
         theater.set_skip_count(0)
     });
     assert_eq!(hidden.frame(), (2, 0), "it is back");
+}
+
+/// So is one in a child that is laid out and not painted: a page of a stack that shows another.
+#[test]
+fn a_mark_in_a_page_not_shown_is_not_warned_of() {
+    let mut hidden = Hidden::new(
+        box_node(RenderIndexedStack::new())
+            .child(marked())
+            .child(square()),
+    );
+    assert_eq!(hidden.frame(), (2, 0));
+    let hides = hidden.hides;
+    update_render_object::<RenderIndexedStack>(&mut hidden.owner, hides, |stack| {
+        stack.set_index(Some(1))
+    });
+    hidden.owner.mark_needs_paint(hidden.inside);
+    assert_eq!(hidden.frame(), (2, 0), "in the frame that shows the other");
+}
+
+/// A box that names its child as it paints, and lays it out while its switch is on.
+#[derive(Debug)]
+struct Keeps(Rc<Cell<bool>>);
+
+impl Inspect for Keeps {
+    fn kind(&self) -> &'static str {
+        "Keeps"
+    }
+
+    fn inspect(&self, _: &mut Fields<'_>) {}
+}
+
+impl RenderBox for Keeps {
+    type Arity = Variable;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        let constraints = *ctx.constraints();
+        if self.0.get() {
+            ctx.layout_child(0, constraints.loosen())?;
+        }
+        Ok(constraints.constrain(Size::new(20.0, 20.0)))
+    }
+
+    fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
+        ctx.paint_child(0);
+    }
+}
+
+/// So is one in a child its parent holds and no longer lays out, as a lazy list does out of its
+/// band.
+#[test]
+fn a_mark_in_a_child_no_longer_laid_out_is_not_warned_of() {
+    let keeps = Rc::new(Cell::new(true));
+    let mut hidden = Hidden::new(box_node(Keeps(keeps.clone())).child(marked()));
+    assert_eq!(hidden.frame(), (2, 0));
+    keeps.set(false);
+    hidden.owner.mark_needs_layout(hidden.hides);
+    hidden.owner.mark_needs_paint(hidden.inside);
+    assert_eq!(hidden.frame(), (1, 0));
 }
 
 /// So is one in a sliver scrolled out of view, whose viewport names it as it paints and leaves it

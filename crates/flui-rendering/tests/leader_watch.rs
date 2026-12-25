@@ -155,6 +155,23 @@ fn a_watch_hears_only_changes() {
     assert_eq!((heard.get(), height(&watch)), (2, Some(30.0)));
 }
 
+/// A frame run on the owner itself, as a harness does, is heard as one of its cell is.
+#[test]
+fn a_frame_run_without_the_cell_is_heard() {
+    let scene = Scene::new(20.0);
+    let watch = scene.watch(scene.link);
+    let (heard, _listening) = counted(&watch);
+    scene.cell.with_mut(|owner| {
+        scene
+            .host
+            .borrow_mut()
+            .run_frame(owner)
+            .expect("the frame runs");
+    });
+    scene.complete();
+    assert_eq!((heard.get(), height(&watch)), (1, Some(20.0)));
+}
+
 /// A link no leader publishes under reads `None` and delivers nothing.
 ///
 /// Red-check: report a watch's last value as a change on every paint.

@@ -335,10 +335,12 @@ mod tests {
     /// reads no leader).
     #[test]
     fn a_plugin_frame_publishes_its_leaders_attached() {
+        use flui_foundation::Listenable as _;
         use flui_layer::LayerLink;
         use flui_objects::{RenderLeaderLayer, RenderSizedBox};
         use flui_rendering::layout::Mounted;
         use flui_rendering::testing::{box_node, tree};
+        use flui_scheduler::__runtime::DriveFrame as _;
 
         let root = KeyedRoot {
             key: GlobalKey::<()>::new(),
@@ -361,11 +363,19 @@ mod tests {
             .pipeline_owner
             .watch_leader(link, frame.post_frame_handle());
 
+        let heard = Rc::new(std::cell::Cell::new(false));
+        let told = Rc::clone(&heard);
+        let _listening = watch.listen(Rc::new(move || told.set(true)));
+
         let _scene = pipeline.draw_frame(Size::new(100.0, 100.0));
         assert!(
             watch.geometry().is_some(),
             "the leader the plugin frame painted is attached"
         );
+        frame
+            .drive_frame(std::time::Instant::now(), || {}, || {})
+            .expect("live owner frame");
+        assert!(heard.get(), "and the watch is told of it");
     }
 
     #[test]
