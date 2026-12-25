@@ -79,6 +79,8 @@ mod press_arguments;
 #[rustfmt::skip]
 mod press_arguments_generated;
 mod private_desktop;
+#[cfg(unix)]
+mod process_tree;
 mod report;
 mod scenarios;
 #[cfg(any(unix, windows))]

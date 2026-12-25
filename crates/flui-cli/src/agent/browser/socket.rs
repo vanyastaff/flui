@@ -17,7 +17,7 @@ use tungstenite::{Message, Utf8Bytes, WebSocket};
 #[cfg(unix)]
 use super::pipe::Pipe;
 use super::relay::MAX_CLIENTS;
-use super::{Late, LinkError, message};
+use super::{Late, LinkError};
 
 /// The longest message read from the browser: the base64 of a payload of the protocol's longest,
 /// four characters for three bytes, and its envelope.
@@ -236,7 +236,7 @@ impl Socket {
                     let Some(text) = read_text(ws, deadline)? else {
                         return Ok(None);
                     };
-                    (message::parse(text.as_bytes()), text.len())
+                    (flui_driver::browser::parse(text.as_bytes()), text.len())
                 }
                 #[cfg(unix)]
                 Wire::Pipe(pipe) => {
@@ -249,7 +249,7 @@ impl Socket {
                     let Some(bytes) = next else {
                         return Ok(None);
                     };
-                    (message::parse(bytes), bytes.len())
+                    (flui_driver::browser::parse(bytes), bytes.len())
                 }
             };
             if let Some(message) = message {

@@ -33,16 +33,18 @@ struct Gate {
 }
 
 impl Gate {
-    /// What going from `shown` to `next` marks: first the visibility goes there, then the flag.
+    /// Whether the child is presented to assistive technology and to the input regions.
+    const fn presents(self) -> bool {
+        self.visible || self.maintain_semantics
+    }
+
+    /// What going from `shown` to `next` marks: each answer that differs, once.
     fn change(shown: &Self, next: &Self) -> RenderUpdateImpact {
         let mut impact = RenderUpdateImpact::NONE;
         if shown.visible != next.visible {
             impact |= RenderUpdateImpact::PAINT;
-            if !shown.maintain_semantics {
-                impact |= RenderUpdateImpact::SEMANTICS;
-            }
         }
-        if shown.maintain_semantics != next.maintain_semantics && !next.visible {
+        if shown.presents() != next.presents() {
             impact |= RenderUpdateImpact::SEMANTICS;
         }
         impact
@@ -87,8 +89,5 @@ impl Render for RenderVisibility {
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .skip_paint(|node| !node.gate.visible)
-        .visits(|shown, _slot| {
-            let gate = shown.node.gate;
-            gate.visible || gate.maintain_semantics
-        });
+        .visits(|shown, _slot| shown.node.gate.presents());
 }

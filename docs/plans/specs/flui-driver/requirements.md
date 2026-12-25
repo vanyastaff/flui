@@ -103,7 +103,7 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
   nothing in the app reacts to the driver's environment.
 - **R4.** The connection is local and authenticated: a token handed over at launch, at least 32
   bytes, compared in constant time. It never uses a TCP port on a network interface. Android uses
-  an `adb`-forwarded local socket; Chrome uses the WebDriver BiDi session the driver owns.
+  an `adb`-forwarded local socket; Chrome uses two pipes the driver alone holds.
 - **R5.** Every target reports its *capabilities*: which input paths, trees, capture sources and
   recording layers it supports. An unsupported operation fails as `not_supported` and names the
   missing capability. It never silently falls back.
@@ -292,7 +292,7 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
     `not_supported` naming `ios_simulator_hid` (D23); the app's accessibility tree through the
     Mac's AX API on the Simulator's window, matched to the app's tree, and `AXPress`; `simctl`
     capture and process;
-  - Chrome: WebDriver BiDi `input.performActions`, CDP IME composition, `captureScreenshot`.
+  - Chrome: the DevTools protocol's input domain, IME composition and `captureScreenshot`.
 - **R32a.** OS-lane runs are **deterministic by rule**:
   - a scenario fixes its window size (logical size and scale factor), and the run refuses when the
     OS gives another;
@@ -483,12 +483,11 @@ needs none of them. Everything comes in the box.
   An AI agent is an optional user of the tool, never a dependency of a check: no check calls a
   model, and every check passes or fails the same with no model present.
 - **R47.** The only things outside FLUI a run may need are the platform vendors' own free tools
-  for a target: the Android SDK (`adb`, emulator), Xcode and its Simulator, and Chrome with its
-  matching ChromeDriver. ChromeDriver comes from the Chrome for Testing archive and is cached, and
-  every one of these can be pointed at a local install for fully offline runs (`FLUI_CHROME`,
-  `CHROMEDRIVER`, `ANDROID_HOME`, `DEVELOPER_DIR`). A missing tool is *cannot verify* with the
-  command that installs it, never a silent download of anything else. The driver opens no network
-  connection beyond loopback, the `adb` forward and that one archive fetch.
+  for a target: the Android SDK (`adb`, emulator), Xcode and its Simulator, and Chrome. Every one of these
+  can be pointed at a local install for fully offline runs (`FLUI_CHROME`,
+  `ANDROID_HOME`, `DEVELOPER_DIR`). A missing tool is *cannot verify* with the
+  command that installs it, never a silent download. The driver opens no network
+  connection beyond loopback and the `adb` forward.
 - **R48.** What paid services sell is built in:
   - **Visual and layout review:** `flui drive baselines review` and the inspector's review view list
     every changed, new and missing baseline (pixel and layout snapshot). Each shows expected,

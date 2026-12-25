@@ -27,6 +27,7 @@ mod painter_reports;
 mod paragraph_readback;
 mod stroke_width_readback;
 mod subtree_filter_readback;
+#[cfg(feature = "testing")]
 mod track_damage_readback;
 mod version_readback;
 
@@ -36,6 +37,8 @@ mod aa_oracle;
 mod atlas_blend_readback;
 #[cfg(feature = "testing")]
 mod atlas_readback;
+#[cfg(feature = "testing")]
+mod blend_group_readback;
 #[cfg(feature = "testing")]
 mod blur_filter;
 #[cfg(feature = "testing")]

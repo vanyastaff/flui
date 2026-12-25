@@ -53,7 +53,7 @@ impl PaintedChildren {
     /// Follows the fragment into `scope`.
     pub(super) fn open_scope(&mut self, scope: &FragmentScope) {
         self.scopes.push(match scope {
-            FragmentScope::Opacity(opacity) => self.opacity() * opacity.alpha(),
+            FragmentScope::Opacity(opacity) => self.opacity() * opacity.composite().shown_alpha(),
             _ => self.opacity(),
         });
     }

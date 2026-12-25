@@ -51,8 +51,8 @@ pub(super) fn own_effect_layers(
     layers: &mut impl Extend<Effect>,
 ) {
     if let Some(opacity) = effects.opacity {
-        layers.extend(Some(Effect::from(OpacityLayer::with_offset(
-            opacity.alpha(),
+        layers.extend(Some(Effect::from(OpacityLayer::group(
+            opacity.composite(),
             Offset::ZERO,
         ))));
     }
@@ -129,7 +129,7 @@ pub(super) fn conjugate(
 pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
     match scope {
         FragmentScope::Opacity(opacity) => {
-            Effect::from(OpacityLayer::with_offset(opacity.alpha(), Offset::ZERO))
+            Effect::from(OpacityLayer::group(opacity.composite(), Offset::ZERO))
         }
         FragmentScope::Clip(clip) => clip_layer(clip, origin),
         FragmentScope::ShaderMask {

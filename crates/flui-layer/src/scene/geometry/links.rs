@@ -216,9 +216,7 @@ pub(super) fn layer_links<'v>(
             out.push(Link::Everywhere);
         }
         // Its composite changes pixels its children never inked.
-        Layer::Opacity(opacity)
-            if !opacity.blend().keeps_destination_under_transparent_source() =>
-        {
+        Layer::Opacity(opacity) if opacity.composite().reaches_past_its_content() => {
             out.push(Link::Everywhere);
         }
         Layer::ShaderMask(_) | Layer::BackdropFilter(_) => match layer.bounds() {
@@ -254,9 +252,9 @@ mod tests {
     use super::*;
     use crate::{
         AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
-        ClipSuperellipseLayer, ColorFilterLayer, EffectReach, FollowerLayer, ImageFilterLayer,
-        LayerLink, LeaderLayer, MeshSurfaceLayer, OffsetLayer, OpacityLayer, PictureLayer,
-        ShaderMaskLayer, Spring, SpringTrack, TrackSample, TrackTime, TransformTrack,
+        ClipSuperellipseLayer, ColorFilterLayer, EffectReach, FollowerLayer, GroupComposite,
+        ImageFilterLayer, LayerLink, LeaderLayer, MeshSurfaceLayer, OffsetLayer, OpacityLayer,
+        PictureLayer, ShaderMaskLayer, Spring, SpringTrack, TrackSample, TrackTime, TransformTrack,
     };
 
     const BOX: Rect<f64> = Rect {
@@ -402,10 +400,9 @@ mod tests {
             Layer::from(sliding()),
             Layer::from(OpacityLayer::new(0.5)),
             Layer::from(OpacityLayer::with_offset(0.5, moved)),
-            Layer::from(OpacityLayer::with_blend(
-                1.0,
+            Layer::from(OpacityLayer::group(
+                GroupComposite::new(1.0, BlendMode::DstIn),
                 Offset::ZERO,
-                BlendMode::DstIn,
             )),
             Layer::from(ColorFilterLayer::new(ColorFilter::mode(
                 Color::BLUE,

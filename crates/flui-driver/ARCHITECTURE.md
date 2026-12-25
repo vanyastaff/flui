@@ -8,10 +8,10 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **A client, never linked into an app.** The crate reaches neither `flui-native` nor `flui-app`
   (`reach-forbid`), and only `flui-cli` takes a normal edge to it. Its OS code (the lanes) is a
   client's, which is why ADR-0082's rule for framework crates does not bind it.
-- **One conversation, three transports.** `connection::socket`, `connection::bidi` (feature
+- **One conversation, three transports.** `connection::socket`, `connection::page` (feature
   `chrome`) and `connection::in_process` carry the same lines (`flui_protocol::envelope`): a web
-  app's page export is reached through the Chrome lane's BiDi session (`connect` with a channel as
-  `onLine`, each line a `script.message`, each request a `send` through `script.callFunction`),
+  app's page export is reached through the Chrome lane's session (`connect` with a function that reports each
+  line through a binding, each request a `send` through `Runtime.callFunctionOn`),
   and the headless target runs the agent's own `flui_runtime::agent::Session` through
   `flui_testing::agent_service::HeadlessAgentService`, so the in-process answers are the ones a socket carries.
   A payload is the frame right behind the answer that announced it: `connection::PendingReply` holds
@@ -441,8 +441,9 @@ app's trees, frames and input, and this crate composes that with what only the O
   `lane::atspi::client` on the accessibility bus the session bus names, finding the app by the
   process owning its bus connection; AT-SPI off in the session is a lane the host cannot run, and
   the lane leaves the person's setting alone.
-- **What the driver starts ends with it, however it goes** (`launch::tree`). On Unix a launched
-  app, ChromeDriver with its Chrome and a host tool each join a process group that a small process
+- **What the driver starts ends with it, however it goes** (`process_tree`, through which `flui` runs its
+  commands as well: a test and what lists or counts the tests). On Unix a launched
+  app, the lane's Chrome and a host tool each join a process group that a small process
   of the system's shell leads, the keeper. It reads a pipe only the driver holds the other end of,
   and kills its group at the pipe's end, which the system brings with the driver's process, a killed
   one's too. The group's id is the keeper's, taken while the keeper is not reaped, so the session
@@ -535,27 +536,30 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **A launched Windows app runs in a kill-on-close job.** The app starts suspended and joins the
   job before its first instruction, and the job's handle closes with the session or with the
   driver's process, however that ends.
-- **The Chrome lane's browser is one session's, headless, behind one socket owner.**
-  `lane::chrome::bidi::Session` is the only owner of the BiDi WebSocket: a thread of its own writes
-  each command with a fresh id and hands each answer to the caller whose id it carries, so a late
-  answer is dropped and an error with no id answers nobody; a message past `MAX_MESSAGE` is
-  refused from its frame header, at most `MAX_PENDING` commands wait, every command has a deadline
-  and one past it is answered `timeout`, and the page's lines wait for its connection within
+- **The Chrome lane's browser is one session's, headless, behind two pipes the driver alone holds** (ADR-0531).
+  `browser` starts it with `--remote-debugging-pipe`, so it listens on no port, and
+  `lane::chrome::devtools::Session` is the only owner of the pipes: one thread blocks writing, one reading,
+  and what they share is one record (the commands awaited by number, the app's document, the first reason the
+  session broke) that no lock is held on over a read or a write. A late answer finds nobody; a message past
+  `MAX_MESSAGE` is skipped as it comes; at most `MAX_PENDING` commands and `MAX_MESSAGE` bytes wait to be written,
+  and a write that takes nothing for 5 s breaks the session as the next caller gives up; every command has a
+  deadline and one past it is answered `timeout`; the page's lines wait for its connection within
   `PAGE_ROOM` lines and `PAGE_BYTES`, past which the page's connection breaks with why rather than
-  the socket going unread, which would starve the lane. The first break is recorded once and
-  answers every later command. The session owns the browser it runs in (the page's loopback
-  server, the ChromeDriver), ended after the socket once its last handle went; Chrome always starts
-  `--headless=new`, so its input lands on no desktop and the lane needs no guard. The lane records
-  a key, button, contact or composition as held once the browser answered the command that made
-  it, an unanswered one (a text's included) as possibly held, and its release cancels a
-  composition and sends `input.releaseActions` whatever it recorded, naming what stays held when
-  the browser refuses it. What the browser sends is untrusted: a screenshot's base64 length is checked
-  before it is decoded and its PNG goes through `pixels::codec` (`lane::chrome::screenshot`), ChromeDriver's and
-  the archives' answers are read within bounds, and the page's server answers only `GET` and
-  `HEAD` of plain names under its root, for the `Host` it bound, each connection within one
-  deadline. A launch reaches no network unless its `ChromeDriverSource` allows a fetch, which is
-  HTTPS alone and records the SHA-256 a cached ChromeDriver is checked against before it runs;
-  the cache's files are linked into place, never replaced, so parallel fetches cannot tear them.
+  the pipe going unread, which would starve the lane. The session owns the browser and the page's loopback
+  server and ends both once its last handle went, then waits for its threads: on Unix a second at most, and on Windows
+  another program started at the same moment may hold the pipes' other ends, so there the call is cancelled.
+- **What a page holds ends with its document.** The app's document is the execution context of its origin in the
+  tab's top frame, the only one whose lines count and that is called into. As it ends (loaded again, crashed, its
+  tab closed) every command it was to answer hears so at once, and `lane::chrome::devices`, the one record of
+  the keys, buttons, contacts and composition, keeps only that a contact is still to be cancelled: Chrome holds it
+  into the next document, which hears of no other until then. The record turns an event into its commands, so a
+  sequence is checked whole before its first event goes, and a release lets go of what is recorded and of
+  nothing else, an unanswered press included, naming what the browser refuses to let go of. A cancel of a
+  composition is sent for an open one alone: elsewhere Chrome takes it as deleting the selected text.
+- **What the browser sends is untrusted.** A screenshot's base64 length is checked
+  before it is decoded and its PNG goes through `pixels::codec` (`lane::chrome::screenshot`), and the page's
+  server answers only `GET` and `HEAD` of plain names under its root, for the `Host` it bound, each connection
+  within one deadline. The driver has no network client.
 - **The OS tree is read against the app's through one projection.** A lane projects its OS tree
   onto the wire's nodes, and `projection::Projection` compares the two through
   `flui_protocol::tree::normalized_outline` (ADR-0095 §4), the one definition of what only one

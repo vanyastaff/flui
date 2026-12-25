@@ -271,8 +271,9 @@ pub use overlay::{
     PlacementMemory, PlacementSide,
 };
 pub use paint::{
-    AnnotatedRegion, BackdropFilter, BackdropGroup, BackdropGroupState, ColorFiltered, ColoredBox,
-    CustomPaint, DecoratedBox, IgnorePointer, ImageFiltered, Opacity, RepaintBoundary,
+    AnnotatedRegion, BackdropFilter, BackdropGroup, BackdropGroupState, BlendGroup, ColorFiltered,
+    ColoredBox, CustomPaint, DecoratedBox, IgnorePointer, ImageFiltered, Mask, Opacity,
+    RepaintBoundary,
 };
 pub use physical_model::{PhysicalModel, PhysicalShape};
 pub use reorderable::{
@@ -392,7 +393,7 @@ pub mod prelude {
     // The widget catalog.
     pub use crate::{
         AbsorbPointer, Action, ActionOutcome, Actions, ActivateIntent, Align, AspectRatio,
-        AutovalidateMode, BackdropFilter, BackdropGroup, Baseline, BlockSemantics,
+        AutovalidateMode, BackdropFilter, BackdropGroup, Baseline, BlendGroup, BlockSemantics,
         ButtonActivateIntent, CallbackAction, CallbackShortcuts, Center, ClipOval, ClipPath,
         ClipRRect, ClipRSuperellipse, ClipRect, ColorFiltered, ColoredBox, Column, ConstrainedBox,
         Container, ContentShape, CopySelectionTextIntent, CustomMultiChildLayout, CustomPaint,
@@ -408,7 +409,7 @@ pub mod prelude {
         IconThemeData, IgnoreBaseline, IgnorePointer, Image, ImageFiltered, ImageProvider,
         IndexedSemantics, IndexedStack, InheritedTheme, Intent, IntrinsicHeight, IntrinsicWidth,
         KeepScreenOn, LayoutBuilder, LayoutId, LimitedBox, LinkedText, ListBody, ListView,
-        Listener, Localizations, LocalizationsDelegate, MergeSemantics, MouseRegion, Nested,
+        Listener, Localizations, LocalizationsDelegate, Mask, MergeSemantics, MouseRegion, Nested,
         NextFocusAction, NextFocusIntent, Offstage, Opacity, OverflowBar, OverflowBox, Overlay,
         OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController, PageHandle,
         PageRoute, PageView, PanClaimRegion, PasteTextIntent, PhysicalModel, PhysicalShape,

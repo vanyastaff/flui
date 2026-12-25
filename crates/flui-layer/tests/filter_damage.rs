@@ -5,8 +5,8 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_layer::{
     BoundaryContent, ClipRectLayer, Closure, ColorFilterLayer, ContentBuilder, DamageRect,
-    DamageRegion, Effect, ImageFilterLayer, Layer, SceneNodeId, SceneOwner, TransformLayer,
-    read_closure,
+    DamageRegion, Effect, GroupComposite, ImageFilterLayer, Layer, OpacityLayer, SceneNodeId,
+    SceneOwner, TransformLayer, read_closure,
 };
 use flui_painting::paint::{
     BlendMode, Clip, ColorFilter, ColorMatrix, FilterLength, FragmentProgram, ImageFilter, TileMode,
@@ -261,6 +261,10 @@ fn filling() -> Vec<Effect> {
     let mut filling = vec![
         Effect::from(ColorFilterLayer::new(tint)),
         image(ImageFilter::Matrix(ColorMatrix::new(opaque))),
+        Effect::from(OpacityLayer::group(
+            GroupComposite::new(1.0, BlendMode::DstIn),
+            Offset::ZERO,
+        )),
         image(ImageFilter::Compose(vec![
             ImageFilter::blur(FilterLength::new(2.0)),
             ImageFilter::Matrix(ColorMatrix::new(opaque)),
@@ -286,12 +290,12 @@ fn a_repaint_beside_stays_its_own(effects: &[Effect]) {
 
 /// One tinted icon does not make every partial frame of the window a full one.
 pub(crate) fn damage_beside_a_clipped_tint_stays_partial() {
-    a_repaint_beside_stays_its_own(&filling()[..2]);
+    a_repaint_beside_stays_its_own(&filling()[..3]);
     // Nor does one under no clip: outside the damage a tint writes nothing. Nor over some of what a
     // tint takes, since each pixel it draws comes from its own.
     let apart = Rect::from_ltrb(400.0, 400.0, 420.0, 410.0);
     let over = Rect::from_ltrb(130.0, 110.0, 150.0, 130.0);
-    for effect in &filling()[..2] {
+    for effect in &filling()[..3] {
         for beside in [apart, over] {
             let (mut owner, [_, plain]) =
                 scene(Matrix4::IDENTITY, std::slice::from_ref(effect), beside);
@@ -303,7 +307,7 @@ pub(crate) fn damage_beside_a_clipped_tint_stays_partial() {
 
 /// Nor does a blur that smears or tiles its input across its clip.
 pub(crate) fn damage_beside_a_clipped_tiled_blur_stays_partial() {
-    a_repaint_beside_stays_its_own(&filling()[2..]);
+    a_repaint_beside_stays_its_own(&filling()[3..]);
 }
 
 /// Each pixel a tiled blur draws may read any of its input, so damage that meets its clip takes the
@@ -342,4 +346,56 @@ pub(crate) fn damage_that_meets_a_tiled_blur_takes_its_clips() {
     let (mut owner, [_, plain]) = scene(Matrix4::IDENTITY, &[clip(shut), bounded], across);
     let damage = shown(repainted(&mut owner, plain, &[], across));
     assert_eq!(damage, [pixels(across)], "a blur whose halo is not met");
+}
+
+/// A mask multiplies its content inside its clip, so a repaint of the content damages what the
+/// content draws there and one of the mask the clip: neither takes a pixel past the box.
+pub(crate) fn a_repaint_inside_a_mask_damages_the_masks_box_alone() {
+    let within = Rect::from_ltrb(50.0, 60.0, 250.0, 300.0);
+    // Past the box on the left.
+    let content = Rect::from_ltrb(20.0, 100.0, 90.0, 140.0);
+    let shape = Rect::from_ltrb(60.0, 80.0, 120.0, 200.0);
+    let group = |composite| Effect::from(OpacityLayer::group(composite, Offset::ZERO));
+    let mask = [
+        clip(within),
+        group(GroupComposite::IDENTITY.isolated()),
+        group(GroupComposite::new(1.0, BlendMode::DstIn)),
+    ];
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let [masked, drawn, shaping] = std::array::from_fn(|_| writer.mint_node());
+    let content_of = |writer: &mut flui_layer::SceneWriter<'_>, node, rect| {
+        let mut content = BoundaryContent::builder();
+        under(writer, &mut content, (2, &[]), rect);
+        writer.push(publish(node, content.finish()));
+    };
+    content_of(&mut writer, drawn, content);
+    content_of(&mut writer, shaping, shape);
+    let mut picture = BoundaryContent::builder();
+    for (ordinal, effect) in (0_u32..).zip(&mask) {
+        if ordinal == 2 {
+            picture.slot(drawn);
+        }
+        picture.push_effect(effect.clone(), RenderId::new(1), ordinal);
+    }
+    picture.slot(shaping);
+    for _ in &mask {
+        picture.pop_effect();
+    }
+    writer.push(publish(masked, picture.finish()));
+    let mut top = BoundaryContent::builder();
+    top.slot(masked);
+    writer.push(publish(root, top.finish()));
+    owner.apply(SURFACE).expect("a mask");
+
+    for (node, rect, damaged) in [
+        (drawn, content, Rect::from_ltrb(50.0, 100.0, 90.0, 140.0)),
+        (shaping, shape, within),
+    ] {
+        content_of(&mut owner.writer(), node, rect);
+        owner.apply(SURFACE).expect("a repaint");
+        let damage = shown(owner.patch_damage());
+        assert_eq!(bounds(&damage), pixels(damaged), "{rect:?}: {damage:?}");
+    }
 }

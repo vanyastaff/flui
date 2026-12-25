@@ -750,7 +750,7 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   the browser made for the app's origin in the top frame, checked as the event
   arrives: another site can neither answer a client nor fill the queue. What any
   page writes does not end the link: half a surrogate pair in a string is read as
-  U+FFFD (`browser::message`), and a pipe's message longer than one may be is
+  U+FFFD (`flui_driver::browser::parse`), and a pipe's message longer than one may be is
   skipped; over a WebSocket such a message ends the link, since `tungstenite` reads
   nothing after it. A document the
   browser brings back from its cache would come with connections the relay ended,
@@ -1038,7 +1038,8 @@ rejected as pure noise for commands that are free functions.
 A test that hangs is then stopped alone, with what it started, and one that aborts is named; in one
 process for all, both end the report. It costs nothing that can be measured: the 513 tests of
 `flui-widgets`' main program take 38.1 s in one process on four threads and 38.5 s in 513
-processes, four at once (an empty test process starts and ends in 6 ms). Workers that take a batch
+processes, four at once (an empty test process starts and ends in 6 ms). The keeper that ends a test with a killed `flui`
+(`flui_driver::process_tree`) came after these figures and adds some 0.3 ms a test. Workers that take a batch
 of tests each were measured too: batches of 8 take 36.9 s, of 32 take 68.5 s and of 128 take
 108.0 s, since the last batch runs on one core while the others wait.
 

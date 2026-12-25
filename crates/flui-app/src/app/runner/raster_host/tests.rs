@@ -4263,6 +4263,10 @@ fn threaded_full_program_sync_paces_retries_without_busy_spin() {
         .register_fragment_program(ProgramDraws::new(prog.clone()))
         .expect("staged in HostPrograms");
 
+    // The host reads the run's clock at the end of each access too. It stands still here, or a busy
+    // machine passes the deadline in the middle of the turns before it.
+    let clock = flui_scheduler::ClockSource::Manual(flui_foundation::ManualClock::new());
+    let _installed = crate::app::runner::run_clock::install(clock);
     let before_wakes = wakes.count();
     let start = crate::app::runner::run_clock::now();
     shared.flush_programs();

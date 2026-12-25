@@ -12,7 +12,7 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_layer::{Layer, MotionTrack, Spring, SpringTrack, TrackTime, TransformTrack};
-use flui_objects::{RenderImageFiltered, RenderRepaintBoundary};
+use flui_objects::{RenderImageFiltered, RenderMask, RenderRepaintBoundary};
 use flui_painting::paint::{
     BlendMode, Clip, ColorFilter, ColorMatrix, FilterLength, FragmentProgram, ImageFilter, TileMode,
 };
@@ -342,6 +342,10 @@ fn an_effect_opens_no_cull_that_is_shut() {
         ),
         ("moved by a filter", image(program())),
         ("everywhere", tint(BlendMode::SrcOver)),
+        (
+            "everywhere, a group",
+            PaintEffects::NONE.with_opacity(PaintOpacity::new(1.0).with_blend(BlendMode::DstIn)),
+        ),
     ] {
         let mut stage = over_a_row(far(), Strips::default(), |strips| {
             box_node(Window::new()).child(stating(effects).child(strips.next()))
@@ -501,4 +505,19 @@ fn a_track_set_on_a_transform_repaints_nothing() {
     let moved = node(&stage, "moved");
     restate(&mut stage, moved, effects);
     assert_eq!(painted(&mut stage), 0);
+}
+
+/// A mask's groups are bounded by the clip it opens, so of a column of masked rows the scene holds the
+/// ones in view, though the group of a mask erases all its clips show.
+#[test]
+fn a_masked_row_outside_a_clip_is_left_out() {
+    let mut strips = Strips::default();
+    let mut root = box_node(Window::new()).label("window");
+    for _ in 0..4 {
+        let row = box_node(RenderMask::new()).child(strips.next());
+        root = root.child(row.child(strips.next()));
+    }
+    let mut stage = Stage::of(root, strips);
+    // Three rows of 20 px start inside the 50 px of the clip.
+    assert_eq!(layers_of(&stage.tree(), "Opacity"), 3 * 2);
 }

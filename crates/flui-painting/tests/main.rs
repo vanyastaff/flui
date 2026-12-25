@@ -325,11 +325,11 @@ fn svg_glyph_contract() {
     );
 }
 
-/// A glyph of 1 000 paths converts within its budget (ADR-0476): its own
+/// A glyph converts in time linear in its paths (ADR-0476): its own
 /// test, so the timing runs alone in its process under nextest.
 #[test]
-fn an_svg_glyph_converts_within_its_budget() {
-    svg_glyph::an_svg_glyph_converts_within_its_budget();
+fn an_svg_glyph_converts_in_time_linear_in_its_paths() {
+    svg_glyph::an_svg_glyph_converts_in_time_linear_in_its_paths();
 }
 #[path = "support/cases.rs"]
 mod cases;

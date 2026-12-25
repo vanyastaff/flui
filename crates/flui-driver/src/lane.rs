@@ -48,6 +48,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use flui_foundation::panic::{FirstPanic, discard_payload};
 use flui_protocol::input::PointerDevice;
@@ -247,6 +248,12 @@ pub trait Lane: Send {
     fn check(&mut self, events: &[OsEvent]) -> Result<()> {
         let _ = events;
         Ok(())
+    }
+
+    /// The run waited `pause` out between two events, for a lane that counts the time between them (the clicks
+    /// of a pointer). Nothing elsewhere.
+    fn waited(&mut self, pause: Duration) {
+        let _ = pause;
     }
 
     /// Send one event. A pause is the run's to wait out ([`send_guarded`]) and never comes here; handed
@@ -563,11 +570,13 @@ fn send_each(lane: &mut dyn Lane, name: &str, events: &[OsEvent]) -> (Delivered,
         undisturbed(&mut *lane)?;
         delivered.begin_event();
         let sent = if let OsEvent::Pause(pause) = event {
-            pacing::slices(*pause).try_for_each(|slice| {
-                undisturbed(&mut *lane)?;
-                thread::sleep(slice);
-                Ok(())
-            })
+            pacing::slices(*pause)
+                .try_for_each(|slice| {
+                    undisturbed(&mut *lane)?;
+                    thread::sleep(slice);
+                    Ok(())
+                })
+                .map(|()| lane.waited(*pause))
         } else {
             lane.send_counted(event, &mut delivered).map_err(|failure| {
                 // What a person did during the event is why its checks failed: they moved the window

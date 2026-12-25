@@ -174,8 +174,8 @@ paint order changed relative to the other kept ones (those outside a longest inc
 their previous order), an added or removed boundary its one region; external texture draws (through
 `DisplayList::volatile_extent`) and anything under a follower
 are damaged every frame; a shader mask or backdrop filter's bounds are not clipped by the clips
-above it (a superset of what the engine composites), and an opacity layer whose blend
-changes pixels under a transparent source damages the whole surface. The damage then closes
+above it (a superset of what the engine composites), and an opacity layer whose composite
+reaches past its content (`GroupComposite::reaches_past_its_content`) damages all its clips allow. The damage then closes
 over every effect's `read_closure` (`src/damage/closure.rs`, ADR-0304 §6) with `close_over`: a
 backdrop filter reads its bounds grown by the kernel's reach in every tile mode, since it addresses its
 tile mode at the edge of that read (the kernel the renderer draws under the transform,
@@ -392,7 +392,7 @@ zero velocity exactly, so every reader agrees on when a track rests without a me
 
 `TransformLayer::tracked` and `OpacityLayer::tracked` carry a track. A tracked transform's stored
 matrix is its matrix at rest, so a reader that names no time (`transform()`, bounds, a follower's
-link) sees the resting place; `sample(at)` and `alpha_at(at)` are the value at a time, and the one
+link) sees the resting place; `sample(at)` and `composite_at(at)` are the value at a time, and the one
 function the painter and the hit test both call. In the scene's geometry, asked at no one time, a
 tracked transform is its resting matrix and a `Sweep`, the offsets its track takes over its whole
 motion (`TransformTrack::extent`), so a bound, a cull or a patch's damage under it holds at every
@@ -439,6 +439,9 @@ overlay, by `flui-runtime`:
   `ClipRSuperellipse` widget) records; `AnnotatedRegion` comes from `PaintContext::with_annotated_region`,
   which `RenderAnnotatedRegion` calls; `MeshSurface` comes from `PaintContext::with_mesh_surface`,
   which `RenderScene3dView` (`flui-objects`) calls around its surface child;
+- a node's `PaintOpacity` and an opacity scope become an `Opacity` layer that holds their `GroupComposite`
+  whole: its alpha, its mode and whether it is isolated (`RenderBlendGroup` and `RenderMask` in
+  `flui-objects` state the last two);
 - `own_effect_layers` turns the `PaintFilter` a node states into a `ColorFilter` or an `ImageFilter`
   (`RenderColorFiltered` and `RenderImageFiltered` in `flui-objects`);
 - `FragmentComposer` writes `Offset` (the root at a device pixel ratio of 1) and `Transform` (the
