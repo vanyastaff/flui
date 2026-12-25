@@ -53,7 +53,8 @@ alone knows what its retained image shows.
 
 `SceneVersion::track_damage(from, to, surface, scratch)` visits the version's tracked nodes, an index
 each patch maintains. A transform whose `sample` differs at the two times adds its subtree's bounds
-at `from` and at `to`; an opacity whose `composite_at` differs adds its subtree's bounds at `to`. `sample`
+at `from` and at `to`; an opacity whose `composite_at` differs, and an image filter whose
+`filter_at` differs, adds its subtree's bounds at `to`, the filter's within the reach of the strongest blur of its motion. `sample`
 includes whether the layer moves, so the tick a track settles at redraws a layer that lands on the
 pixel grid (ADR-0425). The sum is closed over what filters and destination-reading chunks read, with
 the scene's geometry at both times: glass over the way of a layer is redrawn when the layer leaves it
@@ -124,7 +125,8 @@ the scene changed, and `track_damage` is what the time changed.
 - `flui-engine` `a_tick_over_the_retained_image_draws_what_a_full_frame_does`: ticks of springs,
   curves, a blur, a fade and two sheets of glass, with a patch midway, are partial frames equal to
   full ones pixel for pixel; `a_tick_of_a_scale_or_a_turn_draws_what_a_full_frame_does` is the same
-  of scales, one through nothing, turns and one inside the other.
+  of scales, one through nothing, turns and one inside the other, and
+  `a_tick_of_a_blur_draws_what_a_full_frame_does` of a blur that clears and one that sets in.
 - `flui-layer` `a_bound_holds_a_turn_and_a_scale_at_every_time` and
   `a_scale_about_the_middle_is_bounded_by_its_largest_box`.
 - `flui-layer` `a_warm_ticks_damage_allocates_nothing`, closure included, and `flui-engine`

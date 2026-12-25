@@ -146,7 +146,9 @@ a uniform scale about a point or a turn about a point (one `MotionTrack` each). 
 `at` is `track.matrix_at(at) * base`, and `transform()` is that at rest, so every reader that names no
 time (semantics, a follower's link) sees the resting place. A turn is told by its angle and not by
 two matrices, so half a turn has a direction and no box is sheared on the way. An opacity layer's alpha is its
-track's value clamped to `0.0..=1.0`. There is no
+track's value clamped to `0.0..=1.0`. An image filter layer's track is a `BlurTrack`, a Gaussian whose
+standard deviation follows a `MotionTrack`: `filter_at(at)` is the blur drawn then, and `filter()`,
+which every reader of a bound takes, the strongest of the motion. There is no
 side table of animations keyed by node: the track is content of the scene version, published and
 retired with it, and a patch that replaces the layer replaces the track.
 
@@ -154,7 +156,8 @@ retired with it, and a patch that replaces the layer replaces the track.
 that stays is `COMPOSITED_LAYER_UPDATE`: the layer is patched and its subtree is not repainted.
 `RenderAnimatedTransform::set_track` states a `ValueTrack`, the motion of the animated value in its
 own units, which takes the animation's place until it settles, and `RenderAnimatedOpacity::set_track`
-the motion of an alpha in the same way (`PaintEffects::fade`).
+the motion of an alpha in the same way (`PaintEffects::fade`). `RenderAnimatedBlur::set_track` states
+the one of a blur (`PaintFilter::tracked_blur`).
 
 A widget states a run as a track only where the track is that run: its motion has a closed form of
 `MotionTrack`, and runs move with the frame clock now (`Vsync::runs_in_real_time`: no registry above

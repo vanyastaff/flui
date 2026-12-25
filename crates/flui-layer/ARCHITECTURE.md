@@ -396,7 +396,9 @@ link) sees the resting place; `sample(at)` and `composite_at(at)` are the value 
 function the painter and the hit test both call. In the scene's geometry, asked at no one time, a
 tracked transform is its matrix at a reference place and a `Sweep` over its whole motion (the offsets
 of a translation, the stretch of a scale, the disc of a turn: `src/damage/sweep.rs`), so a bound, a cull or a patch's damage under it holds at every
-tick; `Geometry::at` answers for one time, and `SceneVersion::track_damage` is the difference of two
+tick. `ImageFilterLayer::tracked` carries a `BlurTrack`, whose `filter()` is the strongest blur of the
+motion for the same reason, a blur's reach growing with its deviation, and `filter_at(at)` the one drawn.
+`Geometry::at` answers for one time, and `SceneVersion::track_damage` is the difference of two
 ([ADR-0530](../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md), `tests/track_damage.rs`).
 `SceneVersion::tracks_settle_at` is the latest settle time of the version's tracks, kept by the
 index of tracked nodes a patch maintains. Tests: `motion_tracks` and

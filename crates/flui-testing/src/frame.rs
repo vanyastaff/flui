@@ -40,6 +40,7 @@ use std::panic::Location;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Matrix4;
 use flui_layer::TrackTime;
+use flui_painting::paint::ImageFilter;
 use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner, SemanticsAssembly};
 use flui_rendering::testing::frame as reads;
@@ -195,6 +196,19 @@ where
             .host()
             .and_then(|host| host.sink().layer_tree())
             .map_or_default(|tree| flui_rendering::testing::inspect::opacity_alphas_at(tree, at))
+    }
+
+    /// The filter of every image filter layer of the scene the window presented last, depth first,
+    /// as the raster side draws it at [`shown_at`](Self::shown_at): a tracked blur is read where
+    /// its track stands (ADR-0439 §2). Empty when no scene was presented.
+    #[must_use]
+    pub fn image_filters(&self) -> Vec<ImageFilter> {
+        let at = self.shown_at().unwrap_or(TrackTime::REST);
+        self.tester
+            .connection()
+            .host()
+            .and_then(|host| host.sink().layer_tree())
+            .map_or_default(|tree| flui_rendering::testing::inspect::image_filters_at(tree, at))
     }
 
     /// The time the raster side samples the scene presented last at the clock's reading now: the

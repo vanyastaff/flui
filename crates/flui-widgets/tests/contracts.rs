@@ -2552,6 +2552,10 @@ fn motion_tracks() {
                 crate::motion_tracks::a_curve_draws_the_same_as_a_track_and_as_an_animation,
             ),
             (
+                "motion_tracks::a_blur_that_clears_is_drawn_with_no_frame_of_the_tree",
+                crate::motion_tracks::a_blur_that_clears_is_drawn_with_no_frame_of_the_tree,
+            ),
+            (
                 "motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track",
                 crate::motion_tracks::a_run_that_does_not_move_with_the_clock_states_no_track,
             ),

@@ -16,7 +16,7 @@ use super::siblings::{BLOCK, Blocks, Families, Siblings};
 use crate::damage::closure::FilterReads;
 use crate::layer::{Effect, Layer};
 use crate::link::LayerLink;
-use crate::track::{MotionTrack, TrackTime, TransformTrack};
+use crate::track::TrackTime;
 
 /// An entry's position in its boundary's paint-order stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -767,11 +767,7 @@ impl LayerIndexes {
                 }
                 _ => {}
             }
-            let settles = match layer {
-                Layer::Transform(transform) => transform.track().map(TransformTrack::settles_at),
-                Layer::Opacity(opacity) => opacity.track().map(MotionTrack::settles_at),
-                _ => None,
-            };
+            let settles = layer.track_settles_at();
             if settles.is_some() {
                 self.tracked.push(index);
             }

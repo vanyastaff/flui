@@ -9,7 +9,7 @@
 
 use flui_foundation::geometry::{Matrix4, RRect, Rect};
 use flui_foundation::inspect::Inspect;
-use flui_painting::paint::Path;
+use flui_painting::paint::{ImageFilter, Path};
 
 use crate::{Layer, LayerTree, TrackTime};
 
@@ -73,6 +73,16 @@ pub fn opacity_alphas(tree: &LayerTree) -> Vec<f64> {
 pub fn opacity_alphas_at(tree: &LayerTree, at: TrackTime) -> Vec<f64> {
     collect(tree, |layer| match layer {
         Layer::Opacity(opacity) => Some(opacity.composite_at(at).alpha()),
+        _ => None,
+    })
+}
+
+/// Every `ImageFilter` layer's filter as the raster side draws it at `at`, in pre-order
+/// (ADR-0439 §2). [`TrackTime::REST`] reads every track at rest.
+#[must_use]
+pub fn image_filters_at(tree: &LayerTree, at: TrackTime) -> Vec<ImageFilter> {
+    collect(tree, |layer| match layer {
+        Layer::ImageFilter(filter) => Some(filter.filter_at(at).into_owned()),
         _ => None,
     })
 }
