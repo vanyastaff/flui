@@ -384,10 +384,6 @@ pub enum Error {
     /// A prepared submission or reservation belongs to a different device owner.
     #[error("prepared submission belongs to another device domain")]
     DeviceDomainMismatch,
-    /// The device domain is closing: it admits no new preparation or frame,
-    /// and the work it admitted before still drains.
-    #[error("the GPU device is closing")]
-    DeviceClosing,
     /// No device replaced a lost one (ADR-0305 §8): the request did not
     /// start, or its answer did not come.
     #[error("no GPU device could be requested: {cause}")]

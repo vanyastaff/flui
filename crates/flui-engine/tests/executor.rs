@@ -682,7 +682,7 @@ fn a_frames_texture_updates_apply_before_it_whether_shown_or_superseded() {
         .expect("accepted");
 
     rig.backend
-        .script_textures(ScriptedAnswer::Fail(Error::DeviceClosing));
+        .script_textures(ScriptedAnswer::Fail(Error::DeviceLost));
     second.submit_frame(image());
     let _ = rig.sender.send(textured(4)).expect("accepted");
     rig.backend.script_textures(ScriptedAnswer::Panic);
@@ -725,7 +725,7 @@ fn a_texture_panic_after_a_failed_resize_is_the_failure_held() {
         vec![9, 9, 9, 255],
     ));
     rig.backend
-        .script_resize(ScriptedAnswer::Fail(Error::DeviceClosing));
+        .script_resize(ScriptedAnswer::Fail(Error::DeviceLost));
     rig.backend.script_textures(ScriptedAnswer::Panic);
     let receipt = rig
         .sender
@@ -772,7 +772,7 @@ fn a_panic_takes_the_place_of_a_refusal_held_from_an_earlier_turn() {
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     rig.backend
-        .script_resize(ScriptedAnswer::Fail(Error::DeviceClosing));
+        .script_resize(ScriptedAnswer::Fail(Error::DeviceLost));
     let SendOutcome::Configured(generation) = rig
         .sender
         .send(RasterCommand::Configure {
@@ -1062,7 +1062,9 @@ fn every_render_outcome_settles_its_frame() {
             restamp: true,
         },
         Case {
-            answer: ScriptedAnswer::Fail(Error::DeviceClosing),
+            answer: ScriptedAnswer::Fail(Error::DeviceRequestRefused {
+                cause: DeviceRequestRefusal::Overdue,
+            }),
             verdict: FrameStatus::DeviceLost,
             next_damage: RESET,
             restamp: true,
@@ -1743,14 +1745,13 @@ fn an_unshown_frame_neither_breaks_nor_extends_a_fault_run() {
 /// it came back by, so the executor's loss handling rebuilds it.
 ///
 /// Red-check: skip `lose_device` for a `DeviceLost` verdict and a frame that
-/// failed with `DeviceClosing` or `DeviceRequestRefused` leaves the device
+/// failed with `DeviceLost` or `DeviceRequestRefused` leaves the device
 /// standing.
 #[test]
 fn status_of_device_lost_variants_mark_the_domain_lost() {
     use flui_engine::executor::RasterBackend;
 
     for error in [
-        Error::DeviceClosing,
         Error::DeviceRequestRefused {
             cause: DeviceRequestRefusal::Overdue,
         },

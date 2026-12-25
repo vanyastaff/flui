@@ -16,7 +16,7 @@ use crate::error::Error;
 pub(super) fn status_of(error: &Error) -> (FrameStatus, SurfaceLoss) {
     match error {
         Error::SurfaceReplacementNeeded => (FrameStatus::NotShown, SurfaceLoss::Dropped),
-        Error::DeviceLost | Error::DeviceClosing | Error::DeviceRequestRefused { .. } => {
+        Error::DeviceLost | Error::DeviceRequestRefused { .. } => {
             (FrameStatus::DeviceLost, SurfaceLoss::Kept)
         }
         // A surface reconfigured once by the frame and still refused: its
@@ -177,7 +177,6 @@ mod tests {
         let cases: Vec<(Error, FrameStatus, SurfaceLoss)> = vec![
             (Error::SurfaceReplacementNeeded, NotShown, Dropped),
             (Error::DeviceLost, DeviceLost, Kept),
-            (Error::DeviceClosing, DeviceLost, Kept),
             (
                 Error::DeviceRequestRefused {
                     cause: DeviceRequestRefusal::Overdue,

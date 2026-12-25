@@ -28,8 +28,9 @@ pub(crate) const fn readback_wait<T>(submission: Option<T>) -> wgpu::wgt::PollTy
 }
 
 /// The readback wait's outcome as the capture's result: a wait that ran out
-/// is [`Error::ReadbackTimedOut`]; a wrong submission index cannot
-/// happen, because the index is the one the copy's own submit returned.
+/// is [`Error::ReadbackTimedOut`], one a backend cannot serve is
+/// [`Error::CannotWait`]; a wrong submission index cannot happen, because the
+/// index is the one the copy's own submit returned.
 pub(crate) fn readback_wait_outcome(
     polled: &std::result::Result<wgpu::PollStatus, wgpu::PollError>,
     waited: std::time::Duration,
@@ -152,4 +153,29 @@ pub(crate) fn readback_texels(
         "the de-padded readback must be exactly width*height*bytes_per_pixel"
     );
     Ok(pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::readback_wait_outcome;
+    use crate::error::Error;
+
+    /// A wait that ran out and a wait the backend cannot serve are different
+    /// answers: the first may be asked again, the second never succeeds.
+    #[test]
+    fn a_readback_that_cannot_wait_is_told_from_one_that_ran_out() {
+        let waited = Duration::from_secs(5);
+        let outcome = |polled| readback_wait_outcome(&polled, waited);
+        assert!(outcome(Ok(wgpu::PollStatus::QueueEmpty)).is_ok());
+        assert!(matches!(
+            outcome(Err(wgpu::PollError::Timeout)),
+            Err(Error::ReadbackTimedOut { waited: told }) if told == waited
+        ));
+        assert!(matches!(
+            outcome(Err(wgpu::PollError::CantWait)),
+            Err(Error::CannotWait)
+        ));
+    }
 }

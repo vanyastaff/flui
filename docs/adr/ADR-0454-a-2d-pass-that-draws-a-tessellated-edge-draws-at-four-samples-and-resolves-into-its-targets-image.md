@@ -338,7 +338,7 @@ creates one: its bytes through `MemoryLedger::admit` and its objects through `re
 one scratch and one admission. A refusal refuses the frame as for every admitted resource: past
 the hard limit or the device's objects is `Error::PreparedResourceLimit` and an overflow
 `PreparedResourceOverflow`; submitted work still holding the budget is `Error::GpuBackpressure`,
-which the next frame retries; a closing device is `DeviceClosing` and a lost one `DeviceLost`. It is not a downgrade: a
+which the next frame retries; a lost device is `Error::DeviceLost`. It is not a downgrade: a
 one-sample draw into a retained target keeps its aliased edges after the budget frees.
 
 **Memory.** A multisample attachment is 4x the bytes of its colour target: a 1920x1080

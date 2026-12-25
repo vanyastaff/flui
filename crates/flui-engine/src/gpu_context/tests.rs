@@ -1673,6 +1673,25 @@ fn noop_context_with_a_wide_gamut_window(
     (context, slot, wide)
 }
 
+/// An answer asked for under a ticket no request carries is refused by name, on a context that
+/// asked for nothing.
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+#[test]
+fn an_answer_nobody_asked_for_is_refused_by_name() {
+    use std::num::NonZeroU64;
+
+    use crate::{error::DeviceRequestRefusal, executor::DeviceRequestId};
+
+    let (mut context, _factory) = noop_context();
+    let ticket = DeviceRequestId::new(NonZeroU64::MIN);
+    assert!(matches!(
+        context.install_requested_device(ticket),
+        Some(Err(Error::DeviceRequestRefused {
+            cause: DeviceRequestRefusal::NoRequestWaiting
+        }))
+    ));
+}
+
 /// A window that changes the formats it draws in is ordered what its frames draw with in its
 /// working format, and what puts them on a surface of its swapchain's.
 ///

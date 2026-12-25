@@ -691,4 +691,34 @@ mod tests {
             assert_eq!(start.is_request_overdue(now), overdue, "{name}: overdue");
         }
     }
+
+    /// A rebuild that finds every request ticket spent gives the device up
+    /// and says so: a request under a spent ticket could take an earlier
+    /// one's answer.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    #[test]
+    fn a_rebuild_with_no_ticket_left_gives_up_and_names_it() {
+        use crate::{
+            error::{DeviceRequestRefusal, Error},
+            executor::RasterExecutor,
+            testing::ScriptedSlots,
+        };
+
+        let backend = ScriptedSlots::new();
+        let clock = std::rc::Rc::new(flui_foundation::ManualClock::new());
+        let (mut executor, sender) = RasterExecutor::new(backend.clone(), clock, || {}, || {});
+        executor.request_ids.reserve_through(u64::MAX);
+        backend.lose_device();
+        let _ = executor.step();
+        assert_eq!(
+            sender.device().health,
+            DeviceHealth::GivenUp { attempts: 0 }
+        );
+        assert!(matches!(
+            sender.take_device_failure(),
+            Some(Error::DeviceRequestRefused {
+                cause: DeviceRequestRefusal::TicketsExhausted
+            })
+        ));
+    }
 }

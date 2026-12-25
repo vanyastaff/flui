@@ -129,8 +129,6 @@ pub(crate) enum DomainError {
     FrameAlreadyActive,
     #[error("prepared submission belongs to another device domain")]
     ForeignOwner,
-    #[error("device domain is closing")]
-    Closing,
     #[error("device domain is lost")]
     Lost,
     #[error("prepared submission quota exhausted")]
@@ -139,29 +137,13 @@ pub(crate) enum DomainError {
     ErrorHandlerReplaced,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lifecycle {
-    Open,
-    Closing,
-    Lost,
-}
-
-impl Lifecycle {
-    /// What a domain in this state answers the preparation it does not admit.
-    const fn refusal(self) -> DomainError {
-        match self {
-            Self::Lost => DomainError::Lost,
-            Self::Open | Self::Closing => DomainError::Closing,
-        }
-    }
-}
-
 #[derive(Debug)]
 struct LedgerState {
     used: PreparedCost,
     submissions: usize,
     retirements: usize,
-    lifecycle: Lifecycle,
+    /// The device is lost: the domain admits no preparation, frame or submission.
+    lost: bool,
     frame: Option<(u64, usize, usize)>,
     /// What the open frame reserved and still holds: a request that does not
     /// fit beside it never fits while that frame asks.
@@ -187,7 +169,7 @@ impl Ledger {
                 used: PreparedCost::default(),
                 submissions: 0,
                 retirements: 0,
-                lifecycle: Lifecycle::Open,
+                lost: false,
                 frame: None,
                 frame_held: PreparedCost::default(),
                 next_frame: 0,
@@ -204,19 +186,9 @@ impl Ledger {
     }
 
     fn reserve(self: &Arc<Self>, cost: PreparedCost) -> Result<PreparedPermit, DomainError> {
-        self.reserve_with_closing(cost, false)
-    }
-
-    fn reserve_with_closing(
-        self: &Arc<Self>,
-        cost: PreparedCost,
-        allow_closing: bool,
-    ) -> Result<PreparedPermit, DomainError> {
         let mut state = self.state();
-        let allowed = state.lifecycle == Lifecycle::Open
-            || (allow_closing && state.lifecycle == Lifecycle::Closing);
-        if !allowed {
-            return Err(state.lifecycle.refusal());
+        if state.lost {
+            return Err(DomainError::Lost);
         }
         let next = state.used.checked_add(cost).ok_or(DomainError::Overflow)?;
         let frame_next = state
@@ -254,7 +226,7 @@ impl Ledger {
 
     fn submission(self: &Arc<Self>) -> Result<SubmissionPermit, DomainError> {
         let mut state = self.state();
-        if state.lifecycle == Lifecycle::Lost {
+        if state.lost {
             return Err(DomainError::Lost);
         }
         if state
@@ -302,8 +274,8 @@ impl Ledger {
 
     /// Why a frame could not begin now, or `None` when one could.
     fn frame_refusal(&self, state: &LedgerState) -> Option<DomainError> {
-        if state.lifecycle != Lifecycle::Open {
-            return Some(state.lifecycle.refusal());
+        if state.lost {
+            return Some(DomainError::Lost);
         }
         if state.frame.is_some() {
             return Some(DomainError::FrameAlreadyActive);
@@ -443,7 +415,6 @@ impl From<DomainError> for Error {
                 requested: limit.saturating_add(1),
                 limit,
             },
-            DomainError::Closing => Self::DeviceClosing,
             DomainError::Lost => Self::DeviceLost,
             DomainError::FrameAlreadyActive => Self::FrameAlreadyActive,
             DomainError::SubmissionBudget | DomainError::Backpressure => Self::GpuBackpressure,
@@ -508,13 +479,13 @@ impl CompletionHold {
     }
 }
 
-/// Closes `ledger` and keeps `hold` until the owner's teardown, then opens the `gate`.
+/// Marks `ledger` lost and keeps `hold` until the owner's teardown, then opens the `gate`.
 fn quarantine(
     ledger: &Ledger,
     mut gate: CrossThreadMutexGuard<'_, Vec<Arc<CompletionHold>>>,
     hold: Arc<CompletionHold>,
 ) {
-    ledger.state().lifecycle = Lifecycle::Lost;
+    ledger.state().lost = true;
     gate.push(hold);
 }
 
@@ -780,7 +751,7 @@ impl DeviceDomain {
         // The submission's completion metadata is one prepared object.
         let metadata = self
             .ledger
-            .reserve_with_closing(PreparedCost::objects(1), true)
+            .reserve(PreparedCost::objects(1))
             .map(Arc::new)?;
         submit_and_track(
             &self.ledger,
@@ -796,23 +767,15 @@ impl DeviceDomain {
     /// Native nonblocking progress: runs the callbacks of finished work. On
     /// WebGPU the browser supplies progress and the call does nothing.
     pub(crate) fn poll(&self) {
-        // wgpu 31 returns a `PollError` only to a wait: wgpu-core maps
-        // `Timeout` and `WrongSubmissionIndex` and handles a device error as
-        // fatal itself, and the WebGPU backend answers `CantWait` to `Wait`.
+        // wgpu 31 returns a `PollError` only to a wait: its native backend makes
+        // one of `Timeout` and `WrongSubmissionIndex` and panics on a device
+        // error (`handle_error_fatal`), and WebGPU answers `CantWait` to `Wait`.
         let polled = self.device.poll(wgpu::PollType::Poll);
         debug_assert!(polled.is_ok(), "BUG: a nonblocking poll failed: {polled:?}");
     }
 
-    /// Stops new preparation; already admitted work may still be submitted/drained.
-    pub(crate) fn close(&self) {
-        let mut state = self.ledger.state();
-        if state.lifecycle == Lifecycle::Open {
-            state.lifecycle = Lifecycle::Closing;
-        }
-    }
-
     pub(crate) fn is_lost(&self) -> bool {
-        self.ledger.state().lifecycle == Lifecycle::Lost
+        self.ledger.state().lost
     }
 
     /// Rejects submission without releasing outstanding completion-owned charges.
@@ -821,7 +784,7 @@ impl DeviceDomain {
     /// synchronously from inside `Queue::submit` or `on_submitted_work_done`
     /// while the calling thread already holds `submit_gate`.
     pub(crate) fn mark_lost(&self) {
-        self.ledger.state().lifecycle = Lifecycle::Lost;
+        self.ledger.state().lost = true;
     }
 
     /// Conservatively retains live allocation charges through all earlier work.
@@ -845,7 +808,7 @@ impl DeviceDomain {
         let retirement = if let Ok(retirement) = self.ledger.retirement() {
             Some(retirement)
         } else {
-            self.ledger.state().lifecycle = Lifecycle::Lost;
+            self.ledger.state().lost = true;
             None
         };
         let hold = CompletionHold::new(permits, None, None, retirement, external_leases);
@@ -873,7 +836,6 @@ fn contain_final_progress(progress: impl FnOnce()) {
 
 impl Drop for DeviceDomain {
     fn drop(&mut self) {
-        self.close();
         // A final nonblocking progress opportunity. Dropping the owner does not
         // claim GPU completion; raw device clones remain the embedder's obligation.
         contain_final_progress(|| {
@@ -891,11 +853,10 @@ mod tests {
 
     use super::*;
 
-    /// A domain that admits nothing says whether it closes or is lost, and the
-    /// engine's error keeps the difference: a lost one is `DeviceLost`, a
-    /// closing one `DeviceClosing`.
+    /// A lost domain admits no preparation, frame or submission, and the
+    /// engine's error says the device is lost.
     #[test]
-    fn a_refusal_names_whether_the_domain_closes_or_is_lost() {
+    fn a_lost_domain_refuses_everything_as_lost() {
         let limits = PreparedIrLimits {
             cost: PreparedCost::objects(4),
             submissions: 4,
@@ -903,16 +864,9 @@ mod tests {
         };
         let cost = PreparedCost::objects(1);
         let ledger = Ledger::new(limits);
-        ledger.state().lifecycle = Lifecycle::Closing;
-        assert!(matches!(ledger.reserve(cost), Err(DomainError::Closing)));
-        assert!(matches!(ledger.admits_frame(), Err(DomainError::Closing)));
-        let closing = ledger
-            .begin_frame()
-            .expect_err("a closing domain opens no frame");
-        assert!(matches!(Error::from(closing), Error::DeviceClosing));
-
-        ledger.state().lifecycle = Lifecycle::Lost;
+        ledger.state().lost = true;
         assert!(matches!(ledger.reserve(cost), Err(DomainError::Lost)));
+        assert!(matches!(ledger.admits_frame(), Err(DomainError::Lost)));
         assert!(matches!(ledger.submission(), Err(DomainError::Lost)));
         let lost = ledger
             .begin_frame()
@@ -960,7 +914,7 @@ mod tests {
         let overflow = ledger.reserve(PreparedCost::objects(usize::MAX));
         assert!(matches!(overflow, Err(DomainError::Budget { .. })));
         let kept = ledger.reserve(cost).expect("next valid operation");
-        ledger.state().lifecycle = Lifecycle::Lost;
+        ledger.state().lost = true;
         assert!(matches!(ledger.submission(), Err(DomainError::Lost)));
         assert_eq!(ledger.state().used, cost);
         drop(kept);
@@ -1509,33 +1463,5 @@ mod tests {
         let _gate = domain.submit_gate.lock();
         domain.mark_lost();
         assert!(domain.is_lost());
-    }
-
-    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
-    #[test]
-    fn closing_domain_rejects_new_reserve_but_submits_prepared_work() {
-        let (device, queue) =
-            crate::tests::support::test_device_and_queue("DeviceDomain Closing Drain");
-        let domain = DeviceDomain::new(Arc::clone(&device), queue);
-        let permit = domain
-            .reserve(PreparedCost::objects(1))
-            .expect("reserve while open");
-        let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Closing Drain Test"),
-        });
-        let prepared = PreparedSubmission {
-            ledger: Arc::clone(&domain.ledger),
-            buffers: smallvec::smallvec![encoder.finish()],
-            permits: smallvec::smallvec![permit],
-            external_leases: Vec::new(),
-        };
-        domain.close();
-        assert!(matches!(
-            domain.reserve(PreparedCost::default()),
-            Err(DomainError::Closing)
-        ));
-        domain
-            .submit(prepared)
-            .expect("already-admitted submission drains while closing");
     }
 }

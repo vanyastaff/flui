@@ -94,7 +94,6 @@ pub(crate) fn error_scope(error: &Error) -> ErrorScope {
         | Error::PreparedResourceAllocation { .. }
         | Error::PreparedResourceOverflow
         | Error::DeviceDomainMismatch
-        | Error::DeviceClosing
         | Error::DeviceRequestRefused { .. }
         | Error::FrameAlreadyActive
         | Error::MissingRetainedSource
