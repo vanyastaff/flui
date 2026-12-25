@@ -318,8 +318,11 @@ pub fn measure_warm_timestamp_readback<R>(
 /// Builds a [`GpuContext`](crate::GpuContext) on an offscreen hardware/software
 /// GPU adapter for snapshot and executor integration tests.
 ///
+/// Not on the web, whose one thread cannot wait for the adapter.
+///
 /// # Errors
 /// Returns [`Error`] when no GPU adapter or device is available.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn offscreen_gpu_context_for_testing() -> Result<crate::GpuContext> {
     pollster::block_on(crate::GpuContext::offscreen(wgpu::Features::empty()))
 }
@@ -332,6 +335,7 @@ pub fn offscreen_gpu_context_for_testing() -> Result<crate::GpuContext> {
 /// # Panics
 /// Panics if the built-in no-op backend fails to provide an adapter or device.
 #[must_use]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn noop_context_for_step_warmup() -> crate::GpuContext {
     let display: Arc<dyn flui_platform::DisplayConnection> = Arc::new(FakeDisplay);
     let instance = noop_instance(&display);
