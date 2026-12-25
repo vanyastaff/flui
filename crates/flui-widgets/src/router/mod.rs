@@ -24,6 +24,7 @@
 
 mod edit;
 mod handle;
+mod level;
 mod nested;
 mod outlet;
 mod page_stack;
