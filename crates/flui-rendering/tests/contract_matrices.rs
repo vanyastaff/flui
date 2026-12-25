@@ -192,6 +192,8 @@ fn paint_matrix() {
         ("hidden_blocks::a_repaint_of_a_long_column_looks_at_the_rows_of_the_blocks_in_view", crate::hidden_blocks::a_repaint_of_a_long_column_looks_at_the_rows_of_the_blocks_in_view),
         ("hidden_blocks::a_row_that_changes_as_a_measure_of_its_column_panics_shows", crate::hidden_blocks::a_row_that_changes_as_a_measure_of_its_column_panics_shows),
         ("hidden_blocks::a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is", crate::hidden_blocks::a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is),
+        ("hidden_blocks::a_row_a_new_pixel_ratio_brings_into_view_shows", crate::hidden_blocks::a_row_a_new_pixel_ratio_brings_into_view_shows),
+        ("hidden_blocks::a_column_that_stepped_over_its_rows_still_reaches_them", crate::hidden_blocks::a_column_that_stepped_over_its_rows_still_reaches_them),
         ("left_out_children::a_transform_that_shrinks_leaves_out_the_same_clean_child", crate::left_out_children::a_transform_that_shrinks_leaves_out_the_same_clean_child),
         ("left_out_children::between_clips_that_share_no_point_a_transform_shows_nothing", crate::left_out_children::between_clips_that_share_no_point_a_transform_shows_nothing),
         ("left_out_children::a_child_that_holds_an_empty_boundary_below_a_transform_stays", crate::left_out_children::a_child_that_holds_an_empty_boundary_below_a_transform_stays),

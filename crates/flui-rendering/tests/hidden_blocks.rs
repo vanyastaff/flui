@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flui_foundation::geometry::{Offset, Rect, Size};
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Rect, Size};
 use flui_foundation::{RenderId, Variable};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
@@ -148,12 +148,13 @@ impl Page {
             .expect("the frame succeeds");
         let looked = self.owner.probes().since(before).children_looked_at;
         let drawn = DrawList::of_scene(Some(self.scene.version()), |_| true).rects();
-        let window = Rect::from_ltrb(0.0, 0.0, 100.0, 50.0);
+        let ratio = self.owner.device_pixel_ratio().get();
+        let window = Rect::from_ltrb(0.0, 0.0, 100.0 * ratio, 50.0 * ratio);
         let tops = drawn
             .into_iter()
             .map(|(rect, _)| rect)
             .filter(|rect| rect.overlaps(&window))
-            .map(|rect| rect.min.y)
+            .map(|rect| rect.min.y / ratio)
             .collect();
         (tops, looked)
     }
@@ -261,6 +262,36 @@ pub(crate) fn a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_i
     band.set((0, 40));
     page.owner.mark_needs_paint(page.window);
     assert_eq!(page.frame().0, [0.0, 20.0, 40.0, 10.0]);
+}
+
+/// A column whose repaint stepped over its hidden rows still reaches as far as they do: scrolled until
+/// only they are in view, it is painted.
+///
+/// Fails against a step that leaves the blocks out of what the column's paint learned.
+pub(crate) fn a_column_that_stepped_over_its_rows_still_reaches_them() {
+    let mut page = Page::new(40, paint_rows);
+    let _ = page.frame();
+    page.owner.mark_needs_paint(page.column);
+    assert_eq!(page.frame().0, [0.0, 20.0, 40.0]);
+    page.scroll(400.0);
+    assert_eq!(page.frame().0, [0.0, 20.0, 40.0]);
+}
+
+/// A hidden row whose ink depends on the pixel ratio shows at the ratio that brings it into view.
+///
+/// Fails against blocks that outlive the reaches a new ratio forgets.
+pub(crate) fn a_row_a_new_pixel_ratio_brings_into_view_shows() {
+    let mut page = Page::new(40, paint_rows);
+    update_render_object::<Strip>(&mut page.owner, page.rows[20], |strip| {
+        strip.by_ratio = true;
+        strip.sunk = -330.0;
+        RenderUpdateImpact::PAINT
+    });
+    assert_eq!(page.frame().0, [0.0, 20.0, 40.0]);
+    let ratio = DevicePixelRatio::try_new(2.0).expect("2 is a pixel ratio");
+    page.owner.set_device_pixel_ratio(ratio);
+    // The row draws from 30 above the 70 it is at.
+    assert_eq!(page.frame().0, [0.0, 20.0, 40.0, 40.0]);
 }
 
 /// Paints every row, first to last.

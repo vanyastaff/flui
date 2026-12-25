@@ -154,7 +154,6 @@ impl ChildBlocks {
         *next += 1;
         if *next == self.children || next.is_multiple_of(BLOCK) {
             let whole = *block;
-            self.walking = None;
             if let Some(held) = self.blocks.get_mut(slot / BLOCK) {
                 *held = Some(whole);
             }
@@ -386,6 +385,12 @@ mod tests {
             }
         }
         assert_eq!(hidden(&blocks, Offset::ZERO), [(32, false)]);
+        // A row painted twice in place of the last one.
+        for slot in (16..31).chain([30]) {
+            blocks.come_to(slot, Offset::ZERO);
+            blocks.learn(slot, row(top(slot)));
+        }
+        assert_eq!(hidden(&blocks, Offset::ZERO), [(32, false)]);
         for slot in (16..32).rev() {
             blocks.come_to(slot, Offset::ZERO);
             blocks.learn(slot, row(top(slot)));
@@ -401,6 +406,35 @@ mod tests {
         assert!(!walked.measurable, "no measure answers for its children");
     }
 
+    /// A block of children that draw nothing is stepped over wherever its parent stands.
+    #[test]
+    fn a_block_that_draws_nothing_is_stepped_over() {
+        let mut blocks = painted(40).take(parent(), 40, 1).expect("blocks");
+        for slot in 0..16 {
+            blocks.come_to(slot, Offset::ZERO);
+            blocks.learn(slot, Walked::of(Reach::Nothing, WINDOW));
+        }
+        let moved = Offset::new(0.0, 5.0);
+        assert_ne!(blocks.look(0, Offset::ZERO, WINDOW), BlockLook::Each);
+        assert_ne!(blocks.look(0, moved, WINDOW), BlockLook::Each);
+    }
+
+    /// Two paints that each came to a half of a block, from two places, make no whole one.
+    #[test]
+    fn a_block_is_not_put_together_from_two_paints() {
+        let mut cache = painted(40);
+        for (half, origin) in [(16..24, Offset::ZERO), (24..32, Offset::new(0.0, 900.0))] {
+            let mut blocks = cache.take(parent(), 40, 1).expect("blocks");
+            for slot in half {
+                blocks.come_to(slot, origin);
+                blocks.learn(slot, row(origin.dy + top(slot)));
+            }
+            cache.put_back(parent(), blocks);
+        }
+        let blocks = cache.take(parent(), 40, 1).expect("blocks");
+        assert_eq!(hidden(&blocks, Offset::ZERO), [(32, false)]);
+    }
+
     /// Slots that begin or end inside a block leave it to be walked.
     #[test]
     fn a_block_is_stepped_over_from_its_first_slot_to_its_last() {
@@ -409,7 +443,8 @@ mod tests {
         assert_eq!(blocks.starting_at(32, &(0..40)), Some(32..40));
         assert_eq!(blocks.starting_at(17, &(0..40)), None);
         assert_eq!(blocks.starting_at(16, &(16..31)), None);
-        assert_eq!(blocks.starting_at(40, &(0..41)), None);
+        let whole = painted(32).take(parent(), 32, 1).expect("blocks");
+        assert_eq!(whole.starting_at(32, &(0..33)), None);
     }
 
     #[test]

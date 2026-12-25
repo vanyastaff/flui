@@ -43,14 +43,11 @@
 //! the last input, and a change of it drops every record before the pass, so
 //! no previous content is there to keep from.
 
-use std::ops::Range;
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
 use flui_layer::{BoundaryContent, Chunk, Entry, Lineage};
 use rustc_hash::FxHashMap;
-
-use super::child_order::PaintedChildren;
 
 /// The content a boundary published before the pass that repaints it, for
 /// that pass to keep the unchanged chunks of.
@@ -204,29 +201,6 @@ impl PaintedSlots {
             .is_some_and(|from| set_bit(stack, from, slot))
     }
 
-    /// Records that the slots `run` of `slots` are painted after those of `painted`, as
-    /// [`Self::paint`] records each in turn.
-    pub(super) fn paint_run(
-        &mut self,
-        stack: &mut Vec<u64>,
-        slots: usize,
-        painted: &PaintedChildren,
-        run: Range<usize>,
-    ) {
-        let past = self
-            .range
-            .is_none_or(|(lowest, highest)| run.start > highest || run.end <= lowest);
-        if past && self.words_from.is_none() && !run.is_empty() {
-            let (lowest, highest) = self.range.unwrap_or((run.start, run.end - 1));
-            self.range = Some((lowest.min(run.start), highest.max(run.end - 1)));
-        } else {
-            for slot in run.clone() {
-                // Those of the run before it are painted too.
-                self.paint(stack, slots, painted.slots().chain(run.start..slot), slot);
-            }
-        }
-    }
-
     /// Gives the node's words back to the stack, after its children gave
     /// back theirs.
     pub(super) fn release(self, stack: &mut Vec<u64>) {
@@ -338,40 +312,6 @@ mod tests {
             }
             slots.release(&mut stack);
             assert_eq!(stack, [7], "{order:?} gave its words back");
-        }
-    }
-
-    /// A run is recorded as its slots painted one by one are, after any order.
-    #[test]
-    fn a_run_of_slots_is_painted_as_each_of_them_in_turn() {
-        for before in [&[][..], &[0, 1], &[8, 9], &[0, 9], &[5], &[3, 1, 3]] {
-            let run = 4..8;
-            let (mut stack, mut stepped) = (Vec::new(), Vec::new());
-            let (mut each, mut whole) = (PaintedSlots::default(), PaintedSlots::default());
-            let mut order = PaintedChildren::default();
-            let mut painted = Vec::new();
-            for &slot in before {
-                each.paint(&mut stack, 10, painted.iter().copied(), slot);
-                whole.paint(&mut stepped, 10, painted.iter().copied(), slot);
-                order.paint(slot);
-                painted.push(slot);
-            }
-            whole.paint_run(&mut stepped, 10, &order, run.clone());
-            order.paint_run(run.clone());
-            for slot in run {
-                each.paint(&mut stack, 10, painted.iter().copied(), slot);
-                painted.push(slot);
-            }
-            assert!(order.slots().eq(painted.iter().copied()), "{before:?}");
-            for slot in 0..10 {
-                assert_eq!(
-                    whole.paint(&mut stepped, 10, order.slots(), slot),
-                    each.paint(&mut stack, 10, painted.iter().copied(), slot),
-                    "slot {slot} after {before:?}"
-                );
-                order.paint(slot);
-                painted.push(slot);
-            }
         }
     }
 }
