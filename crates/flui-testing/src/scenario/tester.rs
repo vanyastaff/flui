@@ -20,10 +20,10 @@ use flui_protocol::input::{
 use flui_protocol::inspect::{InspectLevel, InspectParams, InspectReading};
 use flui_protocol::locator::{LocateParams, Locator, Match, STRICT_CANDIDATES, resolve_strict};
 use flui_protocol::method::{
-    AuditAccessibility, ElementActionability, ElementDragTo, ElementFling, ElementLocate,
-    ElementLongPress, ElementPerformAction, ElementPressKeys, ElementScrollIntoView,
-    ElementScrollUntilVisible, ElementTap, ElementTypeText, InputInject, InspectRenderTree,
-    InspectWidgetTree, Method, WindowMethod, WindowSnapshot,
+    AuditAccessibility, ElementActionability, ElementDoubleTap, ElementDragTo, ElementFling,
+    ElementLocate, ElementLongPress, ElementPerformAction, ElementPressKeys, ElementScrollIntoView,
+    ElementScrollUntilVisible, ElementSwipe, ElementTap, ElementTypeText, InputInject,
+    InspectRenderTree, InspectWidgetTree, Method, WindowMethod, WindowSnapshot,
 };
 use flui_protocol::tree::{Node, ReadParams, TextLimit, Tree, WindowId, element_line, outline};
 use flui_protocol::verdict::Verdict;
@@ -227,6 +227,11 @@ where
             .host_mut()
             .map_or_else(|_| Vec::new(), crate::host::HeadlessHost::take_paint_panics)
     }
+}
+
+/// The chords as the protocol takes them.
+fn owned(chords: &[&str]) -> Vec<String> {
+    chords.iter().map(|chord| (*chord).to_owned()).collect()
 }
 
 impl<C: Target> Tester<C> {
@@ -618,6 +623,32 @@ impl<C: Connection> Tester<C> {
             .map(|()| self.returned(&step, ()))
     }
 
+    /// Tap the one element `find` names twice, within the platform's double-tap time.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_double_tap`] fails.
+    #[track_caller]
+    pub fn double_tap(&mut self, find: &Find<One>) {
+        if let Err(error) = self.try_double_tap(find) {
+            self.raise(error);
+        }
+    }
+
+    /// Tap the one element `find` names twice, within the platform's double-tap time.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_tap`].
+    #[track_caller]
+    pub fn try_double_tap(&mut self, find: &Find<One>) -> Result<(), TestError> {
+        let step = self.step("double_tap", Location::caller());
+        let mut params = TapParams::new(find.locator().clone());
+        params.options = self.take_options();
+        self.act::<ElementDoubleTap>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
+    }
+
     /// Tap the one element `find` names with the secondary button, a right click, once the agent
     /// finds it actionable as [`Self::tap`] does. The click reaches the element's secondary-tap
     /// recognizers as pointer input. It has no semantic form: assistive technology's request for
@@ -703,6 +734,33 @@ impl<C: Connection> Tester<C> {
         let mut params = DragParams::new(find.locator().clone(), to.locator().clone());
         params.options = self.take_options();
         self.act::<ElementDragTo>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
+    }
+
+    /// Swipe over the one element `find` names towards `direction`: a stroke that ends below the
+    /// platform's fling velocity, so what it scrolls stops with it.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_swipe`] fails.
+    #[track_caller]
+    pub fn swipe(&mut self, find: &Find<One>, direction: Direction) {
+        if let Err(error) = self.try_swipe(find, direction) {
+            self.raise(error);
+        }
+    }
+
+    /// Swipe over the one element `find` names towards `direction`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_tap`].
+    #[track_caller]
+    pub fn try_swipe(&mut self, find: &Find<One>, direction: Direction) -> Result<(), TestError> {
+        let step = self.step("swipe", Location::caller());
+        let mut params = SwipeParams::new(find.locator().clone(), direction);
+        params.options = self.take_options();
+        self.act::<ElementSwipe>(&step, find.locator(), params)
             .map(|()| self.returned(&step, ()))
     }
 
@@ -1061,17 +1119,46 @@ impl<C: Connection> Tester<C> {
     #[track_caller]
     pub fn try_press_keys(&mut self, chords: &[&str]) -> Result<(), TestError> {
         let step = self.step("press_keys", Location::caller());
-        let keys = chords
-            .iter()
-            .map(|chord| (*chord).to_owned())
-            .collect::<Vec<String>>();
-        let mut params = PressKeysParams::new(self.window, keys);
+        let mut params = PressKeysParams::new(self.window, owned(chords));
         params.options = self.take_options();
         let _running = self.report.guard(step.verb, step.caller);
         self.connection
             .call::<ElementPressKeys>(params)
             .map_err(|error| self.call_error(&step, None, error))
             .map(|_outcome| self.returned(&step, ()))
+    }
+
+    /// Focus the one element `find` names, then press `chords` in turn, as
+    /// [`press_keys`](Self::press_keys) reads them.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_press_keys_on`] fails.
+    #[track_caller]
+    pub fn press_keys_on(&mut self, find: &Find<One>, chords: &[&str]) {
+        if let Err(error) = self.try_press_keys_on(find, chords) {
+            self.raise(error);
+        }
+    }
+
+    /// Focus the one element `find` names, then press `chords` in turn.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::try_tap`] for the element, and [`Self::try_press_keys`] for the chords.
+    #[track_caller]
+    pub fn try_press_keys_on(
+        &mut self,
+        find: &Find<One>,
+        chords: &[&str],
+    ) -> Result<(), TestError> {
+        let step = self.step("press_keys_on", Location::caller());
+        let mut params = PressKeysParams::new(self.window, owned(chords));
+        params.target = Some(find.locator().clone().into());
+        params.window = None;
+        params.options = self.take_options();
+        self.act::<ElementPressKeys>(&step, find.locator(), params)
+            .map(|()| self.returned(&step, ()))
     }
 
     /// Show `text` as the focused field's input-method composition, with the

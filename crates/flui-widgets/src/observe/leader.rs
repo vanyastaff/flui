@@ -5,7 +5,7 @@
 use flui_layer::LayerLink;
 use flui_objects::RenderLeaderLayer;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, RenderObjectContext, impl_render_view};
 
 /// Publishes its child's laid-out size and placement under `link`, and is
 /// otherwise transparent: it lays out, paints and hit-tests as its child.
@@ -21,23 +21,16 @@ impl ObservedLeader {
     }
 }
 
-impl RenderView for ObservedLeader {
+impl ConfiguredView for ObservedLeader {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderLeaderLayer;
+    type Render = RenderLeaderLayer;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderLeaderLayer>,
+    ) -> RenderLeaderLayer {
         RenderLeaderLayer::new(self.link)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_link(self.link)
     }
 
     flui_view::single_child_view_children!();

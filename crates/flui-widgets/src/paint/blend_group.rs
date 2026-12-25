@@ -4,7 +4,7 @@ use flui_foundation::CreationSite;
 use flui_objects::RenderBlendGroup;
 use flui_painting::paint::BlendMode;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Draws its child into a group of its own and composites the group once, with one [`BlendMode`]:
 /// a shadow that multiplies the page, a highlight that screens it, a hole punched in a scrim.
@@ -67,23 +67,16 @@ impl BlendGroup {
     }
 }
 
-impl RenderView for BlendGroup {
+impl ConfiguredView for BlendGroup {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderBlendGroup;
+    type Render = RenderBlendGroup;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderBlendGroup>,
+    ) -> RenderBlendGroup {
         RenderBlendGroup::new(self.blend_mode).with_opacity(self.opacity)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_blend_mode(self.blend_mode) | render_object.set_opacity(self.opacity)
     }
 
     flui_view::single_child_view_children!();

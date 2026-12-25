@@ -36,6 +36,7 @@ use flui_platform::input::pointer::{
 };
 use flui_platform::{EventTime, TargetPlatform};
 use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::layout::Mounted;
 use flui_testing::replay::{PointerScript, TouchScript};
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
@@ -194,7 +195,10 @@ impl Scene {
 
     /// The handles in the overlay.
     fn handles(&mut self) -> usize {
-        self.t.frame().render_all::<RenderFollowerLayer>().len()
+        self.t
+            .frame()
+            .render_all::<Mounted<RenderFollowerLayer>>()
+            .len()
     }
 
     fn settle(&mut self) {
@@ -449,7 +453,7 @@ pub(crate) fn a_caret_handle_follows_the_field_or_its_default() {
     }
     assert_eq!(controller.caret_byte_offset(), 6);
     assert_eq!(
-        t.frame().render_all::<RenderFollowerLayer>().len(),
+        t.frame().render_all::<Mounted<RenderFollowerLayer>>().len(),
         0,
         "the default's NEVER holds"
     );

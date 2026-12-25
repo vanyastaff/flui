@@ -93,10 +93,12 @@ mod steps;
 mod trace;
 mod trace_bounds;
 mod trace_codegen;
-// The test `trace::codegen` writes from a trace of the counter, compiled and run here as it was
+// The tests `trace::codegen` writes from a trace of the counter, compiled and run here as they were
 // written: rustfmt would rewrite what the comparison holds.
 #[rustfmt::skip]
 mod trace_generated;
+#[rustfmt::skip]
+mod trace_generated_mounted;
 mod trace_privacy;
 mod trace_replay;
 #[cfg(any(unix, windows))]

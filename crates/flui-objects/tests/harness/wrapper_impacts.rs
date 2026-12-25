@@ -1,18 +1,25 @@
 //! Rows of the wrappers of one child whose every field takes one mark: what a change of each
 //! field asks the pipeline for, and that an equal configuration asks for nothing. The
 //! wrappers whose mark depends on a pair of values have tables of their own beside their
-//! rows: `RenderOpacity` and `RenderVisibility`.
+//! rows: `RenderOpacity`, `RenderVisibility`, and `RenderImageFiltered` below.
 
 use std::sync::Arc;
 
-use flui_foundation::geometry::EdgeInsets;
+use flui_foundation::geometry::{EdgeInsets, Offset};
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
+use flui_layer::{BackdropGroupKey, LayerLink, LeaderClip};
 use flui_objects::{
-    HitShape, RenderAbsorbPointer, RenderContentShape, RenderExcludeSemantics, RenderHitSlop,
-    RenderIgnorePointer, RenderIndexedSemantics, RenderInputRegion, RenderMergeSemantics,
-    RenderMetadata, RenderPaintAnchor, RenderPressPassThrough, RenderRepaintBoundary,
-    RenderSliverSemanticsAnnotations, RenderTapRegionScope, RenderVisibility,
+    DecorationPosition, HitShape, RenderAbsorbPointer, RenderAnnotatedRegion, RenderBackdropFilter,
+    RenderColorFiltered, RenderContentShape, RenderDecoratedBox, RenderExcludeSemantics,
+    RenderFollowerLayer, RenderHitSlop, RenderIgnoreBaseline, RenderIgnorePointer,
+    RenderImageFiltered, RenderIndexedSemantics, RenderInputRegion, RenderLeaderLayer,
+    RenderMergeSemantics, RenderMetadata, RenderPaintAnchor, RenderPressPassThrough,
+    RenderRepaintBoundary, RenderSliverSemanticsAnnotations, RenderTapRegionScope,
+    RenderVisibility,
 };
+use flui_painting::Alignment;
+use flui_painting::paint::{BlendMode, ColorFilter, FilterLength, ImageFilter};
+use flui_painting::styling::{BoxDecoration, Color};
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::input_regions::InputRegionKind;
 use flui_rendering::layout::{Mounted, Render};
@@ -59,7 +66,19 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
         }};
     }
 
-    let table: [(&str, [Impact; 4], Impact); 17] = [
+    let (first, second) = (LayerLink::new(), LayerLink::new());
+    let follower = || RenderFollowerLayer::new(first);
+    let (blurred, group) = (
+        |sigma| ImageFilter::blur(FilterLength::new(sigma)),
+        BackdropGroupKey::new(),
+    );
+    let backdrop = || RenderBackdropFilter::new(blurred(4.0));
+    let red = || RenderDecoratedBox::new(BoxDecoration::with_color(Color::RED));
+    let (top, centre) = (Alignment::TOP_LEFT, Alignment::CENTER);
+    let (seven, other_seven) = (Arc::new(7), Arc::new(7));
+    let annotated = |value: &Arc<u32>| RenderAnnotatedRegion::new(Arc::clone(value));
+
+    let table: [(&str, [Impact; 4], Impact); 33] = [
         (
             "RenderAbsorbPointer",
             marks!(RenderAbsorbPointer::new, false, true),
@@ -149,6 +168,114 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
             ),
             SEM,
         ),
+        (
+            "RenderAnnotatedRegion, an equal value of another Arc",
+            marks!(annotated, &seven, &other_seven),
+            PAINT,
+        ),
+        (
+            "RenderLeaderLayer",
+            marks!(RenderLeaderLayer::new, first, second),
+            PAINT,
+        ),
+        (
+            "RenderFollowerLayer link",
+            marks!(RenderFollowerLayer::new, first, second),
+            PAINT,
+        ),
+        (
+            "RenderFollowerLayer unlinked",
+            marks!(
+                |shown| follower().with_show_when_unlinked(shown),
+                true,
+                false
+            ),
+            PAINT,
+        ),
+        (
+            "RenderFollowerLayer offset",
+            marks!(|dx| follower().with_offset(Offset::new(dx, 0.0)), 0.0, 5.0),
+            PAINT,
+        ),
+        (
+            "RenderFollowerLayer leader anchor",
+            marks!(|at| follower().with_leader_anchor(at), top, centre),
+            PAINT,
+        ),
+        (
+            "RenderFollowerLayer follower anchor",
+            marks!(|at| follower().with_follower_anchor(at), top, centre),
+            PAINT,
+        ),
+        (
+            "RenderFollowerLayer clip",
+            marks!(
+                |clip| follower().with_leader_clip(clip),
+                LeaderClip::Escape,
+                LeaderClip::Hide
+            ),
+            PAINT,
+        ),
+        (
+            "RenderBackdropFilter filter",
+            marks!(|sigma| RenderBackdropFilter::new(blurred(sigma)), 4.0, 6.0),
+            PAINT,
+        ),
+        (
+            "RenderBackdropFilter blend mode",
+            marks!(
+                |mode| backdrop().with_blend_mode(mode),
+                BlendMode::SrcOver,
+                BlendMode::Multiply
+            ),
+            PAINT,
+        ),
+        (
+            "RenderBackdropFilter enabled",
+            marks!(|enabled| backdrop().with_enabled(enabled), true, false),
+            PAINT,
+        ),
+        (
+            "RenderBackdropFilter group",
+            marks!(
+                |grouped: bool| backdrop().with_group(grouped.then(|| group.clone())),
+                false,
+                true
+            ),
+            PAINT,
+        ),
+        (
+            "RenderColorFiltered",
+            marks!(
+                RenderColorFiltered::new,
+                ColorFilter::grayscale(),
+                ColorFilter::sepia()
+            ),
+            Impact::COMPOSITED_LAYER_UPDATE,
+        ),
+        (
+            "RenderDecoratedBox decoration",
+            marks!(
+                |color| RenderDecoratedBox::new(BoxDecoration::with_color(color)),
+                Color::RED,
+                Color::BLUE
+            ),
+            PAINT,
+        ),
+        (
+            "RenderDecoratedBox position",
+            marks!(
+                |position| red().with_position(position),
+                DecorationPosition::Background,
+                DecorationPosition::Foreground
+            ),
+            PAINT,
+        ),
+        (
+            "RenderDecoratedBox anti-aliasing",
+            marks!(|smooth| red().with_anti_alias(smooth), true, false),
+            PAINT,
+        ),
     ];
     for (what, marks, expected) in table {
         assert_eq!(marks, [expected, expected, NONE, NONE], "{what}");
@@ -158,4 +285,62 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     assert_eq!(change(RenderRepaintBoundary, RenderRepaintBoundary), NONE);
     assert_eq!(change(RenderPaintAnchor, RenderPaintAnchor), NONE);
     assert_eq!(change(RenderTapRegionScope, RenderTapRegionScope), NONE);
+    assert_eq!(change(RenderIgnoreBaseline, RenderIgnoreBaseline), NONE);
+}
+
+/// Another filter or another pivot of an image filter reaches the layer only while the shown
+/// filter applies, and turning the filter on or off is a paint whatever else changes.
+pub(crate) fn harness_image_filtered_impact_holds_for_every_pair_of_configurations() {
+    const NONE: Impact = Impact::NONE;
+    const PAINT: Impact = Impact::PAINT;
+    const LAYER: Impact = Impact::COMPOSITED_LAYER_UPDATE;
+
+    let values = [
+        (4.0, Alignment::TOP_LEFT),
+        (6.0, Alignment::TOP_LEFT),
+        (4.0, Alignment::CENTER),
+        (6.0, Alignment::CENTER),
+    ];
+    let node = |(sigma, alignment), enabled| {
+        RenderImageFiltered::new(ImageFilter::blur(FilterLength::new(sigma)))
+            .with_alignment(alignment)
+            .with_enabled(enabled)
+    };
+    // (enabled before, enabled after, the impact of the same value, of another one)
+    let table = [
+        (false, false, NONE, NONE),
+        (false, true, PAINT, PAINT),
+        (true, false, PAINT, LAYER | PAINT),
+        (true, true, NONE, LAYER),
+    ];
+    for (was, is, same, other) in table {
+        for from in values {
+            for to in values {
+                assert_eq!(
+                    change(node(from, was), node(to, is)),
+                    if from == to { same } else { other },
+                    "{from:?}, {was} -> {to:?}, {is}"
+                );
+            }
+        }
+    }
+}
+
+/// A filter equal to the shown one is held through the shown allocation, which the layer of the
+/// scene shares; another is one of its own.
+pub(crate) fn harness_an_equal_filter_is_held_once_with_the_shown_one() {
+    let blurred = |sigma| ImageFilter::blur(FilterLength::new(sigma));
+    let shown = RenderImageFiltered::new(blurred(4.0)).with_enabled(false);
+    let next = RenderImageFiltered::updating(Some(&shown), &blurred(4.0));
+    assert!(std::ptr::eq(next.filter(), shown.filter()));
+    assert!(next.enabled(), "only the filter is the shown node's");
+    let next = RenderImageFiltered::updating(Some(&shown), &blurred(6.0));
+    assert_eq!(*next.filter(), blurred(6.0));
+
+    let (gray, sepia) = (ColorFilter::grayscale(), ColorFilter::sepia());
+    let shown = RenderColorFiltered::new(gray);
+    let next = RenderColorFiltered::updating(Some(&shown), &gray);
+    assert!(std::ptr::eq(next.filter(), shown.filter()));
+    let next = RenderColorFiltered::updating(Some(&shown), &sepia);
+    assert_eq!(*next.filter(), sepia);
 }

@@ -1,4 +1,4 @@
-//! A sliver is hit in its hit test extent, so a type that names a shape or an area of its own is
+//! A sliver is hit in its hit test extent, so a type that is hit elsewhere or in a part of it is
 //! refused in a sliver tree, one error for each hook.
 
 use flui_foundation::geometry::{Point, Rect};
@@ -24,7 +24,26 @@ impl Render for Reaching {
         .hit_area(|shown, _kind| Some(Rect::from_origin_size(Point::ZERO, shown.size)));
 }
 
+#[derive(RenderConfig, Inspect)]
+struct HitInPart {}
+
+impl Render for HitInPart {
+    type Children = Through;
+    const HOOKS: Hooks<Self> =
+        Hooks::<Self>::NONE.hit_self(|shown, at| at.dx < shown.size.width / 2.0);
+}
+
+#[derive(RenderConfig, Inspect)]
+struct ShownElsewhere {}
+
+impl Render for ShownElsewhere {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.asks_child_outside_size();
+}
+
 fn main() {
     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Shaped {}));
     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Reaching {}));
+    let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(HitInPart {}));
+    let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(ShownElsewhere {}));
 }

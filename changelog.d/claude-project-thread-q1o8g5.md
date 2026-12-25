@@ -11,6 +11,11 @@
   technology: `hit` with `Hit`, `hit_shape` and `hit_area` for a box, `targets` with `Targets`,
   `adds_regions`, `passes_presses`, `boundary` with `Boundary`, `semantics` and `excludes_semantics`.
   A type with `hit_shape` or `hit_area` does not compile in a sliver tree.
+- **`flui-rendering`**: the hooks of a wrapper that draws or is hit beyond its child: `paint`, which
+  paints the node and its child; `hit_self`, the part of a box it is hit in itself;
+  `asks_child_outside_size`, for a box whose child is shown elsewhere; and `line` with `Line`, which
+  hides the baseline of the child. `RenderObject::draws_itself` answers whether a node paints more
+  than its child: one that does not shows neither its opacity nor its filter while it has no child.
 - **`flui-view`**: `ConfiguredView`, a render view that answers what its render object is configured
   with, in place of a function that creates it and one that updates it.
 
@@ -54,6 +59,13 @@
   `RenderVisibility::with_maintain_semantics`, `RenderMergeSemantics::with_identifier` and
   `RenderSliverSemanticsAnnotations::with_exclude_descendants` set the rest. The three without a
   configuration are unit structs.
+- **`flui-objects`**: `RenderAnnotatedRegion`, `RenderLeaderLayer`, `RenderFollowerLayer`,
+  `RenderBackdropFilter`, `RenderColorFiltered`, `RenderImageFiltered`, `RenderDecoratedBox` and
+  `RenderIgnoreBaseline`, and `RenderBlendGroup`, are configurations too, mounted as
+  `Mounted::new(RenderDecoratedBox::new(decoration))`. `RenderColorFiltered::updating` and
+  `RenderImageFiltered::updating` keep the filter shown while the next one is equal.
+  `RenderBackdropFilter::with_group` takes an `Option` as well, and `RenderIgnoreBaseline` is a unit
+  struct.
 - **`flui-objects`**: what ignores the pointer in a sliver tree is inspected as a
   `RenderIgnorePointer`.
 - **`flui-rendering`**: a sliver that answers `joins_hits_below` joins the path of a hit below it, as a
@@ -106,6 +118,9 @@
   `Clone`, and `Default` but for `RenderMergeSemantics` and `RenderSliverSemanticsAnnotations`;
   `paint_count` and `increment_paint_count` of `RenderRepaintBoundary`, which nothing in the
   pipeline counted.
+- **`flui-objects`**: the setters of `RenderAnnotatedRegion`, `RenderLeaderLayer`,
+  `RenderFollowerLayer`, `RenderBackdropFilter`, `RenderColorFiltered`, `RenderImageFiltered` and
+  `RenderDecoratedBox`, those of `RenderBlendGroup`, the getters nothing read, their `Clone`, and `RenderIgnoreBaseline::new`.
 - **`flui-testing`**: `sliver_opacity_paint_alpha` and `sliver_opacity_skip_paint` of a widget test,
   which `opacity_paint_alpha` and `opacity_skip_paint` answer for both trees.
 - **`flui-rendering`**: the compositing phase of a frame (ADR-0529): `FramePass::into_compositing`,

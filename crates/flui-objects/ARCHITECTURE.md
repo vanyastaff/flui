@@ -1706,9 +1706,9 @@ out is a second, nested surface with its own set of regions, for which no use wa
 
 Flutter's `RenderProxyBox` is a base class that sizes itself to its child and forwards every
 query. FLUI has no such object to instantiate. A proxy is a type written as its configuration
-over `Children = Through` (`RenderOpacity`, `RenderVisibility`, ADR-0521), whose queries `Mounted`
+over `Children = Through` (`RenderOpacity`, `RenderDecoratedBox`, ADR-0521), whose queries `Mounted`
 passes through, or one that implements `RenderBox` with `type Arity = Single`
-(`RenderAnimatedOpacity`, `RenderClip`, `RenderIgnoreBaseline` and others of `src/proxy/`, whose
+(`RenderAnimatedOpacity`, `RenderClip`, `RenderShaderMask` and others of `src/proxy/`, whose
 leaves and sliver anchor are not proxies) and passes them through
 `flui_rendering::context::proxy_queries`. Nothing of Flutter's
 behaviour is left out. What every box of the catalogue holds is a contract over its row of

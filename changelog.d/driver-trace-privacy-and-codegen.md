@@ -2,7 +2,7 @@
 
 - **`flui-driver`**: `TraceOptions::keep_captures` keeps a trace's captures while its text stays redacted, `ResultRow::withheld` and `TraceSummary::withheld` count the captures a trace left out, and `ReplayReport` says whether the trace was whole (`complete`), which command it holds no answer to (`unanswered`) and how many redacted texts it could not compare (`redacted_texts`).
 - **`flui-driver`**: `TraceError::failure` names a failure that is the driver's own (`interrupted_by_user`, `lane`, `expectation`), which has no wire code, and a replay compares it.
-- **`flui-driver`**: `trace::codegen` writes locators by role, `within`, `has` and `pick` as builders, `to_be_checked`, `to_be_enabled` and `to_be_focused` as the assertions they were, and asserts `wait.settled`, `wait.frames` and `audit.accessibility`. The test's header says how many commands went through the operating system's input in the trace, how many prefer it, and how many require it and so need a lane.
+- **`flui-driver`**: `trace::codegen` writes locators by role, `within`, `has` and `pick`, waits for a checked, enabled or focused element as the assertions they were, and asserts `wait.settled`, `wait.frames` and `audit.accessibility`. The test's header says how many commands went through the operating system's input in the trace, how many prefer it, and how many require it and so need a lane.
 - **`flui-driver`**: `trace::KEY_FIELDS` and `trace::NAMED_KEYS`, the fields that name keys and the names a redacted trace keeps.
 
 ### Changed
@@ -11,7 +11,7 @@
 - **`flui-driver`**: redaction follows the protocol's schema: what the schema does not describe, and everything a call its method does not read carried, field names included, are redacted too, and so are the numbers an inspected node reports, a password field's caret among them.
 - **`flui-driver`**: `ReplayReport::matched` is true only for a complete trace that holds a command, each sent, answered and equal.
 - **`flui-driver`**: `trace::native::NativeFiles::new` replaces `create` and cannot fail: the directory is made with the first file in it.
-- **`flui-driver`**: `trace::codegen` refuses the test names `expect` and `Ok`, which the test calls.
+- **`flui-driver`**: `trace::codegen` refuses the test names its file has something else by, such as `expect`.
 - **`flui-driver`**: a trace names `Window::capture_stable` `pixels.capture_stable`, and a capture of an OS lane by its method alone, without a `source` field.
 
 ### Fixed

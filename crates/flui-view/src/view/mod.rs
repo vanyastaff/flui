@@ -36,7 +36,6 @@ mod view;
 
 pub use animated::AnimatedView;
 pub use configured::ConfiguredView;
-pub(crate) use configured::Replaced;
 pub use error::{ErrorView, ErrorViewBuilder, FrameworkError};
 // The containment substitute-view factory: `ErrorView`'s own
 // concept, so it lives beside `ErrorView` rather than in `tree::element_tree`.

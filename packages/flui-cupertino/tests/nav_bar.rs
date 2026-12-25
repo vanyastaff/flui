@@ -13,6 +13,7 @@ use flui_cupertino::CupertinoNavigationBar;
 use flui_objects::{RenderBackdropFilter, RenderClipRect, RenderConstrainedBox, RenderParagraph};
 use flui_protocol::wire::Role;
 use flui_sdk::geometry::DevicePixelRatio;
+use flui_sdk::rendering::layout::Mounted;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::widgets::{SizedBox, Text};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
@@ -295,7 +296,7 @@ pub fn a_translucent_bar_blurs_its_backdrop_and_an_opaque_one_does_not() {
         let mut t = Tester::mount_in(bar, bar_window(height));
         let mut frame = t.frame();
         let filter = frame
-            .only::<RenderBackdropFilter>()
+            .only::<Mounted<RenderBackdropFilter>>()
             .unwrap_or_else(|error| panic!("{name}: one backdrop filter: {error}"));
         let size = filter
             .size
@@ -305,8 +306,8 @@ pub fn a_translucent_bar_blurs_its_backdrop_and_an_opaque_one_does_not() {
             "{name}: the filter covers the bar: {size:?}"
         );
         let blur = frame
-            .read::<RenderBackdropFilter, ImageFilter>(&find::root(), |filter| {
-                filter.filter().clone()
+            .read::<Mounted<RenderBackdropFilter>, ImageFilter>(&find::root(), |filter| {
+                filter.configuration().filter().clone()
             })
             .unwrap_or_else(|error| panic!("{name}: the filter's image filter: {error}"));
         assert!(

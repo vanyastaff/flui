@@ -3,7 +3,9 @@
 
 use std::{any::Any, any::TypeId, fmt, rc::Rc};
 
-use super::{Capability, CapabilityId, CapabilityProvider, ProviderContext};
+use super::{
+    Capability, CapabilityId, CapabilityProvider, HostBridge, ProviderContext, RunAppLinks,
+};
 use crate::Unsupported;
 
 /// A set of providers registered together: a capability crate's, or a
@@ -20,13 +22,30 @@ pub trait Plugin: 'static {
 #[derive(Default)]
 pub struct CapabilityRegistrar {
     entries: Vec<RegisteredProvider>,
+    app_links: RunAppLinks,
 }
 
 impl CapabilityRegistrar {
-    /// Nothing registered yet.
+    /// Nothing registered yet, in a run whose links nobody routes.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Nothing registered yet, for a run of the application `host` bridges.
+    #[must_use]
+    pub fn for_run(host: &HostBridge) -> Self {
+        Self {
+            entries: Vec::new(),
+            app_links: host.run_app_links(),
+        }
+    }
+
+    /// The application's own links in the run this registers for, which are
+    /// known once it started.
+    #[must_use]
+    pub fn app_links(&self) -> &RunAppLinks {
+        &self.app_links
     }
 
     /// Register `provider` for the capability `C`.

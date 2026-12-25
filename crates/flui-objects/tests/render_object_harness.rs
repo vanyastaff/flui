@@ -3495,7 +3495,7 @@ fn harness_ignore_baseline_hides_its_child_from_a_baseline_row() {
                 .with_text_baseline(TextBaseline::Alphabetic),
         )
         .child(
-            box_node(RenderIgnoreBaseline::new())
+            box_node(Mounted::new(RenderIgnoreBaseline))
                 .label("ignored")
                 .child(
                     box_node(SizedBaselineProbe {
@@ -3888,13 +3888,15 @@ fn assert_container_matches_stack(spec: ContainerStackCase) {
         levels.push("padding");
     }
     if let Some(color) = color {
-        node = box_node(RenderDecoratedBox::new(BoxDecoration::with_color(color)))
-            .label("color")
-            .child(node);
+        node = box_node(Mounted::new(RenderDecoratedBox::new(
+            BoxDecoration::with_color(color),
+        )))
+        .label("color")
+        .child(node);
         levels.push("color");
     }
     if let Some(decoration) = decoration {
-        node = box_node(RenderDecoratedBox::new(decoration))
+        node = box_node(Mounted::new(RenderDecoratedBox::new(decoration)))
             .label("decoration")
             .child(node);
         levels.push("decoration");
@@ -8211,9 +8213,9 @@ fn harness_decorated_box_circle_shape_hit_test_misses_the_corner() {
     // (distance from center ~= 65 > 50), so it must MISS -- there is no
     // child to fall back to, so a hit at (4,4) means the decoration's own
     // shape (a plain rect fallback) wrongly claimed the corner.
-    let run = RenderTester::mount(box_node(RenderDecoratedBox::new(
+    let run = RenderTester::mount(box_node(Mounted::new(RenderDecoratedBox::new(
         BoxDecoration::with_color(Color::RED).set_shape(BoxShape::Circle),
-    )))
+    ))))
     .with_size(Size::new(100.0, 100.0))
     .run_frame();
 
@@ -8240,10 +8242,10 @@ fn harness_decorated_box_circle_shape_hit_test_misses_the_corner() {
 fn harness_decorated_box_pill_hits_the_painted_radius() {
     use flui_painting::styling::{BorderRadius, BorderRadiusExt as _};
 
-    let run = RenderTester::mount(box_node(RenderDecoratedBox::new(
+    let run = RenderTester::mount(box_node(Mounted::new(RenderDecoratedBox::new(
         BoxDecoration::with_color(Color::RED)
             .set_border_radius(Some(BorderRadius::circular(100.0))),
-    )))
+    ))))
     .with_size(Size::new(200.0, 20.0))
     .run_frame();
 
@@ -8270,8 +8272,8 @@ fn harness_decorated_box_paints_background_before_child() {
     // draw commands and their order, mirroring
     // `harness_custom_paint_orders_background_child_foreground`.
     let run = RenderTester::mount(
-        box_node(RenderDecoratedBox::new(BoxDecoration::with_color(
-            Color::RED,
+        box_node(Mounted::new(RenderDecoratedBox::new(
+            BoxDecoration::with_color(Color::RED),
         )))
         .child(box_node(RenderColoredBox::blue(40.0, 40.0)).label("child")),
     )
@@ -8290,7 +8292,8 @@ fn harness_decorated_box_paints_background_before_child() {
     let front = RenderDecoratedBox::new(BoxDecoration::with_color(Color::RED))
         .with_position(DecorationPosition::Foreground);
     let run = RenderTester::mount(
-        box_node(front).child(box_node(RenderColoredBox::blue(40.0, 40.0)).label("child")),
+        box_node(Mounted::new(front))
+            .child(box_node(RenderColoredBox::blue(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
     .run_frame();
@@ -8507,7 +8510,7 @@ fn harness_annotated_region_is_found_in_the_scene_over_its_box() {
     let value = Arc::new("toolbar");
     let run = RenderTester::mount(
         box_node(RenderPadding::new(EdgeInsets::new(20.0, 0.0, 0.0, 10.0))).child(
-            box_node(RenderAnnotatedRegion::new(Arc::clone(&value)))
+            box_node(Mounted::new(RenderAnnotatedRegion::new(Arc::clone(&value))))
                 .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
         ),
     )
@@ -8521,21 +8524,21 @@ fn harness_annotated_region_is_found_in_the_scene_over_its_box() {
     assert_eq!(at(15.0, 55.0), None, "below the box");
     assert!(run.hit(15.0, 25.0).contains(&run.id("child")));
 
-    let mut region = RenderAnnotatedRegion::new(Arc::clone(&value));
+    let mut region = Mounted::new(RenderAnnotatedRegion::new(Arc::clone(&value)));
     assert_eq!(
-        region.set_value(value),
+        region.update(&mut RenderAnnotatedRegion::new(value)),
         flui_rendering::RenderUpdateImpact::NONE
     );
     assert_eq!(
-        region.set_value(Arc::new("toolbar")),
+        region.update(&mut RenderAnnotatedRegion::new(Arc::new("toolbar"))),
         flui_rendering::RenderUpdateImpact::PAINT
     );
 }
 fn harness_backdrop_filter_paints_with_backdrop_filter_layer() {
     let run = RenderTester::mount(
-        box_node(RenderBackdropFilter::new(ImageFilter::blur(
+        box_node(Mounted::new(RenderBackdropFilter::new(ImageFilter::blur(
             FilterLength::new(5.0),
-        )))
+        ))))
         .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -8552,10 +8555,10 @@ fn harness_backdrop_filter_carries_its_group_to_the_layer() {
 
     let group = BackdropGroupKey::new();
     let run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderBackdropFilter::new(ImageFilter::blur(FilterLength::new(5.0)))
                 .with_group(group.clone()),
-        )
+        ))
         .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -8571,14 +8574,16 @@ fn harness_backdrop_filter_carries_its_group_to_the_layer() {
         .collect();
     assert_eq!(groups, [Some(group.clone())]);
 
-    let mut filter = RenderBackdropFilter::new(ImageFilter::blur(FilterLength::new(5.0)))
-        .with_group(group.clone());
+    let grouped = |group: Option<BackdropGroupKey>| {
+        RenderBackdropFilter::new(ImageFilter::blur(FilterLength::new(5.0))).with_group(group)
+    };
+    let mut filter = Mounted::new(grouped(Some(group.clone())));
     assert_eq!(
-        filter.set_group(Some(group)),
+        filter.update(&mut grouped(Some(group))),
         flui_rendering::RenderUpdateImpact::NONE
     );
     assert_eq!(
-        filter.set_group(None),
+        filter.update(&mut grouped(None)),
         flui_rendering::RenderUpdateImpact::PAINT
     );
 }
@@ -8595,7 +8600,7 @@ fn harness_backdrop_filter_transform_follows_its_node() {
     ] {
         let run = RenderTester::mount(
             box_node(RenderPadding::new(EdgeInsets::new(20.0, 0.0, 0.0, 10.0))).child(
-                box_node(RenderBackdropFilter::new(filter))
+                box_node(Mounted::new(RenderBackdropFilter::new(filter)))
                     .child(box_node(RenderColoredBox::red(40.0, 30.0))),
             ),
         )
@@ -8638,9 +8643,11 @@ fn harness_leader_layer_always_pushes_layer_even_with_zero_children() {
     // test (which asserts the layer is ABSENT), `RenderLeaderLayer::paint`
     // pushes its `LeaderLayer` UNCONDITIONALLY — a childless leader is still
     // a coordinate anchor and must still appear in the structure.
-    let run = RenderTester::mount(box_node(RenderLeaderLayer::new(LayerLink::new())))
-        .with_constraints(loose(200.0))
-        .run_frame();
+    let run = RenderTester::mount(box_node(Mounted::new(RenderLeaderLayer::new(
+        LayerLink::new(),
+    ))))
+    .with_constraints(loose(200.0))
+    .run_frame();
 
     assert!(
         run.structure().contains(&"Leader"),
@@ -8693,7 +8700,7 @@ fn harness_follower_layer_hit_tests_at_resolved_position_across_repaint_boundari
     let branch_a = box_node(Mounted::new(RenderRepaintBoundary))
         .label("branch_a")
         .with_stack_parent_data(StackParentData::new().with_top(60.0).with_left(50.0))
-        .child(box_node(RenderLeaderLayer::new(link)).label("leader"));
+        .child(box_node(Mounted::new(RenderLeaderLayer::new(link))).label("leader"));
 
     let branch_b = box_node(Mounted::new(RenderRepaintBoundary))
         .label("branch_b")
@@ -8705,7 +8712,7 @@ fn harness_follower_layer_hit_tests_at_resolved_position_across_repaint_boundari
                 .with_height(300.0),
         )
         .child(
-            box_node(RenderFollowerLayer::new(link))
+            box_node(Mounted::new(RenderFollowerLayer::new(link)))
                 .label("follower")
                 .child(
                     box_node(RenderAlign::new(Alignment::TOP_LEFT))
@@ -8755,7 +8762,7 @@ fn follower_overlay(follower: RenderFollowerLayer) -> TreeNode {
                 .with_height(300.0),
         )
         .child(
-            box_node(follower).label("follower").child(
+            box_node(Mounted::new(follower)).label("follower").child(
                 box_node(RenderAlign::new(Alignment::TOP_LEFT))
                     .child(box_node(RenderColoredBox::red(30.0, 30.0)).label("follower_child")),
             ),
@@ -8778,7 +8785,7 @@ fn harness_follower_layer_hit_tests_under_a_scaled_leader() {
         )
         .child(
             box_node(RenderPadding::new(EdgeInsets::new(30.0, 0.0, 0.0, 25.0)))
-                .child(box_node(RenderLeaderLayer::new(link)).label("leader")),
+                .child(box_node(Mounted::new(RenderLeaderLayer::new(link))).label("leader")),
         );
 
     let run = RenderTester::mount(
@@ -8815,7 +8822,7 @@ fn harness_follower_layer_hit_tests_where_its_offset_content_paints() {
                 .with_width(150.0)
                 .with_height(150.0),
         )
-        .child(box_node(RenderLeaderLayer::new(link)).label("leader"));
+        .child(box_node(Mounted::new(RenderLeaderLayer::new(link))).label("leader"));
     let overlay = box_node(Mounted::new(RenderRepaintBoundary))
         .with_stack_parent_data(
             StackParentData::new()
@@ -8826,7 +8833,7 @@ fn harness_follower_layer_hit_tests_where_its_offset_content_paints() {
         )
         .child(
             box_node(RenderPadding::new(EdgeInsets::new(0.0, 0.0, 0.0, 10.0))).child(
-                box_node(RenderFollowerLayer::new(link))
+                box_node(Mounted::new(RenderFollowerLayer::new(link)))
                     .child(box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
                         box_node(RenderColoredBox::red(10.0, 10.0)).label("follower_child"),
                     )),
@@ -8860,7 +8867,7 @@ fn harness_follower_layer_hides_with_a_clipped_leader() {
             )
             .child(
                 box_node(RenderTransform::new(Matrix4::translation(0.0, scroll, 0.0)))
-                    .child(box_node(RenderLeaderLayer::new(link)).label("leader")),
+                    .child(box_node(Mounted::new(RenderLeaderLayer::new(link))).label("leader")),
             );
 
         let run = RenderTester::mount(box_node(RenderStack::new()).child(viewport).child(
@@ -11055,7 +11062,7 @@ fn harness_input_regions_follow_a_follower_to_its_resolved_position() {
     let link = LayerLink::new();
     let leader = box_node(Mounted::new(RenderRepaintBoundary))
         .with_stack_parent_data(StackParentData::new().with_top(60.0).with_left(50.0))
-        .child(box_node(RenderLeaderLayer::new(link)));
+        .child(box_node(Mounted::new(RenderLeaderLayer::new(link))));
     let follower = box_node(Mounted::new(RenderRepaintBoundary))
         .with_stack_parent_data(
             StackParentData::new()
@@ -11065,7 +11072,7 @@ fn harness_input_regions_follow_a_follower_to_its_resolved_position() {
                 .with_height(300.0),
         )
         .child(
-            box_node(RenderFollowerLayer::new(link)).child(
+            box_node(Mounted::new(RenderFollowerLayer::new(link))).child(
                 box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
                     box_node(Mounted::new(RenderInputRegion::new(exclusion)))
                         .child(box_node(RenderColoredBox::red(30.0, 30.0))),
@@ -19153,10 +19160,20 @@ fn family_sliver_pass_through() {
 fn family_wrapper_impacts() {
     run_family(
         "wrapper_impacts",
-        &[(
-            "wrapper_updates_ask_for_the_marks_their_change_needs",
-            wrapper_impacts::harness_wrapper_updates_ask_for_the_marks_their_change_needs,
-        )],
+        &[
+            (
+                "wrapper_updates_ask_for_the_marks_their_change_needs",
+                wrapper_impacts::harness_wrapper_updates_ask_for_the_marks_their_change_needs,
+            ),
+            (
+                "image_filtered_impact_holds_for_every_pair_of_configurations",
+                wrapper_impacts::harness_image_filtered_impact_holds_for_every_pair_of_configurations,
+            ),
+            (
+                "an_equal_filter_is_held_once_with_the_shown_one",
+                wrapper_impacts::harness_an_equal_filter_is_held_once_with_the_shown_one,
+            ),
+        ],
     );
 }
 

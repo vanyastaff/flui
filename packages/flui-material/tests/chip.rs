@@ -30,6 +30,7 @@ use flui_objects::{RenderDecoratedBox, RenderParagraph, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::tree::outline;
 use flui_protocol::wire::{ActionName, Role};
+use flui_rendering::layout::Mounted;
 use flui_sdk::geometry::Size;
 use flui_sdk::widgets::Text;
 use flui_testing::fixture::Constrain;
@@ -109,7 +110,7 @@ pub fn a_right_to_left_chip_puts_its_delete_icon_on_the_left() {
         // through `RenderDecoratedBox`.
         let avatar = t
             .frame()
-            .render_all::<RenderDecoratedBox>()
+            .render_all::<Mounted<RenderDecoratedBox>>()
             .into_iter()
             .find_map(|geometry| geometry.rect().filter(|rect| rect.width() == 18.0))
             .expect("the avatar is laid out");

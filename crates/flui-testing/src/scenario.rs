@@ -5,7 +5,7 @@
 //! - [`Tester`]: the verbs, each with its `try_` twin; reads are turns with no frame, an act ends
 //!   with an owner turn that drains what its frames queued, and a wait is the connection's.
 //! - [`find`]: [`Find<One>`](Find) and `Find<Many>` over the protocol's
-//!   [`Locator`](flui_protocol::locator::Locator).
+//!   [`Locator`].
 //! - [`matcher`]: [`Matcher`]s, data that lowers to one protocol
 //!   [`Condition`](flui_protocol::wait::Condition).
 //! - [`gesture`]: [`Gesture`], multi-pointer, keyed and timed input as the protocol's
@@ -64,17 +64,23 @@ pub use capture::{MissingName, StepCapture};
 pub use clock::{Advanced, VirtualClock};
 pub use error::{Diagnosis, TestError};
 pub use find::Find;
+/// The device pixels of a logical one, as [`WindowSpec::scale`] takes them.
+pub use flui_foundation::geometry::DevicePixelRatio;
 /// The storage a [`WindowSpec`] mounts its application over (ADR-0264 §4: the double lives with
 /// its contract, and this kit re-exports it because its API hands it out).
 pub use flui_platform::testing::MemoryStorage;
 /// A command by its label, with arguments where it takes some: what [`Tester::command`] is asked for.
-pub use flui_protocol::arguments::{ArgumentValues, CommandCall};
+pub use flui_protocol::arguments::{ArgumentValue, ArgumentValues, CommandCall};
 /// The connection a scenario for every target is written over (`fn name<C: Connection>`).
 pub use flui_protocol::client::Connection;
 /// What a verb of [`Tester`] takes beside an element: where a swipe goes, and what typing does with
 /// the text a field holds.
 pub use flui_protocol::input::{Direction, TypeMode};
 pub use flui_protocol::inspect::{InspectLevel, InspectValue};
+/// What a [`Find`] is made of where no function of [`find`] says it.
+pub use flui_protocol::locator::{Locator, Pick, TextMatch};
+/// What [`find::role`] looks for, and what [`Tester::semantics_action`] asks an element for.
+pub use flui_protocol::wire::{ActionName, Role};
 pub use gesture::Gesture;
 pub use headless::{FRAME, Headless, Observed, Unobserved};
 pub use held_pointer::HeldPointer;

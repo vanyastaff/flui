@@ -4,7 +4,7 @@
 use flui_foundation::CreationSite;
 use flui_objects::RenderIgnoreBaseline;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Hides `child`'s baseline from the parent, so a baseline-aligning parent
 /// treats this subtree as having no baseline at all.
@@ -50,25 +50,16 @@ impl Default for IgnoreBaseline {
     }
 }
 
-impl RenderView for IgnoreBaseline {
+impl ConfiguredView for IgnoreBaseline {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderIgnoreBaseline;
+    type Render = RenderIgnoreBaseline;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        RenderIgnoreBaseline::new()
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        _render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        // The render object carries no configuration, so there is nothing
-        // to push.
-        flui_rendering::RenderUpdateImpact::NONE
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderIgnoreBaseline>,
+    ) -> RenderIgnoreBaseline {
+        RenderIgnoreBaseline
     }
 
     flui_view::single_child_view_children!();

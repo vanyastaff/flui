@@ -225,7 +225,7 @@ fn a_boundary_holding_a_follower_keeps_its_content() {
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary))
                     .label("following")
-                    .child(box_node(RenderFollowerLayer::new(link)).child(leaf())),
+                    .child(box_node(Mounted::new(RenderFollowerLayer::new(link))).child(leaf())),
             )
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary))

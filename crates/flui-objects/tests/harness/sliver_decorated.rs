@@ -28,6 +28,7 @@ use flui_painting::styling::{
 use flui_painting::{Alignment, BoxFit, DrawOp};
 use flui_rendering::constraints::{AxisDirection, SliverGeometry};
 use flui_rendering::context::{PaintContext, SliverLayoutContext};
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::SliverPhysicalParentData;
 use flui_rendering::testing::{
     DrawList, FrameRun, Probe, RenderTester, TreeNode, box_node, seam, sliver_node,
@@ -577,8 +578,8 @@ pub(super) fn harness_decorated_sliver_around_a_pinned_child_follows_it() {
             .child(
                 // The header lets its child take up to its extent and the stretch: the box takes
                 // all of it.
-                box_node(RenderDecoratedBox::new(BoxDecoration::with_color(
-                    Color::RED,
+                box_node(Mounted::new(RenderDecoratedBox::new(
+                    BoxDecoration::with_color(Color::RED),
                 )))
                 .label("pinned")
                 .child(box_node(RenderSizedBox::new(

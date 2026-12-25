@@ -526,6 +526,14 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         PaintEffects::NONE
     }
 
+    /// Whether the node may draw something itself, beside its children. One that does not shows
+    /// nothing while it has no child, and the pipeline then leaves out the opacity and the filter
+    /// of its [`paint_effects`](Self::paint_effects): a filter and some blend modes change pixels
+    /// nothing is drawn on. Default: `true`.
+    fn draws_itself(&self) -> bool {
+        true
+    }
+
     /// The transform this node's own drawing is placed under, in its local space: where the
     /// window shows the node's box, before any ancestor's transform.
     ///

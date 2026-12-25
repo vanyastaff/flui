@@ -16,11 +16,13 @@ use std::time::Duration;
 
 use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks, Performed};
 use flui_protocol::error::HandleKind;
-use flui_protocol::input::ActionSequence;
-use flui_protocol::method::{Addressed, WindowMethod};
+use flui_protocol::input::{ActionSequence, InputParams, InputPolicy};
+use flui_protocol::method::{Addressed, InputPerformActions, Method as _, WindowMethod};
 use flui_protocol::report::{Check, UnpassedCheck};
+use flui_protocol::snapshot::Snapshot;
 use flui_protocol::tree::WindowId;
 use flui_protocol::wait::{Condition, WaitOutcome};
+use serde_json::{Value, json};
 
 use crate::compose;
 use crate::driver::Driver;
@@ -174,4 +176,78 @@ fn typed_call<M: WindowMethod>(driver: &mut Driver, params: M::Params) -> Result
     }
     flui_protocol::for_each_window_method!(window_methods);
     panic!("BUG: every window method is a row of the sealed method table")
+}
+
+/// Whether [`call_by_name`] calls `method`.
+pub(crate) fn is_called_by_name(method: &str) -> bool {
+    macro_rules! window_methods {
+        ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
+            matches!(method, InputPerformActions::NAME $(| $name)+)
+        };
+    }
+    flui_protocol::for_each_window_method!(window_methods)
+}
+
+/// Call `method` of the protocol, by its name, with `params` as the protocol writes them, in the window
+/// `connection` drives: what a test sends a recorded command by, whose verbs do not say it. `method` is
+/// one of a window, or `input.perform_actions`, whose sequence the connection performs by its input path.
+///
+/// # Errors
+///
+/// As [`Connection::call`]; [`ErrorCode::InvalidArgument`] for a method that is not of a window, and for
+/// parameters it does not read. A field it does not have is passed over, as the protocol does.
+///
+/// [`ErrorCode::InvalidArgument`]: flui_protocol::error::ErrorCode::InvalidArgument
+pub fn call_by_name<C: Connection>(
+    connection: &mut C,
+    method: &str,
+    params: Value,
+) -> Result<Value, CallError> {
+    let refused = |why: String| CallError::Failed(Error::invalid_argument(why).to_wire());
+    let unread = |error| {
+        refused(format!(
+            "the parameters are not those of `{method}`: {error}"
+        ))
+    };
+    let answered = |answer: serde_json::Result<Value>| {
+        answer.map_err(|error| refused(format!("the answer of `{method}` is no JSON: {error}")))
+    };
+    if method == InputPerformActions::NAME {
+        let InputParams {
+            window,
+            actions,
+            via,
+            snapshot,
+            ..
+        } = serde_json::from_value(params).map_err(unread)?;
+        if via.is_some_and(|via| via != InputPolicy::default()) || snapshot != Snapshot::None {
+            return Err(refused(format!(
+                "the connection chooses the path of `{method}`, and reads no tree after it"
+            )));
+        }
+        let driven = connection.window()?;
+        if window != driven {
+            return Err(refused(format!(
+                "the connection drives window {driven}, and the call names window {window}"
+            )));
+        }
+        let performed = connection.perform(&actions)?;
+        return answered(serde_json::to_value(json!({
+            "via": performed.via, "effect": performed.effect, "observed": performed.observed,
+        })));
+    }
+    macro_rules! window_methods {
+        ($($ty:ident = $name:literal, $effect:ident, $($leaves:ident)+, $tier:ident, $params:ty => $output:ty;)+) => {
+            match method {
+                $($name => {
+                    let params: $params = serde_json::from_value(params).map_err(unread)?;
+                    answered(serde_json::to_value(
+                        connection.call::<flui_protocol::method::$ty>(params)?,
+                    ))
+                })+
+                _ => Err(refused(format!("`{method}` is not a method of a window"))),
+            }
+        };
+    }
+    flui_protocol::for_each_window_method!(window_methods)
 }

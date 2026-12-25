@@ -1,13 +1,10 @@
 //! [`RenderBlendGroup`]: composites its child as one group, with a blend mode.
 
-use flui_foundation::Single;
-use flui_foundation::geometry::Size;
+use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::paint::BlendMode;
-use flui_rendering::{
-    RenderUpdateImpact,
-    parent_data::BoxParentData,
-    traits::{PaintEffects, PaintOpacity, RenderBox},
-};
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
+use flui_rendering::traits::{PaintEffects, PaintOpacity};
 
 /// A render object that draws its child into a group of its own and composites the group once, with
 /// one [`BlendMode`] and one alpha.
@@ -33,10 +30,23 @@ use flui_rendering::{
 /// let shade = RenderBlendGroup::new(BlendMode::Multiply).with_opacity(0.5);
 /// assert_eq!((shade.blend_mode(), shade.opacity()), (BlendMode::Multiply, 0.5));
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, RenderConfig)]
 pub struct RenderBlendGroup {
+    #[affects(by = recomposite)]
     group: PaintOpacity,
-    has_child: bool,
+}
+
+/// What a change of the composite marks. A hidden group is not painted, so there is no layer to
+/// patch on that side of the change.
+fn recomposite(shown: &PaintOpacity, next: &PaintOpacity) -> RenderUpdateImpact {
+    if shown == next {
+        return RenderUpdateImpact::NONE;
+    }
+    match (shown.composite().is_hidden(), next.composite().is_hidden()) {
+        (true, true) => RenderUpdateImpact::NONE,
+        (false, false) => RenderUpdateImpact::COMPOSITED_LAYER_UPDATE,
+        _ => RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS,
+    }
 }
 
 /// The isolated group of an alpha and a mode.
@@ -50,12 +60,10 @@ impl RenderBlendGroup {
     pub fn new(blend_mode: BlendMode) -> Self {
         Self {
             group: group(1.0, blend_mode),
-            has_child: false,
         }
     }
 
-    /// Builder: the alpha the group is composited at, held in `0.0..=1.0`. One that is not a number
-    /// is 0.
+    /// The alpha the group is composited at, held in `0.0..=1.0`. One that is not a number is 0.
     #[must_use]
     pub fn with_opacity(mut self, opacity: f64) -> Self {
         self.group = group(opacity, self.blend_mode());
@@ -76,73 +84,29 @@ impl RenderBlendGroup {
         self.group.alpha()
     }
 
-    /// Replaces the mode.
-    pub fn set_blend_mode(&mut self, blend_mode: BlendMode) -> RenderUpdateImpact {
-        self.replace(group(self.opacity(), blend_mode))
-    }
-
-    /// Replaces the alpha.
-    pub fn set_opacity(&mut self, opacity: f64) -> RenderUpdateImpact {
-        self.replace(group(opacity, self.blend_mode()))
-    }
-
-    /// A hidden group is not painted, so there is no layer to patch on that side of the change.
-    fn replace(&mut self, group: PaintOpacity) -> RenderUpdateImpact {
-        if self.group == group {
-            return RenderUpdateImpact::NONE;
-        }
-        let was_hidden = self.is_hidden();
-        self.group = group;
-        match (was_hidden, self.is_hidden()) {
-            (true, true) => RenderUpdateImpact::NONE,
-            (false, false) => RenderUpdateImpact::COMPOSITED_LAYER_UPDATE,
-            _ => RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS,
-        }
-    }
-
     fn is_hidden(&self) -> bool {
         self.group.composite().is_hidden()
     }
 }
 
-impl flui_foundation::inspect::Inspect for RenderBlendGroup {
+impl Inspect for RenderBlendGroup {
     fn kind(&self) -> &'static str {
         "RenderBlendGroup"
     }
 
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+    fn inspect(&self, out: &mut Fields<'_>) {
         out.field("blend_mode", &self.blend_mode());
         out.field("opacity", &self.opacity())
-            .unit(flui_foundation::inspect::Unit::Fraction)
+            .unit(Unit::Fraction)
             .default(&1.0_f64);
     }
 }
 
-impl RenderBox for RenderBlendGroup {
-    type Arity = Single;
-    type ParentData = BoxParentData;
+impl Render for RenderBlendGroup {
+    type Children = Through;
 
-    flui_rendering::forward_single_child_box_layout!();
-
-    flui_rendering::forward_single_child_box_queries!();
-
-    flui_rendering::forward_single_child_box_hit_test!();
-
-    fn visits_child_for_semantics(&self, _child_slot: usize, _size: Size) -> bool {
-        !self.is_hidden()
-    }
-
-    /// A node with no child states no group: one under a mode that changes the backdrop where it is
-    /// transparent would change the clip in force with nothing in it.
-    fn paint_effects(&self, _size: Size) -> PaintEffects {
-        if self.has_child {
-            PaintEffects::NONE.with_opacity(self.group)
-        } else {
-            PaintEffects::NONE
-        }
-    }
-
-    fn skip_paint(&self) -> bool {
-        self.is_hidden()
-    }
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .effects(|shown| PaintEffects::NONE.with_opacity(shown.node.group))
+        .skip_paint(Self::is_hidden)
+        .visits(|shown, _slot| !shown.node.is_hidden());
 }

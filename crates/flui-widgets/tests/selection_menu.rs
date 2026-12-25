@@ -45,6 +45,7 @@ use flui_protocol::input::PointerButton as WireButton;
 use flui_protocol::locator::Locator;
 use flui_protocol::wire::Role as WireRole;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+use flui_rendering::layout::Mounted;
 use flui_testing::a11y::{A11yTree, Action, ActionRequest, Role, TreeId};
 use flui_testing::replay::{MouseScript, PointerScript};
 use flui_testing::scenario::find::One;
@@ -289,7 +290,10 @@ impl Scene {
 
     /// The handles and the toolbar's follower layers in the overlay.
     fn followers(&mut self) -> usize {
-        self.t.frame().render_all::<RenderFollowerLayer>().len()
+        self.t
+            .frame()
+            .render_all::<Mounted<RenderFollowerLayer>>()
+            .len()
     }
 
     fn long_press(&mut self, at: LogicalPoint) {

@@ -13,8 +13,6 @@ use crate::context::{DependentRecord, read_inherited};
 use crate::reactive::{Reactive, WriterSource};
 use crate::tree::ElementTree;
 
-use super::configured::Replaced;
-
 /// Owner-runtime capabilities available while a [`RenderView`] creates or
 /// updates its render object.
 ///
@@ -45,9 +43,6 @@ pub struct RenderObjectContext<'a> {
     dep_sink: Option<&'a std::cell::RefCell<Vec<DependentRecord>>>,
     /// Whether the presentation collects its semantics tree.
     collects_semantics: bool,
-    /// Where an update leaves what it replaced; present only while an element updates its render
-    /// object.
-    replaced: Option<&'a Replaced>,
 }
 
 /// Errors returned by owner-runtime operations exposed through
@@ -80,7 +75,6 @@ impl<'a> RenderObjectContext<'a> {
             depth: 0,
             dep_sink: None,
             collects_semantics,
-            replaced: None,
         }
     }
 
@@ -104,7 +98,6 @@ impl<'a> RenderObjectContext<'a> {
             depth,
             dep_sink: Some(dep_sink),
             collects_semantics,
-            replaced: None,
         }
     }
 
@@ -113,21 +106,6 @@ impl<'a> RenderObjectContext<'a> {
     #[must_use]
     pub const fn detached() -> Self {
         Self::new(None, None, true)
-    }
-
-    /// This context, for an update that leaves what it replaces in `replaced`.
-    pub(crate) const fn replacing(mut self, replaced: &'a Replaced) -> Self {
-        self.replaced = Some(replaced);
-        self
-    }
-
-    /// Drops `value`, which the update of a render object replaced, once the render object is
-    /// back in its tree and the impact of the update is applied; at once in a context no element
-    /// made for an update.
-    pub(super) fn drop_after_update<T: 'static>(&self, value: T) {
-        if let Some(replaced) = self.replaced {
-            replaced.hold(value);
-        }
     }
 
     /// Whether the presentation this render object belongs to collects its
@@ -745,6 +723,10 @@ impl<'a> RenderObjectContext<'a> {
 // Helper Functions
 // ============================================================================
 
+/// The update of a render object of type `R`, as an element runs it.
+pub(crate) type RenderUpdate<'a, R> =
+    dyn FnMut(&RenderObjectContext<'_>, &mut R) -> flui_rendering::RenderUpdateImpact + 'a;
+
 /// A View that creates a RenderObject for layout and painting.
 ///
 /// RenderViews are the bridge between the declarative View tree and
@@ -816,6 +798,16 @@ pub trait RenderView: Clone + 'static + Sized {
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact;
 
+    /// Lends this view's update to `apply`, which runs it once on the render object. The
+    /// element updates through this method.
+    ///
+    /// What the update replaces may be held here, on the stack, and dropped once `apply` has
+    /// returned: the render object is back in its tree by then and the impact applied.
+    #[doc(hidden)]
+    fn lend_update(&self, apply: &mut dyn FnMut(&mut RenderUpdate<'_, Self::RenderObject>)) {
+        apply(&mut |ctx, render_object| self.update_render_object(ctx, render_object));
+    }
+
     /// Release owner-runtime resources associated with a render object before it
     /// is removed from the render tree.
     ///
@@ -854,14 +846,14 @@ pub trait RenderView: Clone + 'static + Sized {
 /// This macro creates the View implementation for a RenderView type.
 ///
 /// ```rust,ignore
-/// impl RenderView for MyColoredBox {
-///     type RenderObject = RenderDecoratedBox;
+/// impl RenderView for MyPadding {
+///     type RenderObject = RenderPadding;
 ///     // ...
 /// }
-/// impl_render_view!(MyColoredBox);
+/// impl_render_view!(MyPadding);
 ///
 /// // A view with a `CreationSite` field reports it through `View::creation_site`:
-/// impl_render_view!(MyColoredBox, site = site);
+/// impl_render_view!(MyPadding, site = site);
 /// ```
 #[macro_export]
 macro_rules! impl_render_view {

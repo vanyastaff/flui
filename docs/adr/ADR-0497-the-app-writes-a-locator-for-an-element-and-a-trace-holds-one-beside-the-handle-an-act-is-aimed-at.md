@@ -28,7 +28,7 @@ written from it had a comment in place of every act:
 
 | What was done in a drive session | What `trace::codegen` wrote of it |
 |---|---|
-| `element tap --name Save` | `driver.main_window()?.locate(Locator::named("Save")).tap()?;` |
+| `element tap --name Save` | a tap on the element named "Save" |
 | `window snapshot`, then `element tap e12` | `// not generated: it names an element … by the recorded run's handle` |
 
 The second is how an agent works. How does what was done by a handle become something another run can

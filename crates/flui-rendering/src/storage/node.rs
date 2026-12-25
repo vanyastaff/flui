@@ -600,9 +600,12 @@ impl RenderNode {
     /// size. See [`RenderObject::paint_effects`] for the value's purity
     /// contract — pure in `(self, size)`, no user code, safe to call outside
     /// a paint walk.
+    ///
+    /// The opacity and the filter are left out while the node has no child and draws nothing itself
+    /// ([`RenderObject::draws_itself`]): some of them colour or clear pixels nothing is drawn on.
     #[inline]
     pub fn paint_effects(&self) -> crate::traits::PaintEffects {
-        match self {
+        let mut effects = match self {
             Self::Box(entry) => {
                 let size = entry
                     .state()
@@ -614,7 +617,17 @@ impl RenderNode {
                 let size = entry.state().absolute_paint_size();
                 entry.render_object().paint_effects(size)
             }
+        };
+        let layers = effects.filter.is_some() || effects.opacity.is_some();
+        if layers && self.children().is_empty() && !self.draws_itself() {
+            effects.filter = None;
+            effects.opacity = None;
         }
+        effects
+    }
+
+    fn draws_itself(&self) -> bool {
+        with_entry!(self, entry => entry.render_object().draws_itself())
     }
 
     /// This node's committed laid-out size, or `None` before its first layout.

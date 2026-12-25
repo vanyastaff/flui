@@ -11,6 +11,8 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 
+use flui_foundation::sync::CrossThreadMutex;
+
 use crate::UnsupportedReason;
 
 /// What the running application does with its own links: the composition
@@ -89,6 +91,44 @@ impl WaitingLinks {
 impl Default for WaitingLinks {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The application's own links as its run will say them, for a provider the
+/// system calls before anything acquires it.
+///
+/// A plugin registers before the run starts, and Apple hands the press that
+/// started the application to whoever listens as the launch ends: its listener
+/// is made at the registration with this in hand. Callable from any thread.
+#[derive(Clone, Default)]
+pub struct RunAppLinks(Arc<CrossThreadMutex<Option<Result<AppLinks, UnsupportedReason>>>>);
+
+impl RunAppLinks {
+    /// The links, or why none reaches the application. Before the run says,
+    /// the application declares none, or the links are those of a run that
+    /// ended on this thread, which open nothing.
+    ///
+    /// # Errors
+    ///
+    /// Why no link of the application would reach it.
+    pub fn get(&self) -> Result<AppLinks, UnsupportedReason> {
+        let links = self.0.lock().clone();
+        links.unwrap_or(Err(AppLinks::UNDECLARED))
+    }
+
+    /// Say `links` from now on.
+    pub(super) fn route(&self, links: Result<AppLinks, UnsupportedReason>) {
+        let before = self.0.lock().replace(links);
+        // A route is the composition root's: dropped with the lock released.
+        drop(before);
+    }
+}
+
+impl fmt::Debug for RunAppLinks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("RunAppLinks")
+            .field(&self.get().is_ok())
+            .finish()
     }
 }
 

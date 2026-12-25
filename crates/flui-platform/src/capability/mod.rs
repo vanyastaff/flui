@@ -38,11 +38,12 @@ mod window_ref;
 pub use activity_result::{
     Activity, ActivityBridge, ActivityResult, CapabilityId, DataRefused, HostBridge, IntentFrame,
     InvalidResultKey, JniFrame, MAX_OPEN_REQUESTS, MAX_OPEN_REQUESTS_PER_CAPABILITY,
-    MAX_RESULT_KEY_LEN, RequestKey, ResultCode, ResultIntent, ResultIntentHold, ResultKey,
-    ResultMint, ResultOutcome, ResultRefused, ResultRequest, ResultTicket, ResultTicketHold,
-    ResultToken, ResultTokenMint,
+    MAX_RESULT_KEY_LEN, NOTIFICATION_EXTRA, REQUEST_PERMISSIONS_ACTION, REQUEST_PERMISSIONS_EXTRA,
+    REQUEST_PERMISSIONS_NOT_ASKED, RequestKey, ResultCode, ResultIntent, ResultIntentHold,
+    ResultKey, ResultMint, ResultOutcome, ResultRefused, ResultRequest, ResultTicket,
+    ResultTicketHold, ResultToken, ResultTokenMint,
 };
-pub use app_links::{AppLinkRefused, AppLinkRoute, AppLinks, WaitingLinks};
+pub use app_links::{AppLinkRefused, AppLinkRoute, AppLinks, RunAppLinks, WaitingLinks};
 pub use completion::{Abandoned, Completion, CompletionSource, Resolved, Resolver};
 /// How a handle contains the backend code it calls: a capability crate
 /// depends on this contract alone (ADR-0154 §1), and the code a handle does

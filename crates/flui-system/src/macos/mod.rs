@@ -39,7 +39,7 @@ pub(crate) use appkit::providers;
 #[cfg(target_os = "macos")]
 #[expect(unsafe_code, reason = "a raw window handle's view")]
 mod appkit {
-    use flui_platform::capability::{ProviderContext, WindowRef};
+    use flui_platform::capability::{ProviderContext, RunAppLinks, WindowRef};
     use flui_platform::launch::Launcher;
     use flui_platform::{Unsupported, UnsupportedReason};
     use objc2::MainThreadMarker;
@@ -83,7 +83,7 @@ mod appkit {
     }
 
     /// The macOS providers: every service but the jump list, which is refused.
-    pub(crate) fn providers() -> Providers {
+    pub(crate) fn providers(links: &RunAppLinks) -> Providers {
         Providers {
             launcher: Provision::provided(|ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Launcher::new(
@@ -149,7 +149,7 @@ mod appkit {
                 let version = ctx.runtime_local::<RunningVersion<OnMacOS>>().0;
                 Ok::<_, Unsupported>(Os::new(AppleOs::new("macOS", version.components()), ctx))
             }),
-            notifications: Provision::Refused(UnsupportedReason::NotYetOnThisHost),
+            notifications: crate::apple::notifications::provision(links),
             secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
                 let app = ctx.app_id().ok_or(Unsupported::new(NO_APP_ID))?;
                 let service = app.as_str().to_owned();

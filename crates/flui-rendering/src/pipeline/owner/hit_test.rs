@@ -336,7 +336,7 @@ impl PipelineOwner {
         // The position handed into this node's own subtree is shifted by the
         // resolved offset in `hit_follower` below — the SAME position-shift
         // pattern `hit_child` applies for ordinary child offsets, applied by
-        // the WALK rather than the object: `RenderFollowerLayer::hit_test`
+        // the WALK rather than the object: `RenderFollowerLayer`'s hit test
         // stays a plain structural forward (flui-rendering ARCHITECTURE.md, follower hit-testing).
         let slop_area = render_object.hit_slop_area(own_size, walk.kind());
         // The size gate above tests the position this node's parent handed

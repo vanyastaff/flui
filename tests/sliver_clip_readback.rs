@@ -27,6 +27,7 @@ use flui_objects::{
 use flui_painting::paint::Clip;
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
+use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{SceneHost, TreeNode, box_node, sliver_node, tree};
 use flui_rendering::view::ScrollPosition;
@@ -93,7 +94,10 @@ fn middle_column(
     let backdrop = Color::rgba(BACKDROP[0], BACKDROP[1], BACKDROP[2], BACKDROP[3]);
     let (root, _registry) = tree::mount(
         &mut owner,
-        box_node(RenderDecoratedBox::new(BoxDecoration::with_color(backdrop))).child(
+        box_node(Mounted::new(RenderDecoratedBox::new(
+            BoxDecoration::with_color(backdrop),
+        )))
+        .child(
             box_node(RenderViewport::with_offset(
                 AxisDirection::TopToBottom,
                 AxisDirection::LeftToRight,

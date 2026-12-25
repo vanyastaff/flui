@@ -2,13 +2,11 @@
 
 use std::sync::Arc;
 
-use flui_foundation::Single;
-use flui_foundation::geometry::Size;
+use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
 use flui_painting::paint::ColorFilter;
 use flui_rendering::{
-    RenderUpdateImpact,
-    parent_data::BoxParentData,
-    traits::{PaintEffects, PaintFilter, RenderBox},
+    layout::{Hooks, Render, RenderConfig, Through},
+    traits::{PaintEffects, PaintFilter},
 };
 
 /// A render object that recolours every pixel its child paints, through one [`ColorFilter`].
@@ -16,8 +14,8 @@ use flui_rendering::{
 /// The filter runs once over the finished picture of the child, so overlapping children are
 /// recoloured as one image. It is a paint effect of the node (ADR-0447 §1): a new filter reaches
 /// the frame as a layer update, and the child is painted again only when one of the two filters
-/// gives colour to transparent pixels and the other does not. Layout and hit testing are the
-/// child's.
+/// gives colour to transparent pixels ([`ColorFilter::modifies_transparent_black`]) and the other
+/// does not. Layout and hit testing are the child's.
 ///
 /// A filter that gives colour to transparent pixels (a [`ColorFilter::Mode`] with `SrcOver`) fills
 /// the clip in force around this node, not the child's box.
@@ -30,11 +28,11 @@ use flui_rendering::{
 /// let tint = ColorFilter::mode(Color::BLUE, BlendMode::SrcIn);
 /// assert_eq!(RenderColorFiltered::new(tint).filter(), &tint);
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, RenderConfig)]
 pub struct RenderColorFiltered {
     /// Shared with the layer the scene holds.
+    #[affects(layer)]
     filter: Arc<ColorFilter>,
-    has_child: bool,
 }
 
 impl RenderColorFiltered {
@@ -43,7 +41,18 @@ impl RenderColorFiltered {
     pub fn new(filter: ColorFilter) -> Self {
         Self {
             filter: Arc::new(filter),
-            has_child: false,
+        }
+    }
+
+    /// Recolours the child through `filter`, which is held once with an equal one of `shown`: an
+    /// update that keeps the filter allocates nothing.
+    #[must_use]
+    pub fn updating(shown: Option<&Self>, filter: &ColorFilter) -> Self {
+        match shown {
+            Some(shown) if *shown.filter == *filter => Self {
+                filter: Arc::clone(&shown.filter),
+            },
+            _ => Self::new(*filter),
         }
     }
 
@@ -53,25 +62,14 @@ impl RenderColorFiltered {
     pub fn filter(&self) -> &ColorFilter {
         &self.filter
     }
-
-    /// Replaces the filter. The child is painted for it only when one of the two gives colour to
-    /// transparent pixels ([`ColorFilter::modifies_transparent_black`]) and the other does not.
-    pub fn set_filter(&mut self, filter: ColorFilter) -> RenderUpdateImpact {
-        if *self.filter == filter {
-            return RenderUpdateImpact::NONE;
-        }
-        self.filter = Arc::new(filter);
-        RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
-    }
 }
 
-impl flui_foundation::inspect::Inspect for RenderColorFiltered {
+impl Inspect for RenderColorFiltered {
     fn kind(&self) -> &'static str {
         "RenderColorFiltered"
     }
 
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        use flui_foundation::inspect::{Untyped, Value};
+    fn inspect(&self, out: &mut Fields<'_>) {
         #[expect(
             deprecated,
             reason = "ColorFilter is a choice of a mode, a matrix and two transfer curves with no typed value"
@@ -80,23 +78,10 @@ impl flui_foundation::inspect::Inspect for RenderColorFiltered {
     }
 }
 
-impl RenderBox for RenderColorFiltered {
-    type Arity = Single;
-    type ParentData = BoxParentData;
+impl Render for RenderColorFiltered {
+    type Children = Through;
 
-    flui_rendering::forward_single_child_box_layout!();
-
-    flui_rendering::forward_single_child_box_queries!();
-
-    flui_rendering::forward_single_child_box_hit_test!();
-
-    /// A node with no child states no filter: one that colours transparent pixels would fill the
-    /// clip with nothing under it.
-    fn paint_effects(&self, _size: Size) -> PaintEffects {
-        if self.has_child {
-            PaintEffects::NONE.with_filter(PaintFilter::color(Arc::clone(&self.filter)))
-        } else {
-            PaintEffects::NONE
-        }
-    }
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.effects(|shown| {
+        PaintEffects::NONE.with_filter(PaintFilter::color(Arc::clone(&shown.node.filter)))
+    });
 }

@@ -440,6 +440,10 @@ fn runner_open() {
                 runner_open::a_link_past_the_bound_is_refused as fn(),
             ),
             (
+                "runner_open::a_plugin_opens_links_no_widget_asked_for",
+                runner_open::a_plugin_opens_links_no_widget_asked_for as fn(),
+            ),
+            (
                 "runner_open::opened_files_reach_on_open_files",
                 runner_open::opened_files_reach_on_open_files as fn(),
             ),

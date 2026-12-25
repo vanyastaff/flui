@@ -41,19 +41,19 @@ fn linked(decoy: bool) -> TreeNode {
     };
     column
         .child(
-            box_node(RenderLeaderLayer::new(first))
+            box_node(Mounted::new(RenderLeaderLayer::new(first)))
                 .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
         )
         .child(
-            box_node(RenderLeaderLayer::new(second))
+            box_node(Mounted::new(RenderLeaderLayer::new(second)))
                 .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
         )
         .child(
-            box_node(RenderFollowerLayer::new(second))
+            box_node(Mounted::new(RenderFollowerLayer::new(second)))
                 .child(box_node(RenderColoredBox::red(4.0, 4.0))),
         )
         .child(
-            box_node(RenderFollowerLayer::new(first))
+            box_node(Mounted::new(RenderFollowerLayer::new(first)))
                 .child(box_node(RenderColoredBox::red(4.0, 4.0))),
         )
 }
@@ -461,7 +461,7 @@ fn a_texture_command_names_its_texture_by_where_it_was_met() {
 /// A column of a leader and of boxes that show the textures of these ids, in order.
 fn textured(ids: [u64; 3]) -> TreeNode {
     let column = box_node(RenderFlex::column()).child(
-        box_node(RenderLeaderLayer::new(LayerLink::new()))
+        box_node(Mounted::new(RenderLeaderLayer::new(LayerLink::new())))
             .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
     );
     ids.into_iter().fold(column, |column, id| {

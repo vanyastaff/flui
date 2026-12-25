@@ -22,6 +22,7 @@ use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{EnterAction, PointMode, TextInputOptions, TextStoreRead};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
 use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find, matcher};
 use flui_view::{BoxedView, BuildContext, ViewExt};
@@ -570,7 +571,13 @@ pub(crate) fn a_finger_scrolls_the_field_and_a_tap_places_the_caret() {
         0..0,
         "the drag selects nothing"
     );
-    let handles = |scene: &mut Scene| scene.t.frame().render_all::<RenderFollowerLayer>().len();
+    let handles = |scene: &mut Scene| {
+        scene
+            .t
+            .frame()
+            .render_all::<Mounted<RenderFollowerLayer>>()
+            .len()
+    };
     assert_eq!(handles(&mut scene), 0, "nor does it show a handle");
     let at = scene.before(start_of(4) + 2);
     let scrolled = scene.scrolled();

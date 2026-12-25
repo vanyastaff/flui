@@ -8,7 +8,7 @@ use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::HitMetadata;
 use flui_semantics::SemanticsConfiguration;
 
-use super::{Boundary, Hit, Mounted, Render, Shown, Through};
+use super::{Boundary, Hit, Line, Mounted, Render, Shown, Through};
 use crate::RenderResult;
 use crate::constraints::{BoxConstraints, SliverGeometry};
 use crate::context::proxy_queries::{
@@ -39,11 +39,18 @@ impl<T: Render> Mounted<T> {
     }
 
     /// The outcome of a position in the node's area. `hit_child` asks the child, at the position
-    /// its layout committed.
-    fn hit_in_area(&self, hit_child: impl FnOnce() -> bool) -> HitTestOutcome {
+    /// its layout committed, and `hit_self` whether the node itself is there.
+    fn hit_in_area(
+        &self,
+        hit_child: impl FnOnce() -> bool,
+        hit_self: impl FnOnce() -> bool,
+    ) -> HitTestOutcome {
         let hit = self.hit();
         if hit.asks_child && hit_child() {
             return HitTestOutcome::from_hit(true);
+        }
+        if !hit_self() {
+            return HitTestOutcome::miss();
         }
         HitTestOutcome::new(hit.own.registers_self(), hit.own.blocks_below())
     }
@@ -61,8 +68,11 @@ macro_rules! answers_of_both_protocols {
             child_count: usize,
             size: Size,
         ) {
-            PaintContext::<Single>::new(recorder, text, child_count, size)
-                .paint_children_in_order();
+            let mut ctx = PaintContext::<Single>::new(recorder, text, child_count, size);
+            match T::HOOKS.paint {
+                Some(paint) => paint(&self.shown(size), &mut ctx),
+                None => ctx.paint_child(),
+            }
         }
 
         fn skip_paint(&self) -> bool {
@@ -75,6 +85,10 @@ macro_rules! answers_of_both_protocols {
             T::HOOKS
                 .effects
                 .map_or(PaintEffects::NONE, |effects| effects(&self.shown(size)))
+        }
+
+        fn draws_itself(&self) -> bool {
+            T::HOOKS.paint.is_some()
         }
 
         fn is_repaint_boundary(&self) -> bool {
@@ -165,20 +179,31 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
             ChildRects::NONE,
             hit_child,
         );
-        let in_area = ctx.is_within_own_size()
-            && T::HOOKS
-                .hit_shape
-                .is_none_or(|hit_shape| hit_shape(&self.shown(size), position));
-        if !in_area {
+        let in_size = ctx.is_within_own_size();
+        let mut hit_child = || child_count > 0 && ctx.hit_test_child_at_offset(0, Offset::ZERO);
+        if !in_size {
+            return HitTestOutcome::from_hit(
+                T::HOOKS.asks_child_outside_size && self.hit().asks_child && hit_child(),
+            );
+        }
+        if T::HOOKS
+            .hit_shape
+            .is_some_and(|hit_shape| !hit_shape(&self.shown(size), position))
+        {
             return HitTestOutcome::miss();
         }
-        self.hit_in_area(|| child_count > 0 && ctx.hit_test_child_at_offset(0, Offset::ZERO))
+        self.hit_in_area(hit_child, || {
+            T::HOOKS
+                .hit_self
+                .is_none_or(|hit_self| hit_self(&self.shown(size), position))
+        })
     }
 
-    /// The hit test misses outside the size, and [`Hooks::hit_area`](super::Hooks::hit_area) is
-    /// the one hook that reaches past it (ADR-0440).
+    /// The hit test misses outside the size but for the two hooks that reach past it (ADR-0440):
+    /// [`Hooks::hit_area`](super::Hooks::hit_area) and
+    /// [`Hooks::asks_child_outside_size`](super::Hooks::asks_child_outside_size).
     fn hit_test_stays_in_size(&self) -> bool {
-        T::HOOKS.hit_area.is_none()
+        T::HOOKS.hit_area.is_none() && !T::HOOKS.asks_child_outside_size
     }
 
     fn hit_slop_area(&self, size: Size, kind: PointerKind) -> Option<Rect> {
@@ -215,11 +240,14 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
         baseline: TextBaseline,
         ctx: &mut BoxDryBaselineContext<'_>,
     ) -> RenderResult<Option<f64>> {
-        forward_dry_baseline(constraints, baseline, ctx)
+        match T::HOOKS.line {
+            Line::Child => forward_dry_baseline(constraints, baseline, ctx),
+            Line::None => Ok(None),
+        }
     }
 
     fn forwards_baseline_to_only_child(&self) -> bool {
-        true
+        matches!(T::HOOKS.line, Line::Child)
     }
 
     fn child_parent_data_type_id(&self) -> TypeId {
@@ -253,9 +281,13 @@ impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> 
     ) -> HitTestOutcome {
         const {
             assert!(
-                T::HOOKS.hit_shape.is_none() && T::HOOKS.hit_area.is_none(),
-                "a render object with a `hit_shape` or a `hit_area` hook stands in a box tree \
-                 alone: a sliver is hit in its hit test extent"
+                T::HOOKS.hit_shape.is_none()
+                    && T::HOOKS.hit_self.is_none()
+                    && T::HOOKS.hit_area.is_none()
+                    && !T::HOOKS.asks_child_outside_size,
+                "a render object with a `hit_shape`, a `hit_self` or a `hit_area` hook, or that \
+                 `asks_child_outside_size`, stands in a box tree alone: a sliver is hit in its hit \
+                 test extent"
             );
         }
         let mut ctx = SliverHitTestContext::<Single, SliverPhysicalParentData>::new(
@@ -265,7 +297,7 @@ impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> 
             ChildRects::NONE,
             hit_child,
         );
-        self.hit_in_area(|| ctx.hit_test_child_at_layout_offset(0))
+        self.hit_in_area(|| ctx.hit_test_child_at_layout_offset(0), || true)
     }
 
     fn child_parent_data_type_id(&self) -> TypeId {

@@ -47,6 +47,7 @@ fn decorated_box_snapshot() {
     use flui_painting::styling::{
         Border, BorderSide, BorderStyle, BoxDecoration, BoxShadow, Color,
     };
+    use flui_rendering::layout::Mounted;
 
     let decoration = BoxDecoration::<f64>::new()
         .set_color(Some(Color::WHITE))
@@ -62,7 +63,7 @@ fn decorated_box_snapshot() {
             0.0,
         )]));
 
-    let run = RenderTester::mount(box_node(RenderDecoratedBox::new(decoration)))
+    let run = RenderTester::mount(box_node(Mounted::new(RenderDecoratedBox::new(decoration))))
         .with_size(Size::new(80.0, 60.0))
         .run_frame();
 

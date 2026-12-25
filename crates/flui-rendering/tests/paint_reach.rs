@@ -1704,17 +1704,17 @@ pub(crate) fn a_hidden_child_stays_under_a_scope_that_pins_or_moves_it() {
         ),
         (
             "a leader",
-            || box_node(RenderLeaderLayer::new(LayerLink::new())),
+            || box_node(Mounted::new(RenderLeaderLayer::new(LayerLink::new()))),
             Some("Leader"),
         ),
         (
             "a follower",
-            || box_node(RenderFollowerLayer::new(LayerLink::new())),
+            || box_node(Mounted::new(RenderFollowerLayer::new(LayerLink::new()))),
             Some("Follower"),
         ),
         (
             "an annotated region",
-            || box_node(RenderAnnotatedRegion::new(Arc::new(7_u32))),
+            || box_node(Mounted::new(RenderAnnotatedRegion::new(Arc::new(7_u32)))),
             Some("AnnotatedRegion"),
         ),
         (
@@ -1725,9 +1725,9 @@ pub(crate) fn a_hidden_child_stays_under_a_scope_that_pins_or_moves_it() {
         (
             "a backdrop filter",
             || {
-                box_node(RenderBackdropFilter::new(ImageFilter::blur(
+                box_node(Mounted::new(RenderBackdropFilter::new(ImageFilter::blur(
                     FilterLength::new(2.0),
-                )))
+                ))))
             },
             Some("BackdropFilter"),
         ),

@@ -7,6 +7,7 @@ use flui_objects::{RenderColorFiltered, RenderImageFiltered};
 use flui_painting::paint::{ColorFilter, FilterLength, ImageFilter};
 use flui_painting::styling::Color;
 use flui_painting::{Alignment, AlignmentDirectional};
+use flui_rendering::layout::Mounted;
 use flui_testing::scenario::Tester;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
@@ -96,13 +97,56 @@ fn a_filter_switched_off_leaves_its_child_as_it_is() {
         assert_eq!(created, 0, "blur {sigma}, enabled: {enabled}");
         assert_eq!(drawn(&mut t).1, filters, "blur {sigma}, enabled: {enabled}");
     }
-    let states = t.frame().read_all::<RenderImageFiltered, _>(|filtered| {
-        (filtered.filter().clone(), filtered.enabled())
-    });
+    let states = t
+        .frame()
+        .read_all::<Mounted<RenderImageFiltered>, _>(|filtered| {
+            (
+                filtered.configuration().filter().clone(),
+                filtered.configuration().enabled(),
+            )
+        });
     let [(_, state)] = &states[..] else {
         panic!("one filter is mounted: {states:?}");
     };
     assert_eq!(*state, (ImageFilter::blur(FilterLength::new(5.0)), true));
+    t.finish();
+}
+
+/// A rebuild that says the filter anew, with an equal value, keeps the one the layers share.
+#[test]
+fn an_equal_filter_is_kept_across_a_rebuild() {
+    let held = |t: &mut Tester| {
+        let image = t
+            .frame()
+            .read_all::<Mounted<RenderImageFiltered>, _>(|filtered| {
+                std::ptr::from_ref(filtered.configuration().filter()).addr()
+            });
+        let color = t
+            .frame()
+            .read_all::<Mounted<RenderColorFiltered>, _>(|filtered| {
+                std::ptr::from_ref(filtered.configuration().filter()).addr()
+            });
+        (image[0].1, color[0].1)
+    };
+    let shown = |sigma: f64, filter: ColorFilter, enabled: bool| {
+        Center::new().child(
+            ColorFiltered::new(filter).child(
+                ImageFiltered::new(ImageFilter::blur(FilterLength::new(sigma)))
+                    .enabled(enabled)
+                    .child(ink()),
+            ),
+        )
+    };
+    let mut t = Tester::mount(shown(2.0, ColorFilter::sepia(), true));
+    let first = held(&mut t);
+    t.replace_root(shown(2.0, ColorFilter::sepia(), false));
+    assert_eq!(held(&mut t), first, "equal filters");
+    t.replace_root(shown(3.0, ColorFilter::invert(), false));
+    let other = held(&mut t);
+    assert!(
+        other.0 != first.0 && other.1 != first.1,
+        "filters of another value"
+    );
     t.finish();
 }
 
@@ -125,11 +169,11 @@ fn a_filter_takes_the_box_of_its_child_and_the_ambient_direction() {
         t.replace_root(shown(direction));
         let mut frame = t.frame();
         let tinted = frame
-            .only::<RenderColorFiltered>()
+            .only::<Mounted<RenderColorFiltered>>()
             .expect("one colour filter is mounted");
         assert_eq!(tinted.size, Some(Size::new(40.0, 20.0)), "{direction:?}");
-        let [(geometry, alignment)] =
-            &frame.read_all::<RenderImageFiltered, _>(RenderImageFiltered::alignment)[..]
+        let [(geometry, alignment)] = &frame
+            .read_all::<Mounted<RenderImageFiltered>, _>(|node| node.configuration().alignment())[..]
         else {
             panic!("one image filter is mounted");
         };
