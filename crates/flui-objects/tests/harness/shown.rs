@@ -2505,7 +2505,7 @@ pub(super) fn harness_overflow_clip_publishes_what_a_clip_rect_publishes() {
             );
             let reference = mount(
                 host,
-                box_node(RenderClipRect::new(Clip::HardEdge))
+                box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
                     .child((object.over)(Clip::None, content(leaf_of(TARGET)))),
             );
             assert_eq!(

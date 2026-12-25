@@ -313,22 +313,25 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderClipRect", || {
-        box_node(RenderClipRect::new(Clip::HardEdge)).child(leaf())
+        box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(leaf())
     }),
     ("RenderClipRRect", || {
-        box_node(RenderClipRRect::new(Clip::AntiAlias)).child(leaf())
+        box_node(Mounted::new(RenderClipRRect::new(Clip::AntiAlias))).child(leaf())
     }),
     ("RenderClipRSuperellipse", || {
-        box_node(RenderClipRSuperellipse::new(Clip::AntiAlias)).child(leaf())
+        box_node(Mounted::new(RenderClipRSuperellipse::new(Clip::AntiAlias))).child(leaf())
     }),
     ("RenderClipOval", || {
-        box_node(RenderClipOval::new(Clip::AntiAlias)).child(leaf())
+        box_node(Mounted::new(RenderClipOval::new(Clip::AntiAlias))).child(leaf())
     }),
     ("RenderClipPath", || {
-        box_node(RenderClipPath::new(Clip::AntiAlias)).child(leaf())
+        box_node(Mounted::new(RenderClipPath::new(Clip::AntiAlias))).child(leaf())
     }),
     ("RenderShaderMask", || {
-        box_node(RenderShaderMask::new(Shader::solid(Color::WHITE))).child(leaf())
+        box_node(Mounted::new(RenderShaderMask::new(Shader::solid(
+            Color::WHITE,
+        ))))
+        .child(leaf())
     }),
     ("RenderBackdropFilter", || {
         box_node(Mounted::new(RenderBackdropFilter::new(ImageFilter::blur(

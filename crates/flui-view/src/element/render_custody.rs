@@ -112,7 +112,7 @@ where
     take_parent_data(*slot, core.state(), tree, place, wake)
 }
 
-/// Withdraws what a creation that left no render object registered in the
+/// Withdraws what a failed creation or update registered in the
 /// interaction lane since `registered`. The render object is what would have
 /// released it. A copy of a target the view keeps elsewhere, as in the state of
 /// the element above, answers from then on that the target is gone.
@@ -279,6 +279,8 @@ pub(crate) fn push<V, A, R>(
         .pipeline_owner()
         .expect("BUG: an element that owns a render object has a PipelineOwner");
     let ctx = context(core.state(), owner);
+    let lane = owner.interaction_dispatch.as_ref();
+    let registered = lane.and_then(InteractionDispatchHandle::target_mark);
     let mut caught = FirstPanic::new();
     // `PipelineCell::update_render_object` checks the render object out of its
     // tree slot before invoking `update`, so application code inside `update`
@@ -296,6 +298,7 @@ pub(crate) fn push<V, A, R>(
          object type during update"
     );
     if caught.is_held() {
+        withdraw_targets(lane, registered);
         stage_hook_panic(
             core.state(),
             owner,

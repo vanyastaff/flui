@@ -5,21 +5,22 @@
 
 use std::sync::Arc;
 
-use flui_foundation::geometry::{EdgeInsets, Offset};
+use flui_foundation::geometry::{EdgeInsets, Offset, Rect};
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
 use flui_layer::{BackdropGroupKey, LayerLink, LeaderClip};
 use flui_objects::{
-    DecorationPosition, HitShape, RenderAbsorbPointer, RenderAnnotatedRegion, RenderBackdropFilter,
-    RenderColorFiltered, RenderContentShape, RenderDecoratedBox, RenderExcludeSemantics,
-    RenderFollowerLayer, RenderHitSlop, RenderIgnoreBaseline, RenderIgnorePointer,
-    RenderImageFiltered, RenderIndexedSemantics, RenderInputRegion, RenderLeaderLayer,
-    RenderMergeSemantics, RenderMetadata, RenderPaintAnchor, RenderPressPassThrough,
-    RenderRepaintBoundary, RenderSliverSemanticsAnnotations, RenderTapRegionScope,
-    RenderVisibility,
+    DecorationPosition, HitShape, RSuperellipseClip, RectClip, RenderAbsorbPointer,
+    RenderAnnotatedRegion, RenderBackdropFilter, RenderClipOval, RenderClipRRect,
+    RenderClipRSuperellipse, RenderClipRect, RenderColorFiltered, RenderContentShape,
+    RenderDecoratedBox, RenderExcludeSemantics, RenderFollowerLayer, RenderHitSlop,
+    RenderIgnoreBaseline, RenderIgnorePointer, RenderImageFiltered, RenderIndexedSemantics,
+    RenderInputRegion, RenderLeaderLayer, RenderMergeSemantics, RenderMetadata, RenderPaintAnchor,
+    RenderPressPassThrough, RenderRepaintBoundary, RenderShaderMask,
+    RenderSliverSemanticsAnnotations, RenderTapRegionScope, RenderVisibility,
 };
 use flui_painting::Alignment;
-use flui_painting::paint::{BlendMode, ColorFilter, FilterLength, ImageFilter};
-use flui_painting::styling::{BoxDecoration, Color};
+use flui_painting::paint::{BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Shader};
+use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::input_regions::InputRegionKind;
 use flui_rendering::layout::{Mounted, Render};
@@ -78,7 +79,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let (seven, other_seven) = (Arc::new(7), Arc::new(7));
     let annotated = |value: &Arc<u32>| RenderAnnotatedRegion::new(Arc::clone(value));
 
-    let table: [(&str, [Impact; 4], Impact); 33] = [
+    let table: [(&str, [Impact; 4], Impact); 39] = [
         (
             "RenderAbsorbPointer",
             marks!(RenderAbsorbPointer::new, false, true),
@@ -274,6 +275,58 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
         (
             "RenderDecoratedBox anti-aliasing",
             marks!(|smooth| red().with_anti_alias(smooth), true, false),
+            PAINT,
+        ),
+        (
+            "RenderClipRect.shape",
+            marks!(
+                |width| RenderClipRect::of(
+                    RectClip(Some(Rect::from_xywh(0.0, 0.0, width, 9.0))),
+                    Clip::HardEdge
+                ),
+                1.0,
+                2.0
+            ),
+            Impact::COMPOSITED_LAYER_UPDATE | SEM,
+        ),
+        (
+            "RenderClipRSuperellipse.shape",
+            marks!(
+                |radius| RenderClipRSuperellipse::of(
+                    RSuperellipseClip(BorderRadius::circular(radius)),
+                    Clip::AntiAlias
+                ),
+                1.0,
+                2.0
+            ),
+            Impact::COMPOSITED_LAYER_UPDATE | SEM,
+        ),
+        (
+            "RenderClip.clip_behavior, both cut",
+            marks!(RenderClipRRect::new, Clip::HardEdge, Clip::AntiAlias),
+            Impact::COMPOSITED_LAYER_UPDATE,
+        ),
+        (
+            "RenderClip.clip_behavior, one cuts",
+            marks!(RenderClipOval::new, Clip::None, Clip::AntiAlias),
+            Impact::COMPOSITED_LAYER_UPDATE | SEM,
+        ),
+        (
+            "RenderShaderMask.shader",
+            marks!(
+                |color| RenderShaderMask::new(Shader::solid(color)),
+                Color::WHITE,
+                Color::BLACK
+            ),
+            PAINT,
+        ),
+        (
+            "RenderShaderMask.blend_mode",
+            marks!(
+                |mode| RenderShaderMask::new(Shader::solid(Color::WHITE)).with_blend_mode(mode),
+                BlendMode::Modulate,
+                BlendMode::SrcOver
+            ),
             PAINT,
         ),
     ];

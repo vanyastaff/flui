@@ -40,6 +40,12 @@ impl RenderMetadata {
         Self { metadata, behavior }
     }
 
+    /// The value the hits carry.
+    #[must_use]
+    pub const fn metadata(&self) -> Option<&HitMetadata> {
+        self.metadata.as_ref()
+    }
+
     /// The value as a `T`, or `None` where there is none or it holds another type.
     #[must_use]
     pub fn metadata_as<T: Any>(&self) -> Option<&T> {

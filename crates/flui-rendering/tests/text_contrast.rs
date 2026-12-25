@@ -12,10 +12,9 @@ use flui_foundation::geometry::{
 };
 use flui_foundation::{Single, TextDirection};
 use flui_objects::{
-    RenderBackdropFilter, RenderBlendGroup, RenderClipPath, RenderClipRRect,
-    RenderClipRSuperellipse, RenderClipRect, RenderCustomPaint, RenderFlex, RenderFollowerLayer,
-    RenderLeaderLayer, RenderMask, RenderOpacity, RenderPadding, RenderRepaintBoundary,
-    RenderShaderMask, RenderTransform,
+    ClipShape, RectClip, RenderBackdropFilter, RenderBlendGroup, RenderClip, RenderClipRect,
+    RenderCustomPaint, RenderFlex, RenderFollowerLayer, RenderLeaderLayer, RenderMask,
+    RenderOpacity, RenderPadding, RenderRepaintBoundary, RenderShaderMask, RenderTransform,
 };
 use flui_painting::BoxShadowSide;
 use flui_painting::paint::{
@@ -33,7 +32,7 @@ use flui_rendering::{
     delegates::{CustomPaintContext, CustomPainter},
     parent_data::BoxParentData,
     testing::{SceneHost, TreeNode, box_node, tree},
-    traits::{PaintEffects, PaintOpacity, RenderBox},
+    traits::{PaintClip, PaintEffects, PaintOpacity, RenderBox},
 };
 
 const TEXT: &str = "Contrast";
@@ -59,6 +58,43 @@ fn left_part(ctx: &CustomPaintContext<'_>) -> Rect<f64> {
 /// The box right of x = 30, where the text runs on.
 fn right_part(ctx: &CustomPaintContext<'_>) -> Rect<f64> {
     Rect::from_ltrb(30.0, 0.0, ctx.size().width, ctx.size().height)
+}
+
+/// A clip whose shape stands at one place of the box, whatever the box's size.
+#[derive(Debug, Clone, PartialEq)]
+struct At<S>(S);
+
+impl ClipShape for At<RRect> {
+    const KIND: &'static str = "RenderClipAtRRect";
+
+    fn cut(&self, _size: Size, behavior: Clip) -> PaintClip {
+        PaintClip::RRect {
+            rrect: self.0,
+            behavior,
+        }
+    }
+}
+
+impl ClipShape for At<RSuperellipse> {
+    const KIND: &'static str = "RenderClipAtRSuperellipse";
+
+    fn cut(&self, _size: Size, behavior: Clip) -> PaintClip {
+        PaintClip::RSuperellipse {
+            rsuperellipse: self.0,
+            behavior,
+        }
+    }
+}
+
+impl ClipShape for At<Path> {
+    const KIND: &'static str = "RenderClipAtPath";
+
+    fn cut(&self, _size: Size, behavior: Clip) -> PaintClip {
+        PaintClip::Path {
+            path: self.0.clone(),
+            behavior,
+        }
+    }
 }
 
 /// A painter that runs a closure: one per case.
@@ -595,10 +631,10 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
             "a fill under a path clip layer, behind the text",
             around(
                 nothing,
-                box_node(
-                    RenderClipPath::hard_edge()
-                        .with_clip_shape(Path::oval(Rect::from_ltrb(0.0, 0.0, 320.0, 80.0))),
-                )
+                box_node(Mounted::new(RenderClip::of(
+                    At(Path::oval(Rect::from_ltrb(0.0, 0.0, 320.0, 80.0))),
+                    Clip::HardEdge,
+                )))
                 .child(leaf(move |ctx| fill(ctx, white))),
                 write_black,
             ),
@@ -608,10 +644,10 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
             "a fill a clip rect layer cuts to part of the text",
             around(
                 nothing,
-                box_node(
-                    RenderClipRect::hard_edge()
-                        .with_clip_shape(Rect::from_ltrb(0.0, 0.0, 30.0, 80.0)),
-                )
+                box_node(Mounted::new(RenderClipRect::of(
+                    RectClip(Some(Rect::from_ltrb(0.0, 0.0, 30.0, 80.0))),
+                    Clip::HardEdge,
+                )))
                 .child(leaf(move |ctx| fill(ctx, white))),
                 write_black,
             ),
@@ -1205,52 +1241,58 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
     let rows: Vec<(&'static str, TreeNode, Expect)> = vec![
         (
             "a clip rect layer that clips cuts the fill",
-            under(box_node(RenderClipRect::hard_edge().with_clip_shape(part))),
+            under(box_node(Mounted::new(RenderClipRect::of(
+                RectClip(Some(part)),
+                Clip::HardEdge,
+            )))),
             backdrop,
         ),
         (
             "a clip rect layer at Clip::None does not",
-            under(box_node(
-                RenderClipRect::new(Clip::None).with_clip_shape(part),
-            )),
+            under(box_node(Mounted::new(RenderClipRect::of(
+                RectClip(Some(part)),
+                Clip::None,
+            )))),
             Expect::Meets(4.5),
         ),
         (
             "a clip rrect layer that clips cuts the fill",
-            under(box_node(
-                RenderClipRRect::hard_edge().with_clip_shape(RRect::from_rect_circular(part, 4.0)),
-            )),
+            under(box_node(Mounted::new(RenderClip::of(
+                At(RRect::from_rect_circular(part, 4.0)),
+                Clip::HardEdge,
+            )))),
             backdrop,
         ),
         (
             "a clip rrect layer at Clip::None does not",
-            under(box_node(
-                RenderClipRRect::new(Clip::None)
-                    .with_clip_shape(RRect::from_rect_circular(part, 4.0)),
-            )),
+            under(box_node(Mounted::new(RenderClip::of(
+                At(RRect::from_rect_circular(part, 4.0)),
+                Clip::None,
+            )))),
             Expect::Meets(4.5),
         ),
         (
             "a clip path layer at Clip::None does not",
-            under(box_node(
-                RenderClipPath::new(Clip::None).with_clip_shape(Path::oval(part)),
-            )),
+            under(box_node(Mounted::new(RenderClip::of(
+                At(Path::oval(part)),
+                Clip::None,
+            )))),
             Expect::Meets(4.5),
         ),
         (
             "a clip superellipse layer that clips leaves the fill unresolved",
-            under(box_node(
-                RenderClipRSuperellipse::hard_edge()
-                    .with_clip_shape(RSuperellipse::from_rect_circular(part, 4.0)),
-            )),
+            under(box_node(Mounted::new(RenderClip::of(
+                At(RSuperellipse::from_rect_circular(part, 4.0)),
+                Clip::HardEdge,
+            )))),
             unresolved,
         ),
         (
             "a clip superellipse layer at Clip::None does not",
-            under(box_node(
-                RenderClipRSuperellipse::new(Clip::None)
-                    .with_clip_shape(RSuperellipse::from_rect_circular(part, 4.0)),
-            )),
+            under(box_node(Mounted::new(RenderClip::of(
+                At(RSuperellipse::from_rect_circular(part, 4.0)),
+                Clip::None,
+            )))),
             Expect::Meets(4.5),
         ),
         (
@@ -1330,11 +1372,11 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
             "a text under a shader mask",
             around(
                 move |ctx| fill(ctx, white),
-                box_node(RenderShaderMask::new(Shader::simple_linear(
+                box_node(Mounted::new(RenderShaderMask::new(Shader::simple_linear(
                     Offset::ZERO,
                     Offset::new(100.0, 0.0),
                     [Color::WHITE, Color::BLACK],
-                )))
+                ))))
                 .child(leaf(write_black)),
                 nothing,
             ),

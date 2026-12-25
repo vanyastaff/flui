@@ -5,19 +5,16 @@
 //!
 //! The two variants share their entire paint recipe, hit-test
 //! recipe, and four field-level setters; only how the clip shape is
-//! derived from `size` differs: a [`SurfaceOutline`], which is data, or an
-//! owner-lane [`PathClipTarget`], which runs a function of the application.
+//! derived from `size` differs: a [`SurfaceOutline`], which is data, or a
+//! [`PathClip`], which runs a function of the application.
 //! That is collapsed to one generic body,
 //! [`RenderPhysicalClip<C>`], monomorphised via [`RenderPhysicalModel`]
 //! and [`RenderPhysicalShape`].
 //!
-//! Deliberately **not** built on [`super::clip::ClipGeometry`]: that trait's
-//! `default_for_size(size: Size) -> Self` is a pure function of size alone,
-//! with no room for the outline of a `RenderPhysicalModel`
-//! instance, and it carries no shadow/fill vocabulary (plain
-//! clips never draw a shape, only clip). [`PhysicalClipSource`] and
-//! [`PhysicalClipShape`] are a small, local trait pair scoped to exactly
-//! this family instead.
+//! Deliberately **not** a [`ClipShape`](super::clip::ClipShape): that one
+//! answers a clip alone, and a surface also casts a shadow from its outline
+//! and fills it. [`PhysicalClipSource`] and [`PhysicalClipShape`] are a small,
+//! local trait pair scoped to exactly this family instead.
 //!
 //! # Design notes
 //!
@@ -45,16 +42,15 @@ use flui_painting::{
 };
 
 use flui_foundation::inspect::{Fields, Unit, Value};
-use flui_interaction::pointer::PathClipTarget;
 use flui_rendering::{
     RenderUpdateImpact,
     context::{BoxHitTestContext, PaintContext},
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
-    traits::RenderBox,
+    traits::{RenderBox, read_path_clip, resolve_path_clip},
 };
 
-use super::clip::{ClipSourceToken, PathSource};
+use super::clip::PathClip;
 use crate::paint_subscriptions::{LiveSources, PaintSubscriptions};
 
 // =============================================================================
@@ -64,9 +60,7 @@ use crate::paint_subscriptions::{LiveSources, PaintSubscriptions};
 /// Shape-level operations shared by the two clip carriers physical-model
 /// surfaces use ([`RRect`], [`Path`]).
 ///
-/// Deliberately **not** [`super::clip::ClipGeometry`] — see the module doc
-/// for why (extra per-instance config on the rectangle source, plus a
-/// shadow/fill vocabulary `ClipGeometry` has no need for).
+/// Not a [`ClipShape`](super::clip::ClipShape): see the module doc.
 pub trait PhysicalClipShape: Clone + fmt::Debug + 'static {
     /// Returns `true` if the local-space `position` falls inside the shape.
     fn contains(&self, position: Point<f64>) -> bool;
@@ -267,54 +261,27 @@ impl PhysicalClipSource for SurfaceOutline {
     }
 }
 
-/// [`RenderPhysicalShape`]'s clip source: an owner-local path clip target.
-///
-/// Stored as `Option` because clearing it falls back to the whole-box
-/// rectangle default.
-#[derive(Clone)]
-pub struct PathClip {
-    source: PathSource,
-}
-
-impl fmt::Debug for PathClip {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PathClip")
-            .field("has_custom_clipper", &self.source.target().is_some())
-            .field("has_source_token", &self.source.token().is_some())
-            .finish()
-    }
-}
-
+/// [`RenderPhysicalShape`]'s clip source: the path a function gives, the whole box without one.
 impl PhysicalClipSource for PathClip {
     type Shape = Path;
     const DIAGNOSTIC_NAME: &'static str = "RenderPhysicalShape";
 
     fn compute_clip(&self, size: Size) -> Path {
-        match self.source.path(size) {
-            Some(Ok(path)) => return path,
-            Some(Err(error)) => {
-                tracing::warn!(
-                    ?error,
-                    "RenderPhysicalShape path target resolution failed; using fallback clip"
-                );
-            }
-            None => {}
+        match self.target() {
+            Some(target) => read_path_clip(target.clone(), size),
+            None => Path::rectangle(Rect::from_origin_size(Point::ZERO, size)),
         }
-
-        // Default fallback — reachable once a path target is cleared or
-        // cannot be resolved by the active owner lane.
-        let mut path = Path::new();
-        path.add_rect(Rect::from_origin_size(Point::ZERO, size));
-        path
     }
 
     fn painted_clip(&self, size: Size) -> Path {
-        self.source.forget();
-        self.compute_clip(size)
+        match self.target() {
+            Some(target) => resolve_path_clip(target.clone(), size),
+            None => self.compute_clip(size),
+        }
     }
 
     fn inspect_extra(&self, out: &mut Fields<'_>) {
-        out.field("custom_clipper", &self.source.target().is_some())
+        out.field("custom_clipper", &self.target().is_some())
             .default(&false);
     }
 }
@@ -328,7 +295,7 @@ impl PhysicalClipSource for PathClip {
 ///
 /// Pick the ergonomic alias:
 /// * [`RenderPhysicalModel`]: a [`SurfaceOutline`].
-/// * [`RenderPhysicalShape`]: an owner-lane [`PathClipTarget`].
+/// * [`RenderPhysicalShape`]: a [`PathClip`].
 ///
 /// The elevation, the fill color and the shadow color are each a
 /// [`PaintValue`]: fixed, or read at paint from a source its owner writes.
@@ -584,66 +551,33 @@ impl RenderPhysicalClip<PathClip> {
     /// Creates a `RenderPhysicalShape` with the whole-box fallback clip.
     ///
     /// Bounds-dependent path factories are registered in the owner runtime and
-    /// connected with [`with_path_clip_target`](Self::with_path_clip_target);
-    /// this render object never stores executable clipper callbacks.
+    /// connected with [`with_path_clip`](Self::with_path_clip); this render
+    /// object never stores executable clipper callbacks.
     pub fn new(color: impl Into<PaintValue<Color>>) -> Self {
-        Self::with_clip_source(
-            PathClip {
-                source: PathSource::default(),
-            },
-            color.into(),
-        )
+        Self::with_clip_source(PathClip::default(), color.into())
     }
 
-    /// Builder: sets the owner-lane path clip target.
+    /// Builder: sets the path the surface is cut to.
     #[must_use]
-    pub fn with_path_clip_target(mut self, target: PathClipTarget) -> Self {
-        self.clip_source.source.set_target(Some(target));
+    pub fn with_path_clip(mut self, path_clip: PathClip) -> Self {
+        self.clip_source = path_clip;
         self
     }
 
-    /// Builder: records the widget-owned path source identity.
-    #[must_use]
-    pub fn with_path_clip_source_token(mut self, source_token: ClipSourceToken) -> Self {
-        self.clip_source.source.set_token(&source_token);
-        self
-    }
-
-    /// Replaces the widget-owned path source identity.
-    pub fn set_path_clip_source_token(
-        &mut self,
-        source_token: &ClipSourceToken,
-    ) -> RenderUpdateImpact {
-        if !self.clip_source.source.set_token(source_token) {
-            return RenderUpdateImpact::NONE;
-        }
-        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
-    }
-
-    /// Returns the owner-lane path clip target, if one is installed.
+    /// The path the surface is cut to.
     #[inline]
     #[must_use]
-    pub fn path_clip_target(&self) -> Option<PathClipTarget> {
-        self.clip_source.source.target().cloned()
+    pub const fn path_clip(&self) -> &PathClip {
+        &self.clip_source
     }
 
-    /// Whether a clipper is currently installed.
-    #[inline]
-    pub fn has_custom_clipper(&self) -> bool {
-        self.clip_source.source.target().is_some()
-    }
-
-    /// Replaces the path clip target; returns paint plus semantics if changed
-    /// (`None` -> `Some`, `Some` -> `None`, or a swap between two distinct
-    /// targets). `None` falls back to the whole-box rectangle default clip.
-    ///
-    /// Comparing the full `Option<PathClipTarget>`, not just presence, is
-    /// load-bearing: a swap between two distinct non-null targets must signal
-    /// a repaint, which a presence-only check would silently miss.
-    pub fn set_path_clip_target(&mut self, target: Option<PathClipTarget>) -> RenderUpdateImpact {
-        if !self.clip_source.source.set_target(target) {
+    /// Replaces the path; answers paint plus semantics when its target or its
+    /// identity is another one.
+    pub fn set_path_clip(&mut self, path_clip: PathClip) -> RenderUpdateImpact {
+        if self.clip_source == path_clip {
             return RenderUpdateImpact::NONE;
         }
+        self.clip_source = path_clip;
         RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS
     }
 }

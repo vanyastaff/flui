@@ -275,9 +275,9 @@ pub(crate) fn a_child_no_measure_answers_for_is_measured_once() {
             strip
         } else {
             // The boundary lies two nodes below the row.
-            let frame = box_node(RenderClipRect::new(Clip::None))
+            let frame = box_node(Mounted::new(RenderClipRect::new(Clip::None)))
                 .child(box_node(Mounted::new(RenderRepaintBoundary)).child(strip));
-            box_node(RenderClipRect::new(Clip::None))
+            box_node(Mounted::new(RenderClipRect::new(Clip::None)))
                 .label(ROW_LABELS[i])
                 .child(frame)
         }
@@ -744,7 +744,7 @@ pub(crate) fn a_hidden_row_keeps_the_order_it_paints_its_children_in() {
         .child(strips.next());
     let root = box_node(far())
         .label("window")
-        .child(box_node(RenderClipRect::new(Clip::None)))
+        .child(box_node(Mounted::new(RenderClipRect::new(Clip::None))))
         .child(reversed)
         .child(around_a_boundary);
     let mut stage = Stage::of(root, strips);
@@ -856,7 +856,7 @@ pub(crate) fn a_row_a_track_moves_is_painted_wherever_it_is_laid_out() {
     .child(strips.next());
     let root = box_node(far())
         .label("window")
-        .child(box_node(RenderClipRect::new(Clip::None)))
+        .child(box_node(Mounted::new(RenderClipRect::new(Clip::None))))
         .child(moved);
     let mut stage = Stage::of(root, strips);
     assert_eq!(
@@ -879,7 +879,7 @@ pub(crate) fn a_measure_stops_at_what_the_scene_reads() {
     .child(strips.next());
     let root = box_node(far())
         .label("window")
-        .child(box_node(RenderClipRect::new(Clip::None)))
+        .child(box_node(Mounted::new(RenderClipRect::new(Clip::None))))
         .child(led);
     let mut stage = Stage::of(root, strips);
     assert_eq!(

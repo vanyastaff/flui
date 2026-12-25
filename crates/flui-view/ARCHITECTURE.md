@@ -318,7 +318,8 @@ creates at its first build leaves the render tree again, through
 element waits and creates another
 (`a_render_object_without_its_parent_data_is_created_again`). A creation that
 fails leaves none of the handlers it registered in the interaction lane
-(ADR-0494, `a_creation_that_fails_leaves_no_target`).
+(ADR-0494, `a_creation_that_fails_leaves_no_target`), and an update that panics none of those it
+registered before (`a_configured_view_leaves_no_target_whether_its_update_fails_or_not`).
 
 A removal always finishes: a destructor of the application's that panics stops
 nothing, and the first such panic goes on once the whole subtree has left

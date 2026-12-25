@@ -1,6 +1,5 @@
 use flui::geometry::Rect;
 use flui::prelude::*;
-use flui::rendering::objects::Oval;
 
 use crate::page::{Page, Story};
 use crate::pages::stage;
@@ -30,7 +29,7 @@ pub(super) const PAGE: Page = Page {
             build: || {
                 stage::window(
                     ClipOval::new()
-                        .clipper(Oval::from_rect(Rect::from_ltwh(0.0, 0.0, 48.0, 64.0)))
+                        .clipper(Rect::from_ltwh(0.0, 0.0, 48.0, 64.0))
                         .child(stage::spilling()),
                 )
             },

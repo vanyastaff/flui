@@ -285,6 +285,7 @@ pub(crate) fn a_magnifier_casts_its_shadow_around_its_glass() {
     use flui_painting::styling::{BorderSide, BorderStyle, BoxShadow};
     use flui_painting::{BoxShadowSide, DrawOp};
     use flui_rendering::constraints::BoxConstraints;
+    use flui_rendering::layout::Mounted;
     use flui_testing::fixture::Constrain;
     use flui_testing::scenario::Tester;
     use flui_widgets::{MagnifierDecoration, MagnifierScale, MagnifierShape, RawMagnifier};
@@ -343,11 +344,14 @@ pub(crate) fn a_magnifier_casts_its_shadow_around_its_glass() {
         let glass = if shape == MagnifierShape::Circle {
             let ovals = t
                 .frame()
-                .read_all::<RenderClipOval, _>(|clip| clip.clip_shape().map(|oval| oval.bounds));
+                .read_all::<Mounted<RenderClipOval>, _>(|clip| clip.configuration().shape().0);
             assert_eq!(ovals.len(), 1, "one glass");
             ovals[0].1
         } else {
-            let glass = t.frame().only::<RenderClipRRect>().expect("one glass");
+            let glass = t
+                .frame()
+                .only::<Mounted<RenderClipRRect>>()
+                .expect("one glass");
             glass.size.map(|size| sized(size.width, size.height))
         };
         let what = format!("{shape:?} under {constraints:?}");

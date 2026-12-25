@@ -3,9 +3,10 @@
 use std::any::TypeId;
 
 use flui_foundation::Single;
-use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::HitMetadata;
+use flui_painting::paint::Clip;
 use flui_semantics::SemanticsConfiguration;
 
 use super::{Boundary, Hit, Line, Mounted, Render, Shown, Through};
@@ -24,11 +25,19 @@ use crate::parent_data::{BoxParentData, SliverPhysicalParentData};
 use crate::pipeline::TextSource;
 use crate::protocol::{BoxProtocol, ChildRects, MainAxisPosition, Protocol, SliverProtocol};
 use crate::storage::IntrinsicDimension;
-use crate::traits::{HitTestOutcome, PaintEffects, RenderObject, TextBaseline};
+use crate::traits::{HitTestOutcome, PaintClip, PaintEffects, RenderObject, TextBaseline};
 
 impl<T: Render> Mounted<T> {
     const fn shown(&self, size: Size) -> Shown<'_, T> {
         Shown::new(self.configuration(), size)
+    }
+
+    /// The clip that cuts the node now; `None` without the hook, and at [`Clip::None`].
+    fn cut(&self, size: Size) -> Option<PaintClip> {
+        T::HOOKS
+            .clip
+            .map(|clip| clip(&self.shown(size)))
+            .filter(|clip| clip.behavior() != Clip::None)
     }
 
     /// What a position in the node's area meets.
@@ -82,9 +91,14 @@ macro_rules! answers_of_both_protocols {
         }
 
         fn paint_effects(&self, size: Size) -> PaintEffects {
-            T::HOOKS
+            let shown = self.shown(size);
+            let effects = T::HOOKS
                 .effects
-                .map_or(PaintEffects::NONE, |effects| effects(&self.shown(size)))
+                .map_or(PaintEffects::NONE, |effects| effects(&shown));
+            match T::HOOKS.clip {
+                Some(clip) => effects.with_clip(clip(&shown)),
+                None => effects,
+            }
         }
 
         fn draws_itself(&self) -> bool {
@@ -180,11 +194,16 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
             hit_child,
         );
         let in_size = ctx.is_within_own_size();
+        if (!in_size && !T::HOOKS.asks_child_outside_size)
+            || self
+                .cut(size)
+                .is_some_and(|clip| !clip.contains(Point::new(position.dx, position.dy)))
+        {
+            return HitTestOutcome::miss();
+        }
         let mut hit_child = || child_count > 0 && ctx.hit_test_child_at_offset(0, Offset::ZERO);
         if !in_size {
-            return HitTestOutcome::from_hit(
-                T::HOOKS.asks_child_outside_size && self.hit().asks_child && hit_child(),
-            );
+            return HitTestOutcome::from_hit(self.hit().asks_child && hit_child());
         }
         if T::HOOKS
             .hit_shape
@@ -204,6 +223,10 @@ impl<T: Render<Children = Through>> RenderObject<BoxProtocol> for Mounted<T> {
     /// [`Hooks::asks_child_outside_size`](super::Hooks::asks_child_outside_size).
     fn hit_test_stays_in_size(&self) -> bool {
         T::HOOKS.hit_area.is_none() && !T::HOOKS.asks_child_outside_size
+    }
+
+    fn describe_approximate_paint_clip(&self, _child_slot: usize, size: Size) -> Option<Rect> {
+        self.cut(size).map(|clip| clip.approximate_bounds(size))
     }
 
     fn hit_slop_area(&self, size: Size, kind: PointerKind) -> Option<Rect> {
@@ -281,13 +304,14 @@ impl<T: Render<Children = Through>> RenderObject<SliverProtocol> for Mounted<T> 
     ) -> HitTestOutcome {
         const {
             assert!(
-                T::HOOKS.hit_shape.is_none()
+                T::HOOKS.clip.is_none()
+                    && T::HOOKS.hit_shape.is_none()
                     && T::HOOKS.hit_self.is_none()
                     && T::HOOKS.hit_area.is_none()
                     && !T::HOOKS.asks_child_outside_size,
-                "a render object with a `hit_shape`, a `hit_self` or a `hit_area` hook, or that \
-                 `asks_child_outside_size`, stands in a box tree alone: a sliver is hit in its hit \
-                 test extent"
+                "a render object with a `clip`, a `hit_shape`, a `hit_self` or a `hit_area` hook, or \
+                 that `asks_child_outside_size`, stands in a box tree alone: a sliver is hit in \
+                 its hit test extent"
             );
         }
         let mut ctx = SliverHitTestContext::<Single, SliverPhysicalParentData>::new(

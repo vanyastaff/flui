@@ -10,7 +10,7 @@ use flui_semantics::SemanticsConfiguration;
 use super::{Hit, Targets};
 use crate::context::PaintContext;
 use crate::input_regions::InputRegionSink;
-use crate::traits::PaintEffects;
+use crate::traits::{PaintClip, PaintEffects};
 
 /// What a mounted node shows, lent to the hooks that draw or measure: its configuration and what
 /// its last layout committed.
@@ -82,6 +82,7 @@ type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
 /// field that feeds them alone marks nothing.
 pub struct Hooks<T> {
     pub(super) effects: Option<fn(&Shown<'_, T>) -> PaintEffects>,
+    pub(super) clip: Option<fn(&Shown<'_, T>) -> PaintClip>,
     pub(super) paint: Option<Paint<T>>,
     pub(super) skip_paint: Option<fn(&T) -> bool>,
     pub(super) boundary: Option<Boundary>,
@@ -103,6 +104,7 @@ impl<T> Hooks<T> {
     /// No hook: a node that adds nothing to what its kind of children does.
     pub const NONE: Self = Self {
         effects: None,
+        clip: None,
         paint: None,
         skip_paint: None,
         boundary: None,
@@ -121,8 +123,9 @@ impl<T> Hooks<T> {
     };
 
     /// The opacity and the filter the node's picture is shown under, its own paint included.
-    /// Without the hook, [`PaintEffects::NONE`]. A clip or a transform here would change the
-    /// picture alone: hits and semantics do not read this hook.
+    /// Without the hook, [`PaintEffects::NONE`]. A clip belongs to [`clip`](Self::clip), which cuts
+    /// the hits and the semantics too; a transform here would change the
+    /// picture alone, since hits and semantics do not read this hook.
     ///
     /// A filter and some blend modes change pixels nothing is drawn on, up to the clip around the
     /// node, so the pipeline leaves both out while the node has no child and no
@@ -130,6 +133,52 @@ impl<T> Hooks<T> {
     #[must_use]
     pub const fn effects(mut self, hook: fn(&Shown<'_, T>) -> PaintEffects) -> Self {
         self.effects = Some(hook);
+        self
+    }
+
+    /// The shape the node's subtree is cut to, its own paint included, in the node's coordinates.
+    /// The one answer cuts all three: the picture, by a layer of its own; the hits, since a
+    /// position outside the shape meets neither the node nor its child; and what assistive
+    /// technology is told is shown, by the shape's
+    /// [`approximate_bounds`](PaintClip::approximate_bounds). Under
+    /// [`Clip::None`](flui_painting::paint::Clip::None) it cuts none of them. A field that
+    /// changes the shape marks the layer and the semantics. Without the hook, nothing is cut.
+    ///
+    /// ```
+    /// # use flui_foundation::geometry::{Point, Rect};
+    /// # use flui_foundation::inspect::Inspect;
+    /// # use flui_painting::paint::Clip;
+    /// # use flui_rendering::RenderUpdateImpact;
+    /// # use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
+    /// # use flui_rendering::traits::PaintClip;
+    /// /// Shows the top of its child alone.
+    /// # #[derive(RenderConfig, Inspect)]
+    /// struct RenderPeek {
+    ///     #[affects(by = shown_height)]
+    ///     height: f64,
+    /// }
+    ///
+    /// fn shown_height(shown: &f64, next: &f64) -> RenderUpdateImpact {
+    ///     if shown == next {
+    ///         return RenderUpdateImpact::NONE;
+    ///     }
+    ///     RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS
+    /// }
+    ///
+    /// impl Render for RenderPeek {
+    ///     type Children = Through;
+    ///     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.clip(|shown| PaintClip::Rect {
+    ///         rect: Rect::from_xywh(0.0, 0.0, shown.size.width, shown.node.height),
+    ///         behavior: Clip::HardEdge,
+    ///     });
+    /// }
+    /// ```
+    ///
+    /// A type with the hook serves a box tree alone. Mounted in a sliver tree it does not
+    /// compile: a sliver is cut to what its layout committed.
+    #[must_use]
+    pub const fn clip(mut self, hook: fn(&Shown<'_, T>) -> PaintClip) -> Self {
+        self.clip = Some(hook);
         self
     }
 
@@ -301,6 +350,7 @@ impl<T> fmt::Debug for Hooks<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Hooks")
             .field("effects", &self.effects.is_some())
+            .field("clip", &self.clip.is_some())
             .field("paint", &self.paint.is_some())
             .field("skip_paint", &self.skip_paint.is_some())
             .field("boundary", &self.boundary)

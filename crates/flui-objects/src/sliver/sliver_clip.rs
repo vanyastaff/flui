@@ -262,8 +262,7 @@ mod sealed {
     }
 }
 
-/// The clip shapes a [`RenderSliverClip`] takes: a rectangle and a rounded rectangle, the shape
-/// parameters of `RenderClipRect` and `RenderClipRRect`.
+/// The clip shapes a [`RenderSliverClip`] takes: a rectangle and a rounded rectangle.
 ///
 /// Sealed: only these two shapes implement it.
 pub trait SliverClipGeometry: sealed::SliverClipShape {}

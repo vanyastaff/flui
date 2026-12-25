@@ -1,243 +1,118 @@
-//! `RenderShaderMask` — applies a GPU shader as a mask over a single child.
-//!
-//! # Shape
-//!
-//! Not built on [`super::clip::ClipGeometry`] or shared with
-//! [`super::backdrop_filter::RenderBackdropFilter`] via a generic body —
-//! the two proxy effects have categorically different config types
-//! (an owner-lane shader target plus fallback shader vs. a plain
-//! `ImageFilter` value), different default `blend_mode`s, and different
-//! gating logic (`RenderBackdropFilter` has an independent `enabled` bypass;
-//! `RenderShaderMask` has none). The
-//! shared shape — single-child proxy, draws nothing of its own, wraps
-//! `paint_child()` in one closure-scoped effect — is about four lines,
-//! not worth a generic parameter.
-//!
-//! # Diagnostics
-//!
-//! `blend_mode` is surfaced in diagnostics for catalog-wide consistency
-//! (every other proxy render object in this crate — `RenderClip`,
-//! `RenderOpacity`, `RenderPhysicalModel` — surfaces all of its fields).
-
-use std::fmt;
+//! `RenderShaderMask`: a GPU shader as a mask over a child.
 
 use flui_foundation::Single;
-use flui_foundation::geometry::{Offset, Point, Rect};
-use flui_painting::paint::{BlendMode, Shader};
-
+use flui_foundation::geometry::{Point, Rect};
+use flui_foundation::inspect::{Fields, Inspect};
 use flui_interaction::pointer::{ShaderMaskTarget, resolve_shader_mask_target};
-use flui_rendering::{
-    context::{BoxHitTestContext, PaintContext},
-    parent_data::BoxParentData,
-    traits::RenderBox,
-};
+use flui_painting::paint::{BlendMode, Shader};
+use flui_rendering::context::PaintContext;
+use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
 
-/// A render object that masks its child with a GPU shader.
+/// Masks its child with a GPU shader.
 ///
-/// The shader is resolved once per paint. Static masks use the stored fallback
-/// [`Shader`]. Bounds-dependent masks store a data-only [`ShaderMaskTarget`]
-/// and resolve the executable factory through the active owner interaction
-/// lane with the node's LOCAL bounds rect (origin zero, extent the node's size).
-/// Draws nothing of its own; see [`RenderBox::paint`] below.
+/// The shader is asked for once per paint. A static mask is a [`Shader`]. One that depends on the
+/// bounds is a [`ShaderMaskTarget`], whose function stays in the owner lane and is asked with the
+/// node's own rectangle (origin zero, extent the node's size); the static one stands in where it
+/// cannot answer. The mask changes the picture alone: the child is hit and described whole.
+/// Without a child nothing is drawn, not even an empty mask.
 ///
-/// # Engine note
-///
-/// The composed shader-mask layer carries local bounds, shader and blend
-/// mode to the engine's shared layer visitor. The engine records a mask
-/// scope around the child's output and composites it with that blend mode.
-/// Engine readbacks in `layer_effects_capture_as_specified` cover the visual
-/// effect; the object harness covers the producer's layer configuration.
+/// The composed shader-mask layer carries the bounds, the shader and the blend mode to the
+/// engine, which records a mask scope around the child's output and composites it with that blend
+/// mode. Engine readbacks in `layer_effects_capture_as_specified` cover the visual effect.
+#[derive(Debug, Clone, PartialEq, RenderConfig)]
 pub struct RenderShaderMask {
+    #[affects(paint)]
     shader: Shader,
-    shader_target: Option<ShaderMaskTarget>,
-    /// Blend mode used when compositing the masked result.
-    /// Default `BlendMode::Modulate`, **not** `SrcOver` (contrast [`super::backdrop_filter::RenderBackdropFilter`]'s
-    /// default).
+    #[affects(paint)]
+    target: Option<ShaderMaskTarget>,
+    #[affects(paint)]
     blend_mode: BlendMode,
-    /// Whether a child is attached (tracked for hit testing and paint,
-    /// mirroring `RenderClip`'s `has_child`).
-    has_child: bool,
 }
 
 impl RenderShaderMask {
-    /// Creates a shader mask with the given static fallback shader and the
-    /// default blend mode (`BlendMode::Modulate`).
-    ///
-    /// Bounds-dependent shader factories are registered in the owner runtime
-    /// and connected with [`with_shader_target`](Self::with_shader_target);
-    /// this render object never stores executable shader callbacks.
-    pub fn new(shader: Shader) -> Self {
+    /// A mask by `shader`, blended by [`BlendMode::Modulate`].
+    #[must_use]
+    pub const fn new(shader: Shader) -> Self {
         Self {
             shader,
-            shader_target: None,
+            target: None,
             blend_mode: BlendMode::Modulate,
-            has_child: false,
         }
     }
 
-    /// Builder: overrides the blend mode.
+    /// The same mask blended by another mode.
     #[must_use]
-    pub fn with_blend_mode(mut self, blend_mode: BlendMode) -> Self {
+    pub const fn with_blend_mode(mut self, blend_mode: BlendMode) -> Self {
         self.blend_mode = blend_mode;
         self
     }
 
-    /// Builder: resolves the shader through an owner-local shader target.
+    /// The same mask by the shader that a function in the owner lane gives for the bounds.
     #[must_use]
     pub fn with_shader_target(mut self, target: ShaderMaskTarget) -> Self {
-        self.shader_target = Some(target);
+        self.target = Some(target);
         self
     }
 
-    /// The static fallback shader.
-    #[inline]
+    /// The static shader.
+    #[must_use]
     pub const fn shader(&self) -> &Shader {
         &self.shader
     }
 
-    /// Replaces the static fallback shader and reports paint when changed.
-    pub fn set_shader(&mut self, shader: Shader) -> flui_rendering::RenderUpdateImpact {
-        if self.shader == shader {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.shader = shader;
-        flui_rendering::RenderUpdateImpact::PAINT
+    /// The target of the function that gives the shader for the bounds.
+    #[must_use]
+    pub const fn shader_target(&self) -> Option<&ShaderMaskTarget> {
+        self.target.as_ref()
     }
 
-    /// Owner-lane shader target used for bounds-dependent masks.
-    #[inline]
-    pub fn shader_target(&self) -> Option<ShaderMaskTarget> {
-        self.shader_target.clone()
-    }
-
-    /// Replaces the owner-lane shader target and reports paint if changed.
-    pub fn set_shader_target(
-        &mut self,
-        target: Option<ShaderMaskTarget>,
-    ) -> flui_rendering::RenderUpdateImpact {
-        if self.shader_target == target {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.shader_target = target;
-        flui_rendering::RenderUpdateImpact::PAINT
-    }
-
-    /// The current blend mode.
-    #[inline]
-    pub fn blend_mode(&self) -> BlendMode {
+    /// How the masked child is blended.
+    #[must_use]
+    pub const fn blend_mode(&self) -> BlendMode {
         self.blend_mode
     }
 
-    /// Replaces the blend mode and returns the exact pipeline impact.
-    /// Paint-only, never a relayout.
-    pub fn set_blend_mode(&mut self, blend_mode: BlendMode) -> flui_rendering::RenderUpdateImpact {
-        if self.blend_mode == blend_mode {
-            return flui_rendering::RenderUpdateImpact::NONE;
-        }
-        self.blend_mode = blend_mode;
-        flui_rendering::RenderUpdateImpact::PAINT
-    }
-
-    fn resolve_shader(&self, bounds: Rect<f64>) -> Shader {
-        if let Some(target) = self.shader_target.clone() {
-            match resolve_shader_mask_target(target, bounds) {
-                Ok(shader) => return shader,
+    fn shader_for(&self, bounds: Rect) -> Shader {
+        self.target
+            .clone()
+            .and_then(|target| match resolve_shader_mask_target(target, bounds) {
+                Ok(shader) => Some(shader),
                 Err(error) => {
                     tracing::warn!(
                         ?error,
                         "RenderShaderMask shader target resolution failed; using fallback shader"
                     );
+                    None
                 }
-            }
+            })
+            .unwrap_or_else(|| self.shader.clone())
+    }
+}
+
+impl Render for RenderShaderMask {
+    type Children = Through;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.paint(|shown, ctx| {
+        if ctx.child_count() == 0 {
+            return;
         }
-        self.shader.clone()
-    }
+        let bounds = Rect::from_origin_size(Point::ZERO, shown.size);
+        let shader = shown.node.shader_for(bounds);
+        ctx.with_shader_mask(
+            shader,
+            shown.node.blend_mode,
+            PaintContext::<Single>::paint_child,
+        );
+    });
 }
 
-impl Clone for RenderShaderMask {
-    fn clone(&self) -> Self {
-        Self {
-            shader: self.shader.clone(),
-            shader_target: self.shader_target.clone(),
-            blend_mode: self.blend_mode,
-            has_child: self.has_child,
-        }
-    }
-}
-
-impl fmt::Debug for RenderShaderMask {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RenderShaderMask")
-            .field("shader", &self.shader)
-            .field("has_shader_target", &self.shader_target.is_some())
-            .field("blend_mode", &self.blend_mode)
-            .field("has_child", &self.has_child)
-            .finish_non_exhaustive()
-    }
-}
-
-impl flui_foundation::inspect::Inspect for RenderShaderMask {
+impl Inspect for RenderShaderMask {
     fn kind(&self) -> &'static str {
         "RenderShaderMask"
     }
 
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+    fn inspect(&self, out: &mut Fields<'_>) {
         out.field("blend_mode", &self.blend_mode);
-        out.field("shader_target", &self.shader_target.is_some())
+        out.field("shader_target", &self.target.is_some())
             .default(&false);
     }
 }
-
-impl RenderBox for RenderShaderMask {
-    type Arity = Single;
-    type ParentData = BoxParentData;
-
-    /// `hit_test` misses outside the size before anything else, and the type
-    /// has no hit-test transform or expanded hit area (ADR-0440).
-    const HIT_TEST_STAYS_IN_SIZE: bool = true;
-
-    flui_rendering::forward_single_child_box_layout!();
-
-    flui_rendering::forward_single_child_box_queries!();
-
-    // Closure is load-bearing: `PaintContext::paint_child` is ambiguous as a method path
-    // (Single's zero-arg overload vs the indexed variant on other arities), so the
-    // closure cannot be replaced by a method reference.
-    #[expect(
-        clippy::redundant_closure_for_method_calls,
-        reason = "paint_child` is ambiguous as a method path across `PaintContext` arities (E0034), so the lint's rewrite does not compile"
-    )]
-    fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
-        // No child means nothing at all is drawn (not even an empty mask
-        // layer).
-        if ctx.child_count() == 0 {
-            return;
-        }
-        // LOCAL rect (origin zero) — the shader callback
-        // must see LOCAL coordinates, and so must the scope's recorded
-        // `bounds`; the composer applies the origin shift for us (see
-        // `PaintContext::with_shader_mask`'s doc).
-        let bounds = Rect::from_origin_size(Point::ZERO, ctx.size());
-        let shader = self.resolve_shader(bounds);
-        ctx.with_shader_mask(shader, self.blend_mode, |ctx| ctx.paint_child());
-    }
-
-    fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
-        // RenderBox's trait default is LEAF-shaped (bounds check only,
-        // no child recursion) — RenderShaderMask MUST override to
-        // forward. No shape gate: the mask is purely visual, so there is
-        // no hit-test restriction beyond the child's own bounds.
-        if !ctx.is_within_own_size() {
-            return false;
-        }
-        if self.has_child {
-            ctx.hit_test_child_at_offset(0, Offset::ZERO)
-        } else {
-            false
-        }
-    }
-}
-
-// =============================================================================
-// Tests
-// =============================================================================

@@ -308,8 +308,8 @@ delegates cannot be compared. Only the derive implements the trait: its method i
 | `asks_child_outside_size` | the child of a box is asked at a position outside its size, where the child is shown elsewhere, and the node itself is not hit there. Of a box alone too |
 | `targets` | `pointer_target`, `scroll_target`, `pan_zoom_target`, `smart_zoom_target`, `mouse_cursor`, `mouse_tracker_annotation`, `metadata` |
 | `adds_regions`, `passes_presses` | `describe_input_regions`; `REPORTS_INPUT_REGIONS` holds for a type with the first |
-| `effects` | `paint_effects`. A filter is left out while the node has no child and no `paint`: it would colour the empty pixels around it |
-| `clip` | `describe_approximate_paint_clip`, `describe_semantics_clip` |
+| `effects` | `paint_effects`. The opacity and the filter are left out while the node has no child and no `paint`: over nothing, a filter or a blend mode changes the empty pixels up to the clip |
+| `clip` | the clip of `paint_effects`, the part of the box `hit_test` accepts, and `describe_approximate_paint_clip`: one `PaintClip` cuts the picture, the hits and the semantics alike, and none of them at `Clip::None`. Of a box alone, until a sliver has its laid-out rectangle; `describe_semantics_clip` comes with the viewport |
 | `boundary` | `is_repaint_boundary`, `is_paint_anchor`: a constant, `Repaint` or `PaintAnchor` |
 | `present` | `drawn_transform`, `apply_paint_transform`, `hit_test_transform` |
 | `order` | none: a paint order other than the child order |

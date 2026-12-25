@@ -2,11 +2,11 @@
 
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::Radius;
-use flui_objects::RenderClipRRect;
+use flui_objects::{RRectClip, RenderClipRRect};
 use flui_painting::paint::Clip;
 use flui_painting::styling::BorderRadius;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Clips its child to a rounded rectangle whose corners follow `border_radius`.
 ///
@@ -86,26 +86,16 @@ impl ClipRRect {
     }
 }
 
-impl RenderView for ClipRRect {
+impl ConfiguredView for ClipRRect {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderClipRRect;
+    type Render = RenderClipRRect;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        RenderClipRRect::new(self.clip_behavior).with_border_radius(self.clip_source())
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_clip_behavior(self.clip_behavior);
-        impact |= render_object.set_border_radius(Some(self.clip_source()));
-        impact
+        _: &RenderObjectContext<'_>,
+        _: Option<&RenderClipRRect>,
+    ) -> RenderClipRRect {
+        RenderClipRRect::of(RRectClip(self.clip_source()), self.clip_behavior)
     }
 
     flui_view::single_child_view_children!();

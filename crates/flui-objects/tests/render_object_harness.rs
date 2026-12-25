@@ -7873,7 +7873,7 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
         size: Rc::new(Cell::new(Size::ZERO)),
     });
     let mut run = RenderTester::mount(
-        box_node(RenderClipRect::new(Clip::HardEdge)).child(
+        box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
             box_node(RenderCustomPaint::new(
                 Some(painter),
                 None,
@@ -8238,7 +8238,7 @@ fn harness_container_paints_its_colours_behind_its_child() {
 
 fn harness_clip_rect_self_describes() {
     let run = RenderTester::mount(
-        box_node(RenderClipRect::new(Clip::HardEdge))
+        box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -8250,7 +8250,7 @@ fn harness_clip_rect_self_describes() {
 
 fn harness_clip_rrect_wraps_child() {
     let run = RenderTester::mount(
-        box_node(RenderClipRRect::new(Clip::AntiAlias))
+        box_node(Mounted::new(RenderClipRRect::new(Clip::AntiAlias)))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -8276,9 +8276,10 @@ fn harness_clip_rrect_pill_hit_tests_the_painted_radius() {
 
     let pill = |behavior| {
         RenderTester::mount(
-            box_node(
-                RenderClipRRect::new(behavior).with_border_radius(BorderRadius::circular(100.0)),
-            )
+            box_node(Mounted::new(RenderClipRRect::of(
+                RRectClip(BorderRadius::circular(100.0)),
+                behavior,
+            )))
             .child(box_node(RenderColoredBox::red(200.0, 20.0)).label("child")),
         )
         .with_constraints(loose(400.0))
@@ -8323,8 +8324,11 @@ fn harness_clip_rsuperellipse_hit_tests_the_drawn_curve() {
         bottom_left: corner,
     };
     let run = RenderTester::mount(
-        box_node(RenderClipRSuperellipse::new(Clip::AntiAlias).with_border_radius(radius))
-            .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
+        box_node(Mounted::new(RenderClipRSuperellipse::of(
+            RSuperellipseClip(radius),
+            Clip::AntiAlias,
+        )))
+        .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
     .run_frame();
@@ -8356,21 +8360,11 @@ fn harness_clip_rsuperellipse_hit_tests_the_drawn_curve() {
         !run.hit(1.0, 1.0).contains(&child),
         "outside the corner curve"
     );
-
-    let mut clip = RenderClipRSuperellipse::new(Clip::AntiAlias).with_border_radius(radius);
-    assert_eq!(
-        clip.set_border_radius(Some(BorderRadius {
-            top_left: Radius::circular(8.0),
-            ..radius
-        })),
-        flui_rendering::RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
-            | flui_rendering::RenderUpdateImpact::SEMANTICS
-    );
 }
 
 fn harness_clip_oval_wraps_child() {
     let run = RenderTester::mount(
-        box_node(RenderClipOval::new(Clip::AntiAlias))
+        box_node(Mounted::new(RenderClipOval::new(Clip::AntiAlias)))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -8382,7 +8376,7 @@ fn harness_clip_oval_wraps_child() {
 
 fn harness_clip_path_wraps_child() {
     let run = RenderTester::mount(
-        box_node(RenderClipPath::new(Clip::AntiAlias))
+        box_node(Mounted::new(RenderClipPath::new(Clip::AntiAlias)))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -8404,7 +8398,7 @@ fn solid_white_shader() -> Shader {
 
 fn harness_shader_mask_paints_with_shader_mask_layer() {
     let run = RenderTester::mount(
-        box_node(RenderShaderMask::new(solid_white_shader()))
+        box_node(Mounted::new(RenderShaderMask::new(solid_white_shader())))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -8770,7 +8764,7 @@ fn harness_follower_layer_hides_with_a_clipped_leader() {
         (LeaderClip::Hide, 50.0, true),
     ] {
         let link = LayerLink::new();
-        let viewport = box_node(RenderClipRect::new(Clip::HardEdge))
+        let viewport = box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
             .with_stack_parent_data(
                 StackParentData::new()
                     .with_top(0.0)
@@ -9409,7 +9403,7 @@ fn harness_physical_shape_hit_test_triangular_clipper() {
             })
             .expect("register triangle path target");
         RenderTester::mount(
-            box_node(RenderPhysicalShape::new(Color::WHITE).with_path_clip_target(target))
+            box_node(RenderPhysicalShape::new(Color::WHITE).with_path_clip(PathClip::new(target)))
                 .child(box_node(RenderColoredBox::red(100.0, 100.0)).label("child")),
         )
         .with_size(Size::new(100.0, 100.0))
@@ -9441,12 +9435,13 @@ type Outlined = (&'static str, fn(PathClipTarget) -> TreeNode);
 fn harness_clip_path_function_runs_once_for_the_hits_of_a_size() {
     let outlined: [Outlined; 2] = [
         ("RenderClipPath", |target| {
-            let mut clip = RenderClipPath::new(Clip::AntiAlias);
-            let _ = clip.set_path_clip_target(Some(target));
-            box_node(clip)
+            box_node(Mounted::new(RenderClipPath::of(
+                PathClip::new(target),
+                Clip::AntiAlias,
+            )))
         }),
         ("RenderPhysicalShape", |target| {
-            box_node(RenderPhysicalShape::new(Color::WHITE).with_path_clip_target(target))
+            box_node(RenderPhysicalShape::new(Color::WHITE).with_path_clip(PathClip::new(target)))
         }),
     ];
     for (name, build) in outlined {
@@ -9521,7 +9516,7 @@ fn harness_physical_shape_clips_accessible_bounds_and_updates_without_layout() {
             let mut run = RenderTester::mount(
                 box_node(
                     RenderPhysicalShape::new(Color::WHITE)
-                        .with_path_clip_target(target.clone())
+                        .with_path_clip(PathClip::new(target.clone()))
                         .with_clip_behavior(initial),
                 )
                 .child(

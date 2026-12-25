@@ -37,7 +37,8 @@ pub use interaction_lane::{
     PanZoomDispatch, PanZoomTarget, PathClipTarget, PointerDispatch, PointerTarget,
     PointerTargetHandler, PressProbe, ResolvedRouteToken, RouteResolution, RouteResolutionMiss,
     ScrollTarget, ShaderMaskTarget, SmartZoomDispatch, SmartZoomTarget, TargetMark,
-    resolve_local_payload, resolve_path_clip_target, resolve_shader_mask_target,
+    read_path_clip_target, resolve_local_payload, resolve_path_clip_target,
+    resolve_shader_mask_target,
 };
 pub(crate) use interaction_lane::{LocalPayloadId, PanZoomAdmissionAuthority, PanZoomRetirement};
 pub use mouse_tracker::{

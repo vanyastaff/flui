@@ -23,7 +23,10 @@ use flui_foundation::Variable;
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_layer::{Layer, LayerTree};
 use flui_objects::{RenderClipRect, RenderColoredBox, RenderPadding, RenderRepaintBoundary};
-use flui_painting::{paint::Paint, styling::Color};
+use flui_painting::{
+    paint::{Clip, Paint},
+    styling::Color,
+};
 use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::{
@@ -259,7 +262,8 @@ pub(crate) fn repaint_boundary_child_splits_into_rebased_offset_layer() {
 
 pub(crate) fn clip_rect_object_brackets_child_in_clip_layer() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let clip_id = owner.insert(Box::new(RenderClipRect::hard_edge()) as BoxedRenderObject);
+    let clip_id = owner
+        .insert(Box::new(Mounted::new(RenderClipRect::new(Clip::HardEdge))) as BoxedRenderObject);
     owner
         .insert_child_render_object(clip_id, Box::new(RenderColoredBox::red(40.0, 40.0)))
         .expect("colored insert");

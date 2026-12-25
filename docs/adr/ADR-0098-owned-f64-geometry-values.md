@@ -439,7 +439,7 @@ Lands with the steps of §9:
   `Bounds::is_contained_within` accepts a coincident box. A `render_object_harness` row
   `harness_clip_rect_far_edge_is_outside` (to be added, in
   `crates/flui-objects/tests/render_object_harness.rs`) gives a 100 × 100 `RenderClipRect` the
-  clip shape of its left half (`with_clip_shape`) and asserts that a pointer at x = 50 does not
+  clip shape of its left half (`RectClip`) and asserts that a pointer at x = 50 does not
   reach the child. Both fail on `main`, where `max` is inside; a box's own-size test is already
   half-open, so the hit-test row goes through a clip, not two abutting plain boxes.
 - **Scroll precision.** A sliver list scrolled to 5e7 px places children at their exact offsets

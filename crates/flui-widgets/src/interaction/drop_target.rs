@@ -26,13 +26,12 @@ use flui_interaction::drag::{
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior, LocalPayloadTarget};
 use flui_objects::RenderMetadata;
 use flui_platform::transfer::data::{DropFeedback, TransferActions};
-use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{
-    Child, EventContext, EventOutcome, RebuildHandle, RenderObjectContext, RenderView,
-    WriterSource, impl_render_view,
+    Child, EventContext, EventOutcome, RebuildHandle, RenderObjectContext, WriterSource,
+    impl_render_view,
 };
 
 use super::actions::{Action, ActionOutcome, Actions, PasteTextIntent};
@@ -503,15 +502,14 @@ struct ReceiverAnchor {
 }
 
 impl ReceiverAnchor {
-    /// A box that carries the receiver's ticket, registered here; without an owner lane it
-    /// carries none.
-    fn publish(&self, ctx: &RenderObjectContext<'_>) -> RenderMetadata {
+    /// Registers the receiver and answers its ticket; `None` without an owner lane.
+    fn publish(&self, ctx: &RenderObjectContext<'_>) -> Option<LocalPayloadTarget> {
         let slot = DropReceiverSlot(Rc::clone(&self.receiver) as Rc<dyn DropReceiver>);
         let payload: Rc<dyn Any> = Rc::new(slot);
-        let target = match ctx.register_local_payload(payload) {
+        match ctx.register_local_payload(payload) {
             Ok(target) => {
                 *self.ticket.ticket.borrow_mut() = Some(target.clone());
-                Some(HitMetadata::new(target))
+                Some(target)
             }
             Err(error) => {
                 tracing::debug!(
@@ -520,51 +518,35 @@ impl ReceiverAnchor {
                 );
                 None
             }
-        };
-        RenderMetadata::new(target, HitTestBehavior::Translucent)
+        }
     }
 }
 
-impl RenderView for ReceiverAnchor {
+impl ConfiguredView for ReceiverAnchor {
     type Protocol = BoxProtocol;
-    type RenderObject = Mounted<RenderMetadata>;
+    type Render = RenderMetadata;
 
-    fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        Mounted::new(self.publish(ctx))
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        // The receiver is the state's own for its whole life, so the ticket
-        // registered at mount still names it.
-        if render_object
-            .configuration()
-            .metadata_as::<LocalPayloadTarget>()
-            .is_none()
-        {
-            return render_object.update(&mut self.publish(ctx));
-        }
-        flui_rendering::RenderUpdateImpact::NONE
-    }
-
-    fn did_unmount_render_object(
-        &self,
-        ctx: &RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) {
-        if let Some(target) = render_object
-            .configuration()
-            .metadata_as::<LocalPayloadTarget>()
+        shown: Option<&RenderMetadata>,
+    ) -> RenderMetadata {
+        // The receiver is the state's own for its whole life, so the ticket registered at mount
+        // still names it.
+        let ticket = shown
+            .and_then(RenderMetadata::metadata)
             .cloned()
-            && let Err(error) = ctx.unregister_local_payload(target)
+            .or_else(|| self.publish(ctx).map(HitMetadata::new));
+        RenderMetadata::new(ticket, HitTestBehavior::Translucent)
+    }
+
+    fn unmounted(&self, ctx: &RenderObjectContext<'_>, last: &RenderMetadata) {
+        if let Some(ticket) = last.metadata_as::<LocalPayloadTarget>()
+            && let Err(error) = ctx.unregister_local_payload(ticket.clone())
         {
             tracing::debug!(?error, "drop target receiver was already unregistered");
         }
         *self.ticket.ticket.borrow_mut() = None;
-        let _ = render_object.update(&mut RenderMetadata::new(None, HitTestBehavior::Translucent));
     }
 
     flui_view::single_child_view_children!();
