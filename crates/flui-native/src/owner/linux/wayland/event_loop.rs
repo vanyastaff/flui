@@ -15,7 +15,6 @@ use flui_platform::{
 };
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_compositor::WlCompositor;
-use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_shm::WlShm;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_client::{Connection, EventQueue, Proxy, QueueHandle};
@@ -584,7 +583,10 @@ impl WaylandLoop {
 
     /// The loop's binding of `output`, while the compositor announces it.
     #[cfg(any(test, feature = "testing"))]
-    pub(crate) fn output_proxy(&self, output: OutputName) -> Option<WlOutput> {
+    pub(crate) fn output_proxy(
+        &self,
+        output: OutputName,
+    ) -> Option<wayland_client::protocol::wl_output::WlOutput> {
         self.protocol.live.proxy(output)
     }
 

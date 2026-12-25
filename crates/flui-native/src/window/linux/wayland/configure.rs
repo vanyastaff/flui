@@ -137,8 +137,7 @@ impl ToplevelStates {
         self.tiled.any() && !self.maximized && !self.fullscreen
     }
 
-    /// The facts the window's mode is decided from
-    /// ([`mode_of`](crate::window::state::mode_of)). A Wayland client
+    /// The facts the window's mode is decided from ([`mode_of`]). A Wayland client
     /// never hears that its window was minimized, so it never says so.
     pub(crate) const fn mode_flags(self) -> ModeFlags {
         ModeFlags {
