@@ -223,6 +223,8 @@ method, can separate a chip from its position?
     the controller, the history, the store and the field.
 20. The value of option 1 with the content as `Rc<dyn Any>` beside the id, and the child still
     built by a builder the field is given.
+21. A text nested in a paragraph is left out of the selection area around it, or kept as a
+    text of its own after its paragraph, as `main` orders it.
 
 ## Decision
 
@@ -354,9 +356,9 @@ pub struct PlaceholderOrdinal(u32);
 impl InlineSpan {
     /// How many measured placeholders the tree holds.
     pub fn measured_placeholders(&self) -> usize;
-    /// The byte offset in `to_plain_text` of each placeholder's character, fixed and measured,
-    /// in text order.
-    pub fn placeholder_offsets(&self) -> Vec<usize>;
+    /// The byte offset in `to_plain_text` of each placeholder's character, in text order, with
+    /// the ordinal of each measured one; `None` for a fixed one.
+    pub fn placeholder_offsets(&self) -> Vec<(usize, Option<PlaceholderOrdinal>)>;
 }
 ```
 
@@ -818,10 +820,114 @@ the regions for one label at each such width and take assistive focus with them.
   it holds nothing else. A hidden placeholder's character is in the range its ellipsis stands
   for, with the text hidden beside it (`TextPainter::hidden_text`,
   `crates/flui-painting/src/text_painter/paint.rs:160`).
-- A selection across a placeholder includes it. The text a selection area copies leaves it
-  out: the area keeps `placeholder_offsets` (§2) beside each text it shares with a paragraph
-  (`selection_area/mod.rs:1211`) and `joined` (`:898`) skips those characters. A U+FFFC a
-  span's own text holds is not in that list and is copied, as §1 makes it text.
+- A selection across a placeholder includes it, and the text a selection area copies leaves
+  the placeholder's character out. A U+FFFC a span's own text holds is copied, as §1 makes it
+  text. What stands at the placeholder is the next rule's.
+
+**A text nested in a paragraph is selected at its place.** Under a `SelectionArea` every
+`Text` joins the area as a text of its own (`SelectionMembership::follow`,
+`crates/flui-widgets/src/text/selection_area/membership.rs:29`, called at `text.rs:432` and
+`:436`), and a `Text` inside a chip does too. On `main` the area knows a flat list
+(`SelectionRegistry.entries`, `selection_area/mod.rs:1155`) and three of its rules fail for
+a paragraph P that reads "Hello, [Ada], look" with a paragraph Q below it:
+
+| On `main` | With a `Text` in the chip |
+|---|---|
+| `joined` puts a line break between two texts (`mod.rs:898`, the break at `:907`) | P to Q copies "Hello, , look", a line break, "Ada", a line break and Q's text: the name leaves its sentence |
+| `covered` takes the texts ranked between the two ends, by `(rank, byte)` (`:849`, the comparison at `:860`) | a selection whose ends are both in P covers P alone: the chip's text is neither highlighted nor copied |
+| `position_at` takes the nearest text and, of two at the same distance, the first (`input.rs:375`, `min_by` at `:407`) | a pointer over the chip's text is at distance zero from P and from the chip's text, and P answers |
+| the publication lists a document's texts and does not look below a text (`texts_beneath`, `crates/flui-semantics/src/tree.rs:778`, the `continue` at `:797`), and the area leaves out a text the publication does not list (`reading_order`, `mod.rs:986`) | with semantics on, the chip's text is in no order and cannot be selected |
+
+A nested text is selected, highlighted and copied where it stands in its paragraph, with no
+line break on either side of it.
+
+```rust
+// crates/flui-widgets/src/text/selection_area/mod.rs
+/// The text an inline child stands in, and the child's ordinal among that text's measured
+/// placeholders.
+#[derive(Clone, PartialEq)]
+struct InlineHost { text: SemanticsAnchor, ordinal: PlaceholderOrdinal }
+
+pub(super) struct ScopeData {
+    registry: Option<Rc<SelectionRegistry>>,
+    color: Color,
+    /// Set by a `Text` around each inline child it mounts.
+    host: Option<InlineHost>,
+}
+```
+
+- **Who names the host.** A `Text` that belongs to an area wraps each inline child it mounts
+  (the `children` hook, §8) in the area's scope (`SelectionScope`, `mod.rs:1247`, `ScopeData`,
+  `:1254`) with itself and the child's ordinal as the host. A `Text` anywhere below reads the
+  host where it reads the registry, in `follow`, and its entry keeps it
+  (`SelectableEntry`, `:1208`). The scope notifies when the host or the ordinal changes
+  (`update_should_notify`, `:1294`), and `follow` runs again from `did_change_dependencies`
+  (`text.rs:436`), so a chip inserted before another moves the ordinal in the entries in the
+  build that inserts it. A text under `SelectionContainer::disabled` joins nothing, in a chip
+  as elsewhere. A `RichText` joins no area (`mod.rs:13`) and names no host: a `Text` in one of
+  its chips is a text of the area's own, as on `main`.
+- **Where it stands.** The area keeps, beside the text an entry shares with its paragraph
+  (`:1211`), the byte of each placeholder's character and the ordinal of each measured one
+  (`placeholder_offsets`, §2), set in the one call that sets the text
+  (`SelectionMembership::set_text`, `membership.rs:73`, from `text.rs:351`). A nested text
+  stands in the character of its host's placeholder: after the position before that
+  character and before the position after it. With the chip's character at byte `k` of P and
+  N the chip's text, `P:k < N:0 ≤ N:len < P:k+3`. Two texts under one placeholder keep the
+  order `main` gives two texts.
+- **One order.** `reading_order` (`mod.rs:986`) orders the texts that have no host as on
+  `main` and lists each nested text after its host, by ordinal; a nested text whose host is
+  not presented is not presented. `Ordered` (`input.rs:125`) carries the host's place in the
+  order and the placeholder's byte. One function compares two positions by that rule, and
+  the two places that each compare `(rank, byte)` today call it: `covered` (`mod.rs:860`) and
+  `compare` (`input.rs:474`). With semantics on, the order is still the publication's:
+  `texts_beneath` looks below a text for the texts nested in it, where it stops today
+  (`tree.rs:797`), so `document_texts`
+  (`crates/flui-semantics/src/owner.rs:1202`) lists a nested text after its host, and a text
+  the publication leaves out stays out. The node of a nested text is among its host's
+  regions (above), so the publication's order and the area's are one.
+- **`covered`** gives each presented text its part between the two ends in that order. An end
+  inside a text nested in T counts, for T, as the edge of that placeholder away from the
+  selection: after the character for the earlier end, before it for the later one. A
+  selection from P to Q, or between two bytes of P on either side of the chip, so covers the
+  chip's text whole.
+- **The highlight.** P's part covers the placeholder, and P paints that highlight over the
+  chip (§5). A nested text whose placeholder its host's part covers is given no part to
+  paint, so the chip is tinted once. A nested text that holds an end paints its own part,
+  and its host's part stops at the placeholder.
+- **`joined`** writes the parts in that order: a line break between two texts that have no
+  host, a nested text's part at its placeholder with nothing before or after it, one space
+  between two texts under one placeholder, and no placeholder's character. P to Q copies
+  "Hello, Ada, look", a line break and Q's text.
+- **`position_at`** ranks by distance, then by depth: of two texts at the same distance the
+  one nested deeper answers. A pointer over the chip's text hits that text, and a pointer over
+  the chip's padding hits P beside the placeholder.
+- **The keys.** A step by character or by word (`input.rs:744` to `:763`) takes the next
+  unit in that order: from the position before a placeholder into the first text nested
+  there, from a nested text's end to its host after the placeholder, and over a placeholder
+  that holds no text as one character. Crossing between two texts with no host is the step
+  of `main` (`:745`, `:756`). Home, End and the line steps (`line_edge`, `:796`, `line_step`,
+  `:818`) read the lines of the text with no host: a moving end in a nested text is taken
+  from its placeholder there.
+- **A text that leaves.** A nested text that leaves while it holds an end hands the end on
+  as any text does (`keep_what_remains`, `mod.rs:778`): to the edge of what stays
+  highlighted, which is its host's part beside the placeholder. A host that leaves takes
+  its nested texts with it.
+
+**Against Flutter 3.50.4.** Flutter cuts a paragraph's text into one selectable fragment for
+each stretch between two placeholder characters (`_getSelectableFragments`,
+`rendering/paragraph.dart:509`), each with a selection of its own, and gives each `Text` a
+container that holds its fragments and the selectables nested in its widgets
+(`_SelectableTextContainerDelegate`, `widgets/text.dart:1005`). The container finds their
+order by comparing their rectangles on screen within three pixels (`_compareScreenOrder`,
+`:1242`, the threshold at `:1003`), finds a nested text under the pointer in a first pass over
+the nested boxes (`:1028`), and its copy joins every selectable with nothing, two paragraphs
+included (`widgets/selectable_region.dart:2840`, the write at `:2850`). FLUI keeps a
+paragraph one text with one selected range and a selection two ends, so there are no
+fragments to keep in step with the spans. A nested text's place is its ordinal, which the
+span tree states, where Flutter reads it back from geometry: a chip that a baseline moves by
+more than the threshold, or one on a wrapped line of right-to-left text, has its place
+here by construction. And the copy has a line break between two paragraphs and none inside
+one.
 
 In a field the positions are the value's:
 
@@ -1466,12 +1572,14 @@ value with placeholders shows them, in every catalog that wraps the field.
 | State | Its one owner | Every copy on `main` | What each copy becomes |
 |---|---|---|---|
 | The span tree | The widget that authored it (`RichText.text`, `rich_text.rs:45`; `Text`'s content, `text.rs:79`), which hands the paragraph's painter the same `Arc` (`TextPainter.text`, `crates/flui-painting/src/text_painter.rs:92`) | The flattened text and merged styles of one measurement (`ResolvedText.spans`, `measure.rs:348`); the shaped text and span records (`Shaping`, `shape_cache.rs:148`); the kept text's key (`TextKey`, `:415`); the paragraph's link and cursor runs and its plain text (`paragraph.rs:79`); the editable's plain text (`editable.rs:613`); the text a selection area shares with a paragraph (`selection_area/mod.rs:1211`) | Each stays written by the one path that writes it today, `set_text` or the measurement walk, and that walk now also yields the placeholders. None is written by a second path |
-| The placeholder list | The span tree: the list is derived by the flattening walk for each measurement. In a field, the value (below), whose offsets the editable is handed with its text | None: a placeholder is the root or absent, and its size is a field of the span | `ParagraphSpec.inline_boxes`, the two parts of the cache's key made from it (§3), and Parley's own list in the layout, each made from the walk's result in one measurement; the offsets a selection area keeps beside each text (§6), read from the same span in the call that reads the text; in a long text, the offsets `set_text` takes with the text, in the one call |
+| The placeholder list | The span tree: the list is derived by the flattening walk for each measurement. In a field, the value (below), whose offsets the editable is handed with its text | None: a placeholder is the root or absent, and its size is a field of the span | `ParagraphSpec.inline_boxes`, the two parts of the cache's key made from it (§3), and Parley's own list in the layout, each made from the walk's result in one measurement; the offsets and ordinals a selection area keeps beside each text (§6), read from the same span in the call that reads the text; in a long text, the offsets `set_text` takes with the text, in the one call |
 | The child list | The element of `Text`, of `RichText` or of the field's view, which reconciles the children | None: both objects are leaves | `InlineContent`'s children, built with the span (§8) or from the value (§11); the render children, in ordinal order |
 | A child's box | The child's layout | None | One `PlaceholderDimensions`, read from the child in each layout and passed to the measurement. The committed set is Parley's own list in the layout (§4), compared at the next layout; neither the painter nor the render object keeps a second one. The painter's copy for questions holds the boxes of the last question, in its own layout |
 | Where the layout put the children | The committed layout, read through the kept line's view | None | The rectangles, built at the first read and dropped where the layout's lines move (§4); a child's parent data, written by the pass that reads them |
 | What a layout showed of the children | The layout pass: the dropped `Laid` of ADR-0521 §3, or `InlineParts`, written by `perform_layout` alone (§5) | None | Paint, hit testing and the semantics visit read that one answer |
 | The regions among the children | The paragraph's layout: `semantics_regions` derives them in each semantics pass (`paragraph.rs:1183`) | The two lists the walk reads (`semantics.rs:958`, `:1084`) | A third list read by the same walk in the same pass (§6); nothing keeps it between passes |
+| Which text an inline child's texts stand in, and at which ordinal | The `Text` that mounts the child: the scope it wraps the child in (§6) | None: a nested text is a text of the area's own | The `InlineHost` each nested entry keeps, read from the scope in `follow` and read again when the scope notifies, in the build that moves an ordinal |
+| The order of an area's texts and of two positions in them | Derived at each read by `reading_order` (`selection_area/mod.rs:986`) | The rule `(rank, byte)`, written twice (`mod.rs:860`, `input.rs:474`) | One function, which `covered` and `compare` call (§6) |
 | The editing value | `ControllerInner` | The shared handle's other holders: `SessionWrite.text` (`controller.rs:199`), the history's text and its steps' stretches (`edit_history.rs:36`, `:23`), `Doc.text` in a session's working copy and its `original` (`text_store.rs:112`, `:599`, `:596`), the last reported document (`:226`), a publication's snapshot (`:123`), the change owed to `on_changed` (`:791`), the field view's text (`field_view.rs:32`); the `String` `text()` returns (`controller.rs:467`) and the one `selected_text()` returns (`:542`); the semantics value (`field_view.rs:234`); the masked text (`obscuring.rs:55`); the editable's plain text (`editable.rs:613`); the composition's origin (`controller.rs:242`, `text_store.rs:118`, `composition_ledger.rs:76`); the platform's own document, which on the web is an element's value the host mirrors (`text/web.rs:363`) | The handle's holders hold the value, the text and each placeholder's id and content, shared and copied on a write (§10); a step's stretches hold their placeholders, ids and contents. `text()`, the semantics value, the masked text and the editable's plain text are text for display, derived in each build from the snapshot of §11, with one U+FFFC for each placeholder; `selected_text()` leaves those characters out. The origins stay text and are never read for identity. The platform's document holds the characters, U+FFFC included, and no write changes what it sent (§9) |
 | The input session's mirror | `EditableTextStore.reported` (`text_store.rs:226`) | The working copy and the snapshot above | `Doc` holds the value. The comparison that decides a write-back (`:604`) sees a change of ids as a change, the one that tells the platform (`:511`) compares text, and the mirror takes the new document in both (§10) |
 | What a session wrote, by place | The session of one lock: `Replaced`, written by `Doc::replace` alone (§10) | None: each write is applied to the text and forgotten | Read once, when the lock is released, to make the replaces of the original value; dropped with the session, also one whose generation is stale |
@@ -1501,16 +1609,19 @@ ADR-0416 §1 stands: a paragraph is still one Parley layout, which now holds box
 and ADR-0533 stand: a box is a unit of a cut by the rule a cluster is, and a text with a box
 is no label by the test a label has. ADR-0478 §4 stands: the regions among the children are
 the node's own. ADR-0521 stands, and §5 says what each of its forms holds. ADR-0090's
-`TextStoreEdit` keeps its methods and errors. ADR-0214, ADR-0282 and ADR-0487 stand: a
-placeholder's character is a run under their rules. ADR-0183 stands: a placeholder's span is
-sized as any span. ADR-0412 stands: §8 says what a text with children compares.
+`TextStoreEdit` keeps its methods and errors, and a lock is still written back once
+(ADR-0142). ADR-0214, ADR-0282 and ADR-0487 stand: a placeholder's character is a run under
+their rules, and a text nested in a text is one more text of its document, selected by two
+ends as any other. ADR-0183 stands: a placeholder's span is sized as any span. ADR-0412
+stands: §8 says what a text with children compares, and §9 what a field compares of a
+content. ADR-0287 and ADR-0323 are followed as they stand (§9, §12).
 
 **The bullets the accepting change adds to `docs/gaps.md`,** each removed by the change named:
 
 | Bullet | Removed by |
 |---|---|
 | ADR-0452 §1 to §4 and the boundary rule of §9: the span types, the ordinal, the inline box in the shaper and in both painters, the tailoring | the painting change |
-| ADR-0452 §5 to §8 for a paragraph: inline children of `RenderParagraph`, `SemanticsRegions::among_children`, `InlineContent` | the paragraph change |
+| ADR-0452 §5 to §8 for a paragraph: inline children of `RenderParagraph`, `SemanticsRegions::among_children`, a text nested in a paragraph under a `SelectionArea`, `InlineContent` | the paragraph change |
 | ADR-0452 §5 for the editable, the field's part of §6, and §9 to §11: `EditingText` and the content of a placeholder, its holders, the history's placeholders, one replace for the writes of a lock that touch, the field built from the value | the field change |
 
 **The spec lines the accepting change edits,** under
@@ -1554,6 +1665,7 @@ sized as any span. ADR-0412 stands: §8 says what a text with children compares.
 | `crates/flui-objects/src/text/paragraph.rs:19` and `:1208` | inline children are out of scope; the label covers "the plain-text case" | the paragraph change |
 | `crates/flui-objects/ARCHITECTURE.md`, "Spoken span labels preserve rendered text and child content" (`:132`) | the label retains a span's children; nothing on a placeholder | the paragraph change, with a "Mapping decisions" entry for what §5 shows |
 | `crates/flui-widgets/src/text/rich_text.rs:1` | `RichText` lays out a tree of spans | the paragraph change |
+| `crates/flui-widgets/src/text/selection_area/mod.rs:1`, `:71` and `:122`, and `crates/flui-semantics/src/tree.rs:775` | each text beneath an area is a text of its own, the texts a selection spans are joined by a line break and every text between the two ends is selected whole; a document's texts are not looked for below a text | the paragraph change: a text nested in a paragraph (§6) |
 | `crates/flui-view/src/view/stateful_render.rs:129` | a render view with state builds the render object's child | the paragraph change: or its children |
 | `docs/agents/views.md`, "Current forms" | no row for a widget inside text | the paragraph change adds one: `InlineContentBuilder::widget`, not a measured placeholder paired with children by hand; the field change adds `insert_placeholder` with the content the chip stands for and `segments`, not a scan of a value for U+FFFC or a table of the application's keyed by `PlaceholderId` |
 | `crates/flui-objects/ARCHITECTURE.md`, the links of a paragraph (`:177` to `:180`) | a link whose children all set their own covers no text and is no link (`TextSpan::link_covers_text`); a textless span's label is bounded by the paragraph | the painting change renames the test (§1), and the paragraph change adds the link that holds only a placeholder, whose region is its box (§8) |
@@ -1571,7 +1683,9 @@ sized as any span. ADR-0412 stands: §8 says what a text with children compares.
 - **The paragraph change** builds §5 to §8 for `RenderParagraph`, `Text` and `RichText`: the
   children and what the layout shows of them in the form the text family then has,
   `SemanticsRegions::among_children` in `flui-semantics` with its walk in `flui-rendering`,
-  the `children` hook in `flui-view`, the selection area's copy, and the gallery story.
+  the `children` hook in `flui-view`, the selection area's order, copy and hit for a text nested
+  in a paragraph with the texts `flui-semantics` lists beneath a document (§6), and the gallery
+  story.
 - **The field change** builds §5 for `RenderEditable`, §9 to §11, the field's part of §6 and
   the store's one replace for the writes of a lock that touch (§10), with the gallery story
   and the `coverage.toml` rows. It owes runs on each host as rows of
@@ -1593,6 +1707,8 @@ Each change carries its `changelog.d` fragment (§8).
   an ellipsis cuts too, and in a long field lays out one block.
 - Good, because the shaper, not a second pass of FLUI's, places a box under bidirectional
   reordering and justification.
+- Good, because text inside a chip is selected, highlighted and copied in its sentence, by the
+  ordinal its span tree states and not by where it happens to be drawn.
 - Good, because a mark beside a chip stays on the chip's line by the rule that keeps it beside
   a word, from the segmenter every other boundary comes from.
 - Good, because a paragraph reads by regions by what its spans hold and not by what a layout
@@ -1621,6 +1737,9 @@ Each change carries its `changelog.d` fragment (§8).
 - Bad, because an intrinsic width of a paragraph with children copies the shaping the first
   time it is asked with other boxes than the layout's, where a paragraph of text reads both
   widths from its layout.
+- Bad, because a selection area's order of texts is a tree where it was a list: `covered`,
+  `joined`, `position_at` and the key steps each learn the nested case, and a `Text` under an
+  area mounts one scope for each inline child.
 - Bad, because a child inserted into a paragraph that reads by regions renumbers the text
   stretches after it, so their nodes are new ones, as after an inserted link.
 - Bad, because a link that holds only a widget is named by a label its author has to give: one
@@ -1765,7 +1884,24 @@ Each change carries its `changelog.d` fragment (§8).
   `a_selectable_paragraph_hosts_a_placeholders_run_in_a_region`,
   `a_selection_crosses_an_inline_widget_as_one_position`,
   `text_copied_across_an_inline_widget_leaves_it_out` (a placeholder left out, a U+FFFC of a
-  span's own text copied), `a_chip_in_a_field_is_a_node_under_the_fields_node` and
+  span's own text copied),
+  `a_text_in_a_chip_is_selected_inside_its_paragraph` (a chip that holds a `Text`, both ends
+  in the paragraph on either side of it: the chip's text is covered, the chip is tinted once
+  and the copy is the sentence with the name in its place and no line break; an end inside
+  the chip's text, where that text paints its own part and the paragraph's stops at the
+  placeholder),
+  `a_text_in_a_chip_is_copied_in_its_place_across_two_paragraphs` (the selection runs from
+  the first paragraph into the second: one line break, between the paragraphs; the same with
+  semantics on and off),
+  `a_pointer_over_a_chips_text_hits_that_text` (and over the chip's padding, the paragraph),
+  `the_keys_step_through_a_text_in_a_chip` (by character and by word, in both directions;
+  a chip with no text as one character),
+  `a_chip_inserted_before_another_moves_its_texts_place` (the order follows the ordinal in
+  the build that inserts it),
+  `two_texts_in_one_chip_are_copied_with_a_space`,
+  `a_text_in_a_chip_of_a_rich_text_is_a_text_of_its_own`; in `flui-semantics`' tests,
+  `a_document_lists_a_text_nested_in_a_text_after_it`; and
+  `a_chip_in_a_field_is_a_node_under_the_fields_node` and
   `a_value_set_by_assistive_technology_removes_only_the_chips_it_leaves_out` (the old value
   less a word keeps every id; one chip's character left out removes that chip; no U+FFFC
   removes all; each set is performed) and
@@ -1886,6 +2022,9 @@ Each change carries its `changelog.d` fragment (§8).
 - Bad, because new dimensions build the paragraph again.
 - Bad, because a field's spans come from a method that may return any text (#107432).
 - Bad, because `flui-painting` cannot hold the widget a `WidgetSpan` holds.
+- Bad, because a selectable paragraph is cut into a fragment for each stretch between two
+  placeholders, each with its own selection, and their order with the widgets' texts is read
+  back from rectangles on screen within three pixels (`widgets/text.dart:1242`, `:1003`).
 
 ### 3. An id in the span and a map of children
 
@@ -2058,6 +2197,16 @@ Each change carries its `changelog.d` fragment (§8).
   shows nothing for a chip that builder does not know.
 - Bad, because every catalog field passes the builder through, as in option 18.
 
+### 21. A nested text left out of the area, or kept as a text of its own
+
+- Good, because the area's order stays a flat list and `covered`, `joined` and `position_at`
+  stay as they are.
+- Bad, because left out, a mention's name is missing from the message a user copies, and the
+  chip is a hole in the highlight that the paragraph tints anyway (§5).
+- Bad, because kept as a text of its own, the name is copied on a line after its paragraph, a
+  selection inside the paragraph skips it, and a pointer over it answers for the paragraph:
+  the three results of `main` in §6's table.
+
 ## More information
 
 - Parley: `InlineBox` and its rules (`parley-0.14.0/src/inline_box.rs:15`, the baseline at
@@ -2096,6 +2245,8 @@ Each change carries its `changelog.d` fragment (§8).
   placeholder. §3 goes by the API's documentation, and the consequence that names the
   difference from Flutter rests on it. No Flutter issue about the dry layout of an inline
   child was looked for: the dry rule of §5 follows from FLUI's own layout contract.
+  Flutter's selection of a paragraph with widgets was read in the three places §6 cites and
+  not run.
 - Not run: `Middle` through Parley's shift, a box under a justified right-to-left line, a line
   wrapped beside a box under the override of §3 with a font, a box
   as a unit of a start or a middle ellipsis, the content widths read after an edited box, the
