@@ -1,8 +1,13 @@
 ### Added
 
-- **`flui-runtime`**: `UiRuntime::popup_surface`, the surface a popup's page takes pointer input on, in the
-  page's coordinates: the runtime binds it with the frame that commits the page and releases it, ending
-  what it had open, with the frame that commits a tree without it (ADR-0536).
-  `UiRuntime::recorded_surface` finds a surface a recording names, a popup's included.
+- **`flui-interaction`, `flui-runtime`**: `InputSurface::Popup`, the surface on which a popup's page takes
+  pointer input, in the page's coordinates, from the frame that commits the page to the one that commits a
+  tree without it, which ends what it had open (ADR-0536). `GestureBinding::withdraw_popup` ends a popup's
+  input as `withdraw_surface` ends an embedded surface's.
 - **`flui-rendering`**: `PipelineOwner::popup_roots` lists the pages of the popups in the tree.
-- **`flui-testing`**: `HeadlessHost::popup_surface`, for a press on a popup.
+
+### Changed
+
+- **`flui-protocol`, `flui-testing`**: an input recording names the popup a press was on
+  (`RecordedSurface::Popup`, a row's `popup`). The recording format moves to version 7 and refuses version
+  6; the agent protocol moves to 0.83, an addition.

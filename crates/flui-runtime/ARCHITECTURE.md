@@ -666,9 +666,9 @@ root's coordinates. A device a window leave swept is not probed until its next
 motion, and a surface that is rebound or released has no devices left to
 probe: the end of its input exits what they hovered and forgets them
 (`rebinding_or_releasing_a_surface_ends_what_it_had_open`).
-The surfaces of popups follow the acknowledged tree just before that refresh (`follow_popups`): the runtime
-binds one at each popup's page and releases one whose page left the tree (ADR-0536 §6,
-`a_released_popup_surface_takes_no_input`).
+The popups follow the acknowledged tree just before that refresh (`follow_popups`), on the frame path and
+at a later settlement: each shows the page the tree holds for it, and what it had open over a page it lost
+ends as at a rebind (ADR-0536 §6, `a_queued_page_takes_input_once_its_frame_settles`).
 The refresh is told the presentation's hit revision at the time its hit tests read tracks
 (`PipelineOwner::hit_revision`), so after a frame that changed nothing a resting pointer is not
 probed. A surface's binding is not part of that revision, since a rebind or a release already
