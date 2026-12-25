@@ -165,6 +165,10 @@ struct RareParts {
     /// configuration as acting on them (ADR-0392 §3). Rare, so it costs a
     /// node nothing until a fold withholds a subject.
     withheld_subjects: SubjectSet,
+
+    /// Whether a custom action was added here, or to a part merged into this one, without the
+    /// label that would have named it.
+    unlabelled_custom_action: bool,
 }
 
 impl PartialEq for SemanticsConfiguration {
@@ -185,6 +189,7 @@ impl PartialEq for SemanticsConfiguration {
             && self.blocks_previous_siblings == other.blocks_previous_siblings
             && self.declared_collection() == other.declared_collection()
             && self.index_origin == other.index_origin
+            && self.has_unlabelled_custom_action() == other.has_unlabelled_custom_action()
             && self.explicit_child_nodes == other.explicit_child_nodes
             && self.descendant_semantics_merge == other.descendant_semantics_merge
             && actions_are_identical
@@ -221,6 +226,13 @@ impl SemanticsConfiguration {
         &self,
     ) -> Option<(crate::SemanticsCollection, crate::SemanticsCollectionOrigin)> {
         self.rare.as_deref().and_then(|rare| rare.collection)
+    }
+
+    /// Whether a custom action was added without its label, and so is not offered.
+    pub(crate) fn has_unlabelled_custom_action(&self) -> bool {
+        self.rare
+            .as_deref()
+            .is_some_and(|rare| rare.unlabelled_custom_action)
     }
 
     fn rare_mut(&mut self) -> &mut RareParts {
@@ -972,10 +984,12 @@ impl SemanticsConfiguration {
     ///
     /// A custom action is added with its label through
     /// [`Self::add_custom_action`]; a bare `CustomAction` handler names
-    /// nothing to run and is not registered.
+    /// nothing to run and is not registered. The publication of the node reports it
+    /// ([`SemanticsDiagnostic::UnlabelledCustomAction`](crate::SemanticsDiagnostic)).
     pub fn add_action(&mut self, action: SemanticsAction, handler: SemanticsActionHandler) {
         if action == SemanticsAction::CustomAction {
-            tracing::warn!("a custom action needs a label: use add_custom_action");
+            self.rare_mut().unlabelled_custom_action = true;
+            self.mark_annotated();
             return;
         }
         self.actions.insert(action, handler);
@@ -991,6 +1005,7 @@ impl SemanticsConfiguration {
             }
             if let Some(rare) = &mut self.rare {
                 rare.custom_handlers.clear();
+                rare.unlabelled_custom_action = false;
             }
         }
         self.actions.remove(&action);
@@ -1942,6 +1957,9 @@ impl SemanticsConfiguration {
             }
         }
         self.withhold_subjects(other.withheld_subjects());
+        if other.has_unlabelled_custom_action() {
+            self.rare_mut().unlabelled_custom_action = true;
+        }
         // Custom actions append, each with its own handler, so the
         // contributor's ids follow the receiver's. A contributor that blocks
         // user actions contributes none.

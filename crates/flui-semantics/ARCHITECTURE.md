@@ -833,7 +833,10 @@ which nothing is published (`TreeDefect`: a node reached twice, two rooted nodes
 identity). It reports nothing itself: a flush runs inside the pipeline's checkout and the widgets
 binding's lock, and a `tracing` subscriber is user code that may reach either. A read of such a tree
 runs inside the checkout too, so it answers `Malformed` and logs nothing; the publication that met
-the defect has queued it, once for as long as the defect lasts. After each flush the pipeline moves the
+the defect has queued it, once for as long as the defect lasts. An edit the tree refuses while it is
+assembled (`RefusedEdit`: a child with a parent, a link or a removal that meets a cycle) logs nothing
+either: the tree keeps the first until the owner's next report, and a custom action added without its
+label is reported by the publication of its node. After each flush the pipeline moves the
 queue onto itself, so disabling semantics or replacing the owner does not drop it. Every frame
 driver reports it once its locks are released (`PipelineCell::report_semantics_diagnostics`: the
 runtime's frame, a failed one included, once layout availability reflects it;

@@ -1,6 +1,6 @@
-//! What is wrong with a semantics tree is queued by its publication and answered by a read, and
-//! neither logs it: both run with the pipeline borrowed, and a `tracing` subscriber is code FLUI
-//! does not own.
+//! What is wrong with a semantics tree is kept by the edit that is refused or queued by the
+//! publication that finds it, and answered by a read; none of them logs it: all run with the pipeline
+//! borrowed, and a `tracing` subscriber is code FLUI does not own.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -8,7 +8,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_protocol::tree::ReadQuery;
-use flui_semantics::{SemanticsDiagnostic, SemanticsNode, TreeDefect, TreeUpdate, WireReadError};
+use flui_semantics::{
+    AccessibilityNodeId, RefusedEdit, SemanticsAction, SemanticsActionHandler,
+    SemanticsConfiguration, SemanticsDiagnostic, SemanticsNode, SemanticsTree, TreeDefect,
+    TreeUpdate, WireReadError,
+};
 
 use crate::fixture::{Fixture, placement, render_id};
 
@@ -276,4 +280,124 @@ fn an_identity_repeated_through_a_borrow_is_listed_once() {
         );
     }
     assert!(received.len() > 1, "the change was delivered");
+}
+
+/// A disposed owner holds no tree, so the first tree after it is reported whatever was found before.
+#[test]
+fn a_defect_met_again_after_a_disposal_is_queued_again() {
+    for case in cases() {
+        let mut f = sound();
+        (case.break_it)(&mut f);
+        f.flush();
+        let first = f.owner.take_diagnostics();
+        assert_eq!(first, std::slice::from_ref(&case.finding));
+
+        f.owner.dispose();
+        let mut next = sound();
+        (case.break_it)(&mut next);
+        std::mem::swap(f.owner.tree_mut(), next.owner.tree_mut());
+        f.owner.enable();
+        f.owner.set_callback(Rc::new(|_| {}));
+        f.owner.flush();
+        assert_eq!(f.owner.take_diagnostics(), [case.finding], "{}", case.what);
+    }
+}
+
+/// An edit the tree refuses is handed on by the owner's next report, once and before a later one,
+/// and raises no event.
+#[test]
+fn a_refused_edit_is_reported_with_the_diagnostics_and_never_logged() {
+    let refusals: [fn(&mut Fixture) -> RefusedEdit; 5] = [
+        |f| {
+            let (child, tree) = (f.id_of(4), f.owner.tree_mut());
+            let parent = tree.insert_over(SemanticsNode::new(), &[child]);
+            RefusedEdit::ChildLeftOut { parent, child }
+        },
+        |f| {
+            let (parent, child) = (f.id_of(4), f.id_of(5));
+            let tree = f.owner.tree_mut();
+            assert!(
+                tree.replace_over(parent, SemanticsNode::new(), &[child])
+                    .is_some()
+            );
+            RefusedEdit::ChildLeftOut { parent, child }
+        },
+        |f| {
+            let node = f.id_of(4);
+            f.owner.add_child(node, node);
+            RefusedEdit::CyclicLink {
+                parent: node,
+                child: node,
+            }
+        },
+        |f| {
+            let (parent, child) = (f.id_of(4), f.id_of(1));
+            f.owner.add_child(parent, child);
+            RefusedEdit::CyclicLink { parent, child }
+        },
+        |f| {
+            let (node, below) = (f.id_of(2), f.id_of(4));
+            let tree = f.owner.tree_mut();
+            tree.get_mut(below).expect("a live node").add_child(node);
+            assert!(tree.remove(node).is_none());
+            RefusedEdit::RemovedCycle { node }
+        },
+    ];
+    for refusal in refusals {
+        let mut f = sound();
+        let (events, edit) = events_of(|| {
+            let edit = refusal(&mut f);
+            // A second refusal follows from the first and is not kept.
+            let root = f.id_of(1);
+            f.owner.add_child(root, root);
+            edit
+        });
+        assert_eq!(events, 0, "an edit logs nothing: {edit}");
+        let refused = [SemanticsDiagnostic::RefusedEdit(edit)];
+        assert_eq!(f.owner.take_diagnostics(), refused);
+        assert_eq!(f.owner.take_diagnostics(), [], "taken once: {edit}");
+    }
+    assert_eq!(SemanticsTree::new().take_refused_edit(), None);
+}
+
+/// A custom action added without its label is not offered, and the publication of the node that
+/// declares it, or of the one it was merged into, says so.
+#[test]
+fn a_custom_action_without_a_label_is_reported_by_its_nodes_publication() {
+    let bare = |config: &mut SemanticsConfiguration| {
+        config.add_action(
+            SemanticsAction::CustomAction,
+            SemanticsActionHandler::new(|_| {}),
+        );
+    };
+    let merged = |config: &mut SemanticsConfiguration| {
+        let mut part = SemanticsConfiguration::new();
+        bare(&mut part);
+        config.absorb(&part);
+    };
+    let declare: [&dyn Fn(&mut SemanticsConfiguration); 2] = [&bare, &merged];
+    for declare in declare {
+        let mut f = sound();
+        let (events, ()) = events_of(|| {
+            f.add(Some(2), 6, (60.0, 0.0, 50.0, 20.0), |c| declare(c));
+            f.owner.flush();
+        });
+        assert_eq!(
+            events, 0,
+            "neither the declaration nor the publication logs"
+        );
+        let node = AccessibilityNodeId::from(render_id(6, 5));
+        let finding = SemanticsDiagnostic::UnlabelledCustomAction { node };
+        assert_eq!(f.owner.take_diagnostics(), [finding]);
+
+        let id = f.id_of(6);
+        let declared = f.owner.tree_mut().get_mut(id).expect("a live node");
+        assert!(!declared.config().has_action(SemanticsAction::CustomAction));
+        assert_ne!(*declared.config(), SemanticsConfiguration::new());
+        declared
+            .config_mut()
+            .remove_action(SemanticsAction::CustomAction);
+        f.flush();
+        assert_eq!(f.owner.take_diagnostics(), [], "it was taken back");
+    }
 }

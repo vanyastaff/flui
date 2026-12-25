@@ -119,7 +119,7 @@ pub use text_content::{
     MAX_RUN_CHARACTERS, TextContent, TextRun, TextRunError, TextRunParts, TextRunPosition,
     TextRunSelection,
 };
-pub use tree::SemanticsTree;
+pub use tree::{RefusedEdit, SemanticsTree};
 
 // `SemanticsUpdateCallback` names `TreeUpdate` in its signature, so a consumer
 // implementing that callback must be able to name it without adding accesskit

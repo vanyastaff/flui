@@ -418,6 +418,13 @@ pub enum SemanticsDiagnostic {
     /// More than one published node claims focus: the root is published as
     /// focused.
     AmbiguousFocus,
+    /// A custom action was added without its label, and so is not offered.
+    UnlabelledCustomAction {
+        /// The node that declares it.
+        node: AccessibilityNodeId,
+    },
+    /// The tree refused an edit of its assembly, and holds what it held without it.
+    RefusedEdit(crate::RefusedEdit),
 }
 
 /// What makes a rooted semantics tree one AccessKit cannot take, a defect of its
@@ -502,22 +509,34 @@ pub fn report_diagnostic(diagnostic: &SemanticsDiagnostic) {
         SemanticsDiagnostic::MalformedTree(defect) => {
             tracing::error!("BUG: the semantics tree is not published: {defect}");
         }
+        SemanticsDiagnostic::RefusedEdit(edit) => {
+            tracing::error!("BUG: the semantics tree refused an edit: {edit}");
+        }
+        SemanticsDiagnostic::UnlabelledCustomAction { node } => tracing::warn!(
+            ?node,
+            "a custom action without a label is not offered: use add_custom_action"
+        ),
         SemanticsDiagnostic::AmbiguousFocus => {
             tracing::warn!("semantics tree has more than one focused node; publishing the root");
         }
     }
 }
 
-/// What a publication reports about `node`: its inapplicable attributes, and
-/// text runs withheld for want of identities.
+/// What a publication reports about `node`: its inapplicable attributes, text runs withheld for
+/// want of identities, and a custom action without a label.
 fn findings_of(node: &SemanticsNode) -> impl Iterator<Item = SemanticsDiagnostic> + '_ {
     let withheld = node
         .accessibility_id()
         .filter(|_| crate::accesskit_translation::withholds_text(node.config().attributes()))
         .map(|node| SemanticsDiagnostic::TextRunsWithheld(TextRunsWithheld { node }));
+    let unlabelled = node
+        .accessibility_id()
+        .filter(|_| node.config().has_unlabelled_custom_action())
+        .map(|node| SemanticsDiagnostic::UnlabelledCustomAction { node });
     inapplicable_of(node)
         .map(SemanticsDiagnostic::InapplicableAttribute)
         .chain(withheld)
+        .chain(unlabelled)
 }
 
 /// The inapplicable attributes `node` declares, when it is published.
@@ -1669,6 +1688,7 @@ impl SemanticsOwner {
         self.agent_tree.replace();
         self.full_publish_pending = false;
         self.focus_claimants.clear();
+        self.tree_finding = None;
     }
 
     // ========== Tree Operations ==========
@@ -2712,7 +2732,9 @@ impl SemanticsOwner {
     /// lock held.
     #[must_use]
     pub fn take_diagnostics(&mut self) -> Vec<SemanticsDiagnostic> {
-        self.diagnostics.drain(..).collect()
+        let refused = self.tree.take_refused_edit();
+        let refused = refused.map(SemanticsDiagnostic::RefusedEdit);
+        self.diagnostics.drain(..).chain(refused).collect()
     }
 
     /// Forces the next flush to publish a self-contained full update, even
