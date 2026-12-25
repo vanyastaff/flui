@@ -10,6 +10,7 @@
 //! shell too, and delivers its value. A run that is the whole stack keeps its
 //! last page. A scope on the shell is asked only for the last entry. An entry
 //! no `Outlet` placed goes alone.
+//! A swipe takes one entry wherever it starts.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -63,6 +64,8 @@ struct Seen {
     asked: Cell<u32>,
     /// Whether the shell mounts its `Outlet`.
     no_outlet: Cell<bool>,
+    /// Whether the `Outlet` has transitions of its own.
+    own_transitions: Cell<bool>,
 }
 
 impl Seen {
@@ -131,21 +134,22 @@ fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
         let mut children = vec![bar.boxed()];
         if !pages.no_outlet.get() {
             let seen = Rc::clone(&pages);
-            children.push(
-                Expanded::new(Outlet::new(
-                    move |pane: &PaneRoute, _ctx: &dyn BuildContext| {
-                        Bar {
-                            seen: Rc::clone(&seen),
-                            page: match pane {
-                                PaneRoute::Index => |seen| &seen.index,
-                                PaneRoute::Privacy => |seen| &seen.privacy,
-                            },
-                        }
-                        .boxed()
+            let outlet = Outlet::new(move |pane: &PaneRoute, _ctx: &dyn BuildContext| {
+                Bar {
+                    seen: Rc::clone(&seen),
+                    page: match pane {
+                        PaneRoute::Index => |seen| &seen.index,
+                        PaneRoute::Privacy => |seen| &seen.privacy,
                     },
-                ))
-                .boxed(),
-            );
+                }
+                .boxed()
+            });
+            let outlet = if pages.own_transitions.get() {
+                outlet.transitions(|_ctx, _animation, _secondary, child| child)
+            } else {
+                outlet
+            };
+            children.push(Expanded::new(outlet).boxed());
         }
         let asked = Rc::clone(&pages);
         PopScope::new(Column::new(children))
@@ -285,38 +289,44 @@ fn an_entry_no_outlet_placed_goes_back_alone() {
 }
 
 #[test]
-fn a_swipe_on_the_shell_waits_for_the_runs_last_entry() {
-    let seen = Rc::new(Seen::default());
-    // The `Outlet` has transitions of its own, which take no swipe, so the
-    // ambient ones make the shell's page the only one that does.
-    let app = PageTransitions::new(router(vec![AppRoute::Home, index(), privacy()], &seen))
-        .page(Rc::new(ParallaxPageTransition::new()));
-    let mut t = Tester::mount(app);
-    let settle = |t: &mut Tester| {
-        for _ in 0..20 {
-            t.pump_for(FRAME);
-        }
-    };
-    settle(&mut t);
-    let swipe = || {
-        let from = LogicalPoint::new(4.0, 200.0);
-        let to = LogicalPoint::new(700.0, 200.0);
-        Gesture::new()
+fn a_swipe_takes_one_entry_wherever_it_starts() {
+    // Under the ambient transitions a pane takes the swipe over it; an
+    // `Outlet` with transitions of its own takes none, and the swipe reaches
+    // the shell, which waits for the run's last entry.
+    for (own, after_first) in [
+        (false, vec![AppRoute::Home, index()]),
+        (true, vec![AppRoute::Home, index(), privacy()]),
+    ] {
+        let seen = Rc::new(Seen::default());
+        seen.own_transitions.set(own);
+        let app = PageTransitions::new(router(vec![AppRoute::Home, index(), privacy()], &seen))
+            .page(Rc::new(ParallaxPageTransition::new()));
+        let mut t = Tester::mount(app);
+        let settle = |t: &mut Tester| {
+            for _ in 0..20 {
+                t.pump_for(FRAME);
+            }
+        };
+        settle(&mut t);
+        let shell = page(&seen.shell);
+        let swipe = Gesture::new()
             .pointer(
-                Pointer::touch(from)
+                Pointer::touch(LogicalPoint::new(4.0, 200.0))
                     .down()
-                    .move_to(to, Duration::from_millis(200))
+                    .move_to(LogicalPoint::new(700.0, 200.0), Duration::from_millis(200))
                     .up(),
             )
-            .build()
-    };
-    t.perform(&swipe());
-    settle(&mut t);
-    let stack = [AppRoute::Home, index(), privacy()];
-    assert_eq!(seen.stack(), stack, "the shell shows two entries");
-    assert_eq!(page(&seen.privacy).pop(), Ok(true));
-    settle(&mut t);
-    t.perform(&swipe());
-    settle(&mut t);
-    assert_eq!(seen.stack(), [AppRoute::Home], "it shows one, and goes");
+            .build();
+        t.perform(&swipe);
+        settle(&mut t);
+        assert_eq!(seen.stack(), after_first, "own transitions: {own}");
+        assert!(shell.is_current(), "own transitions: {own}");
+        if own {
+            assert_eq!(page(&seen.privacy).pop(), Ok(true));
+            settle(&mut t);
+        }
+        t.perform(&swipe);
+        settle(&mut t);
+        assert_eq!(seen.stack(), [AppRoute::Home], "own transitions: {own}");
+    }
 }
