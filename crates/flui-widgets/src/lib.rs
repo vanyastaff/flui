@@ -166,12 +166,12 @@ pub use localization::{
 
 pub use animated::{
     Animated, AnimatedAlign, AnimatedAlignState, AnimatedBackdropBlur, AnimatedBackdropBlurState,
-    AnimatedBlur, AnimatedBlurState, AnimatedContainer, AnimatedContainerState, AnimatedLerp,
-    AnimatedLerpState, AnimatedOpacity, AnimatedOpacityState, AnimatedPadding,
-    AnimatedPaddingState, AnimatedPositioned, AnimatedPositionedState, AnimatedRotation,
-    AnimatedRotationState, AnimatedScale, AnimatedScaleState, AnimatedSize, AnimatedSizeState,
-    AnimatedSlide, AnimatedSlideState, AnimatedState, MotionBuilder, RotationPath, TickerMode,
-    TickerModeState,
+    AnimatedBlur, AnimatedBlurState, AnimatedClip, AnimatedClipRRect, AnimatedClipRSuperellipse,
+    AnimatedClipState, AnimatedContainer, AnimatedContainerState, AnimatedLerp, AnimatedLerpState,
+    AnimatedOpacity, AnimatedOpacityState, AnimatedPadding, AnimatedPaddingState,
+    AnimatedPositioned, AnimatedPositionedState, AnimatedRotation, AnimatedRotationState,
+    AnimatedScale, AnimatedScaleState, AnimatedSize, AnimatedSizeState, AnimatedSlide,
+    AnimatedSlideState, AnimatedState, MotionBuilder, RotationPath, TickerMode, TickerModeState,
 };
 // `FutureBuilder`/`StreamBuilder` and their snapshot vocabulary are defined in
 // `flui-view` beside their element state; the catalog is their path.

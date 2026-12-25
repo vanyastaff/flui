@@ -31,6 +31,7 @@
 //! | `RenderAnimatedOpacity` | `harness_animated_opacity_*` | yes | yes | yes | yes | tick dirty-marking |
 //! | `RenderAnimatedBackdropBlur` | `harness_animated_backdrop_blur_*` | yes | yes | yes | yes | tick dirty-marking, track, group |
 //! | `RenderAnimatedBlur` | `harness_animated_blur_*` | yes | yes | yes | yes | tick dirty-marking, track |
+//! | `RenderAnimatedClip` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track, both shapes |
 //! | `RenderAnimatedTransform` | `harness_animated_transform_*` | yes | yes | yes | yes | tick dirty-marking, cached sample |
 //! | `RenderAnimatedAlign` | `harness_animated_align_*` | yes | yes | — | yes | tick relayout, queries, refused sample |
 //! | `RenderAnimatedInset` | `harness_animated_inset_*` | yes | yes | yes | yes | tick relayout, queries, shown clip |
@@ -4950,6 +4951,123 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
     );
 }
 
+/// Rounded corners follow their animation, or a track in its place until it rests, by updates of
+/// the layer alone; a value that is not finite is not taken, and what the corners cut off is not
+/// hit unless the clip cuts nothing.
+fn harness_animated_clip_states_its_sample_and_its_track() {
+    use flui_foundation::geometry::{RRect, RSuperellipse};
+    use flui_layer::{CubicBezier, CubicBezierTrack, LayerTree, TrackTime};
+    use flui_objects::{AnimatedClipShape, RenderAnimatedClip};
+    use flui_rendering::RenderUpdateImpact as Impact;
+    use flui_rendering::testing::inspect::{clip_rrects_at, clip_superellipses_at};
+
+    fn check<S: AnimatedClipShape>(shown: fn(&LayerTree, TrackTime) -> Vec<S>) {
+        fn change<S: AnimatedClipShape>(
+            run: &mut FrameRun,
+            of: impl Fn(&mut RenderAnimatedClip<S>) -> Impact,
+        ) -> Impact {
+            let id = run.id("clip");
+            let impact = Cell::new(Impact::NONE);
+            update_render_object::<RenderAnimatedClip<S>>(run.owner_mut(), id, |node| {
+                impact.set(of(node));
+                impact.get()
+            });
+            run.pump();
+            impact.get()
+        }
+        let layer = Impact::COMPOSITED_LAYER_UPDATE;
+        let card = |radius| S::rounded(Rect::from_xywh(0.0, 0.0, 40.0, 30.0), radius);
+        let start = TrackTime::from_nanos(2_000_000_000);
+        let whole = Duration::from_millis(100);
+        let controller = AnimationController::builder(whole)
+            .bounds(flui_animation::ValueRange::try_new(-100.0, 100.0).expect("a range"))
+            .build();
+        controller.set_value(10.0).expect("no build is running");
+        let node = RenderAnimatedClip::<S>::new(animation_from(&controller), Clip::AntiAlias);
+        let mut run = RenderTester::mount(
+            box_node(RenderFlex::row()).child(
+                box_node(Mounted::new(RenderRepaintBoundary)).child(
+                    box_node(node)
+                        .label("clip")
+                        .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child")),
+                ),
+            ),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        let shapes = |run: &FrameRun, at| shown(run.layer_tree().expect("a painted frame"), at);
+        let child = run.id("child");
+        assert_eq!(run.box_geometry(run.id("clip")), Size::new(40.0, 30.0));
+        assert_eq!(shapes(&run, start), [card(10.0)]);
+        assert!(!run.hit(1.0, 1.0).contains(&child), "cut off");
+        assert!(run.hit(20.0, 1.0).contains(&child));
+        assert!(!run.hit(41.0, 15.0).contains(&child));
+        for (radius, drawn) in [(-4.0, 0.0), (5.0, 5.0)] {
+            controller.set_value(radius).expect("no build is running");
+            run.pump();
+            assert_eq!(shapes(&run, start), [card(drawn)], "a sample of {radius}");
+        }
+
+        let cut =
+            |behavior| move |node: &mut RenderAnimatedClip<S>| node.set_clip_behavior(behavior);
+        assert_eq!(change(&mut run, cut(Clip::None)), layer | Impact::SEMANTICS);
+        assert!(run.hit(0.0, 0.0).contains(&child), "nothing is cut");
+        assert_eq!(
+            change(&mut run, cut(Clip::HardEdge)),
+            layer | Impact::SEMANTICS
+        );
+        assert_eq!(change(&mut run, cut(Clip::AntiAlias)), layer);
+        assert_eq!(change(&mut run, cut(Clip::AntiAlias)), Impact::NONE);
+
+        let closes = CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, 15.0, 5.0);
+        let closes = Some(closes.expect("a track").into());
+        let state = |track| move |node: &mut RenderAnimatedClip<S>| node.set_track(track);
+        assert_eq!(change(&mut run, state(closes)), layer);
+        let half = start.saturating_add(whole / 2);
+        assert_eq!(
+            shapes(&run, half),
+            [card(10.0)],
+            "the layer carries the track"
+        );
+        assert!(
+            run.hit(1.6, 1.6).contains(&child),
+            "a hit meets the shape at rest"
+        );
+        change(&mut run, cut(Clip::None));
+        assert_eq!(shapes(&run, half), [card(5.0)], "nothing to move");
+        change(&mut run, cut(Clip::AntiAlias));
+        assert_eq!(shapes(&run, half), [card(10.0)], "the same motion");
+        assert_eq!(
+            change::<S>(&mut run, |node| node.track_settled(start)),
+            Impact::NONE
+        );
+        assert_eq!(
+            run.owner_mut().settle_tracks(start.saturating_add(whole)),
+            1
+        );
+        run.pump();
+        assert_eq!(shapes(&run, start), [card(5.0)], "the sample at rest");
+        assert_eq!(
+            change(&mut run, state(closes)),
+            Impact::NONE,
+            "the settled track stated again"
+        );
+
+        let elsewhere = CubicBezierTrack::try_new(CubicBezier::LINEAR, start, whole, 5.0, 12.0);
+        let elsewhere = Some(elsewhere.expect("a track").into());
+        assert_eq!(change(&mut run, state(elsewhere)), layer);
+        assert_eq!(
+            change::<S>(&mut run, |node| node.track_settled(TrackTime::REST)),
+            Impact::NONE,
+            "a track that rests at another radius stays"
+        );
+        assert_eq!(change(&mut run, state(None)), layer);
+        assert_eq!(shapes(&run, TrackTime::REST), [card(5.0)]);
+    }
+    check::<RRect>(clip_rrects_at);
+    check::<RSuperellipse>(clip_superellipses_at);
+}
+
 /// Glass follows its animation, or a track in its place until it rests, through paints of its
 /// boundary; at zero no backdrop is read but in a group, and the group is the one stated last.
 fn harness_animated_backdrop_blur_states_its_sample_and_its_track() {
@@ -5046,6 +5164,20 @@ fn harness_animated_backdrop_blur_states_its_sample_and_its_track() {
         change(&mut run, |node| node.set_track(clears)),
         Impact::NONE,
         "the settled track stated again"
+    );
+
+    let later = start.saturating_add(whole * 2);
+    let frosts = CubicBezierTrack::try_new(CubicBezier::LINEAR, later, whole, 0.0, 8.0);
+    let frosts = Some(frosts.expect("a track").into());
+    assert_eq!(
+        change(&mut run, |node| node.set_track(frosts)),
+        Impact::PAINT
+    );
+    assert_eq!(filters(&run, later.saturating_add(whole)), [blur(8.0)]);
+    assert_eq!(change(&mut run, |node| node.set_track(None)), Impact::PAINT);
+    assert!(
+        filters(&run, later.saturating_add(whole)).is_empty(),
+        "a track taken off leaves the sample"
     );
 
     // A motion that never blurs is no track to wait for the rest of.
@@ -8668,7 +8800,7 @@ fn harness_clip_rsuperellipse_hit_tests_the_drawn_curve() {
         .expect("a painted frame")
         .iter()
         .filter_map(|(_, node)| match node.layer() {
-            flui_layer::Layer::ClipSuperellipse(layer) => Some(*layer.clip_superellipse()),
+            flui_layer::Layer::ClipSuperellipse(layer) => Some(layer.clip_superellipse()),
             _ => None,
         })
         .collect();
@@ -18662,6 +18794,10 @@ fn family_semantics() {
             (
                 "animated_backdrop_blur_states_its_sample_and_its_track",
                 harness_animated_backdrop_blur_states_its_sample_and_its_track,
+            ),
+            (
+                "animated_clip_states_its_sample_and_its_track",
+                harness_animated_clip_states_its_sample_and_its_track,
             ),
             (
                 "animated_opacity_states_its_fade",

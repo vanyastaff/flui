@@ -398,6 +398,10 @@ tracked transform is its matrix at a reference place and a `Sweep` over its whol
 of a translation, the stretch of a scale, the disc of a turn: `src/damage/sweep.rs`), so a bound, a cull or a patch's damage under it holds at every
 tick. An `ImageFilterLayer` or a `BackdropFilterLayer` made of a `BlurTrack` carries it: `filter()` is the strongest blur of the
 motion for the same reason, a blur's reach growing with its deviation, and `filter_at(at)` the one drawn.
+A `ClipRRectLayer` or a `ClipSuperellipseLayer` is made of a shape or of a `CornerTrack` (`LayerClip`), whose box bounds it at
+every time, so a tick damages the four corners that hold the wider radius and not what the clip holds, but where
+the renderer may cut the whole edge otherwise at one of the two radii: under two device pixels, or under an uneven map
+(`corners_damage_their_boxes_alone`).
 `Geometry::at` answers for one time, and `SceneVersion::track_damage` is the difference of two
 ([ADR-0530](../../docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md), `tests/track_damage.rs`).
 `SceneVersion::tracks_settle_at` is the latest settle time of the version's tracks, kept by the

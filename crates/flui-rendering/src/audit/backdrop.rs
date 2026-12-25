@@ -518,7 +518,7 @@ impl Walk<'_> {
             }
             Layer::ClipRRect(clip) => {
                 if clip.is_clipping() {
-                    let region = Region::of_rrect(&scope.transform, clip.clip_rrect());
+                    let region = Region::of_rrect(&scope.transform, &clip.clip_rrect());
                     inner.clip = scope.clip.narrowed(&region, ClipOp::Intersect);
                 }
             }

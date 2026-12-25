@@ -43,7 +43,7 @@ impl ToSurface {
     }
 
     /// From the space `links` lead into.
-    pub(super) fn through(links: &Links<'_>) -> Self {
+    pub(crate) fn through(links: &Links<'_>) -> Self {
         links
             .steps()
             .iter()
@@ -134,6 +134,17 @@ impl ToSurface {
         // A map that leaves the plane no area shows nothing, and one that bounds no distance
         // bounds nothing it maps either (`mapped`).
         self.pixel().map_or(rect, |reach| outset(rect, reach))
+    }
+
+    /// How many device pixels a length of the space spans, where the map spans the same in every
+    /// direction and leaves a right angle one, to a difference no pixel shows; `None` elsewhere.
+    pub(crate) fn even_scale(self) -> Option<f64> {
+        let [xx, xy, yx, yy] = self.plane?;
+        let (along_x, along_y) = (xx.hypot(xy), yx.hypot(yy));
+        let widest = along_x.max(along_y);
+        let even = (along_x - along_y).abs() <= LEAN * widest
+            && (xx * yx + xy * yy).abs() <= LEAN * widest * widest;
+        even.then_some(along_x)
     }
 
     /// Whether an upright rect in the space is one on the surface, to a lean no pixel shows:

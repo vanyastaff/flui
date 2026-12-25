@@ -255,7 +255,7 @@ mod sealed {
 
         fn to_paint_clip(self, behavior: Clip) -> PaintClip {
             PaintClip::RRect {
-                rrect: self,
+                rrect: self.into(),
                 behavior,
             }
         }

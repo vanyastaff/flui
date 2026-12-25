@@ -38,7 +38,7 @@ use std::any::{Any, type_name};
 use std::panic::Location;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::Matrix4;
+use flui_foundation::geometry::{Matrix4, RRect};
 use flui_layer::TrackTime;
 use flui_painting::paint::ImageFilter;
 use flui_protocol::locator::Match;
@@ -222,6 +222,19 @@ where
             .host()
             .and_then(|host| host.sink().layer_tree())
             .map_or_default(|tree| flui_rendering::testing::inspect::backdrop_filters_at(tree, at))
+    }
+
+    /// The shape of every rounded clip layer of the scene the window presented last, depth first, as
+    /// the raster side draws it at [`shown_at`](Self::shown_at): corners on a track are read where
+    /// it stands (ADR-0439 §2). Empty when no scene was presented.
+    #[must_use]
+    pub fn clip_rrects(&self) -> Vec<RRect> {
+        let at = self.shown_at().unwrap_or(TrackTime::REST);
+        self.tester
+            .connection()
+            .host()
+            .and_then(|host| host.sink().layer_tree())
+            .map_or_default(|tree| flui_rendering::testing::inspect::clip_rrects_at(tree, at))
     }
 
     /// The time the raster side samples the scene presented last at the clock's reading now: the

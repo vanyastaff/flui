@@ -178,7 +178,8 @@ impl ClipShape for OvalClip {
     fn cut(&self, size: Size, behavior: Clip) -> PaintClip {
         let bounds = self.0.unwrap_or_else(|| whole_box(size));
         PaintClip::RRect {
-            rrect: RRect::from_rect_elliptical(bounds, bounds.width() * 0.5, bounds.height() * 0.5),
+            rrect: RRect::from_rect_elliptical(bounds, bounds.width() * 0.5, bounds.height() * 0.5)
+                .into(),
             behavior,
         }
     }
@@ -203,7 +204,8 @@ impl ClipShape for RRectClip {
                 self.0.top_right,
                 self.0.bottom_right,
                 self.0.bottom_left,
-            ),
+            )
+            .into(),
             behavior,
         }
     }
@@ -228,7 +230,8 @@ impl ClipShape for RSuperellipseClip {
                 self.0.top_right,
                 self.0.bottom_right,
                 self.0.bottom_left,
-            ),
+            )
+            .into(),
             behavior,
         }
     }

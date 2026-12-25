@@ -43,7 +43,10 @@ impl Inspect for Layer {
             }
             Layer::ClipRRect(layer) => {
                 #[expect(deprecated, reason = "a rounded rectangle has no typed value")]
-                out.value("clip_rrect", Value::Debug(Untyped::new(layer.clip_rrect())));
+                out.value(
+                    "clip_rrect",
+                    Value::Debug(Untyped::new(&layer.clip_rrect())),
+                );
                 out.field("clip_behavior", &layer.clip_behavior());
             }
             Layer::ClipPath(layer) => {
@@ -55,7 +58,7 @@ impl Inspect for Layer {
                 #[expect(deprecated, reason = "a superellipse has no typed value")]
                 out.value(
                     "clip_superellipse",
-                    Value::Debug(Untyped::new(layer.clip_superellipse())),
+                    Value::Debug(Untyped::new(&layer.clip_superellipse())),
                 );
                 out.field("clip_behavior", &layer.clip_behavior());
             }

@@ -251,6 +251,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderAnimatedBlur", || {
         box_node(RenderAnimatedBlur::new(held(2.0))).child(leaf())
     }),
+    ("RenderAnimatedClip", || {
+        box_node(RenderAnimatedClipRRect::new(held(8.0), Clip::AntiAlias)).child(leaf())
+    }),
     ("RenderAnimatedTransform", || {
         box_node(RenderAnimatedTransform::new(TransformMotion::Scale {
             scale: held(1.5),

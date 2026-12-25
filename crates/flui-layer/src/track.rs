@@ -7,6 +7,7 @@
 
 mod bezier;
 mod blur;
+mod corners;
 mod spring;
 mod transform;
 
@@ -17,6 +18,7 @@ use flui_foundation::{FrameStamp, MonotonicClock};
 
 pub use bezier::{CubicBezier, CubicBezierTrack};
 pub use blur::BlurTrack;
+pub use corners::CornerTrack;
 pub use spring::{Spring, SpringTrack};
 pub use transform::TransformTrack;
 pub(crate) use transform::{Moves, scaled_about};

@@ -972,6 +972,10 @@ fn track_damage() {
                 d::a_fade_and_a_clipped_slide_damage_what_they_show,
             ),
             (
+                "corners_damage_their_boxes_alone",
+                d::corners_damage_their_boxes_alone,
+            ),
+            (
                 "a_tick_closes_over_the_backdrops_it_meets",
                 d::a_tick_closes_over_the_backdrops_it_meets,
             ),

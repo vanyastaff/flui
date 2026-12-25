@@ -36,6 +36,7 @@ support = [
     "AnimatedAlignState",
     "AnimatedBackdropBlurState",
     "AnimatedBlurState",
+    "AnimatedClipState",
     "AnimatedBuilderState",
     "AnimatedContainerState",
     "AnimatedCrossFadeState",

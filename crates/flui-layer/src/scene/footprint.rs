@@ -11,14 +11,16 @@ use smallvec::SmallVec;
 
 use super::bounds::BoundsRefit;
 use super::content::{BoundaryContent, Entry, EntryIndex, LinkRole};
-use super::geometry::{ContentLanding, Geometry, Links, Reach, Watch};
+use super::geometry::{
+    ContentLanding, Geometry, Links, Reach, Scope, ToSurface, Watch, map_out_spread,
+};
 use super::id::NodeKey;
 use super::table::TableCost;
 use super::version::{Address, VersionInner};
 use crate::damage::closure::{Closure, Closures, FilterReads, close_over};
 use crate::damage::{DamageRect, DamageRegion, FullReason, Region};
 use crate::layer::Layer;
-use crate::track::TrackTime;
+use crate::track::{CornerTrack, TrackTime};
 
 /// What the damage pass reads of the patch.
 pub(crate) struct PatchFacts<'p> {
@@ -312,6 +314,24 @@ pub(crate) fn track_damage(
                 Layer::BackdropFilter(filter) if filter.filter_at(from) != filter.filter_at(to) => {
                     footprints.add(after.entry_reach(key, entry));
                 }
+                Layer::ClipRRect(clip) if clip.is_clipping() => {
+                    corners_damage(
+                        after,
+                        (key, entry),
+                        clip.track(),
+                        (from, to),
+                        &mut footprints,
+                    );
+                }
+                Layer::ClipSuperellipse(clip) if clip.is_clipping() => {
+                    corners_damage(
+                        after,
+                        (key, entry),
+                        clip.track(),
+                        (from, to),
+                        &mut footprints,
+                    );
+                }
                 _ => {}
             }
         }
@@ -327,6 +347,44 @@ pub(crate) fn track_damage(
         &mut FootprintCost::default(),
         closures,
     )
+}
+
+/// The radius, in device pixels, from which the renderer cuts every corner of a clip by the curve
+/// itself. A smaller one it may draw as a square corner, and the box a little smaller to make up
+/// for what the curve leaves out, or by a mask, which rounds every edge (`ClipSlot::placed` of
+/// `flui-engine`, whose least bend is 1.05).
+const CURVED: f64 = 2.0;
+
+/// Adds what the clip `entry` of `node` shows otherwise where its track has another radius at the
+/// two times. That is its four corners where every one of them is cut by its curve at both, and the
+/// whole clip where one is too small for it, or where a map above it that scales the axes apart or
+/// shears lets the renderer change how it cuts with the radius.
+fn corners_damage(
+    geometry: Geometry<'_>,
+    (node, entry): (NodeKey, EntryIndex),
+    track: Option<&CornerTrack>,
+    (from, to): (TrackTime, TrackTime),
+    footprints: &mut Footprints<'_>,
+) {
+    let Some(track) = track else {
+        return;
+    };
+    let (from, to) = (track.radius_at(from), track.radius_at(to));
+    if from == to {
+        return;
+    }
+    let Some(chain) = geometry.entry_chain(node, entry) else {
+        return;
+    };
+    let scale = ToSurface::through(&chain).even_scale();
+    if !scale.is_some_and(|scale| from.min(to) * scale >= CURVED) {
+        footprints.add(geometry.entry_reach(node, entry));
+        return;
+    }
+    for corner in track.between(from, to) {
+        let corner = Scope::drawn(Reach::Rect(corner));
+        footprints.add(map_out_spread(&chain, corner));
+    }
 }
 
 /// [`SceneVersion::close_damage`](super::SceneVersion::close_damage) over `scratch`.

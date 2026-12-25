@@ -1,5 +1,6 @@
 mod animated_backdrop_blur;
 mod animated_blur;
+mod animated_clip;
 mod animated_decorated_box;
 mod animated_opacity;
 mod animated_transform;
@@ -22,6 +23,7 @@ mod opacity;
 mod paint_anchor;
 mod physical_model;
 mod repaint_boundary;
+mod scalar_motion;
 mod semantics;
 mod shader_mask;
 mod shimmer_mask;
@@ -31,6 +33,9 @@ mod visibility;
 
 pub use animated_backdrop_blur::RenderAnimatedBackdropBlur;
 pub use animated_blur::RenderAnimatedBlur;
+pub use animated_clip::{
+    AnimatedClipShape, RenderAnimatedClip, RenderAnimatedClipRRect, RenderAnimatedClipRSuperellipse,
+};
 pub use animated_decorated_box::RenderAnimatedDecoratedBox;
 pub use animated_opacity::*;
 pub use animated_transform::{RenderAnimatedTransform, TransformMotion, ValueTrack};

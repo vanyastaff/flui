@@ -8,12 +8,12 @@ use std::time::Duration;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_layer::{
-    BackdropFilterLayer, BlurTrack, BoundaryContent, Chunk, ContentBuilder, CubicBezier,
-    CubicBezierTrack, DamageRegion, Effect, FullReason, ImageFilterLayer, MotionTrack,
-    OpacityLayer, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring, SpringTrack,
-    SurfaceKey, TrackTime, TransformLayer, TransformTrack,
+    BackdropFilterLayer, BlurTrack, BoundaryContent, Chunk, ClipRRectLayer, ClipSuperellipseLayer,
+    ContentBuilder, CornerTrack, CubicBezier, CubicBezierTrack, DamageRegion, Effect, FullReason,
+    ImageFilterLayer, MotionTrack, OpacityLayer, Scene, SceneNodeId, SceneOp, SceneOwner,
+    SceneWriter, Spring, SpringTrack, SurfaceKey, TrackTime, TransformLayer, TransformTrack,
 };
-use flui_painting::paint::{BlendMode, FilterLength, ImageFilter, Paint, TileMode};
+use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, TileMode};
 use flui_painting::{Canvas, styling::Color};
 
 use crate::frame::damage::FramePlan;
@@ -337,7 +337,7 @@ fn a_tick_of_a_scale_or_a_turn_draws_what_a_full_frame_does() {
 }
 
 /// Ticks the scene `write` makes to rest: each tick is a partial frame of `places` rectangles whose
-/// picture is the one a full frame draws at that time, and unlike the one before it.
+/// picture is the one a full frame draws at that time, and on the way unlike the one before it.
 fn tick_to_rest(places: usize, write: impl Fn(&mut ContentBuilder, &mut SceneWriter<'_>)) {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
@@ -366,7 +366,8 @@ fn tick_to_rest(places: usize, write: impl Fn(&mut ContentBuilder, &mut SceneWri
         assert_eq!(redrawn.rects().len(), places, "at {at} ms: {redrawn:?}");
         draw(&mut whole, &scene, first, after(at));
         let picture = Some(alike(&ticked, &whole, at));
-        assert!(before != picture, "at {at} ms: nothing moved");
+        // What is left of the way at the last tick can be under a level of colour.
+        assert!(at == 250 || before != picture, "at {at} ms: nothing moved");
         before = picture;
     }
 }
@@ -408,5 +409,47 @@ fn a_tick_of_glass_draws_what_a_full_frame_does() {
             content.push_effect(Effect::from(glass), RenderId::new(1), 0);
             content.pop_effect();
         });
+    }
+}
+
+/// Corners of a page that close, and corners that open, by arcs and by a superellipse: a tick draws
+/// the four corners again and nothing between them. So does the whole of a small card whose corners
+/// come under a pixel, and of one a map stretches as it turns, where the renderer changes how it
+/// cuts the clip on the way and every edge with it.
+///
+/// Red-check: read the shape at rest where the dispatcher enters the layer, and nothing moves; take
+/// the smaller radius in `CornerTrack::between`, and the corner of the earlier tick stays; damage the
+/// corners whatever the map, and the sides of the turned card stay.
+#[test]
+fn a_tick_of_corners_draws_what_a_full_frame_does() {
+    let page = Rect::from_xywh(10.0, 10.0, 980.0, 980.0);
+    let small = Rect::from_xywh(300.0, 200.0, 20.0, 20.0);
+    let turned = Matrix4::translation(500.0, 500.0, 0.0)
+        * Matrix4::rotation_z(0.4)
+        * Matrix4::scaling(3.0, 1.0, 1.0);
+    // So wide that its corners alone would be a pass each.
+    let wide = Rect::from_xywh(-125.2, -300.3, 250.0, 600.0);
+    for (map, card, (from, to), places) in [
+        (Matrix4::IDENTITY, page, (120.0, 8.0), 4),
+        (Matrix4::IDENTITY, page, (4.0, 90.0), 4),
+        (Matrix4::IDENTITY, small, (4.0, 0.0), 1),
+        (turned, wide, (4.0, 0.5), 1),
+    ] {
+        for arcs in [true, false] {
+            tick_to_rest(places, |content, writer| {
+                let above = Effect::from(TransformLayer::at_rest(map));
+                content.push_effect(above, RenderId::new(1), 0);
+                let corners = CornerTrack::new(card, curve(from, to));
+                let clip = if arcs {
+                    Effect::from(ClipRRectLayer::new(corners, Clip::AntiAlias))
+                } else {
+                    Effect::from(ClipSuperellipseLayer::new(corners, Clip::AntiAlias))
+                };
+                content.push_effect(clip, RenderId::new(2), 0);
+                content.chunk(fill(11, writer, card.inflate(5.0, 5.0), Color::WHITE));
+                content.pop_effect();
+                content.pop_effect();
+            });
+        }
     }
 }

@@ -107,9 +107,9 @@ pub use flui_foundation::LayerId;
 pub use layer::{
     AnnotatedRegionLayer, AnnotationValue, BackdropFilterLayer, BackdropGroupKey, ClipPathLayer,
     ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect, EffectReach,
-    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerFilter, LeaderClip, LeaderLayer,
-    MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer, PictureLayer, SemanticLabel,
-    ShaderMaskLayer, TransformLayer,
+    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerClip, LayerFilter, LeaderClip,
+    LeaderLayer, MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer, PictureLayer, RoundedShape,
+    SemanticLabel, ShaderMaskLayer, TransformLayer,
 };
 pub use link::LayerLink;
 #[cfg(feature = "testing")]
@@ -126,8 +126,8 @@ pub use texture_registry::{
     TextureIdsExhaustedError, TextureRegistration, TextureRegistry, TextureUpdates,
 };
 pub use track::{
-    BlurTrack, CubicBezier, CubicBezierTrack, MotionTrack, Spring, SpringTrack, TrackCadence,
-    TrackError, TrackSample, TrackSettled, TrackTicks, TrackTime, TransformTrack,
+    BlurTrack, CornerTrack, CubicBezier, CubicBezierTrack, MotionTrack, Spring, SpringTrack,
+    TrackCadence, TrackError, TrackSample, TrackSettled, TrackTicks, TrackTime, TransformTrack,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use tree::{

@@ -257,7 +257,7 @@ impl ScopeReach {
                     Self::bounded(rect.translate_offset(origin), edge)
                 }
                 PaintClip::RRect { rrect, behavior } if *behavior != Clip::None => {
-                    Self::bounded(rrect.rect.translate_offset(origin), edge)
+                    Self::bounded(rrect.bounds().translate_offset(origin), edge)
                 }
                 PaintClip::Rect { .. }
                 | PaintClip::RRect { .. }

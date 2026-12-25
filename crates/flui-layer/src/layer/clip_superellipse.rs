@@ -3,6 +3,9 @@
 use flui_foundation::geometry::{RSuperellipse, Rect};
 use flui_painting::paint::Clip;
 
+use super::clip_shape::LayerClip;
+use crate::track::{CornerTrack, TrackTime};
+
 /// Layer that clips children to a superellipse (squircle) shape.
 ///
 /// Superellipse clipping provides smoother corner transitions than
@@ -38,19 +41,20 @@ use flui_painting::paint::Clip;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipSuperellipseLayer {
     /// The superellipse to clip to
-    clip_superellipse: RSuperellipse,
+    shape: LayerClip<RSuperellipse>,
 
     /// Clip behavior (HardEdge, AntiAlias, etc.)
     clip_behavior: Clip,
 }
 
 impl ClipSuperellipseLayer {
-    /// Clips the subtree to a superellipse; `Clip::None` is accepted and lowered as no clip.
+    /// Clips the subtree to a superellipse, one that stands still or one whose corners follow a
+    /// [`CornerTrack`]; `Clip::None` is accepted and lowered as no clip.
     #[inline]
     #[must_use]
-    pub fn new(clip_superellipse: RSuperellipse, clip_behavior: Clip) -> Self {
+    pub fn new(shape: impl Into<LayerClip<RSuperellipse>>, clip_behavior: Clip) -> Self {
         Self {
-            clip_superellipse,
+            shape: shape.into(),
             clip_behavior,
         }
     }
@@ -69,11 +73,25 @@ impl ClipSuperellipseLayer {
         Self::new(clip_superellipse, Clip::HardEdge)
     }
 
-    /// The clip shape.
+    /// The clip shape, for one that moves the shape it comes to rest at.
     #[inline]
     #[must_use]
-    pub fn clip_superellipse(&self) -> &RSuperellipse {
-        &self.clip_superellipse
+    pub fn clip_superellipse(&self) -> RSuperellipse {
+        self.shape.at_rest()
+    }
+
+    /// The clip shape at `at`: what the raster side draws at that tick.
+    #[inline]
+    #[must_use]
+    pub fn clip_superellipse_at(&self, at: TrackTime) -> RSuperellipse {
+        self.shape.at(at)
+    }
+
+    /// The track the corners follow, `None` for a shape that does not move.
+    #[inline]
+    #[must_use]
+    pub const fn track(&self) -> Option<&CornerTrack> {
+        self.shape.track()
     }
 
     /// How the edge is rasterised; `Clip::None` means no clip.
@@ -83,11 +101,11 @@ impl ClipSuperellipseLayer {
         self.clip_behavior
     }
 
-    /// The clip shape's bounding box.
+    /// The clip shape's bounding box, which holds it at every time.
     #[inline]
     #[must_use]
     pub fn bounds(&self) -> Rect<f64> {
-        self.clip_superellipse.outer_rect()
+        self.shape.bounds()
     }
 
     /// Whether the layer clips at all (`clip_behavior != Clip::None`).

@@ -15,6 +15,7 @@ mod backdrop_filter;
 mod clip_path;
 mod clip_rect;
 mod clip_rrect;
+mod clip_shape;
 mod clip_superellipse;
 mod color_filter;
 mod effect;
@@ -36,6 +37,7 @@ pub use backdrop_filter::{BackdropFilterLayer, BackdropGroupKey};
 pub use clip_path::ClipPathLayer;
 pub use clip_rect::ClipRectLayer;
 pub use clip_rrect::ClipRRectLayer;
+pub use clip_shape::{LayerClip, RoundedShape};
 pub use clip_superellipse::ClipSuperellipseLayer;
 pub use color_filter::ColorFilterLayer;
 pub use effect::{Effect, EffectReach};
@@ -52,7 +54,7 @@ pub use picture::PictureLayer;
 pub use shader_mask::ShaderMaskLayer;
 pub use transform::{Motion, TransformLayer};
 
-use crate::track::{BlurTrack, MotionTrack, TrackTime, TransformTrack};
+use crate::track::{BlurTrack, CornerTrack, MotionTrack, TrackTime, TransformTrack};
 
 /// One compositor primitive.
 ///
@@ -163,12 +165,12 @@ impl Layer {
             Layer::Opacity(layer) => layer.track().map(MotionTrack::settles_at),
             Layer::ImageFilter(layer) => layer.track().map(BlurTrack::settles_at),
             Layer::BackdropFilter(layer) => layer.track().map(BlurTrack::settles_at),
+            Layer::ClipRRect(layer) => layer.track().map(CornerTrack::settles_at),
+            Layer::ClipSuperellipse(layer) => layer.track().map(CornerTrack::settles_at),
             Layer::Picture(_)
             | Layer::Offset(_)
             | Layer::ClipRect(_)
-            | Layer::ClipRRect(_)
             | Layer::ClipPath(_)
-            | Layer::ClipSuperellipse(_)
             | Layer::ColorFilter(_)
             | Layer::ShaderMask(_)
             | Layer::Leader(_)

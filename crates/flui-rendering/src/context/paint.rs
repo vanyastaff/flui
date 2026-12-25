@@ -822,7 +822,13 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         behavior: Clip,
         f: impl FnOnce(&mut Self),
     ) {
-        self.with_clip(PaintClip::RRect { rrect, behavior }, f);
+        self.with_clip(
+            PaintClip::RRect {
+                rrect: rrect.into(),
+                behavior,
+            },
+            f,
+        );
     }
 
     /// Clips everything recorded inside `f` to an arbitrary path
