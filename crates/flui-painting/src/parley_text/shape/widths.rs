@@ -3,6 +3,7 @@
 //! something reads where they stand.
 
 use std::num::NonZeroUsize;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 use parley::{Alignment, Layout};
@@ -251,7 +252,7 @@ impl ParagraphLayout {
         let Some(counted) = &self.counted else {
             return;
         };
-        if counted.placed.get().is_some() || self.read.take().is_none() {
+        if counted.placed.get().is_some() || !std::mem::take(self.read.get_mut()) {
             return;
         }
         // Read off lines that hold every glyph, which the ones Parley stopped among do not.
@@ -287,7 +288,7 @@ impl ParagraphLayout {
     /// stand: a painting, a caret, a hit test. Read from now on, they are placed
     /// as the paragraph moves to its next widths.
     pub(in crate::parley_text) fn layout(&self) -> &Layout<Unpainted> {
-        let _ = self.read.set(());
+        self.read.store(true, Ordering::Relaxed);
         let Some(counted) = &self.counted else {
             return &self.shaping.layout;
         };
