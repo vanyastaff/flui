@@ -111,7 +111,7 @@ impl GpuContext {
         caught: &mut FirstPanic,
         fault: GpuFault,
     ) {
-        self.drop_torn_painter(painter, caught);
+        let _went = self.drop_torn_painter(painter, caught);
         let _settled = caught.contain(|| self.after_fault(slot, fault));
     }
 
@@ -179,7 +179,7 @@ impl GpuContext {
     pub(super) fn apply_slot_late_fault(&mut self, slot: SlotId, fault: GpuFault) {
         let mut caught = FirstPanic::new();
         if let Some(painter) = self.painter.take() {
-            self.drop_torn_painter(painter, &mut caught);
+            let _went = self.drop_torn_painter(painter, &mut caught);
         }
         {
             let Self {

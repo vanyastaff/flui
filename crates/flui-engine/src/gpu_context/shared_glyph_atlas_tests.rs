@@ -23,7 +23,7 @@ use flui_painting::{
 
 use super::tests::drawn_frame;
 use super::{DeviceRecipe, GpuContext};
-use crate::executor::{FontReset, PresentOutcome, RasterBackend, SlotId, SlotMint};
+use crate::executor::{FontReset, PresentOutcome, RasterBackend, RedrawOwed, SlotId, SlotMint};
 use crate::record::cache::admission::DRAWS_TO_ADMIT;
 use crate::resources::glyph_atlas::GlyphChurn;
 use crate::testing::{AcquireScript, FakeWindow, RefusedCalls, ScriptedAcquire};
@@ -466,11 +466,15 @@ fn the_frame_after_one_that_left_glyphs_out_draws_them() {
         "precondition: room was made: {first:?}"
     );
     assert!(
-        atlas.context.owes_glyphs(window.slot),
+        atlas.context.owes_redraw(window.slot) == Some(RedrawOwed::Glyphs),
         "glyphs are left out"
     );
     let second = atlas.draw(&mut window, &changed, corner());
-    assert!(!atlas.context.owes_glyphs(window.slot), "none is left out");
+    assert_eq!(
+        atlas.context.owes_redraw(window.slot),
+        None,
+        "none is left out"
+    );
     assert_eq!(second.color_grows, 0, "the room is kept for it: {second:?}");
     let third = atlas.draw(&mut window, &changed, corner());
     assert!(
@@ -486,7 +490,7 @@ fn the_frame_after_one_that_left_glyphs_out_draws_them() {
 
 /// An offscreen slot says the same of its image, over whole frames.
 ///
-/// Red-check: answer `false` for `ContextSlot::Offscreen`, and the second
+/// Red-check: answer `None` for `ContextSlot::Offscreen`, and the second
 /// frame is said to be whole.
 #[test]
 fn an_offscreen_slot_says_which_of_its_frames_left_glyphs_out() {
@@ -501,9 +505,9 @@ fn an_offscreen_slot_says_which_of_its_frames_left_glyphs_out() {
     let changed = atlas.glyphs(&format!("{every_third}ÀÁÂÃÄÈÉÊËÌÍÎÏÒÓÔÕÖ"));
     let left_out = [&all, &changed, &changed].map(|scene| {
         draw_offscreen(&mut atlas.context, slot, scene);
-        atlas.context.owes_glyphs(slot)
+        atlas.context.owes_redraw(slot)
     });
-    assert_eq!(left_out, [false, true, false]);
+    assert_eq!(left_out, [None, Some(RedrawOwed::Glyphs), None]);
 }
 
 /// A window frame whose suboptimal texture is presented, configured again

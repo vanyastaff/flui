@@ -1,6 +1,6 @@
 //! The executor's GPU-free seam (ADR-0305 §11).
 
-use std::time::Duration;
+use std::{any::Any, time::Duration};
 
 use flui_foundation::{
     DebugOverlays, FrameStamp, PresentGrant, SwapMode,
@@ -19,7 +19,7 @@ use crate::{
     FrameLatency, PendingSurface,
     device::{DeviceReport, DeviceRequestId, DeviceWaker, GpuDevice},
     error::{Error, Result},
-    executor::{FontReset, PresentOutcome},
+    executor::{FontReset, PresentOutcome, RedrawOwed},
 };
 
 /// What the raster executor drives: the slots of one GPU context, or a
@@ -96,13 +96,21 @@ pub trait RasterBackend {
         None
     }
 
-    /// Whether the image `slot` presented last lacks a glyph that had no room
-    /// on its page and has room now, so that the slot's next frame draws it
-    /// (ADR-0511 §2). The executor reads it after each draw that presented.
-    /// `false` for a backend that draws no glyph, which the default answers.
-    fn owes_glyphs(&self, slot: SlotId) -> bool {
+    /// What the image `slot` presented last lacks that a draw of the same scene may have
+    /// (ADR-0511 §2, ADR-0540 §2). The executor reads it after each draw that presented.
+    /// `None` for a backend that leaves nothing out, which the default answers.
+    fn owes_redraw(&self, slot: SlotId) -> Option<RedrawOwed> {
         let _ = slot;
-        false
+        None
+    }
+
+    /// The first panic a draw of one of `slot`'s frames left a display list or an effect layer
+    /// out for and answered all the same (ADR-0540 §5), taken once. The executor asks after
+    /// each draw of a frame, whatever it answered, and holds it for the owner. `None` for a
+    /// backend that leaves nothing out, which the default answers.
+    fn take_left_out_panic(&mut self, slot: SlotId) -> Option<Box<dyn Any + Send>> {
+        let _ = slot;
+        None
     }
 
     /// Window slot `slot`'s visibility changed; a hidden slot releases its
@@ -454,8 +462,12 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         (**self).present_grant(slot)
     }
 
-    fn owes_glyphs(&self, slot: SlotId) -> bool {
-        (**self).owes_glyphs(slot)
+    fn owes_redraw(&self, slot: SlotId) -> Option<RedrawOwed> {
+        (**self).owes_redraw(slot)
+    }
+
+    fn take_left_out_panic(&mut self, slot: SlotId) -> Option<Box<dyn Any + Send>> {
+        (**self).take_left_out_panic(slot)
     }
 
     fn set_visibility(&mut self, slot: SlotId, visibility: super::SlotVisibility) {
