@@ -206,23 +206,39 @@ method, can separate a chip from its position?
 Chosen option: 1, because both lists a reader needs have one entry per placeholder by
 construction, because the shaper Parley 0.14.0 ships already treats a box as one position that
 moves with its line, and because a value that keys its placeholders by position never has to
-change text it was handed and can keep a chip through a write that hands its character back.
-§9 takes the range replace and the one type from the value option 7 describes and reverses its
-rule for a U+FFFC a write brings; "What acceptance changes in accepted records" lists the spec
-text that reversal rewrites.
+change text it was handed and keeps a chip through every write that hands its character back,
+whoever writes and however much of the value the write covers.
+
+It builds on the records the text pipeline follows on `main`. A box's size is edited in a
+shaping that is moved to another box, not shaped again (ADR-0491). The shaping of a cut
+paragraph holds its whole text, so a box is a unit of the cut like a cluster (ADR-0503). A
+text with a box keeps Parley's layout and is never a label (ADR-0533). A field of many lines
+takes its boxes block by block (ADR-0492), and its value is shared and copied on a write as
+its text is (ADR-0492 §6). The children are laid out by one sequence, which is one body under
+ADR-0521. The field's history restores a chip with its id. §9 takes the range replace and the
+one type from the value option 7 describes and reverses its rule for a U+FFFC a write brings;
+"What acceptance writes, and what each change rewrites" lists the spec text that reversal
+rewrites.
 
 ### Targets
 
+`text_context_shapings` counts the calls of `shape_spans` (`shape.rs:1582`, `testing.rs:94`):
+one for each text that is shaped, whether Parley builds it once or, for a text whose weight is
+synthesized, twice (`:1612`, `:1620`). `text_context_rebreaks` counts the times Parley finds
+the lines of a text it has shaped (`testing.rs:103`).
+
 | Target | Bar | Held by |
 |---|---|---|
-| A child that changes its size between two layouts of the same text | 0 shapings where the layout holds its whole text (Flutter builds the paragraph again; Blitz edits the box). A layout an ellipsis cut is shaped again, at the count a new width costs that paragraph on `main` (§3) | `a_changed_placeholder_size_breaks_lines_again_without_shaping`, over `flui_painting::testing::text_context_shapings`: one row asserts 0, and the ellipsized row asserts the count of the same paragraph laid out at another width |
-| A paragraph with no placeholder | the layouts, snapshots and heap counts of `main` | `text_without_placeholders_shapes_as_before`; the scenarios of `flui-widgets`' `tests/perf.rs`, which count `paragraphs_shaped`, with unchanged baselines |
+| A child that changes its size between two layouts of the same text | 0 shapings and one breaking, in a wrapped paragraph, in one an ellipsis cuts and in one whose weight is synthesized (Flutter builds the paragraph again; Blitz edits the box) | `a_changed_placeholder_size_breaks_lines_again_without_shaping`, over `text_context_shapings` and `text_context_rebreaks`: one row for each of the three paragraphs asserts both counts |
+| A child that changes its size in a field of many lines | 0 shapings, and one breaking of the block that holds it; no other block is laid out | `a_changed_placeholder_size_lays_out_its_block_alone`, over the same two counters |
+| A paragraph with no placeholder | the layouts, snapshots and heap counts of `main`, a label and a table of line ends where it has them today | `text_without_placeholders_shapes_as_before`; the scenarios of `flui-widgets`' `tests/perf.rs`, which count `paragraphs_shaped`, with unchanged baselines |
 | A layout of a paragraph with children | each child laid out once, and its baseline asked only under `PlaceholderAlignment::Baseline` | `harness_paragraph_lays_each_inline_child_out_once` |
-| An intrinsic width of a paragraph with children | one shaping for each set of boxes it is asked with, and none when that set was asked before on the same fonts | `an_intrinsic_width_asked_twice_with_the_same_boxes_shapes_once`, over `text_context_shapings` |
+| An intrinsic width of a paragraph with children | 0 shapings where the painter holds a shaping of the text, the committed layout's or one a question left: the boxes are edited in the copy the painter keeps for questions. One shaping where it holds none | `an_intrinsic_width_asked_with_other_boxes_shapes_nothing` (the minimum and the maximum after a layout, each with its own boxes) and `an_intrinsic_width_asked_first_shapes_once`, over `text_context_shapings` |
 | A placeholder in the text | one position: one scalar, one UTF-16 unit, one grapheme, one caret stop, one deletion | `a_placeholder_takes_one_text_position`, `an_object_replacement_character_is_a_grapheme_and_a_word_of_its_own`, `harness_editable_backspace_removes_an_inline_child_whole` |
-| An edit of a value that holds no placeholder | the allocations of `String::replace_range` | `an_edit_of_a_value_without_placeholders_allocates_as_a_string_does`, under `CountingAllocator` |
-| An edit of a value that holds placeholders | no allocation beyond the text's | `an_edit_of_a_value_with_placeholders_allocates_only_for_its_text`, under `CountingAllocator` |
-| A write that holds as many U+FFFC as the range it replaces | every placeholder of the range kept with its id, and the store's text equal to the text written | `a_write_that_hands_a_chips_character_back_keeps_the_chip` (one table: the same text, another text around the character, a whole-value `set_text`, and each through an input session) |
+| An edit of a value that holds no placeholder | the allocations of the same edit of a `SharedText` on `main` (`shared_text.rs:19`): none where no other holder keeps the older text, one copy of the text where one does | `an_edit_of_a_value_without_placeholders_allocates_as_shared_text_does`, under `CountingAllocator` |
+| An edit of a value that holds placeholders | none beyond the text's where no other holder keeps the older value; one more where one does, the copy of the list | `an_edit_of_a_value_with_placeholders_allocates_only_for_its_text`, under `CountingAllocator` |
+| A key typed in a long field | the counts of `main`: the narrowing of a write reads its range and its text, never the rest of the value | `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` (`crates/flui-widgets/tests/perf/long_field.rs:76`), with unchanged baselines |
+| A write that hands a chip's character back | the chip kept with its id, and the store's text equal to the text written, whether the write is a range replace, a whole `set_text`, a set by assistive technology or a session's | `a_write_that_hands_a_chips_character_back_keeps_the_chip` (one table: the same text, another text around the character, a `set_text` of the value less one chip, the same set through the semantics action, and each through an input session) |
 | What an application writes | `text.widget(Chip::new("Ada"))` inside the span it styles, and `controller.insert_placeholder()` for a chip in a field; no list to keep in step | `a_widget_nested_in_a_styled_span_is_laid_out_in_the_text`, `a_field_builds_one_inline_child_per_placeholder_in_its_value` |
 
 ### §1 A span's children are inline spans, and a placeholder states who sizes its box
@@ -270,24 +286,26 @@ pub struct PlaceholderDimensions {
 
 `PlaceholderSize` is closed, with the reason `InlineSpan` gives for its own closure
 (`text_spans.rs:16`). A placeholder holds no identity and no view, so `PlaceholderSpan` keeps
-`PartialEq`. The three types keep the `serde` derive the feature gives them
-(`text_spans.rs:488`, `:570`), and the serialized form of `PlaceholderSpan` changes with its
-fields; no snapshot or fixture in the repository stores one.
+`PartialEq`. The types keep the `serde` derive the feature gives them (`text_spans.rs:15`,
+`:271`, `:487`, `:569`), and two serialized forms change: that of `PlaceholderSpan`, with its
+fields, and that of every `TextSpan` that has a child, since each child is then an `InlineSpan`,
+which serializes under its variant's name where a `TextSpan` child is the bare struct today. No
+snapshot or fixture in the repository stores either.
 
 What the painting change replaces, each with every user in the workspace, in that change:
 
 | On `main` | Becomes |
 |---|---|
-| `TextSpan.children: Vec<TextSpan>` (`text_spans.rs:279`), `with_children(Vec<TextSpan>)` (`:350`), `with_child(TextSpan)` (`:369`) | `Vec<InlineSpan>`; both constructors take `impl Into<InlineSpan>` items, so a call that passes text spans compiles as it does today |
-| `PlaceholderSpan`'s `width`, `height` and `baseline_offset: f64` (`:489`) | `PlaceholderSize::Fixed`: a measured box takes all three from its child |
+| `TextSpan.children: Vec<TextSpan>` (`text_spans.rs:278`), `with_children(Vec<TextSpan>)` (`:349`), `with_child(TextSpan)` (`:368`) | `Vec<InlineSpan>`; both constructors take `impl Into<InlineSpan>` items, so a call that passes text spans compiles as it does today |
+| `PlaceholderSpan`'s `width`, `height` and `baseline_offset: f64` (`:488`) | `PlaceholderSize::Fixed`: a measured box takes all three from its child |
 | `baseline_offset`, documented "Offset from baseline" with `0.0` as its default (`:498`), which nothing reads | the distance from the box's top down to its baseline, `None` for the bottom edge: the meaning Parley's `InlineBox::baseline` has (`inline_box.rs:33`) and the one a child's reported baseline has. The meaning changes, not only the place |
-| `baseline: Option<TextBaseline>` (`:497`) | `TextBaseline`, alphabetic unless set: only the baseline alignments read it, and Flutter asserts that it is set for them (`widget_span.dart:82`) |
-| `PlaceholderSpan::new(width, height, alignment)` (`:506`) | `PlaceholderSpan::fixed`, and `measured` for the other form |
-| `PlaceholderSpan::with_baseline(baseline, offset)` (`:519`) | the `baseline` field and `Fixed`'s `baseline_offset` |
-| `PlaceholderSpan::width`, `height`, `alignment`, `area` and `aspect_ratio` (`:528` to `:556`) | removed: the fields are public, and a measured placeholder has no width, height, area or ratio |
-| `PlaceholderDimensions`' `alignment` and `baseline` and its five-argument `new`, `alignment`, `area` and `aspect_ratio` (`:571` to `:635`) | removed: the span is the one source of alignment and baseline, where Flutter copies both into each dimension |
-| The walkers that read `children` as text spans: `links` (`:127`), `SemanticsPieces` (`:149`), `TextSpan::to_plain_text` (`:417`), `visit` (`:435`), `layout_affecting_eq` (`:113`, `:298`), `for_each_authored` (`measure.rs:546`), the paragraph's single-span test and cursor walk (`paragraph.rs:698`, `:726`) and its link walk (`paragraph/links.rs:169`, `:214`) | walkers of `InlineSpan` children, which the compiler names one by one: `Vec<TextSpan>` and `Vec<InlineSpan>` share no iteration item |
-| The tests that build a placeholder or a child list (`crates/flui-painting/tests/values.rs:1922`, `:1938`, `tests/text_painter_unit.rs:1113`, `crates/flui-widgets/tests/text.rs:557`) | the new constructors |
+| `baseline: Option<TextBaseline>` (`:496`) | `TextBaseline`, alphabetic unless set: only the baseline alignments read it, and Flutter asserts that it is set for them (`widget_span.dart:82`) |
+| `PlaceholderSpan::new(width, height, alignment)` (`:505`) | `PlaceholderSpan::fixed`, and `measured` for the other form |
+| `PlaceholderSpan::with_baseline(baseline, offset)` (`:518`) | the `baseline` field and `Fixed`'s `baseline_offset` |
+| `PlaceholderSpan::width`, `height`, `alignment`, `area` and `aspect_ratio` (`:527` to `:555`) | removed: the fields are public, and a measured placeholder has no width, height, area or ratio |
+| `PlaceholderDimensions`' `alignment` and `baseline` and its five-argument `new`, `alignment`, `area` and `aspect_ratio` (`:570` to `:634`) | removed: the span is the one source of alignment and baseline, where Flutter copies both into each dimension |
+| The walkers that read `children` as text spans: `links` (`:126`), `SemanticsPieces` (`:148`), `TextSpan::to_plain_text` (`:416`), `visit` (`:434`), `layout_affecting_eq` (`:112`, `:297`), `for_each_authored` (`measure.rs:407`), the paragraph's single-span test and cursor walk (`paragraph.rs:907`, `:935`) and its link walk (`paragraph/links.rs:214`, `:259`) | walkers of `InlineSpan` children, which the compiler names one by one: `Vec<TextSpan>` and `Vec<InlineSpan>` share no iteration item |
+| The tests that build a placeholder (`crates/flui-painting/tests/values.rs:2265`, `tests/text_painter_unit.rs:964`) or match a span's variant (`crates/flui-widgets/tests/text.rs:567`) | the new constructors and the children's type |
 
 None is deprecated: the old forms are deleted in the change that brings the new ones, so no
 `docs/gaps.md` entry is owed for them.
@@ -316,7 +334,7 @@ impl InlineSpan {
 
 The n-th measured placeholder of the tree belongs to the paragraph's n-th child. The ordinal is
 derived by the one walk that flattens the tree for a measurement (`for_each_authored`,
-`measure.rs:546`) and is stored nowhere, so it has no lifetime: a span tree rebuilt each build
+`measure.rs:407`) and is stored nowhere, so it has no lifetime: a span tree rebuilt each build
 names the same children, and a child's state follows ordinary reconciliation, by its key or its
 place among the children. A fixed placeholder has no ordinal and no child.
 
@@ -328,17 +346,15 @@ placeholder, and the count check of §4 is what makes an ordinal a valid index o
 
 The flattening walk visits a placeholder as a shaped span of its own: the text U+FFFC with the
 merged style of the span that holds it, or the paragraph's default style for a placeholder at
-the root. On `main` it is visited with no style (`measure.rs:572`). The placeholder so has an
+the root. On `main` it is visited with no style (`measure.rs:433`). The placeholder so has an
 entry in `ResolvedText.spans` and a resolved size in its `answers` like any text span
-(`measure.rs:454`, ADR-0183), `shaped_whole`'s span-length test counts its three bytes
-(`shape.rs:1014`), and Parley resolves the box's alignment against that style, the style of
+(`measure.rs:347`, ADR-0183), `holds_whole`'s span-length test counts its three bytes
+(`shape.rs:403`), and Parley resolves the box's alignment against that style, the style of
 the run its character sits in (`builder.rs:620`). A chip in a 24-pixel span is aligned against
 the 24-pixel font.
 
 In the same step the walk records the byte offset it wrote the character at, the placeholder's
-size form and alignment, and its ordinal if it is measured. `ParagraphSpec` gains the list, and
-with it `ShapeKey` does, since `ShapeKey::of` does not compile until it names the field
-(`shape_cache.rs:250`):
+size form and alignment, and its ordinal if it is measured. `ParagraphSpec` gains the list:
 
 ```rust
 // crates/flui-painting/src/parley_text/shape.rs
@@ -366,6 +382,20 @@ Each entry is passed to Parley as an `InlineBox` whose `index` is the recorded o
 (`PositionedInlineBox::id`), never by counting the boxes seen. A placeholder is not shaped as a
 glyph. Offsets, selection and published runs keep one position for it.
 
+**The key.** `TextKey::of` does not compile until it names the new field
+(`shape_cache.rs:445`), and the field goes into two of the key's parts. Where the boxes stand
+is part of what a text is shaped from: a box is a run and a grapheme of its own
+(`analyzer.rs:126` to `:131`), so the offsets join `TextKey` (`:415`). How large each box is,
+where its baseline lies and how it is aligned end and place the lines and shape nothing, so
+they are a part of their own beside `LineRules` (`:426`) and `BoxSides` (`:438`). A text the
+cache keeps that is asked for with other sizes is so `Held::ByOtherRules` (`:401`): only its
+shaping is the paragraph's.
+
+**A box is built in every pass.** The boxes are pushed where the builder is made, in
+`shape_spans_spaced` (`shape.rs:1626`, the builder at `:1718`), and not in `shape_spans`: a
+text whose weight is synthesized is built twice (`:1612`, `:1620`), and the layout that stays
+is the second. The shaping splits below are pushed in the same place for the same reason.
+
 | `PlaceholderAlignment` | The box against the span that holds it | Parley's form |
 |---|---|---|
 | `Baseline` | the child's baseline on the span's baseline; a child that reports none sits with its bottom edge on it | `VerticalAlign::BASELINE`, with the box's `baseline` |
@@ -377,42 +407,64 @@ glyph. Offsets, selection and published runs keep one position for it.
 
 The six names are Flutter's (`engine/src/flutter/lib/ui/text.dart:2843`), and the first five
 place a box as that file documents them. `Middle` is the CSS rule Parley implements
-(`AlignmentBaseline::Middle`, `src/style/mod.rs:146`), not Flutter's, which that file
+(`AlignmentBaseline::Middle`, `src/style/mod.rs:148`), not Flutter's, which that file
 documents as the middle of the placeholder on "the middle of the text": the middle of the
 ascent and descent needs the span's font metrics, and Parley gives a caller only the root
-span's before the lines are broken (`Layout::root_span_metrics`, `src/layout/layout.rs:79`;
-a span's own are read from a placed run, `line.rs:290`). The CSS rule costs no second pass
-and centres a box on lowercase text. `PlaceholderAlignment` is `#[non_exhaustive]`
-(`text_spans.rs:647`), so a variant for the middle of the ascent and descent, or one relative
-to the line, can join it.
+span's before the lines are broken (`Layout::root_span_metrics`, `src/layout/layout.rs:79`).
+The CSS rule costs no second pass and centres a box on lowercase text. `PlaceholderAlignment`
+is `#[non_exhaustive]` (`text_spans.rs:646`), so a variant for the middle of the ascent and
+descent, or one relative to the line, can join it.
 
 The rectangles are the ones Parley answers after bidirectional reordering, alignment and
-justification: a box is a cluster of its run, placed at the run's running offset with the
-justification gap before it (`line.rs:386`). `validate_layout` (`shape.rs:830`) checks a placed
-box's position and size as it checks a glyph run's (`:869`), and a box that is not finite is
-`TextLayoutError::NonFiniteGeometry`.
+justification: a box is a cluster of its run, placed at the run's running offset
+(`line.rs:386`, `:339`). The check of placed geometry reads a box's position and size as it
+reads a glyph run's, where it passes a box over today (`validate_glyphs`, `shape.rs:1243`, the
+box at `:1257`), and a box that is not finite is `TextLayoutError::NonFiniteGeometry`.
 
-Parley makes a box a grapheme of its own (`analyzer.rs:126`) and clusters a U+FFFC with no box
-by UAX #29, which joins a following combining mark or joiner to it and a preceding prepended
-mark before it. The boundaries module answers every U+FFFC as a grapheme of its own (§9), so
-the shaper is made to agree for the ones with no box: where it shapes spans (`shape_spans`,
-`shape.rs:1180`) it pushes a shaping split, which is a grapheme boundary
-(`RangedBuilder::push_shaping_split`, `builder.rs:80` to `:87`), before and after each U+FFFC
-that has no box. A text with no U+FFFC gets no split and shapes as on `main`.
+**Boundaries.** Parley makes a box a grapheme of its own (`analyzer.rs:126`) and clusters a
+U+FFFC with no box by UAX #29, which joins a following combining mark or joiner to it and a
+preceding prepended mark before it. The boundaries module answers every U+FFFC as a grapheme of
+its own (§9), so the shaper is made to agree for the ones with no box: it pushes a shaping
+split before and after each U+FFFC that has no box. Parley documents the split as a grapheme
+boundary "currently" (`RangedBuilder::push_shaping_split`, `builder.rs:81`, `:87`), so the
+agreement is held by a test and not by Parley's contract:
+`the_editor_steps_the_graphemes_the_painter_snaps_to` gains the rows of "Confirmation". A text
+with no U+FFFC gets no split and shapes as on `main`.
 
-A box cut by `max_lines` or an ellipsis is one whose offset is at or past `kept_text`
-(`shape.rs:948`). When an ellipsis replaces the end of the last kept line, the kept prefix is
-shaped again with the boxes before the cut.
+**What a text with a box does not get.** Each follows from a record `main` builds on, and each
+is a cost of a paragraph that holds a box, none of one that holds none:
 
-A layout dropped because a placeholder's dimensions changed is treated as one dropped for a new
-width. `shaped_whole` (`shape.rs:1014`) hands its shaping on when it still holds the whole text,
-which it tests today by the spans' lengths and text and by `!before.ellipsized` (`:1022`), and
-when its boxes stand at the offsets of the new spec's; each box whose size or alignment
-differs is then set with `edit_inline_box`, and the lines are broken again
-(`relayout_measured`, `:919`). The text is shaped again when the spans changed, when a
-placeholder became a character or a character a placeholder, and when an ellipsis had cut the
-layout: a cut layout does not hold the text past the cut, so it is shaped as `main` shapes it
-for a new width.
+- No label (ADR-0533). `Label::of` takes a line of one glyph run (`label.rs:102`), and a box
+  is no glyph run, so a text with a box keeps Parley's layout.
+- No table of line ends (ADR-0491 §1). A box makes its line as tall as itself, so the lines
+  are not all as tall, which is one of the texts that record leaves to Parley. The test for
+  one line height passes a box over today (`has_one_line_box`, `line_ends.rs:625`, the box at
+  `:631`); it answers no for a layout that holds one. Parley so breaks the lines of such a
+  paragraph at each width that moves them, as it does for a paragraph of two font sizes.
+
+**A box under an ellipsis.** The shaping of a cut paragraph holds the whole text, and the
+ellipsis hides one range of a line, at its start, its middle or its end (ADR-0503 §3, §6). A
+box is one unit of that cut: its advance is its width, a cut may stand before it and after it
+and never inside it, and it is kept or hidden whole (`units_of`,
+`crates/flui-painting/src/parley_text/cut.rs:52`). A hidden box gives its line no height, as
+ADR-0503 §3 gives a line the height of what it shows. The view of a kept line (`KeptLine`,
+`shape/kept_line.rs:15`) yields its boxes beside its glyph runs, each with the shift the cut
+gives what stands after the hidden range, so every reader of a line meets a box in one place.
+A start or a middle ellipsis hides a placeholder that stands before a kept one, so the
+rectangles of §4 have a `None` before a rectangle, and no reader may stop at the first `None`.
+A box cut by `max_lines` with no ellipsis is below the kept lines and has no rectangle.
+
+**A box that changes its size.** A layout dropped because a placeholder's dimensions changed
+is one whose shaping is the next layout's (`Dropped::Shaping`, `shape.rs:1015`).
+`holds_whole` (`shape.rs:403`) hands it on when its spans are the new spec's and its boxes
+stand at the new spec's offsets. Where every box has the size, baseline and alignment it
+had, the layout is moved to its box as on `main` (`Start::Lines`, `:1036`). Where one differs,
+the layout takes the shaping alone (`Start::Shaping`, `:1039`, `:1398`): a shaping the cache
+shares is copied first, as that arm copies one today (`:1405`), each box that differs is set
+with `edit_inline_box`, and Parley breaks the lines. The hidden range of a cut paragraph is
+found again from the edited units (`:1541`). The text is shaped again when the spans changed
+and when a placeholder became a character or a character a placeholder; an ellipsis is no
+reason, since a cut layout holds its whole text.
 
 ### §4 The painter takes the boxes with each measurement and answers one rectangle for each
 
@@ -426,10 +478,18 @@ impl<'a> TextMeasurement<'a> {
 
 impl TextPainter {
     /// Where the committed layout put the measured placeholder at `ordinal`: `None` for one
-    /// the layout cut, and for an ordinal the text does not hold.
+    /// the layout hides or cuts, and for an ordinal the text does not hold.
     pub fn placeholder_rect(&self, ordinal: PlaceholderOrdinal) -> Option<Rect>;
     /// One entry per measured placeholder of the committed layout, in ordinal order.
     pub fn placeholder_rects(&self) -> &[Option<Rect>];
+}
+
+// crates/flui-painting/src/text_painter/long_text.rs
+impl LongTextPainter {
+    /// Sets the text, and the byte offset of each U+FFFC of it that is a measured
+    /// placeholder, in text order.
+    pub fn set_text(&mut self, text: &str, placeholders: &[usize]) -> Invalidation;
+    pub fn placeholder_rect(&self, ordinal: PlaceholderOrdinal) -> Option<Rect>;
 }
 
 // crates/flui-painting/src/text_layout/error.rs
@@ -444,58 +504,91 @@ pub enum TextLayoutError {
 ```
 
 The boxes are an input of one measurement, beside the context and the sizing a
-`TextMeasurement` already combines, so a dry probe and an intrinsic probe pass their own and
-the painter keeps no setter. `layout`, `dry_size`, `dry_baseline`, the intrinsic widths and
-`intrinsic_height` read them.
+`TextMeasurement` combines (`measurement.rs:20`), so a dry probe and an intrinsic probe pass
+their own and the painter keeps no setter. `layout`, `dry_size`, `dry_baseline`, the intrinsic
+widths and `intrinsic_height` read them.
 
-The committed layout keeps the boxes it was laid out with: `TextLayoutCache`
-(`text_painter.rs:197`) gains them beside its `fonts`, `sizing` and widths. `layout`
-(`measurement.rs:31`) returns early today when the fonts, the sizing and the widths are the
-committed ones (`:44` to `:52`); the boxes join that comparison, value by value. Where the
-fonts and the sizing match and the widths or the boxes differ, it calls `LayoutSlot::resize`
-(`measurement.rs:58`, the one caller), whose contract becomes: nothing the layout depends on
-has changed but its widths and its boxes' sizes (`text_painter.rs:170`). That is the branch
-§3's relayout starts from, and a setter that changes the spans still drops the layout
-(`invalidate`, `text_painter.rs:160`).
+**The committed boxes are the layout's own.** Parley's layout holds the boxes it was built and
+edited with (`Layout::inline_boxes`, `src/layout/layout.rs:168`), and the painter keeps no
+second list. `layout` returns early today when the fonts, the sizing and the box are the
+committed ones or the layout moves to the new box (`measurement.rs:55` to `:58`); the
+measurement's boxes join that test, each compared with the layout's as the `f32` it holds.
+Where they differ the early return is not taken, and `commit_layout` hands the committed
+layout on as `Dropped::Shaping` (`measure.rs:46`, `:65`), which is the branch §3's edit starts
+from. A setter that changes the spans still drops the layout.
 
-The committed layout also keeps a pair of intrinsic widths read from its own shaping
-(`measure.rs:83`), which `widths` answers from (`measurement.rs:79`). For a text with a
-measured placeholder that pair was measured with the boxes of the layout, and an intrinsic
-width is asked with other boxes (§5), so `widths` answers from the pair only when the
-measurement's boxes are the committed ones. Otherwise the width is a probe: it is the kept
-paragraph of the shape cache when that set of boxes was asked before on the same fonts, and
-one shaping when it was not. The minimum and the maximum are asked with different boxes and
-are two probes.
+**The rectangles are read from the layout.** They are built the first time one is asked,
+through the kept line's view (§3), and dropped where the layout's lines move:
+`TextLayoutCache::move_to_box` drops the painted paragraph there for the same reason
+(`text_painter.rs:158`).
 
-The count is checked once, here, for both text objects. A measurement whose slice has another
-length than the tree's measured placeholders is `TextLayoutError::PlaceholderCount`, which
-reaches the pipeline as `RenderError::TextLayout` (`crates/flui-rendering/src/error.rs:121`).
-The painter never asserts and never lays the text out with the placeholders left out.
-`validate_request` (`shape.rs:776`) also checks that each box's offset is a U+FFFC of the joined
-text and that no two share one, so Parley's two panics cannot be reached.
+**An intrinsic width is asked with other boxes.** The committed layout answers the content
+widths of its own shaping today (`widths`, `measurement.rs:164`; `content_widths`,
+`shape.rs:434`), and for a text with a measured placeholder those were read with the committed
+boxes. An intrinsic width is asked with the children's intrinsic widths as the boxes' widths
+(§5), so the committed layout answers only where the measurement's boxes are its own.
+Otherwise the painter answers from the copy it keeps for questions (`Probe`,
+`text_painter/probe.rs:21`): the copy takes the committed shaping, or the one an earlier
+question left, its boxes are edited, which sets each advance at once (`data.rs:323`), and the
+content widths are read again. Nothing is shaped. The minimum and the maximum are asked with
+different boxes and are two edits of the one copy. A painter that holds no shaping of the text
+shapes it once, as for any first question.
+
+**A long text takes its boxes by block.** `LongTextPainter` lays out blocks of a few whole
+paragraphs, each a layout of its own (ADR-0492 §1), and takes the same `TextMeasurement`
+(`long_text.rs:271`). A box belongs to the block that holds its byte: the block's spec carries
+the boxes inside its text, at offsets from the block's start, and the slice of dimensions is
+cut by the same counts. A block is touched by an edit of its text, as today (ADR-0492 §2,
+`Blocks::edit`, `long_text/blocks.rs:231`), and by a box of its own whose size differs from
+the one its layout holds; a touched block is laid out again, by §3's edit where its text is
+the same, and no other block is. `placeholder_rect` finds the block of an ordinal by bisecting
+the blocks' counts, and answers in the painter's own space. The painter stays one text in one
+style: a placeholder is one U+FFFC of that text at an offset the caller names.
+
+The count is checked once, here, for both text objects and both painters. A measurement whose
+slice has another length than the text's measured placeholders is
+`TextLayoutError::PlaceholderCount`, which reaches the pipeline as `RenderError::TextLayout`
+(`crates/flui-rendering/src/error.rs:110`). The painter never asserts and never lays the text
+out with the placeholders left out. `validate_request` (`shape.rs:1146`) also checks that the
+boxes are in text order, that each one's offset is a U+FFFC of the joined text and that no two
+share one, so Parley's two panics cannot be reached (`builder.rs:596`, `:603`).
 
 `placeholder_rects` has one entry per measured placeholder, present or `None`. A child is
-found at its own ordinal whatever was cut or fixed before it.
+found at its own ordinal whatever was hidden, cut or fixed before it.
 
-### §5 The paragraph measures its children, places them and keeps one record of what it shows
+### §5 The paragraph measures its children, places them and shows the ones it placed
 
-`RenderParagraph` and `RenderEditable` take `Arity = Variable`, with the box offset as parent
-data. One `perform_layout`:
+`RenderParagraph` and `RenderEditable` take children, with the box offset as parent data. One
+layout:
 
 1. Each child is laid out once under loose constraints. Its maximum width is the width the
-   lines break at; where the text does not wrap, which is every editable
-   (`editable.rs:686`), it is the object's own maximum width, and unbounded only when that is.
+   lines break at; where the text does not wrap, as in a field of one line
+   (`editable.rs:778`), it is the object's own maximum width, and unbounded only when that is.
    Its height is unbounded.
 2. Its baseline is read only when its placeholder aligns by `Baseline`.
 3. The text is laid out with those dimensions (§4).
 4. Each child whose ordinal has a rectangle is placed at it. The editable subtracts its scroll
-   offset, which this same pass has settled by then: `scroll_x` is written in `perform_layout`
-   and nowhere else (`editable.rs:817` to `:821`).
+   offset, along the line in a field of one line and down the lines in a field of many
+   (`scroll`, `editable.rs:806`), which this same pass has settled by then: `scroll_x` is
+   written in `perform_layout` and nowhere else (`editable.rs:997` to `:1001`).
 
-What the pass decided is a fourth record of the `shown` module
-(`crates/flui-objects/src/shown.rs:1`), since none of the three it holds fits: `OverflowClip`
-is one flag for a whole box, `SliverParts` begins from sliver constraints and reads a
-`SliverFrame` (`shown.rs:463`, `:488`), and `ShownClip` is one child under one shape.
+A child whose placeholder has no rectangle is laid out and absent: not painted, not hit, not
+published. There is no nullable offset in parent data and no loop that stops at the first child
+without one. What holds that answer depends on the form the text family has when the paragraph
+change is written, and ADR-0521 §8 moves that family:
+
+- **In ADR-0521's form** the object is a `BoxLayout` over `Many` children and the four steps
+  are its one body. A child is a token: `Kid::layout` gives a `Laid` with its size and its
+  line, the text is laid out between two children through `cx.text()`, which holds no loan
+  across them (ADR-0521 §5), and a `Laid` that has a rectangle is placed. One that has none is
+  dropped, and a dropped `Laid` is a hidden child for paint, hit testing, semantics and
+  coordinates (ADR-0521 §3). Nothing else records what was shown. A question about the size
+  runs the same body, in which `Kid::layout` asks the child and commits nothing.
+- **In the form of `main`** (`RenderBox`, `paragraph.rs:949`, `editable.rs:951`) the objects
+  take `Arity = Variable`, and what the pass decided is a fourth record of the `shown` module
+  (`crates/flui-objects/src/shown.rs:1`), since none of the three it holds fits: `OverflowClip`
+  is one flag for a whole box (`shown.rs:127`), `SliverParts` begins from sliver constraints
+  (`:451`, `:476`), and `ShownClip` is one child under one shape.
 
 ```rust
 // crates/flui-objects/src/shown.rs
@@ -520,20 +613,22 @@ impl InlineParts {
 
 It keeps which children are shown and no rectangle: a child's place is its parent data, which
 the same pass writes. It is under the module's contract: one writer, `perform_layout`, on every
-exit; no answer from a stand-in size; readers that delegate. Paint, hit testing,
-`visits_child_for_semantics` (ADR-0224) and the child's paint transform read `shows`. A child
-whose placeholder was cut is laid out and absent: not painted, not hit, not published. There is
-no nullable offset in parent data and no loop that stops at the first child without one.
-`InlineParts` joins `RECORD_TYPES` (`crates/flui-objects/tests/harness/shown.rs:3689`), so
-`every_keeper_of_a_shown_record_runs_the_shared_row` fails until `RenderParagraph` and
-`RenderEditable` each run `hits_and_publishes_a_child_only_where_it_paints`.
+exit; no answer from a stand-in size (`shown.rs:27`); readers that delegate. Paint, hit
+testing, `visits_child_for_semantics` (ADR-0224) and the child's paint transform read `shows`.
+`InlineParts` joins `RECORD_TYPES` (`crates/flui-objects/tests/harness/shown.rs:3791`), so
+`every_keeper_of_a_shown_record_runs_the_shared_row` (`:3972`) fails until `RenderParagraph`
+and `RenderEditable` each run `hits_and_publishes_a_child_only_where_it_paints`. The change
+that moves the text family to ADR-0521's form deletes the record with the methods that read
+it; the steps, the constraints and the tests of "Confirmation" are the same in both forms.
+
+What both forms decide alike:
 
 - **Paint.** The selection behind the glyphs, the text, the shown children in ordinal order,
   then the highlight of each selected placeholder over its child, so a child that paints a
   background does not hide the selection. The editable paints its children inside the clip it
-  paints its text in (`editable.rs:941`).
+  paints its text in (`editable.rs:1134`).
 - **Hit test.** The shown children from the last to the first, each inside its rectangle, then
-  the object's own answer (`paragraph.rs:892`). A child inside a link span is hit first, and
+  the object's own answer (`paragraph.rs:1131`). A child inside a link span is hit first, and
   the paragraph still routes the link, since the placeholder's position is in the link's run.
   A box hit test rejects a point outside the box, so a child of the editable that is scrolled
   out of the field is not hit.
@@ -541,7 +636,7 @@ no nullable offset in parent data and no loop that stops at the first child with
   child, so the semantics and input-region walks cut a child where paint cuts it.
 - **Intrinsic widths.** The minimum is asked with each child's minimum intrinsic width as its
   box's width, and the maximum with each child's maximum intrinsic width; a box's height does
-  not enter a width and is zero. They are two measurements with two sets of boxes (§4).
+  not enter a width and is zero. They are two questions with two sets of boxes (§4).
 - **Intrinsic height and dry layout.** The height for a width, the dry size and the dry
   baseline measure each child dry under the constraints of step 1 for that width, and lay the
   text out with those sizes over every line. A child's dry baseline is asked only under
@@ -549,9 +644,14 @@ no nullable offset in parent data and no loop that stops at the first child with
   is an error makes the object's dry layout that error: no size is guessed for it.
 - **A child's size changes.** The child is not a relayout boundary of the object, which
   uses its size, so the object lays out again: the other children keep their layouts under
-  unchanged constraints, and the text breaks its lines again without shaping where §3 allows
-  it. Whether the relayout goes further up is the ordinary rule of the object's own
-  constraints.
+  unchanged constraints, and the text breaks its lines again without shaping (§3), in the one
+  block that holds the child where the field has many lines (§4). Whether the relayout goes
+  further up is the ordinary rule of the object's own constraints.
+- **A field's text and its placeholders.** The editable is given its text and the byte offset
+  of each placeholder in it, in one call, and builds what its painter takes: a span tree of
+  one style for a field of one line, where `FieldText::new` builds one span today
+  (`field_text.rs:42`), and the text with its offsets for a field of many (§4). A field so has
+  one path for each kind of line, with a placeholder or without.
 
 ### §6 Children are read where they stand
 
