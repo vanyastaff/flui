@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use flui_animation::{Curve, SharedCurve, Vsync, curves};
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::{Axis, Offset, Size};
+use flui_foundation::geometry::{Axis, Offset, Size, Vec2};
 use flui_interaction::events::{Code, Key, KeyPress, KeyState, Modifiers, NamedKey};
 use flui_painting::styling::Color;
 use flui_platform::input::capabilities::PointerKindSet;
@@ -781,6 +781,42 @@ fn a_turn_past_an_end_as_the_window_is_resized_comes_back_to_its_page() {
         );
         t.finish();
     }
+}
+
+/// What an ancestor took of a turn is as much of a page in the window as it is after a resize: the pager
+/// rests that much short of the page.
+#[test]
+fn a_turn_an_ancestor_took_of_is_as_far_short_of_its_page_after_a_resize() {
+    use flui_widgets::NestedScroll;
+    let controller = PageController::with_params(0, ViewportFraction::FULL);
+    let ancestor = crate::nested_scroll::Probe::new();
+    let left = Rc::new(Cell::new(0.0_f64));
+    ancestor.set_pre({
+        let left = Rc::clone(&left);
+        move |step| {
+            let taken = left.get().min(step.available.x.abs());
+            left.set(left.get() - taken);
+            Vec2::new(taken.copysign(step.available.x), 0.0)
+        }
+    });
+    let mut t = Tester::mount(NestedScroll::new(
+        ancestor.connection(),
+        fractional_pager(5, true, &controller),
+    ));
+    let width = controller.position().viewport_dimension();
+    left.set(0.1 * width);
+    controller
+        .animate_to_page(1, TURN, SharedCurve::new(curves::LINEAR))
+        .expect("no build runs");
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(100));
+    assert_eq!(left.get(), 0.0, "premise: the ancestor took its part");
+    let window = (0.5 * width) as u32;
+    t.resize(window, window, NonZeroU32::MIN);
+    t.settle();
+    let page = controller.page().expect("laid out");
+    assert!((page - 0.9).abs() < 1e-3, "rests at {page}");
+    t.finish();
 }
 
 /// A second notch of the wheel goes on from where the first takes the pager, in the window as it is now.
