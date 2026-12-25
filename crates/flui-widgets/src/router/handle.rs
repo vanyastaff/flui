@@ -6,6 +6,7 @@ use std::rc::Rc;
 use flui_foundation::{Listenable, ListenerObserver};
 use flui_foundation::{ListenerCallback, MutatedDuringBuild, Subscription};
 
+use super::placement::StartedRuns;
 use super::routable::Routable;
 use super::router::{Editing, RouterEntry, RouterRetiredValues, RouterShared, clone_routes, paths};
 use super::run::Shown;
@@ -92,6 +93,11 @@ impl<R: Routable> RouterHandle<R> {
     /// Push `route` as a new page, with its entrance transition. A value equal
     /// to the current top is pushed again.
     ///
+    /// A value that continues the top run (the same `#[nest]` variant with the
+    /// same printed prefix) becomes a page of the run's `Outlet`, and the shell
+    /// stays. The popups above the shell are popped first: the page would
+    /// otherwise open beneath them.
+    ///
     /// # Errors
     ///
     /// [`RouterError::Disposed`] once the router has unmounted, and
@@ -112,6 +118,12 @@ impl<R: Routable> RouterHandle<R> {
     /// thread: `T` needs no `Send`, and neither the result nor the value
     /// crosses a thread.
     ///
+    /// A value that continues the top run is placed by the run's `Outlet`. Pushed
+    /// before that `Outlet` has registered (in the frame that pushed the
+    /// run's shell), the entry joins the stack with no page, and its result
+    /// resolves to `Ok(None)` when it leaves: a [`pop_with`](Self::pop_with)
+    /// that takes it delivers no value.
+    ///
     /// # Errors
     ///
     /// [`RouterError::Disposed`] once the router has unmounted, and
@@ -120,13 +132,26 @@ impl<R: Routable> RouterHandle<R> {
         let _editing = self.editable()?;
         let navigator = self.shared.navigator()?;
         let _told = self.shared.announce_on_exit();
-        let below = self.shared.top_entry();
+        let mut below = self.shared.top_entry();
         let mut started = StartedRuns::new();
-        let runs = self.shared.runs_for(&route, below.as_ref(), &mut started);
-        let continued = below
-            .as_ref()
-            .and_then(|below| below.runs.first().copied())
-            .filter(|run| runs.first() == Some(run));
+        let mut runs = self.shared.runs_for(&route, below.as_ref(), &mut started);
+        let continues = |below: &Option<RouterEntry<R>>, runs: &super::run::RunPath| {
+            below
+                .as_ref()
+                .and_then(|below| below.runs.first().copied())
+                .filter(|run| runs.first() == Some(run))
+        };
+        // A page of the run goes on its `Outlet`'s navigator, under every
+        // popup of the Router's: those go first, as `replace` dismisses them.
+        // Their observers may navigate, so the top is read again.
+        if continues(&below, &runs).is_some() && self.popup_on_top(&navigator) {
+            self.dismiss_popups(&navigator);
+            self.mounted()?;
+            below = self.shared.top_entry();
+            started.clear();
+            runs = self.shared.runs_for(&route, below.as_ref(), &mut started);
+        }
+        let continued = continues(&below, &runs);
         let entry = RouterEntry {
             key: self.shared.keys.entry(),
             route: Rc::new(route),
@@ -198,7 +223,8 @@ impl<R: Routable> RouterHandle<R> {
     }
 
     /// Pop the top navigator route: a popup above the top page if there is
-    /// one, else the top page.
+    /// one, on the Router's navigator or on the `Outlet`'s that shows the
+    /// top entry, else the top page.
     ///
     /// Answers `Ok(false)` and changes nothing when the only thing left is one
     /// page: a Router always has a location, so it never empties the stack.
@@ -213,8 +239,8 @@ impl<R: Routable> RouterHandle<R> {
 
     /// Pop with `pop` on the navigator that shows the top: a popup above
     /// the outer navigator's top page, else the `Outlet` that shows the top
-    /// entry while its run holds another page, else the outer navigator's
-    /// top page, unless it is the last.
+    /// entry while a popup is above its top page or its run holds another
+    /// page, else the outer navigator's top page, unless it is the last.
     fn pop_top(&self, pop: impl FnOnce(&NavigatorHandle) -> bool) -> Result<bool, RouterError> {
         let _editing = self.editable()?;
         let navigator = self.shared.navigator()?;
@@ -329,16 +355,22 @@ impl<R: Routable> RouterHandle<R> {
         // them.
         let mut added = RouterRetiredValues(target.0.split_off(shared_len));
         added.0.reverse();
+        let mut started = StartedRuns::new();
         while let Some(route) = added.0.pop() {
-            let runs = self.shared.runs_for(&route, next.0.last());
+            let runs = self.shared.runs_for(&route, next.0.last(), &mut started);
             next.0.push(RouterEntry {
                 key: self.shared.keys.entry(),
                 route: Rc::new(route),
                 runs,
             });
         }
-        let retired = self.shared.commit(std::mem::take(&mut next.0));
-        let synced = self.shared.sync();
+        // Every page is built before the commit: user code that panics
+        // while one is built leaves the stack and the navigators as they
+        // were.
+        let mut prepared = self.shared.prepare(&next.0);
+        let retired = self.shared.commit(std::mem::take(&mut next.0), started);
+        let synced = self.shared.sync(&mut prepared);
+        drop(prepared);
         drop(retired);
         synced
     }

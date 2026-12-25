@@ -1,6 +1,6 @@
 //! [`Outlet`]: where a shell shows the entries of its run (ADR-0443 §2).
 
-use std::any::{TypeId, type_name};
+use std::any::type_name;
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
@@ -226,12 +226,10 @@ impl<C: Routable> OutletState<C> {
             return;
         }
         self.unregister();
-        let level = if scope.child_type == TypeId::of::<C>() {
-            scope.level.downcast_ref::<Rc<dyn RunLevel<C>>>().cloned()
-        } else {
-            None
-        };
-        let Some(level) = level else {
+        // The level is an `Rc<dyn RunLevel<C>>` only for a run of child type
+        // `C`, so the downcast alone decides; the scope's type names serve
+        // the report.
+        let Some(level) = scope.level.downcast_ref::<Rc<dyn RunLevel<C>>>().cloned() else {
             self.report(format_args!(
                 "an `Outlet<{}>` is mounted under a run of `{}` (variant `{}`), and shows nothing",
                 type_name::<C>(),
@@ -240,20 +238,23 @@ impl<C: Routable> OutletState<C> {
             ));
             return;
         };
-        match level.register(&self.parts) {
-            Ok(()) => {
-                self.registration = Some(Registration {
-                    run: scope.run,
-                    level,
-                });
+        match level.register(&self.parts, ctx.rebuild_handle()) {
+            Ok(()) => {}
+            Err(OutletRefusal::Waiting) => {
+                tracing::debug!(
+                    outlet = type_name::<C>(),
+                    variant = scope.variant,
+                    "another `Outlet` shows this run; this one shows nothing until that one leaves"
+                );
             }
-            Err(OutletRefusal::Taken) => self.report(format_args!(
-                "a second `Outlet<{}>` is mounted for one run of variant `{}`, and shows nothing",
-                type_name::<C>(),
-                scope.variant
-            )),
-            Err(OutletRefusal::NoRun) => {}
+            Err(OutletRefusal::NoRun) => return,
         }
+        // Waiting counts as registered: the run hands itself to this outlet
+        // when the one that shows it leaves.
+        self.registration = Some(Registration {
+            run: scope.run,
+            level,
+        });
     }
 
     /// Report once why this outlet shows nothing.
@@ -279,7 +280,11 @@ impl<C: Routable> ViewState<Outlet<C>> for OutletState<C> {
     }
 
     fn build(&self, _view: &Outlet<C>, _ctx: &dyn BuildContext) -> impl IntoView {
-        if self.registration.is_none() {
+        let holds = self
+            .registration
+            .as_ref()
+            .is_some_and(|registration| registration.level.holds(&self.parts));
+        if !holds {
             return SizedBox::shrink().boxed();
         }
         crate::navigator::back_root::activation_bounds(

@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use flui_view::BoxedView;
 use flui_view::prelude::*;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::smallvec;
 
 use super::routable::Routable;
@@ -120,15 +120,7 @@ impl<R: Routable> RouterShared<R> {
             return smallvec![run];
         }
         let run = self.keys.run();
-        started.push((
-            run,
-            RunRecord {
-                depth: 1,
-                site,
-                outlet: None,
-                unplaced: Vec::new(),
-            },
-        ));
+        started.push((run, RunRecord::new(site)));
         smallvec![run]
     }
 
@@ -149,7 +141,6 @@ impl<R: Routable> RouterShared<R> {
         Some(Rc::new(RunScopeData {
             run,
             variant: site.variant_name(),
-            child_type: site.child_type(),
             child_name: site.child_type_name(),
             level: site.level(self.this.clone(), run),
         }))
@@ -517,9 +508,9 @@ impl<R: Routable> RouterShared<R> {
         result
     }
 
-    /// The navigator of the `Outlet` that shows the top entry, when it holds
-    /// a page below that entry's: a pop there takes the top entry, or a
-    /// popup above it, and leaves the shell.
+    /// The navigator of the `Outlet` that shows the top entry, when a popup
+    /// is above its top page or it holds a page below the top entry's: a pop
+    /// there takes the popup or the top entry, and leaves the shell.
     pub(super) fn inner_pop_target(&self) -> Option<NavigatorHandle> {
         let run = *self.top_entry()?.runs.first()?;
         let placement = self
@@ -528,7 +519,10 @@ impl<R: Routable> RouterShared<R> {
             .get(&run)
             .and_then(|record| record.outlet.clone())?;
         let navigator = placement.navigator().filter(NavigatorHandle::is_mounted)?;
-        (self.shown_on(&navigator).len() > 1).then_some(navigator)
+        let popup_on_top = navigator
+            .current()
+            .is_some_and(|id| !self.pages.borrow().contains_key(&id));
+        (popup_on_top || self.shown_on(&navigator).len() > 1).then_some(navigator)
     }
 
     /// Take the top entry off the stack when its run's `Outlet` has not

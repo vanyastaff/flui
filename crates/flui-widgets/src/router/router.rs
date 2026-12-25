@@ -21,7 +21,7 @@ use flui_view::{BoxedView, BuildContextExt};
 use crate::navigator::lifecycle::{RetiredValues, Terminal};
 
 use super::handle::{RouterError, RouterHandle};
-use super::placement::routed_page;
+use super::placement::{StartedRuns, routed_page};
 use super::routable::Routable;
 use super::run::{EntryKey, Keys, RunKey, RunPath, RunRecord, RunScope, RunScopeData, Shown};
 use crate::navigator::{
@@ -544,16 +544,19 @@ impl<R: Routable> RouterState<R> {
     fn seed_initial_pages(&mut self) {
         for route in std::mem::take(&mut self.initial) {
             let below = self.shared.top_entry();
-            let runs = self.shared.runs_for(&route, below.as_ref());
+            let mut started = StartedRuns::new();
+            let runs = self.shared.runs_for(&route, below.as_ref(), &mut started);
             let key = self.shared.keys.entry();
             let continues = below
                 .as_ref()
                 .is_some_and(|below| !runs.is_empty() && below.runs.first() == runs.first());
-            if !continues {
+            let page = (!continues).then(|| {
                 let shown = runs
                     .first()
                     .map_or(Shown::Entry(key), |&run| Shown::Shell(run));
-                let page = self.shared.outer_page::<()>(shown, &route);
+                (shown, self.shared.outer_page::<()>(shown, &route))
+            });
+            if let Some((shown, page)) = page {
                 let id = self.navigator.seed_page(page);
                 self.shared.pages.borrow_mut().insert(id, shown);
             }
@@ -562,6 +565,7 @@ impl<R: Routable> RouterState<R> {
                 route: Rc::new(route),
                 runs,
             });
+            self.shared.runs.borrow_mut().extend(started);
         }
     }
 }

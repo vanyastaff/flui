@@ -10,7 +10,7 @@
 //! level, to what it shows; an `Outlet` owns only its navigator and its page
 //! function.
 
-use std::any::{Any, TypeId};
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::num::NonZeroU64;
@@ -18,9 +18,9 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use flui_foundation::IdMint;
-use flui_view::BoxedView;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
+use flui_view::{BoxedView, RebuildHandle, RebuildReason};
 use smallvec::SmallVec;
 
 use super::__derive::{Nest, NestSite};
@@ -44,7 +44,7 @@ pub(super) struct RunKey(NonZeroU64);
 pub(super) type RunPath = SmallVec<[RunKey; 3]>;
 
 /// What one page of a Router shows, at whichever level its navigator is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Shown {
     /// One entry of the stack.
     Entry(EntryKey),
@@ -90,6 +90,35 @@ pub(super) struct RunRecord<R: Routable> {
     /// Results of pushes into the run made before its `Outlet` registered,
     /// each completed with no value when its entry leaves.
     pub(super) unplaced: Vec<(EntryKey, LeaveResult)>,
+    /// The `Outlet`s mounted for the run while another held it, oldest
+    /// first: when the holder leaves, the run passes to the newest still
+    /// mounted. A remounted `Outlet` registers before the one it replaces is
+    /// disposed, and takes the run over this way. Bounded by the `Outlet`s
+    /// mounted under the run's shell: each withdraws its wait when it leaves.
+    pub(super) waiting: Vec<RunWaiter>,
+}
+
+impl<R: Routable> RunRecord<R> {
+    /// The record of a run of the `#[nest]` variant `site` that no `Outlet`
+    /// shows yet.
+    pub(super) fn new(site: NestSite<R>) -> Self {
+        Self {
+            depth: 1,
+            site,
+            outlet: None,
+            unplaced: Vec::new(),
+            waiting: Vec::new(),
+        }
+    }
+}
+
+/// An `Outlet` waiting for the run another `Outlet` shows.
+pub(super) struct RunWaiter {
+    /// The waiting `Outlet`'s parts, an `Rc<OutletParts<C>>` erased; weak,
+    /// since its state owns them.
+    parts: Weak<dyn Any>,
+    /// Rebuilds the waiting `Outlet` once it holds the run.
+    rebuild: RebuildHandle,
 }
 
 /// Completes a push's result with no value when it drops: the entry it was
@@ -216,23 +245,34 @@ impl<R: Nest<M>, M: 'static> RunPlacement<R> for OutletBinding<R, M> {
     }
 }
 
-/// Why an `Outlet` was not registered for the run its scope names.
+/// Why an `Outlet` does not show the run its scope names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OutletRefusal {
     /// The run has left the stack, or its Router is gone.
     NoRun,
-    /// Another `Outlet` shows the run already.
-    Taken,
+    /// Another `Outlet` shows the run: this one waits, and takes the run
+    /// over when that one leaves.
+    Waiting,
 }
 
 /// The run an `Outlet<C>` found through its scope, as the `Outlet` sees it.
 pub(super) trait RunLevel<C: Routable> {
     /// Show the run's entries on `parts.navigator`, and place each later
-    /// edit of the run there.
-    fn register(&self, parts: &Rc<OutletParts<C>>) -> Result<(), OutletRefusal>;
+    /// edit of the run there. While another `Outlet` shows the run, record
+    /// this one as waiting: `rebuild` rebuilds it once it holds the run.
+    fn register(
+        &self,
+        parts: &Rc<OutletParts<C>>,
+        rebuild: RebuildHandle,
+    ) -> Result<(), OutletRefusal>;
 
-    /// Stop placing the run's pages on `parts.navigator`.
+    /// Stop placing the run's pages on `parts.navigator`, or withdraw its
+    /// wait; a run this `Outlet` held passes to the newest `Outlet` waiting
+    /// for it.
     fn unregister(&self, parts: &Rc<OutletParts<C>>);
+
+    /// Whether the run's pages are placed on `parts.navigator`.
+    fn holds(&self, parts: &Rc<OutletParts<C>>) -> bool;
 }
 
 /// The run `run` of the Router whose state is `shared`, at the `#[nest]`
@@ -243,27 +283,66 @@ struct NestLevel<R: Routable, M> {
     _variant: PhantomData<fn(M)>,
 }
 
-impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
-    fn register(&self, parts: &Rc<OutletParts<R::Child>>) -> Result<(), OutletRefusal> {
-        let shared = self.shared.upgrade().ok_or(OutletRefusal::NoRun)?;
-        let erased: Rc<dyn Any> = Rc::clone(parts) as Rc<dyn Any>;
+impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
+    /// Bind `parts` to the run, whose record holds no `Outlet`: observe its
+    /// navigator and bring that navigator to the run's entries.
+    fn bind(&self, shared: &RouterShared<R>, parts: Rc<OutletParts<R::Child>>) {
         let observer = shared.observer();
-        {
+        let navigator = parts.navigator.upgrade();
+        let erased: Rc<dyn Any> = parts;
+        let bound = {
             let mut runs = shared.runs.borrow_mut();
-            let record = runs.get_mut(&self.run).ok_or(OutletRefusal::NoRun)?;
-            if record.outlet.is_some() {
-                return Err(OutletRefusal::Taken);
-            }
-            record.outlet = Some(Rc::new(OutletBinding::<R, M> {
-                parts: erased,
-                observer: Rc::clone(&observer),
-                _variant: PhantomData,
-            }));
+            runs.get_mut(&self.run).map(|record| {
+                record.outlet = Some(Rc::new(OutletBinding::<R, M> {
+                    parts: erased,
+                    observer: Rc::clone(&observer),
+                    _variant: PhantomData,
+                }));
+            })
+        };
+        if bound.is_none() {
+            return;
         }
-        if let Some(navigator) = parts.navigator.upgrade() {
+        if let Some(navigator) = navigator {
             navigator.add_observer(observer);
         }
         shared.sync_run(self.run);
+    }
+}
+
+impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
+    fn register(
+        &self,
+        parts: &Rc<OutletParts<R::Child>>,
+        rebuild: RebuildHandle,
+    ) -> Result<(), OutletRefusal> {
+        let shared = self.shared.upgrade().ok_or(OutletRefusal::NoRun)?;
+        let erased: Rc<dyn Any> = Rc::clone(parts) as Rc<dyn Any>;
+        let replaced = {
+            let mut runs = shared.runs.borrow_mut();
+            let record = runs.get_mut(&self.run).ok_or(OutletRefusal::NoRun)?;
+            match &record.outlet {
+                Some(outlet) if outlet.is(&erased) => return Ok(()),
+                Some(_) => {
+                    let replaced = record
+                        .waiting
+                        .iter()
+                        .position(|waiter| waiter.parts.ptr_eq(&Rc::downgrade(&erased)))
+                        .map(|index| record.waiting.remove(index));
+                    record.waiting.push(RunWaiter {
+                        parts: Rc::downgrade(&erased),
+                        rebuild,
+                    });
+                    Some(replaced)
+                }
+                None => None,
+            }
+        };
+        if let Some(replaced) = replaced {
+            drop(replaced);
+            return Err(OutletRefusal::Waiting);
+        }
+        self.bind(&shared, Rc::clone(parts));
         Ok(())
     }
 
@@ -272,23 +351,68 @@ impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
             return;
         };
         let erased: Rc<dyn Any> = Rc::clone(parts) as Rc<dyn Any>;
-        let binding = {
+        let weak = Rc::downgrade(&erased);
+        let (binding, successor, dropped) = {
             let mut runs = shared.runs.borrow_mut();
-            runs.get_mut(&self.run).and_then(|record| {
-                if record
-                    .outlet
-                    .as_ref()
-                    .is_some_and(|outlet| outlet.is(&erased))
-                {
-                    record.outlet.take()
-                } else {
-                    None
+            let Some(record) = runs.get_mut(&self.run) else {
+                return;
+            };
+            let mut dropped: SmallVec<[RunWaiter; 2]> = SmallVec::new();
+            if let Some(index) = record
+                .waiting
+                .iter()
+                .position(|waiter| waiter.parts.ptr_eq(&weak))
+            {
+                dropped.push(record.waiting.remove(index));
+            }
+            let holds = record
+                .outlet
+                .as_ref()
+                .is_some_and(|outlet| outlet.is(&erased));
+            if !holds {
+                (None, None, dropped)
+            } else {
+                let mut successor = None;
+                while let Some(waiter) = record.waiting.pop() {
+                    let parts = waiter
+                        .parts
+                        .upgrade()
+                        .filter(|_| waiter.rebuild.is_active())
+                        .and_then(|parts| parts.downcast::<OutletParts<R::Child>>().ok());
+                    match parts {
+                        Some(parts) => {
+                            successor = Some((parts, waiter));
+                            break;
+                        }
+                        None => dropped.push(waiter),
+                    }
                 }
-            })
+                (record.outlet.take(), successor, dropped)
+            }
         };
-        if let Some(binding) = binding {
-            shared.release_placement(&*binding);
+        drop(dropped);
+        let Some(binding) = binding else {
+            return;
+        };
+        shared.release_placement(&*binding);
+        drop(binding);
+        if let Some((parts, waiter)) = successor {
+            self.bind(&shared, parts);
+            waiter.rebuild.schedule(RebuildReason::StateChange);
         }
+    }
+
+    fn holds(&self, parts: &Rc<OutletParts<R::Child>>) -> bool {
+        let Some(shared) = self.shared.upgrade() else {
+            return false;
+        };
+        let erased: Rc<dyn Any> = Rc::clone(parts) as Rc<dyn Any>;
+        shared.runs.borrow().get(&self.run).is_some_and(|record| {
+            record
+                .outlet
+                .as_ref()
+                .is_some_and(|outlet| outlet.is(&erased))
+        })
     }
 }
 
@@ -313,7 +437,6 @@ pub(super) struct RunScopeData {
     pub(super) run: RunKey,
     /// The `#[nest]` variant's name, for a report.
     pub(super) variant: &'static str,
-    pub(super) child_type: TypeId,
     pub(super) child_name: &'static str,
     /// An `Rc<dyn RunLevel<C>>` for the run's child type `C`.
     pub(super) level: Rc<dyn Any>,
