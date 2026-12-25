@@ -2,7 +2,7 @@
 //! the element's first build, the configuration pushed into it at each later
 //! one, and its removal.
 //!
-//! Every behavior that owns a render object goes through these three
+//! Every behavior that owns a render object goes through these
 //! functions, so the insertion order, the panic containment and the removal
 //! are written once. What differs between behaviors is only who answers the
 //! hooks: a [`RenderView`](crate::RenderView) itself, or the state of a
@@ -25,10 +25,9 @@ use super::{
     generic::{CoreState, ElementCore},
 };
 use crate::{
-    RenderObjectContext,
+    RenderObjectContext, RenderView,
     owner::LifecycleHook,
     tree::{ElementTree, RenderPlace, contain_cleanup},
-    view::Replaced,
 };
 
 /// Creates the element's render object with `create`, configured in full, and
@@ -266,9 +265,6 @@ fn created_without_render_parent(
 /// element with the registered `ErrorView` (ADR-0287) and the half-applied
 /// render object goes with it; the impact of a failed update is not applied.
 /// With no handoff armed the unwind reaches the caller's own containment window.
-///
-/// What a [`ConfiguredView`](crate::ConfiguredView) replaced is dropped last, with the object
-/// back in its slot, its impact applied and no borrow held ([`drop_replaced`]).
 pub(crate) fn push<V, A, R>(
     render_id: RenderId,
     core: &ElementCore<V, A>,
@@ -282,8 +278,7 @@ pub(crate) fn push<V, A, R>(
     let pipeline_owner = core
         .pipeline_owner()
         .expect("BUG: an element that owns a render object has a PipelineOwner");
-    let replaced = Replaced::default();
-    let ctx = context(core.state(), owner).replacing(&replaced);
+    let ctx = context(core.state(), owner);
     let mut caught = FirstPanic::new();
     // `PipelineCell::update_render_object` checks the render object out of its
     // tree slot before invoking `update`, so application code inside `update`
@@ -311,23 +306,50 @@ pub(crate) fn push<V, A, R>(
         );
         caught.resume();
     }
-    if !replaced.is_empty() {
-        drop_replaced(core.state(), owner, TypeId::of::<V>(), replaced);
+}
+
+/// Hands the live render object to the update of the element's [`RenderView`], as [`push`] does.
+///
+/// What a [`ConfiguredView`](crate::ConfiguredView) replaced is dropped last, with the object
+/// back in its slot, its impact applied and no borrow held.
+pub(crate) fn push_view<V, A>(
+    render_id: RenderId,
+    core: &ElementCore<V, A>,
+    owner: &mut crate::ElementOwner<'_>,
+) where
+    V: RenderView,
+    A: ElementArity,
+{
+    let mut updated = false;
+    let mut caught = FirstPanic::new();
+    caught.contain(|| {
+        core.view().lend_update(&mut |update| {
+            push(render_id, core, owner, |ctx, render_object| {
+                update(ctx, render_object)
+            });
+            updated = true;
+        });
+    });
+    if caught.is_held() {
+        update_unwound(core.state(), owner, TypeId::of::<V>(), updated, caught);
     }
 }
 
-/// Drops what an update replaced. The update is complete by then, so a panicking `Drop` is
-/// recorded and the element stays, configured by its new view.
+/// The failure half of [`push_view`], compiled once. A failed update goes on, staged by [`push`].
+/// After a complete one a replaced value panicked in its `Drop`: that is recorded, and the
+/// element stays, configured by its new view.
 #[inline(never)]
-fn drop_replaced(
+#[cold]
+fn update_unwound(
     core: &CoreState,
     owner: &mut crate::ElementOwner<'_>,
     view_type: TypeId,
-    replaced: Replaced,
+    updated: bool,
+    caught: FirstPanic,
 ) {
-    let mut caught = FirstPanic::new();
-    caught.contain(|| drop(replaced));
-    if let Some(payload) = caught.held() {
+    if !updated {
+        caught.resume();
+    } else if let Some(payload) = caught.held() {
         owner.record_hook_panic(
             core.self_id,
             core.site,

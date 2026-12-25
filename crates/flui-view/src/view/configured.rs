@@ -1,14 +1,11 @@
 //! ConfiguredView - Views that say what their render object is configured with.
 
-use std::any::Any;
-use std::cell::RefCell;
-use std::fmt;
-
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::layout::{Mounted, Render};
 use flui_rendering::protocol::Protocol;
 use flui_rendering::traits::RenderObject;
 
+use super::render::RenderUpdate;
 use super::{RenderObjectContext, RenderView, View};
 
 /// A view of a render object that is written as its configuration
@@ -93,9 +90,17 @@ where
         render_object: &mut Self::RenderObject,
     ) -> RenderUpdateImpact {
         let mut next = self.configure(ctx, Some(render_object.configuration()));
-        let impact = render_object.update(&mut next);
-        ctx.drop_after_update(next);
-        impact
+        render_object.update(&mut next)
+    }
+
+    fn lend_update(&self, apply: &mut dyn FnMut(&mut RenderUpdate<'_, Self::RenderObject>)) {
+        // Outlives `apply`: the `Drop` of what the update replaced is user code, which may read
+        // the tree and may panic.
+        let mut next = None;
+        apply(&mut |ctx, render_object| {
+            let next = next.insert(self.configure(ctx, Some(render_object.configuration())));
+            render_object.update(next)
+        });
     }
 
     fn has_children(&self) -> bool {
@@ -104,30 +109,5 @@ where
 
     fn visit_child_views(&self, visitor: &mut dyn FnMut(&crate::BoxedView)) {
         ConfiguredView::visit_child_views(self, visitor);
-    }
-}
-
-/// Holds what an update replaced until the render object is back in its tree and the impact of
-/// the update is applied: its `Drop` is user code, which may read the tree and may panic.
-#[derive(Default)]
-pub(crate) struct Replaced(RefCell<Vec<Box<dyn Any>>>);
-
-impl Replaced {
-    /// Whether an update replaced nothing whose drop runs code.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.borrow().is_empty()
-    }
-
-    /// Holds `value` beside what the update holds already. A value without a `Drop` is not held.
-    pub(super) fn hold<T: 'static>(&self, value: T) {
-        if std::mem::needs_drop::<T>() {
-            self.0.borrow_mut().push(Box::new(value));
-        }
-    }
-}
-
-impl fmt::Debug for Replaced {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Replaced").finish_non_exhaustive()
     }
 }
