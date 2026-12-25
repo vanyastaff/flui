@@ -178,14 +178,19 @@ struct RunTag {
     /// its steps. A run that rests at its edge in its own value rests there
     /// for the chain once the lag is added back.
     deflected: Cell<f64>,
+    /// The length of the viewport its values are offsets in. In one of another length the leaf moves by
+    /// what they are there ([`ScrollPosition::offset_from_viewport`]).
+    viewport: f64,
+    /// Whether the leaf waits at an end that layout brought it to for the run to be within the extents again
+    /// ([`ScrollOwner::waits_at_end`]).
+    waits: Cell<bool>,
     course: Course,
 }
 
 /// Where a run takes the leaf.
 enum Course {
-    /// To this offset, chosen in a viewport this long: a wheel's easing, a programmatic animation. A viewport
-    /// of another length rescales the offsets of pages, and the run then only adds its remaining steps.
-    To { target: f64, viewport: f64 },
+    /// To this offset of the viewport the run started in: a wheel's easing, a programmatic animation.
+    To(f64),
     /// Where a release (a fling, a snap, a settle) comes to rest.
     Release(Release),
 }
@@ -195,9 +200,22 @@ impl RunTag {
     fn release(&self) -> Option<&Release> {
         match &self.course {
             Course::Release(release) => Some(release),
-            Course::To { .. } => None,
+            Course::To(_) => None,
         }
     }
+}
+
+/// How far apart rescaling an offset for viewports of other lengths leaves two that are the same.
+const ROUNDING: f64 = 1e-6;
+
+/// Whether a leaf at `pixels` is where its run put it with the value `at`.
+fn is_in_step(pixels: f64, at: f64) -> bool {
+    (pixels - at).abs() <= ROUNDING
+}
+
+/// Whether `extents` hold `offset`.
+fn holds((min, max): (f64, f64), offset: f64) -> bool {
+    (min - ROUNDING..=max + ROUNDING).contains(&offset)
 }
 
 /// What a release's run was built from, and the one source a rebuild reads.
@@ -210,6 +228,8 @@ impl RunTag {
 struct Release {
     /// The extents the run was built for.
     extents: (f64, f64),
+    /// Whether those extents end short of the target of the settle, which stops at their end.
+    is_cut_short: bool,
     mode: ReleaseMode,
     device_pixel_ratio: DevicePixelRatio,
 }
@@ -237,13 +257,33 @@ enum ReleaseStart {
 }
 
 impl RunTag {
-    fn new(owner: Weak<ScrollOwner>, cause: ScrollCause, start: f64, course: Course) -> Self {
+    fn new(
+        owner: Weak<ScrollOwner>,
+        cause: ScrollCause,
+        start: f64,
+        viewport: f64,
+        course: Course,
+    ) -> Self {
         Self {
             owner: RefCell::new(owner),
             cause,
             last: Cell::new(start),
             deflected: Cell::new(0.0),
+            waits: Cell::new(false),
+            viewport,
             course,
+        }
+    }
+
+    /// The offset the run goes to and the length of the viewport it is an offset in; `None` for a fling,
+    /// whose end its physics finds.
+    fn aim(&self) -> Option<(f64, f64)> {
+        match &self.course {
+            Course::To(target) => Some((*target, self.viewport)),
+            Course::Release(release) => match release.mode {
+                ReleaseMode::Snap { target, viewport } => Some((target, viewport)),
+                ReleaseMode::Physics(_) => None,
+            },
         }
     }
 
@@ -1065,35 +1105,49 @@ impl ScrollOwner {
             return;
         }
         let last = run.last.replace(value);
+        let shown = self.controller.position();
+        let [value, last] =
+            [value, last].map(|value| shown.offset_from_viewport(value, run.viewport));
         let delta = value - last;
         if delta == 0.0 {
             return;
         }
+        let waits = self.waits_at_end(&run, last);
+        let deflected = run.deflected.get();
+        let leaf_offer = Cell::new(Vec2::ZERO);
         let mut failure = FirstPanic::new();
         let available = self.to_physical(delta);
-        let before = self.controller.pixels();
         let consumed = sequence.dispatch(
             position,
             run.cause,
             available,
             |offer, _| {
                 // The run is authoritative over its own leaf: a bouncing run
-                // overscrolls on purpose. In step with the run, its value is
-                // written exactly, so a run that ends at an extent rests on
-                // it.
+                // overscrolls on purpose. Its value, less what participants
+                // took, is written exactly, so a run that ends at an extent
+                // rests on it. A leaf that layout moved elsewhere takes the
+                // step from there.
                 let pixels = self.controller.pixels();
-                let next = if offer == available && pixels == last {
-                    value
+                leaf_offer.set(offer);
+                let taken = self.to_scroll(available - offer);
+                let course = value - (deflected + taken);
+                let next = if waits {
+                    course.clamp(shown.min_scroll_extent(), shown.max_scroll_extent())
+                } else if is_in_step(pixels, last - deflected) {
+                    course
                 } else {
                     pixels + self.to_scroll(offer)
                 };
+                // Back on its course, it follows it like any other: a correction
+                // that layout makes from now on stays.
+                run.waits.set(waits && next != course);
                 self.publish(next, run.cause);
                 offer
             },
             &mut failure,
         );
         // What the run moved that the leaf did not: participants took it.
-        let lag = self.to_scroll(consumed) - (self.controller.pixels() - before);
+        let lag = self.to_scroll(consumed - leaf_offer.get());
         if lag.is_finite() {
             run.deflected.set(run.deflected.get() + lag);
         }
@@ -1217,8 +1271,9 @@ impl ScrollOwner {
     }
 
     /// The scroll position notified, perhaps with the extents a layout
-    /// committed: a release run built for others is rebuilt before the next
-    /// frame ticks it ([`follow_extents`](Self::follow_extents)).
+    /// committed: a release run built for others is rebuilt, and any run in a
+    /// viewport squeezed to no length ended, before the next frame ticks it
+    /// ([`follow_extents`](Self::follow_extents)).
     pub(crate) fn follow_content_extents(self: &Rc<Self>) {
         let mut failure = FirstPanic::new();
         let _ = self.follow_extents(&mut failure);
@@ -1230,14 +1285,15 @@ impl ScrollOwner {
     /// velocity, under the same sequence and in the mode the release
     /// started in: a fling that a shrinking list's new end cuts short stops
     /// on it (or bounces back to it), one in a list that grew coasts on, and
-    /// a snap settles on its target, clamped to the new extents. Returns
+    /// a snap settles on its target, clamped to the new extents. A run of a viewport squeezed to no
+    /// length ends on the page it was going to. Returns
     /// whether the run was replaced or ended.
     fn follow_extents(self: &Rc<Self>, failure: &mut FirstPanic) -> bool {
         if !self.alive.get() || self.in_pass() || self.rebuilding.get() {
             return false;
         }
         let Some((sequence, position, run)) = self.driving.borrow().as_ref().and_then(|driving| {
-            let run = driving.run.as_ref().filter(|run| run.release().is_some())?;
+            let run = driving.run.as_ref()?;
             Some((
                 Rc::clone(&driving.sequence),
                 driving.position,
@@ -1246,7 +1302,19 @@ impl ScrollOwner {
         }) else {
             return false;
         };
+        let shown = self.controller.position();
+        if shown.cached_page().is_some() {
+            // A viewport of no length shows no motion: the pager is on the page the run was
+            // going to when it is seen again, and a page asked for meanwhile is not run over.
+            if let Some((target, viewport)) = run.aim() {
+                let _ = shown.rest_at_while_collapsed(target, viewport);
+            }
+            self.end_run(&sequence, &run, failure);
+            return true;
+        }
         let Some(release) = run.release() else {
+            let last = shown.offset_from_viewport(run.last.get(), run.viewport);
+            self.waits_at_end(&run, last);
             return false;
         };
         let extents = (
@@ -1257,9 +1325,14 @@ impl ScrollOwner {
         if min.to_bits() == extents.0.to_bits() && max.to_bits() == extents.1.to_bits() {
             return false;
         }
-        // Even a snap whose target the new extents hold is rebuilt: layout
-        // may have clamped the offset under it, and the old simulation's
-        // remaining motion would land the clamped offset off the target.
+        // A settle on a target that both extents hold goes on as it is: a rebuilt one would stand for a
+        // frame. Not where layout clamped the offset under it, or a participant took of its steps: its
+        // remaining motion would land the leaf off the target.
+        let is_held = self.reaches_its_aim(&run);
+        let last = shown.offset_from_viewport(run.last.get(), run.viewport);
+        if is_held && !release.is_cut_short && is_in_step(self.controller.pixels(), last) {
+            return false;
+        }
         let (mode, device_pixel_ratio) = (release.mode.clone(), release.device_pixel_ratio);
         // The simulation and the physics are user code: one that panics ends
         // the run here, and its failure resumes when the entry point's work
@@ -1274,7 +1347,8 @@ impl ScrollOwner {
         failure.contain(|| {
             self.rebuilding.set(true);
             let _rebuilt = Rebuilt(&self.rebuilding);
-            let velocity = self.fling.velocity();
+            // Offset units of the viewport the run was built in, a second.
+            let velocity = shown.offset_from_viewport(self.fling.velocity(), run.viewport);
             let mut rebuild = FirstPanic::new();
             started = self.start_release(
                 &sequence,
@@ -1293,13 +1367,48 @@ impl ScrollOwner {
             // rather than apply its stale motion to the new offset. A run
             // that user code started in its place goes on.
             RunStart::Rest | RunStart::TakenOver => {
-                if self.detach_run(&run).is_some() {
-                    self.stop_fling(failure);
-                }
-                Self::settle(&sequence, sequence.end_reason(), failure);
+                self.end_run(&sequence, &run, failure);
             }
         }
         true
+    }
+
+    /// Whether the extents hold the offset `run` goes to.
+    fn reaches_its_aim(&self, run: &RunTag) -> bool {
+        let position = self.controller.position();
+        run.aim().is_some_and(|(target, viewport)| {
+            holds(
+                (position.min_scroll_extent(), position.max_scroll_extent()),
+                position.offset_from_viewport(target, viewport),
+            )
+        })
+    }
+
+    /// Whether the leaf of `run`, an animation to an offset whose value was `last`, waits at an end: layout
+    /// brought it there from past it, as the content shrank, or as the window was resized under a turn on a
+    /// curve that overshoots. It is within the extents, at the offset nearest to the run, until the run is
+    /// within them too. A release is rebuilt instead ([`follow_extents`](Self::follow_extents)).
+    fn waits_at_end(&self, run: &RunTag, last: f64) -> bool {
+        if run.release().is_some() {
+            return false;
+        }
+        let shown = self.controller.position();
+        let (pixels, course) = (self.controller.pixels(), last - run.deflected.get());
+        let (min, max) = (shown.min_scroll_extent(), shown.max_scroll_extent());
+        let is_brought_to_end = (pixels <= min + ROUNDING && course < min)
+            || (pixels >= max - ROUNDING && course > max);
+        let waits = !is_in_step(pixels, course) && (run.waits.get() || is_brought_to_end);
+        run.waits.set(waits);
+        waits
+    }
+
+    /// End `run` of `sequence` where the leaf is, if the owner still drives it, and the sequence if nothing
+    /// else does.
+    fn end_run(&self, sequence: &Rc<ScrollSequence>, run: &Rc<RunTag>, failure: &mut FirstPanic) {
+        if self.detach_run(run).is_some() {
+            self.stop_fling(failure);
+        }
+        Self::settle(sequence, sequence.end_reason(), failure);
     }
 
     // -- Runs ---------------------------------------------------------------
@@ -1316,7 +1425,13 @@ impl ScrollOwner {
         course: Course,
         failure: &mut FirstPanic,
     ) -> Rc<RunTag> {
-        let run = Rc::new(RunTag::new(self.this.clone(), cause, start, course));
+        let run = Rc::new(RunTag::new(
+            self.this.clone(),
+            cause,
+            start,
+            self.controller.position().viewport_dimension(),
+            course,
+        ));
         sequence.run_started();
         self.drive(
             Some(Driving {
@@ -1351,6 +1466,7 @@ impl ScrollOwner {
     /// to the extents of `metrics`.
     fn release_simulation(
         mode: &ReleaseMode,
+        position: &ScrollPosition,
         metrics: &ScrollMetrics,
         velocity: f64,
     ) -> Option<Box<dyn Simulation>> {
@@ -1358,7 +1474,8 @@ impl ScrollOwner {
             ReleaseMode::Physics(ref physics) => {
                 physics.create_ballistic_simulation(metrics, velocity)
             }
-            ReleaseMode::Snap { target, .. } => {
+            ReleaseMode::Snap { target, viewport } => {
+                let target = position.offset_from_viewport(target, viewport);
                 let target = metrics
                     .ordered_extents()
                     .map_or(target, |(min, max)| target.clamp(min, max));
@@ -1458,7 +1575,8 @@ impl ScrollOwner {
         if !is_current() {
             return RunStart::TakenOver;
         }
-        let simulation = failure.contain(|| Self::release_simulation(&mode, &metrics, velocity));
+        let simulation = failure
+            .contain(|| Self::release_simulation(&mode, &scroll_position, &metrics, velocity));
         let Some(simulation) = simulation.flatten() else {
             return stopped();
         };
@@ -1487,8 +1605,14 @@ impl ScrollOwner {
             failure.retire(simulation);
             return RunStart::TakenOver;
         }
+        let is_cut_short = matches!(mode, ReleaseMode::Snap { target, viewport }
+        if !holds(
+            (metrics.min_scroll_extent, metrics.max_scroll_extent),
+            scroll_position.offset_from_viewport(target, viewport),
+        ));
         let release = Release {
             extents: (metrics.min_scroll_extent, metrics.max_scroll_extent),
+            is_cut_short,
             mode,
             device_pixel_ratio,
         };
@@ -1751,7 +1875,7 @@ impl ScrollOwner {
             0,
             ScrollCause::UserInput,
             self.fling.value(),
-            self.course_to(target),
+            Course::To(target),
             &mut failure,
         );
         let started = self.fling.animate_to_curved(
@@ -1972,7 +2096,7 @@ impl ScrollOwner {
             0,
             ScrollCause::Programmatic,
             self.controller.pixels(),
-            self.course_to(target),
+            Course::To(target),
             failure,
         );
         match self.serve_controller_command(command, failure) {
@@ -2051,35 +2175,30 @@ impl ScrollOwner {
         did
     }
 
-    /// The course of a run to `target`, chosen in the viewport as it is now.
-    fn course_to(&self, target: f64) -> Course {
-        let viewport = self.controller.position().viewport_dimension();
-        Course::To { target, viewport }
-    }
-
-    /// The offset the run the owner drives takes this leaf to. `None` where nothing runs, for a fling, whose
-    /// end its physics finds, and for a run whose target was chosen in a viewport of another length.
+    /// The offset the run the owner drives takes this leaf to, in the viewport as it is now. `None` where
+    /// nothing runs, for a fling, whose end its physics finds, and for a run being stopped: a listener the
+    /// stop calls finds the leaf where it is.
     pub(crate) fn heading(&self) -> Option<f64> {
         let driving = self.driving.borrow();
-        let (target, viewport) = match &driving.as_ref()?.run.as_ref()?.course {
-            Course::To { target, viewport } => (*target, *viewport),
-            Course::Release(release) => match release.mode {
-                ReleaseMode::Snap { target, viewport } => (target, viewport),
-                ReleaseMode::Physics(_) => return None,
-            },
-        };
-        let now = self.controller.position().viewport_dimension();
-        (now.to_bits() == viewport.to_bits()).then_some(target)
+        let run = driving.as_ref()?.run.as_ref()?;
+        self.heading_of(run)
+    }
+
+    fn heading_of(&self, run: &RunTag) -> Option<f64> {
+        if !self.fling.is_animating() {
+            return None;
+        }
+        let (target, viewport) = run.aim()?;
+        let position = self.controller.position();
+        Some(position.offset_from_viewport(target, viewport))
     }
 
     /// Where this leaf comes to rest if nothing else moves it: on the target it settles to, or where a release
     /// from the offset it is taken to, or from the one it is at, leaves it.
     pub(crate) fn comes_to_rest_at(&self, device_pixel_ratio: DevicePixelRatio) -> f64 {
         let settling = self.driving.borrow().as_ref().and_then(|driving| {
-            match driving.run.as_ref()?.release()?.mode {
-                ReleaseMode::Snap { target, .. } => Some(target),
-                ReleaseMode::Physics(_) => None,
-            }
+            let run = driving.run.as_ref()?;
+            run.release().and_then(|_| self.heading_of(run))
         });
         settling.unwrap_or_else(|| {
             let offset = self.heading().unwrap_or_else(|| self.controller.pixels());

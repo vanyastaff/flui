@@ -1355,7 +1355,10 @@ impl ScrollableState {
                                     && fling_wheel.status().is_directional()
                             })
                         })
-                        .map_or(pixels, |motion| motion.target)
+                        .map_or(pixels, |motion| {
+                            // The run knows its destination in the viewport as it is now.
+                            owner_wheel.heading().unwrap_or(motion.target)
+                        })
                 } else {
                     pixels
                 };
