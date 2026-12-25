@@ -38,6 +38,8 @@ mod reassemble;
 mod reclaim;
 mod relocation;
 mod removed_nodes;
+#[doc(hidden)]
+pub use removed_nodes::wip_empty_bin;
 mod semantics;
 mod semantics_enablement;
 mod teardown;

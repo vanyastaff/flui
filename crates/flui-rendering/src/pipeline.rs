@@ -12,6 +12,8 @@ mod local_invalidation;
 mod node_record;
 mod notifier;
 mod owner;
+#[doc(hidden)]
+pub use owner::wip_empty_bin;
 pub mod phase;
 pub(super) mod scheduler;
 mod text_context;

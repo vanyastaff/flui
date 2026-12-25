@@ -30,6 +30,7 @@ mod element_node;
 mod global_key_retake;
 mod mounting;
 mod removal;
+pub(crate) use removal::wip_empty_bin;
 mod render_children;
 mod render_place;
 

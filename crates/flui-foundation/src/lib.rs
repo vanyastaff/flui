@@ -324,3 +324,9 @@ pub mod wip_mode {
     });
     thread_local! { pub static POST: Cell<bool> = const { Cell::new(false) }; }
 }
+
+#[doc(hidden)]
+pub mod wip_drop {
+    use std::sync::LazyLock;
+    pub static LATER: LazyLock<bool> = LazyLock::new(|| std::env::var("WIP_LATER").is_ok());
+}

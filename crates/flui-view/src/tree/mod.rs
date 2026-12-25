@@ -11,6 +11,7 @@
 mod containment;
 mod context;
 mod element_tree;
+pub(crate) use element_tree::wip_empty_bin;
 pub(crate) mod id_reconcile;
 pub mod reconcile_event;
 // `test_utils` carries the `ReconcileEventCollector` Layer fixture. Gated to

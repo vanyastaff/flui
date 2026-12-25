@@ -38,6 +38,9 @@ impl RemovedNodes {
             mut nodes,
             mut failure,
         } = self;
+        if *flui_foundation::wip_drop::LATER {
+            WIP_BIN.with_borrow_mut(|bin| bin.append(&mut nodes));
+        }
         // One at a time: two destructors that panic in one unwind abort.
         for node in nodes.drain(..) {
             failure.retire(node);
@@ -52,4 +55,10 @@ impl RemovedNodes {
         let _ = self.destroy();
         unreachable!("BUG: a refused insertion holds the panic that refused it")
     }
+}
+
+thread_local! { static WIP_BIN: std::cell::RefCell<Vec<RemovedNode>> = const { std::cell::RefCell::new(Vec::new()) }; }
+#[doc(hidden)]
+pub fn wip_empty_bin() {
+    drop(WIP_BIN.take());
 }

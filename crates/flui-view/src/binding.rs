@@ -906,6 +906,8 @@ impl WidgetsBinding {
             ..
         } = *inner;
         build_owner.wip_after_frame(element_tree);
+        crate::tree::wip_empty_bin();
+        flui_rendering::pipeline::wip_empty_bin();
     }
 
     pub fn rebuild_within_frame(&self) {

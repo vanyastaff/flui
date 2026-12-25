@@ -594,7 +594,10 @@ impl ElementTree {
         while failure
             .contain(|| {
                 for &id in pending.by_ref() {
-                    self.remove_finalized(id, owner);
+                    let node = self.remove_finalized(id, owner);
+                    if *flui_foundation::wip_drop::LATER {
+                        WIP_BIN.with_borrow_mut(|bin| bin.extend(node));
+                    }
                 }
             })
             .is_none()
@@ -674,4 +677,9 @@ impl ElementTree {
 
         self.unmount_and_free(index, id, next_generation, owner, announce, failure)
     }
+}
+
+thread_local! { static WIP_BIN: std::cell::RefCell<Vec<ElementNode>> = const { std::cell::RefCell::new(Vec::new()) }; }
+pub(crate) fn wip_empty_bin() {
+    drop(WIP_BIN.take());
 }
