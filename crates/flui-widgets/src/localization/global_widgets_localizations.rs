@@ -9,13 +9,6 @@ use super::{
     WidgetsLocalizations,
 };
 
-/// The set of [`Locale::language`] codes resolved as right-to-left:
-/// Arabic, Farsi (Persian), Hebrew, Pashto, Urdu.
-///
-/// Sindhi (`sd`) is deliberately absent: it is sometimes listed as RTL, but
-/// there is no shipped Sindhi widgets localization to resolve it against.
-pub const RTL_LANGUAGES: &[&str] = &["ar", "fa", "he", "ps", "ur"];
-
 /// Localized widgets resources for any [`Locale`], with a correctly-resolved
 /// [`TextDirection`] and — for now — [`DefaultWidgetsLocalizations`]'s
 /// English strings for every other field.
@@ -34,24 +27,16 @@ pub struct GlobalWidgetsLocalizations {
 }
 
 impl GlobalWidgetsLocalizations {
-    /// Resolve the [`GlobalWidgetsLocalizations`] for `locale`: RTL
-    /// direction when [`Locale::language`] is in [`RTL_LANGUAGES`], LTR
-    /// otherwise.
+    /// Resolve the [`GlobalWidgetsLocalizations`] for `locale`, whose text
+    /// runs as [`Locale::is_rtl`] says.
     #[must_use]
     pub fn for_locale(locale: &Locale) -> Self {
-        let text_direction = if Self::is_rtl_language(locale.language()) {
+        let text_direction = if locale.is_rtl() {
             TextDirection::Rtl
         } else {
             TextDirection::Ltr
         };
         Self { text_direction }
-    }
-
-    /// Whether `language` (a [`Locale::language`] code) is in
-    /// [`RTL_LANGUAGES`].
-    #[must_use]
-    pub fn is_rtl_language(language: &str) -> bool {
-        RTL_LANGUAGES.contains(&language)
     }
 }
 

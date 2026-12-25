@@ -445,7 +445,7 @@ fn regional_formats_join_the_locale_a_formatter_takes() {
         ("x-private", &hours, "x-private"),
         ("i-klingon", &hours, "i-klingon"),
     ] {
-        let locale: Locale = tag.parse().expect("valid tag");
+        let locale: flui_platform::Locale = tag.parse().expect("valid tag");
         assert_eq!(
             formats.apply_to(&locale).to_language_tag(),
             expected
@@ -522,6 +522,62 @@ fn regional_values_read_back_their_unicode_names() {
     assert_eq!(RegionOverride::from_unicode_value("gb"), None);
 }
 
+/// A script the tag names decides, and otherwise the one its language is
+/// usually written in, which can depend on the region.
+fn a_locale_runs_the_way_its_script_is_written() {
+    let runs = |tag: &str| {
+        let locale: flui_platform::Locale = tag.parse().expect("a well-formed tag");
+        assert_ne!(locale.is_rtl(), locale.is_ltr());
+        locale.is_rtl()
+    };
+    for tag in [
+        "ar",
+        "fa-IR",
+        "he",
+        "iw",
+        "ps",
+        "ur",
+        "yi",
+        "ji",
+        "ug",
+        "ckb-IQ",
+        "dv",
+        "sd",
+        "syr",
+        "nqo",
+        "rhg",
+        "pa-Arab",
+        "pa_arab",
+        "az-Arab",
+        "pa-PK",
+        "uz-AF",
+        "ff-Adlm",
+        "ur-Aran",
+        "ar-u-nu-latn",
+    ] {
+        assert!(runs(tag), "{tag}");
+    }
+    for tag in [
+        "en",
+        "en-IL",
+        "ur-Latn",
+        "ur-Latn-PK",
+        "sd-Deva",
+        "sd-IN",
+        "pa",
+        "pa-IN",
+        "pa-Guru-PK",
+        "az",
+        "ku",
+        "ff",
+        "tr",
+        "x-ar",
+        "zh-Hant",
+    ] {
+        assert!(!runs(tag), "{tag}");
+    }
+}
+
 #[test]
 fn preferences_contract() {
     crate::run_table(
@@ -534,6 +590,10 @@ fn preferences_contract() {
             (
                 "preferred_language_identity_preserves_variants_and_extensions",
                 preferred_language_identity_preserves_variants_and_extensions as fn(),
+            ),
+            (
+                "a_locale_runs_the_way_its_script_is_written",
+                a_locale_runs_the_way_its_script_is_written as fn(),
             ),
             (
                 "malformed_preferred_language_tags_are_refused",

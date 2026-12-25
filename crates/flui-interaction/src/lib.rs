@@ -139,12 +139,14 @@ pub mod testing;
 /// lane tickets, probes and resamplers stay `!Send + !Sync`.
 #[cfg(test)]
 mod static_assertions {
+    use crate::gesture::{RecognizerSet, TapGestureRecognizer, TapGestureRecognizerBuilder};
     use crate::ids::{FocusNodeId, PointerId};
     use crate::pointer::{
         InteractionDispatchHandle, LocalPayloadTarget, MouseRegionTarget, PanZoomTarget,
         PathClipTarget, PointerEventResampler, PointerTarget, PressProbe, ResolvedRouteToken,
         ScrollTarget, ShaderMaskTarget, SmartZoomTarget,
     };
+    use crate::text_input::ClipboardHandle;
     use ::static_assertions::assert_not_impl_any;
 
     #[expect(
@@ -166,5 +168,11 @@ mod static_assertions {
     assert_not_impl_any!(ShaderMaskTarget: Send, Sync);
     assert_not_impl_any!(LocalPayloadTarget: Send, Sync);
     assert_not_impl_any!(ResolvedRouteToken: Send, Sync);
+    // Its queue is owner-thread state (ADR-0323 §5).
     assert_not_impl_any!(PointerEventResampler: Send, Sync);
+    assert_not_impl_any!(TapGestureRecognizer: Send, Sync);
+    assert_not_impl_any!(TapGestureRecognizerBuilder: Send, Sync);
+    assert_not_impl_any!(RecognizerSet: Send, Sync);
+    // It never reaches another thread (ADR-0152 §3).
+    assert_not_impl_any!(ClipboardHandle: Send, Sync);
 }

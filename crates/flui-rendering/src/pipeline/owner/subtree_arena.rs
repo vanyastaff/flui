@@ -1848,10 +1848,9 @@ mod tests {
     }
 
     // The arena never leaves the thread that took the lease: `Scope::spawn` requires a `Send`
-    // closure, so moving one is a compile error. Both types are private to this crate, so the
-    // externally observable half of the same fact is the trybuild case
-    // `tests/compile_fail/box_child_layout_callback_stays_on_its_thread.rs` (the nearest public type
-    // with the same never-`Send` shape); the entry's own pin is in `storage/node_slab.rs`.
+    // closure, so moving one is a compile error. The callback that borrows it is the public half of
+    // the same fact; the entry's own pin is in `storage/node_slab.rs`.
     static_assertions::assert_not_impl_any!(SubtreeArena<'_>: Send, Sync);
     static_assertions::assert_not_impl_any!(LayoutFrame<'_, '_>: Send, Sync);
+    static_assertions::assert_not_impl_any!(crate::protocol::BoxChildLayoutCallback<'_>: Send, Sync);
 }

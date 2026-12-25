@@ -102,14 +102,17 @@ pub(crate) fn dxgi_frame_statistics(
 }
 
 /// Tell the window's host, `target`, of the swap chain `surface` was configured
-/// with, which holds `latency` presents.
+/// with, which holds `latency` presents and makes them in `mode`.
 pub(crate) fn tell_host(
     target: &dyn flui_platform::SurfaceTarget,
     surface: &wgpu::Surface<'static>,
     latency: flui_foundation::FrameLatency,
+    mode: wgpu::PresentMode,
     host_waits: bool,
 ) {
-    target.swap_chain_notify(Some(new_swap_chain(surface, latency, host_waits)));
+    let chain = new_swap_chain(surface, latency, host_waits)
+        .presented_in(super::pacing::presented_mode(mode));
+    target.swap_chain_notify(Some(chain));
 }
 
 /// The swap chain `surface` was configured with, holding `latency` presents,

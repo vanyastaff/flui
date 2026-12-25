@@ -138,6 +138,8 @@ windows = { workspace = true, features = [
     # (`ConvertSidToStringSidW`).
     "Win32_Security_Authorization",
     "Win32_System_SystemInformation",
+    # `QueryUnbiasedInterruptTime`: how long the machine has slept.
+    "Win32_System_WindowsProgramming",
     # `RtlGetVersion`: the real OS build, which the display source reads once.
     "Wdk_System_SystemServices",
     # Pointer readings carry a `QueryPerformanceCounter` timestamp.

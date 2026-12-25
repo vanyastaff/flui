@@ -5,16 +5,16 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use flui_platform::PlatformFailure;
 use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::System::Power::{
-    HPOWERNOTIFY, PowerClearRequest, PowerCreateRequest, PowerRequestDisplayRequired,
-    PowerRequestSystemRequired, PowerSetRequest, RegisterSuspendResumeNotification,
-    UnregisterSuspendResumeNotification,
+    PowerClearRequest, PowerCreateRequest, PowerRequestDisplayRequired, PowerRequestSystemRequired,
+    PowerSetRequest,
 };
 use windows::Win32::System::SystemServices::POWER_REQUEST_CONTEXT_VERSION;
 use windows::Win32::System::Threading::{
     POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
 };
-use windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE;
 use windows::core::{PWSTR, w};
+
+use crate::owner::windows::sleep_notice::SleepNotice;
 
 /// A display that stays on, and a machine that does not sleep under it, until
 /// this is dropped.
@@ -29,7 +29,7 @@ pub(super) struct LitDisplay {
     request: OwnedHandle,
     /// `None` where the system refuses to tell: the hold is good until the
     /// first sleep.
-    _back: Option<ResumeNotice>,
+    _back: Option<SleepNotice>,
 }
 
 impl LitDisplay {
@@ -56,7 +56,11 @@ impl LitDisplay {
         let request = unsafe { OwnedHandle::from_raw_handle(request.0) };
         let display = Self {
             request,
-            _back: ResumeNotice::to(hwnd),
+            _back: SleepNotice::to(hwnd)
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "the end of a sleep is not told, which ends the display's hold");
+                })
+                .ok(),
         };
         for kind in [PowerRequestSystemRequired, PowerRequestDisplayRequired] {
             // SAFETY: the handle is the open power request `display` owns.
@@ -77,31 +81,5 @@ impl Drop for LitDisplay {
             // never set is refused, which leaves nothing to clear.
             let _ = unsafe { PowerClearRequest(self.raw(), kind) };
         }
-    }
-}
-
-/// A window's subscription to the sleeps of a machine with Modern Standby,
-/// which sends every window `WM_POWERBROADCAST` for hibernation alone; ends as
-/// this is dropped. Elsewhere the window hears the same resume twice.
-#[derive(Debug)]
-struct ResumeNotice(HPOWERNOTIFY);
-
-impl ResumeNotice {
-    fn to(hwnd: HWND) -> Option<Self> {
-        // SAFETY: the flag says that the recipient is a window, which `hwnd`
-        // names; the system refuses one that is gone.
-        let notice =
-            unsafe { RegisterSuspendResumeNotification(hwnd.into(), DEVICE_NOTIFY_WINDOW_HANDLE) };
-        notice.map(Self).inspect_err(|error| {
-            tracing::warn!(%error, "the end of a sleep is not told, which ends the display's hold");
-        }).ok()
-    }
-}
-
-impl Drop for ResumeNotice {
-    fn drop(&mut self) {
-        // SAFETY: the subscription is this value's own and ended here alone. The
-        // system refuses one whose window is gone, which leaves nothing to end.
-        let _ = unsafe { UnregisterSuspendResumeNotification(self.0) };
     }
 }

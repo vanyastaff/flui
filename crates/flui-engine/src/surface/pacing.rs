@@ -134,7 +134,7 @@ impl SwapChoice {
 
 /// The [`PresentedMode`] of `mode`. The engine never configures wgpu's `Auto`
 /// modes, which name the mode wgpu picks.
-fn presented_mode(mode: PresentMode) -> PresentedMode {
+pub(super) fn presented_mode(mode: PresentMode) -> PresentedMode {
     match mode {
         PresentMode::Fifo | PresentMode::AutoVsync => PresentedMode::Fifo,
         PresentMode::FifoRelaxed => PresentedMode::FifoRelaxed,

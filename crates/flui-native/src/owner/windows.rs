@@ -35,6 +35,7 @@ pub(crate) mod modal_loop;
 pub(crate) mod room;
 #[cfg(feature = "single-instance")]
 pub(crate) mod single_instance;
+pub(crate) mod sleep_notice;
 /// A build without the `single-instance` feature serves no pipe: the first
 /// instance the host names has no value, and its owner window gets no hook.
 #[cfg(not(feature = "single-instance"))]

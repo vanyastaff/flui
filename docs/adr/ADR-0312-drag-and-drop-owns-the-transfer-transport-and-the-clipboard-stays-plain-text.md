@@ -335,7 +335,7 @@ impl ClipboardWrite {
 - The compiler: `DragTransport` has no clipboard method. `flui-platform`'s
   `tests/compile_fail/drag_transport_has_no_clipboard.rs` calls `clipboard_offer` on a `&dyn DragTransport` and must not compile;
   every host table names its `Host::Drag` and `Host::Clipboard`, so a host cannot omit
-  either. `a_clipboard_handle_stays_on_its_thread` (`flui-interaction`, E0277) keeps the handle
+  either. `assert_not_impl_any!(ClipboardHandle: Send, Sync)` (`flui-interaction`) keeps the handle
   owner-local.
 - `cargo xtask send-positions` lists `DragTransport`'s `Send` and `Sync` supertraits and fails
   when another appears.

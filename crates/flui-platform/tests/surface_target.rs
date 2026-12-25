@@ -23,9 +23,9 @@ use flui_platform::{
 use raw_window_handle::{HandleError, HasDisplayHandle, HasWindowHandle};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 
-// `a_platform_window_cannot_cross_a_thread`, the type-level half: no window,
-// nor any pointer to one, is `Send` or `Sync`.
+// No window, nor any pointer to one, is `Send` or `Sync` (ADR-0254 §5).
 assert_not_impl_any!(dyn PlatformWindow: Send, Sync);
+assert_not_impl_any!(Rc<dyn PlatformWindow>: Send, Sync);
 assert_not_impl_any!(Arc<dyn PlatformWindow>: Send, Sync);
 assert_not_impl_any!(&'static dyn PlatformWindow: Send, Sync);
 

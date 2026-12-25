@@ -121,8 +121,8 @@ what crosses a thread.
 
 ### Confirmation
 
-- The compiler: `UiRuntime` and the owner-local surface are `!Send`; trybuild fixtures in
-  `tests/ui/thread_boundary/` and `cargo xtask send-positions` / `send-impls` keep it so.
+- The compiler: `UiRuntime` and the owner-local surface are `!Send`; `assert_not_impl_any!` in each
+  crate and `cargo xtask send-positions` / `send-impls` keep it so.
 - `cargo xtask globals`: `APP_RUNTIME` is the host's one owner trampoline.
 - `runtime_frame_wake_reaches_its_window_after_sibling_installation` (`flui-app` host delivery): a
   runtime's frame request redraws its own window and not its sibling's;

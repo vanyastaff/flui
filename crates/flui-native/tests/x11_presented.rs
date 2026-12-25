@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use flui_foundation::{FrameLatency, FrameStamp};
+use flui_foundation::{FrameLatency, FrameStamp, PresentedMode};
 use flui_native::testing::app::with_log;
 use flui_native::testing::x11::run_for;
 use flui_native::{HostWindow, Platform as _, PlatformProxy, X11Platform};
@@ -54,6 +54,10 @@ pub(crate) const CASES: &[(&str, fn())] = &[
     (
         "a_resize_waits_past_the_frames_from_before_it",
         a_resize_waits_past_the_frames_from_before_it,
+    ),
+    (
+        "a_window_nobody_completes_presents_of_animates_at_its_display_rate",
+        a_window_nobody_completes_presents_of_animates_at_its_display_rate,
     ),
     (
         "a_driver_takes_no_event_of_the_window",
@@ -928,6 +932,53 @@ fn a_frame_starts_once_the_swap_chain_has_room_for_it() {
     turn(100);
     prompt("a frame of a hidden window", &redraw);
     other.close_for_cleanup();
+}
+
+/// A window that asks for a frame in each, over a driver whose presents the server tells
+/// nothing of, as Mesa's software one, draws about as many as a display of 60 Hz shows, the
+/// rate taken where a server names none, and not as many as the processor can. The host
+/// leaves alone the frames of a chain whose presents wait for no refresh.
+///
+/// Red-check: start each frame at once, and thousands of them are drawn; hold those of any
+/// chain, and `Mailbox` draws no more.
+fn a_window_nobody_completes_presents_of_animates_at_its_display_rate() {
+    const RUN: Duration = Duration::from_millis(600);
+    let drawn = Rc::new(Cell::new(0_u64));
+    let window: Rc<RefCell<Option<Rc<dyn HostWindow>>>> = Rc::default();
+    let handler = RecordingWindowHandler::new();
+    let (count, animated) = (Rc::clone(&drawn), Rc::clone(&window));
+    handler.react_to_frame(move |_| {
+        let window = animated.borrow().clone();
+        if let Some(window) = window {
+            let made = count.replace(count.get() + 1);
+            window.surface_target().pre_present_notify(
+                Some(fixture_frame(made + 1)),
+                SwapChainStatistics::Presents(made),
+            );
+            window.request_redraw();
+        }
+    });
+    let fixture = X11Fixture::open_with("animates", handler);
+    let target = fixture.window.surface_target();
+    target.swap_chain_notify(Some(NewSwapChain::new(FrameLatency::Low)));
+    window.replace(Some(Rc::clone(&fixture.window)));
+    fixture.window.request_redraw();
+    let started = Instant::now();
+    run_for(&fixture.platform, RUN).expect("the loop turns");
+    // Nine tenths of a refresh of 60 Hz is 15 ms.
+    let shown = u64::try_from(started.elapsed().as_millis() / 15).expect("a short run");
+    let frames = drawn.get();
+    assert!(
+        (2..=shown + 2).contains(&frames),
+        "{frames} frames, {shown}"
+    );
+
+    let unheld = NewSwapChain::new(FrameLatency::Low).presented_in(PresentedMode::Mailbox);
+    target.swap_chain_notify(Some(unheld));
+    run_for(&fixture.platform, RUN).expect("the loop turns");
+    let unheld = drawn.get() - frames;
+    window.replace(None);
+    assert!(unheld > 3 * shown, "{unheld} frames, {shown}");
 }
 
 /// A wake deadline that moves with each answer, as the runtime's does while a
