@@ -73,6 +73,7 @@ struct Seen {
     shell: PageCell,
     index: PageCell,
     privacy: PageCell,
+    note: PageCell,
     /// Whether the shell's scope refuses, and how many pops it was asked.
     refuses: Cell<bool>,
     asked: Cell<u32>,
@@ -82,7 +83,7 @@ struct Seen {
     hidden_outlet: Cell<bool>,
     /// Whether the scope of the `Index` page refuses.
     index_refuses: Cell<bool>,
-    /// Runs once as the `Privacy` page, or `Note` 1, pops.
+    /// Runs once as the `Privacy` page, or a `Note` above 0, pops.
     on_leave: RefCell<Option<Box<dyn FnOnce()>>>,
     /// Whether the `Outlet` has transitions of its own.
     own_transitions: Cell<bool>,
@@ -124,8 +125,9 @@ impl StatelessView for Bar {
         let page = PageHandle::of(ctx).expect("a page of a Router");
         let can_pop = page.can_pop();
         *(self.page)(&self.seen).borrow_mut() = Some((page, can_pop));
-        let top = std::ptr::eq((self.page)(&self.seen), &raw const self.seen.privacy);
-        let index = std::ptr::eq((self.page)(&self.seen), &raw const self.seen.index);
+        let cell: *const PageCell = (self.page)(&self.seen);
+        let top = [&raw const self.seen.privacy, &raw const self.seen.note].contains(&cell);
+        let index = std::ptr::eq(cell, &raw const self.seen.index);
         let seen = Rc::clone(&self.seen);
         PopScope::new(SizedBox::new(10.0, 10.0))
             .can_pop(!(index && self.seen.index_refuses.get()))
@@ -160,10 +162,10 @@ fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
         if let AppRoute::Note { id } = *route {
             return Bar {
                 seen: Rc::clone(&pages),
-                page: if id == 0 {
-                    |seen| &seen.index
-                } else {
-                    |seen| &seen.privacy
+                page: match id {
+                    0 => |seen| &seen.index,
+                    1 => |seen| &seen.privacy,
+                    _ => |seen| &seen.note,
                 },
             }
             .boxed();
@@ -409,6 +411,48 @@ fn a_page_pops_from_the_scope_of_the_page_that_leaves_above_it() {
 }
 
 #[test]
+fn a_run_pops_one_entry_from_the_scope_of_the_page_that_leaves_above_it() {
+    let ways: [(&str, fn(&Seen) -> bool); 4] = [
+        ("its top page pops", |seen| {
+            page(&seen.privacy).pop() == Ok(true)
+        }),
+        ("that page's back button", |seen| {
+            page(&seen.privacy).maybe_pop()
+        }),
+        ("its shell pops", |seen| page(&seen.shell).pop() == Ok(true)),
+        ("the Router pops", |seen| seen.router().pop() == Ok(true)),
+    ];
+    for (name, way) in ways {
+        let seen = Rc::new(Seen::default());
+        let note = AppRoute::Note { id: 2 };
+        let mut app = open(vec![AppRoute::Home, index(), privacy(), note], &seen);
+        let popped = Rc::new(Cell::new(false));
+        *seen.on_leave.borrow_mut() = Some(Box::new({
+            let (seen, popped) = (Rc::clone(&seen), Rc::clone(&popped));
+            move || popped.set(way(&seen))
+        }));
+        assert_eq!(page(&seen.note).pop(), Ok(true));
+        settle(&mut app);
+        assert!(popped.get(), "{name}");
+        assert_eq!(seen.stack(), [AppRoute::Home, index()], "{name}");
+    }
+}
+
+#[test]
+fn a_back_asks_the_scope_of_a_page_whose_outlet_is_hidden() {
+    for below in [vec![AppRoute::Home], vec![]] {
+        let seen = Rc::new(Seen::default());
+        seen.hidden_outlet.set(true);
+        seen.index_refuses.set(true);
+        let stack = [below, vec![index()]].concat();
+        let mut app = open(stack.clone(), &seen);
+        assert!(app.host.window().system_navigation_state().handles_back);
+        assert!(app.back(), "refused, so handled");
+        settle(&mut app);
+        assert_eq!(seen.stack(), stack);
+    }
+}
+#[test]
 fn a_run_whose_outlet_is_hidden_goes_back_one_entry_at_a_time() {
     let seen = Rc::new(Seen::default());
     seen.hidden_outlet.set(true);
@@ -477,19 +521,33 @@ fn a_swipe_over_a_shell_whose_last_page_refuses_takes_nothing() {
 
 #[test]
 fn a_swipe_whose_shell_gains_an_entry_settles_back() {
-    let seen = Rc::new(Seen::default());
-    let mut t = open_swiped(vec![AppRoute::Home, index()], &seen);
-    let finger = HeldPointer::touch();
-    finger.press(&mut t, LogicalPoint::new(4.0, 200.0));
-    for step in 1..=7 {
-        finger.move_to(&mut t, LogicalPoint::new(f64::from(step) * 100.0, 200.0));
+    let at = |step: u32| LogicalPoint::new(f64::from(step) * 100.0 + 4.0, 200.0);
+    for flung in [false, true] {
+        let seen = Rc::new(Seen::default());
+        let mut t = open_swiped(vec![AppRoute::Home, index()], &seen);
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, at(0));
+        finger.sweep(&mut t, &[at(1), at(2), at(3)]);
+        assert_eq!(seen.router().push(privacy()), Ok(()));
+        t.pump_for(FRAME);
+        if flung {
+            finger.flick(&mut t, &[at(4), at(5), at(6), at(7)]);
+        } else {
+            finger.move_to(&mut t, at(6));
+            t.pump_for(FRAME * 4);
+            finger.release(&mut t);
+        }
+        settle_tester(&mut t);
+        let stack = [AppRoute::Home, index(), privacy()];
+        assert_eq!(seen.stack(), stack, "flung: {flung}");
+        assert_eq!(page(&seen.privacy).pop(), Ok(true), "flung: {flung}");
+        settle_tester(&mut t);
+        // A swipe starts only on a page that is fully back in place.
+        finger.press(&mut t, at(0));
+        finger.flick(&mut t, &[at(2), at(4), at(6), at(7)]);
+        settle_tester(&mut t);
+        assert_eq!(seen.stack(), [AppRoute::Home], "flung: {flung}");
     }
-    assert_eq!(seen.router().push(privacy()), Ok(()));
-    t.pump_for(FRAME);
-    finger.release(&mut t);
-    settle_tester(&mut t);
-    assert_eq!(seen.stack(), [AppRoute::Home, index(), privacy()]);
-    assert_eq!(page(&seen.privacy).pop(), Ok(true), "the page takes a pop");
 }
 
 #[test]

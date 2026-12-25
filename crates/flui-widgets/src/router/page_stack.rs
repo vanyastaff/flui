@@ -22,32 +22,9 @@ impl<R: Routable> RouterShared<R> {
         Some(first..=last)
     }
 
-    /// The place of the topmost entry whose page has not left: a navigator
-    /// tells its pops to a page's scopes before the Router hears of them, and
-    /// a scope that pops the page below acts on what the navigators show.
+    /// The place of the top entry.
     fn top_place(&self) -> Option<usize> {
-        let top = self.stack.borrow().len().checked_sub(1)?;
-        let mut present = self.navigator().ok()?.present_route_ids();
-        let outlets: Vec<_> = self
-            .runs
-            .borrow()
-            .values()
-            .filter_map(|record| record.outlet.as_ref()?.navigator())
-            .collect();
-        for outlet in outlets {
-            present.extend(outlet.present_route_ids());
-        }
-        let pages = self.pages.borrow();
-        let left: Vec<Shown> = pages
-            .iter()
-            .filter(|(id, _)| !present.contains(id))
-            .map(|(_, shown)| *shown)
-            .collect();
-        let stack = self.stack.borrow();
-        (0..=top).rev().find(|&place| {
-            let entry = &stack[place];
-            !left.iter().any(|shown| shown.stands_for(entry))
-        })
+        self.stack.borrow().len().checked_sub(1)
     }
 
     /// Whether `route` stands for the top entry, after a sync a panic cut
@@ -103,10 +80,26 @@ impl<R: Routable> PageStack for RouterShared<R> {
             })
     }
 
-    fn is_top_entry(&self, route: RouteId) -> bool {
-        self.places_of(route).is_some_and(|places| {
-            places.start() == places.end() && Some(*places.end()) == self.top_place()
-        })
+    fn is_top_page(&self, route: RouteId) -> bool {
+        let entry = matches!(self.pages.borrow().get(&route), Some(Shown::Entry(_)));
+        entry
+            && self
+                .places_of(route)
+                .is_some_and(|places| Some(*places.end()) == self.top_place())
+    }
+
+    fn handles_back(&self) -> bool {
+        // The top entry leaves its run's shell to the one below it.
+        let stays_in_run = {
+            let stack = self.stack.borrow();
+            matches!(&stack[..], [.., below, top]
+                if top.runs.first().is_some_and(|run| below.runs.first() == Some(run)))
+        };
+        stays_in_run
+            || self
+                .top_placement()
+                .is_some_and(|inner| inner.handles_back())
+            || self.navigator().is_ok_and(|outer| outer.handles_back())
     }
 
     fn pop(&self, route: RouteId, pop: &mut dyn FnMut(&NavigatorHandle) -> bool) -> bool {

@@ -3863,15 +3863,15 @@ A page stands for its entry, a shell page for every entry of its run
 (ADR-0443 §2). `can_pop` is whether an entry lies below the topmost one the
 page stands for. A pop acts while that one is the top of the stack and takes
 it alone, on the navigator that shows it, so the shell leaves with its run's
-last entry. The top is the topmost entry whose page has not left: a navigator
-runs the scopes of a page it pops before the Router hears of the pop, and such
-a scope may pop the page below. `maybe_pop` asks the scopes of the entry's
-page first and those of the shell for the last entry. A system Back does the
-same: where the page on top of a navigator does not stand for exactly the top
-entry (a shell whose `Outlet` is hidden, an entry not placed yet), the Router
-pops in its place. A swipe over a page is admitted, at its start and at its
-release, while the page stands for one entry and the page inside its `Outlet`
-lets it leave. When a run at the bottom of the stack gains its
+last entry. A navigator runs the scopes of a page it pops before the Router
+hears of the pop, and such a scope may pop again, so a pop first forgets the
+entries whose pages have left. `maybe_pop` asks the scopes of the entry's page
+first and those of the shell for the last entry. A system Back does the same:
+where the page on top of a navigator is not the top entry's own (a shell whose
+`Outlet` is hidden, an entry not placed yet), the Router pops in its place. A
+swipe over a page is admitted, at its start and at its release, while the page
+stands for one entry and the page inside its `Outlet` lets it leave; a release
+refused then settles the page back. When a run at the bottom of the stack gains its
 second entry or loses it, the outer pages build again, since the shell's back
 button follows an entry its own navigator never hears of.
 
@@ -3885,7 +3885,9 @@ second copy of the run's length, stale after any edit that forgets it.
 `a_result_of_the_run_is_delivered_by_a_pop_of_its_page_and_of_its_shell`,
 `an_entry_no_outlet_placed_goes_back_alone`,
 `a_page_pops_from_the_scope_of_the_page_that_leaves_above_it`,
+`a_run_pops_one_entry_from_the_scope_of_the_page_that_leaves_above_it`,
 `a_run_whose_outlet_is_hidden_goes_back_one_entry_at_a_time`,
+`a_back_asks_the_scope_of_a_page_whose_outlet_is_hidden`,
 `the_window_handles_a_back_while_a_run_that_is_the_whole_stack_has_two_entries`,
 `a_swipe_over_a_shell_whose_last_page_refuses_takes_nothing`,
 `a_swipe_whose_shell_gains_an_entry_settles_back`,

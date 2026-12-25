@@ -225,13 +225,17 @@ fn descend(navigator: &NavigatorHandle, act: bool) -> bool {
                 return true;
             }
         }
-        // A page of a Router that does not stand for exactly its top entry:
-        // popping it would take the entries below that one too, so the
-        // Router pops. It has two entries at least, or a scope that refuses.
+        // A pop of a Router's page that is not the top entry's own, such as a
+        // shell whose `Outlet` is hidden, would take the entries it holds
+        // unasked, so the Router pops.
         if let Some(stack) = super::page_stack::stack_of(navigator, top)
-            && !stack.is_top_entry(top)
+            && !stack.is_top_page(top)
         {
-            return !act || stack.maybe_pop_top();
+            return if act {
+                stack.maybe_pop_top()
+            } else {
+                stack.handles_back()
+            };
         }
     }
     if act {

@@ -1007,7 +1007,7 @@ impl<R: Routable> RouterShared<R> {
     /// Forget what the page `id` showed, if it is one of this router's: its
     /// navigator popped or removed it. A page of an entry forgets that
     /// entry; a shell forgets every entry of its run.
-    fn forget(&self, id: RouteId) {
+    pub(super) fn forget(&self, id: RouteId) {
         let _told = self.announce_on_exit();
         let Some(shown) = self.pages.borrow_mut().remove(&id) else {
             return;

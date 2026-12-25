@@ -142,14 +142,16 @@ impl BackGestureController {
 
     fn finish(&self, velocity: f64, cancelled: bool) -> bool {
         let is_current = self.navigator.current() == Some(self.route);
-        let flung = is_current && !cancelled && velocity.abs() >= MIN_FLING_VELOCITY;
-        // A release that may not pop settles the page back where it was.
+        // A release that may not pop settles the page back where it was,
+        // whatever its speed.
+        let stays = cancelled || !self.navigator.swipe_takes_one_entry(self.route);
+        let flung = is_current && !stays && velocity.abs() >= MIN_FLING_VELOCITY;
         let animate_forward = if !is_current {
             // A route already navigated away from (but perhaps still in the
             // stack) animates by whether it is still active, never by
             // velocity or drag position.
             self.navigator.route_is_active(self.route)
-        } else if cancelled || !self.navigator.swipe_takes_one_entry(self.route) {
+        } else if stays {
             true
         } else if flung {
             velocity <= 0.0

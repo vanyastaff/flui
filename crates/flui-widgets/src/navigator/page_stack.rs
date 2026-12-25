@@ -32,11 +32,13 @@ pub(crate) trait PageStack {
     /// `route` stands for it. Answers whether the request was handled.
     fn maybe_pop(&self, route: RouteId) -> bool;
 
-    /// Whether `route` stands for the top entry and no other, so a Back over
-    /// its page may be left to its navigator. A shell over several entries
-    /// does not, nor does the top page of an `Outlet` that has yet to place
-    /// the top entry.
-    fn is_top_entry(&self, route: RouteId) -> bool;
+    /// Whether `route` is the page of the top entry itself, so a pop of it by
+    /// its navigator takes that entry and asks its scopes. A shell is not,
+    /// nor is the top page of an `Outlet` that has yet to place the entry.
+    fn is_top_page(&self, route: RouteId) -> bool;
+
+    /// Whether [`maybe_pop_top`](Self::maybe_pop_top) would handle a Back.
+    fn handles_back(&self) -> bool;
 
     /// [`maybe_pop`](Self::maybe_pop) for the top entry, whichever page
     /// stands for it.
