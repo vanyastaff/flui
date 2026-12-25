@@ -250,8 +250,9 @@ impl SharedState {
         self.device.lock()
     }
 
-    /// The executor let its painter go: counted for every window's owner
-    /// ([`DeviceSnapshot::painter_epoch`]).
+    /// The executor let its painter go with a frame that failed, or with its device: counted for
+    /// every window's owner ([`DeviceSnapshot::painter_epoch`]). A panic a frame was shown without
+    /// is not counted (ADR-0540 §5).
     pub(crate) fn note_painter_reset(&self) {
         let mut record = self.device.lock();
         record.snapshot.painter_epoch = record.snapshot.painter_epoch.next();

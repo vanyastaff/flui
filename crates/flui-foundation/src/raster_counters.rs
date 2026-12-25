@@ -182,8 +182,8 @@ pub enum LayerFault {
     Backdrop,
     /// An external texture that is not registered or cannot be sampled.
     External,
-    /// A recording that panicked (ADR-0540), here or in an earlier frame that recorded it from
-    /// the same content.
+    /// A recording that panicked (ADR-0540), here or in an earlier frame, and was not tried again
+    /// since: what it is recorded from is the same, or it waits for its turn.
     Panicked,
 }
 

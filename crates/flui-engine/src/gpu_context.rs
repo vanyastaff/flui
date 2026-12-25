@@ -603,6 +603,8 @@ impl GpuContext {
             if let Some(outcome) = self.draw_once(slot, scene, draw)? {
                 return Ok(outcome);
             }
+            // Many draws may take longer than an owner waits for a thread that shows nothing.
+            crate::pulse::beat();
         }
     }
 

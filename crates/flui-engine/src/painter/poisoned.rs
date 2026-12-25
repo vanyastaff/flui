@@ -75,16 +75,28 @@ impl EntryPlace {
     }
 }
 
+/// The state of the painter an entry is recorded under.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RecordedUnder {
+    pub(crate) ctm: Ctm,
+    pub(crate) ambient: AmbientKey,
+    /// Whether the clip in force leaves parts of pixels, by which a stroke is recorded.
+    pub(crate) is_cut: bool,
+    /// The time the scene's tracks are sampled at.
+    pub(crate) track_time: TrackTime,
+}
+
 /// What an entry's recording reads: another value of any of it may record whole.
 #[derive(Debug, Clone)]
 pub(crate) struct RecordedFrom {
     content: EntryContent,
     transform: EntryTransform,
     ambient: AmbientKey,
-    /// Whether a list draws an external texture, whose image is the slot's to change.
-    draws_textures: bool,
+    is_cut: bool,
     /// The time an effect's track was sampled at.
     track_time: Option<TrackTime>,
+    /// Whether a list draws an external texture, whose image is the slot's to change.
+    draws_textures: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -92,7 +104,12 @@ enum EntryContent {
     List(ContentVersion),
     /// An effect layer has no version of its own: the content it stands in, whose next repaint
     /// is another one.
-    Effect(Weak<BoundaryContent>),
+    Effect {
+        within: Weak<BoundaryContent>,
+        /// Where the leader of a follower puts it, in the bits of its matrix. The leader may
+        /// stand in another boundary, whose repaint leaves this content as it is.
+        led_to: Option<[u64; 16]>,
+    },
 }
 
 /// The device transform an entry is recorded under.
@@ -108,21 +125,19 @@ impl EntryTransform {
     fn of(ctm: &Ctm) -> Self {
         match RasterKey::from_ctm(ctm) {
             Some((key, _whole_pixels)) => Self::Planar(key),
-            None => Self::Other(ctm.draw().to_cols_array().map(canonical_bits_f64)),
+            None => Self::Other(bits(ctm.draw().to_cols_array())),
         }
     }
 }
 
+fn bits(columns: [f64; 16]) -> [u64; 16] {
+    columns.map(canonical_bits_f64)
+}
+
 impl RecordedFrom {
-    /// What the entry at `at` of `scene` is recorded from under `ctm`, `ambient` and
-    /// `track_time`; `None` when the address names no list and no effect.
-    fn read(
-        scene: &SceneVersion,
-        at: EntryAddress,
-        ctm: &Ctm,
-        ambient: AmbientKey,
-        track_time: TrackTime,
-    ) -> Option<Self> {
+    /// What the entry at `at` of `scene` is recorded from `under` that state; `None` when the
+    /// address names no list and no effect.
+    fn read(scene: &SceneVersion, at: EntryAddress, under: &RecordedUnder) -> Option<Self> {
         let content = scene.node(at.node)?.content();
         let (content, draws_textures, track_time) = match content.entries().get(at.entry.get())? {
             Entry::Chunk { chunk, .. } => {
@@ -134,18 +149,22 @@ impl RecordedFrom {
                 let track_time = content
                     .effect_layer(at.entry)
                     .and_then(flui_layer::Layer::track_settles_at)
-                    .map(|settles| track_time.min(settles));
-                let content = EntryContent::Effect(Arc::downgrade(content));
+                    .map(|settles| under.track_time.min(settles));
+                let content = EntryContent::Effect {
+                    within: Arc::downgrade(content),
+                    led_to: scene.follower_transform(at).map(|led| bits(led.m)),
+                };
                 (content, false, track_time)
             }
             Entry::Slot { .. } => return None,
         };
         Some(Self {
             content,
-            transform: EntryTransform::of(ctm),
-            ambient,
-            draws_textures,
+            transform: EntryTransform::of(&under.ctm),
+            ambient: under.ambient,
+            is_cut: under.is_cut,
             track_time,
+            draws_textures,
         })
     }
 }
@@ -155,12 +174,19 @@ impl PartialEq for RecordedFrom {
         let same_content = match (&self.content, &other.content) {
             (EntryContent::List(one), EntryContent::List(two)) => one == two,
             // A `Weak` keeps its allocation, so no other content takes its address.
-            (EntryContent::Effect(one), EntryContent::Effect(two)) => Weak::ptr_eq(one, two),
+            (
+                EntryContent::Effect { within, led_to },
+                EntryContent::Effect {
+                    within: other_within,
+                    led_to: other_led_to,
+                },
+            ) => Weak::ptr_eq(within, other_within) && led_to == other_led_to,
             _ => false,
         };
         same_content
             && self.transform == other.transform
             && self.ambient == other.ambient
+            && self.is_cut == other.is_cut
             && self.track_time == other.track_time
     }
 }
@@ -171,7 +197,7 @@ enum PanickedOn {
     /// What the draw that is made again finds at its place: it is of the same scene.
     ThisFrame,
     /// Read by that draw.
-    Read(RecordedFrom),
+    Read(Box<RecordedFrom>),
     /// Never read, since that draw did not come to the entry: tried again.
     Unread,
 }
@@ -212,8 +238,10 @@ pub(crate) struct PoisonedEntries {
 impl PoisonedEntries {
     /// A frame of the slot begins, which may take several draws.
     pub(crate) fn begin_frame(&mut self) {
-        let last = self.frame;
-        self.frame = last.saturating_add(1);
+        // The last frame that came to a held entry. One that was hidden, or refused before its
+        // walk, came to none and takes no entry's turn.
+        let last = self.held.values().map(|held| held.met_in).max();
+        self.frame = self.frame.saturating_add(1);
         self.turn = None;
         self.tried_in_vain = false;
         // One a frame left that failed for more than its panic.
@@ -222,8 +250,8 @@ impl PoisonedEntries {
             if matches!(held.panicked_on, PanickedOn::ThisFrame) {
                 held.panicked_on = PanickedOn::Unread;
             }
-            // One the frame before did not come to is not on the screen, and holds up no other.
-            if held.met_in != last {
+            // One that frame did not come to is not on the screen, and holds up no other.
+            if Some(held.met_in) != last {
                 held.waits_since = None;
             }
             self.turn = match (self.turn, held.waits_since) {
@@ -233,17 +261,15 @@ impl PoisonedEntries {
         }
     }
 
-    /// Whether the entry at `at` of `scene` is recorded, met under `ctm`, `ambient` and
-    /// `track_time`. One held is left out while it is recorded from what it panicked on. Once
-    /// that has changed it is due, and tried in its turn: the entries that waited longest go
-    /// first, and a frame tries none after one that panicked again.
+    /// Whether the entry at `at` of `scene`, met `under` a state of the painter, is recorded. One
+    /// held is left out while it is recorded from what it panicked on. Once that has changed it is
+    /// due, and tried in its turn: the entries that waited longest go first, and a frame tries
+    /// none after one that panicked again. `under` is asked only for one held.
     pub(crate) fn admits(
         &mut self,
         scene: &SceneVersion,
         at: EntryAddress,
-        ctm: impl FnOnce() -> Ctm,
-        ambient: AmbientKey,
-        track_time: TrackTime,
+        under: impl FnOnce() -> RecordedUnder,
     ) -> bool {
         if self.held.is_empty() {
             return true;
@@ -252,16 +278,16 @@ impl PoisonedEntries {
         else {
             return true;
         };
-        let Some(now) = RecordedFrom::read(scene, at, &ctm(), ambient, track_time) else {
+        let Some(now) = RecordedFrom::read(scene, at, &under()) else {
             return true;
         };
         held.met_in = self.frame;
         match &held.panicked_on {
             PanickedOn::ThisFrame => {
-                held.panicked_on = PanickedOn::Read(now);
+                held.panicked_on = PanickedOn::Read(Box::new(now));
                 false
             }
-            PanickedOn::Read(before) if *before == now => {
+            PanickedOn::Read(before) if **before == now => {
                 held.waits_since = None;
                 false
             }
@@ -321,8 +347,8 @@ impl PoisonedEntries {
         Some(Poisoned::New(place))
     }
 
-    /// Whether the frame came to an entry that waits for its turn: the slot's next frame tries
-    /// one at least.
+    /// Whether the frame came to an entry that waits for its turn: the next frame of the same
+    /// scene tries one at least.
     pub(crate) fn waits(&self) -> bool {
         (self.held.values()).any(|held| held.waits_since.is_some() && held.met_in == self.frame)
     }
@@ -357,7 +383,12 @@ mod tests {
 
     use super::*;
 
-    const AMBIENT: AmbientKey = AmbientKey::new((64, 64), false);
+    const UNDER: RecordedUnder = RecordedUnder {
+        ctm: Ctm::IDENTITY,
+        ambient: AmbientKey::new((64, 64), false),
+        is_cut: false,
+        track_time: TrackTime::REST,
+    };
     const SURFACE: SurfaceKey = SurfaceKey {
         size: (64, 64),
         generation: SurfaceGeneration::ZERO,
@@ -397,7 +428,7 @@ mod tests {
         for draws in 1.. {
             let recorded = lists
                 .iter()
-                .find(|at| entries.admits(scene, **at, || Ctm::IDENTITY, AMBIENT, TrackTime::REST));
+                .find(|at| entries.admits(scene, **at, || UNDER));
             let Some(at) = recorded else {
                 return Some(draws);
             };
@@ -413,12 +444,11 @@ mod tests {
         entries: &mut PoisonedEntries,
         scene: &SceneVersion,
         at: EntryAddress,
-        ambient: AmbientKey,
-        track_time: TrackTime,
+        under: RecordedUnder,
     ) -> bool {
         entries.begin_frame();
         let mut is_tried = false;
-        while entries.admits(scene, at, || Ctm::IDENTITY, ambient, track_time) {
+        while entries.admits(scene, at, || under) {
             entries.begin(at);
             entries.poison(scene).expect("there is room");
             assert!(!is_tried, "a frame records an entry that panics once");
@@ -427,25 +457,91 @@ mod tests {
         is_tried
     }
 
-    /// A list is recorded for the size of its target and for whether its text takes the stripes of
-    /// the display, so another of either tries it again.
+    /// A list is recorded for the size of its target, for whether its text takes the stripes of the
+    /// display and by whether the clip above it leaves parts of pixels, so another of any tries it
+    /// again. The time is nothing to a list.
     ///
-    /// Red-check: leave the ambient out of `RecordedFrom`'s comparison and neither is tried.
+    /// Red-check: leave one of them out of `RecordedFrom`'s comparison and its row is not tried;
+    /// keep the time of a list and the last row is.
     #[test]
-    fn a_held_list_is_tried_under_another_ambient() {
+    fn a_held_list_is_tried_under_another_target_or_clip() {
         let mut owner = SceneOwner::new();
         let (scene, at) = lists(&mut owner, 0..1);
-        for (name, ambient, is_tried) in [
-            ("the same", AMBIENT, false),
-            ("another size", AmbientKey::new((64, 65), false), true),
-            ("stripes", AmbientKey::new((64, 64), true), true),
+        let ambient = |size, stripes| RecordedUnder {
+            ambient: AmbientKey::new(size, stripes),
+            ..UNDER
+        };
+        let cut = RecordedUnder {
+            is_cut: true,
+            ..UNDER
+        };
+        let later = RecordedUnder {
+            track_time: TrackTime::from_nanos(1),
+            ..UNDER
+        };
+        for (name, under, is_tried) in [
+            ("the same", UNDER, false),
+            ("another size", ambient((64, 65), false), true),
+            ("stripes", ambient((64, 64), true), true),
+            ("a clip that cuts pixels", cut, true),
+            ("a later time", later, false),
         ] {
             let mut entries = PoisonedEntries::default();
-            let mut is_recorded =
-                |ambient| is_tried_once(&mut entries, &scene, at[0], ambient, TrackTime::REST);
-            assert!(is_recorded(AMBIENT), "{name}: precondition");
-            assert_eq!(is_recorded(ambient), is_tried, "{name}");
+            let mut is_recorded = |under| is_tried_once(&mut entries, &scene, at[0], under);
+            assert!(is_recorded(UNDER), "{name}: precondition");
+            assert_eq!(is_recorded(under), is_tried, "{name}");
         }
+    }
+
+    /// A follower is recorded where its leader puts it, which another boundary may move while the
+    /// follower's own content stays as it is.
+    ///
+    /// Red-check: leave `led_to` out of `RecordedFrom`'s comparison and the follower stays out once
+    /// its leader moved.
+    #[test]
+    fn a_held_follower_is_tried_when_its_leader_moved() {
+        use flui_foundation::geometry::{Offset, Size};
+        use flui_layer::{FollowerLayer, LayerLink, LeaderLayer, Placement};
+
+        let link = LayerLink::new();
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let (node, leads) = (writer.current().root(), writer.mint_node());
+        let mut content = BoundaryContent::builder();
+        content.push_effect(
+            LeaderLayer::new(link, Size::new(8.0, 8.0)),
+            RenderId::new(1),
+            0,
+        );
+        content.pop_effect().expect("the effect just pushed");
+        writer.push(SceneOp::Publish {
+            node: leads,
+            content: Arc::new(content.finish()),
+        });
+        let mut content = BoundaryContent::builder();
+        content.slot(leads);
+        content.push_effect(FollowerLayer::new(link), RenderId::new(2), 0);
+        let entry = content.pop_effect().expect("the effect just pushed");
+        let at = EntryAddress { node, entry };
+        writer.push(SceneOp::Publish {
+            node,
+            content: Arc::new(content.finish()),
+        });
+        owner.apply(SURFACE).expect("the scene applies");
+        let scene = owner.current().clone();
+        assert!(scene.follower_transform(at).is_some(), "it is led");
+        let mut entries = PoisonedEntries::default();
+        assert!(is_tried_once(&mut entries, &scene, at, UNDER));
+        assert!(!is_tried_once(&mut entries, &scene, at, UNDER));
+
+        let placement = Placement::try_new(Offset::new(5.0, 0.0)).expect("a finite placement");
+        owner.writer().push(SceneOp::Place {
+            node: leads,
+            placement,
+        });
+        owner.apply(SURFACE).expect("the scene applies");
+        assert!(is_tried_once(&mut entries, owner.current(), at, UNDER));
+        assert!(!is_tried_once(&mut entries, owner.current(), at, UNDER));
     }
 
     /// An effect layer is recorded from the content it stands in, which has no version for one
@@ -460,6 +556,10 @@ mod tests {
         use flui_layer::{CubicBezier, CubicBezierTrack, Effect, MotionTrack, OpacityLayer};
 
         const START: TrackTime = TrackTime::from_nanos(5_000_000);
+        let sampled = |track_time| RecordedUnder {
+            track_time,
+            ..UNDER
+        };
         let after = |millis| START.saturating_add(std::time::Duration::from_millis(millis));
         let whole = std::time::Duration::from_millis(100);
         let track = CubicBezierTrack::try_new(CubicBezier::EASE_IN_OUT, START, whole, 0.0, 1.0);
@@ -502,7 +602,7 @@ mod tests {
 
             let mut entries = PoisonedEntries::default();
             let mut is_recorded =
-                |scene: &SceneVersion, time| is_tried_once(&mut entries, scene, at, AMBIENT, time);
+                |scene: &SceneVersion, time| is_tried_once(&mut entries, scene, at, sampled(time));
             assert!(is_recorded(&scene, then), "{name}: precondition");
             assert_eq!(is_recorded(&scene, now), is_tried, "{name}");
 
@@ -539,6 +639,31 @@ mod tests {
         assert!(entries.waits());
         assert_eq!(frame(&mut entries, &first_alone), Some(2));
         assert!(!entries.waits());
+    }
+
+    /// A frame that came to no entry, being hidden, takes no entry's turn: the next tries the one
+    /// that waited, and one repainted since waits, though the scene draws it first.
+    ///
+    /// Red-check: compare `met_in` with the number of the frame before, and the first list is
+    /// tried.
+    #[test]
+    fn a_frame_that_was_not_drawn_takes_no_turn() {
+        let mut owner = SceneOwner::new();
+        let mut entries = PoisonedEntries::default();
+        let broken = lists(&mut owner, 0..2);
+        assert_eq!(frame(&mut entries, &broken), Some(3));
+        let repainted = lists(&mut owner, 0..2);
+        assert_eq!(frame(&mut entries, &repainted), Some(2), "the first");
+
+        entries.begin_frame();
+        assert!(!entries.waits());
+        let (scene, at) = lists(&mut owner, 0..2);
+        entries.begin_frame();
+        let recorded: Vec<bool> = at
+            .iter()
+            .map(|at| entries.admits(&scene, *at, || UNDER))
+            .collect();
+        assert_eq!(recorded, [false, true]);
     }
 
     /// The record holds [`MOST_HELD`] entries, and the frame that brings one more fails, since none

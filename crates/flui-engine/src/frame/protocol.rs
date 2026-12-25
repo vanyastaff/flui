@@ -736,7 +736,12 @@ impl FrameProtocol {
         );
         *self.counters.get_or_insert_default() += recorded;
         drop(cleanup);
-        self.owes_redraw = steps.painter().owes_redraw();
+        let painter = steps.painter();
+        self.owes_redraw = if painter.entries_wait() {
+            Some(RedrawOwed::Entries)
+        } else {
+            painter.owes_glyphs().then_some(RedrawOwed::Glyphs)
+        };
         if self.owes_redraw.is_some() {
             owed.owe_next(RASTER_RESET);
         }

@@ -12,24 +12,25 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use flui_foundation::{
     FrameEpoch, FrameStamp, GpuFault, LayerFault, PresentationAddress, PresentationId, RenderId,
     SurfaceGeneration, UiRuntimeId,
-    geometry::{DeviceSize, Matrix4, Rect},
+    geometry::{DeviceSize, Matrix4, RRect, Rect},
     panic::{FirstPanic, discard_payload, payload_text},
 };
 use flui_layer::{
-    BoundaryContent, Chunk, ContentBuilder, DamageRegion, Effect, FullReason, OpacityLayer, Scene,
-    SceneOp, SceneOwner, SceneSnapshot, SurfaceKey, TextureUpdates, TransformLayer,
+    BoundaryContent, Chunk, ClipRRectLayer, ContentBuilder, DamageRegion, Effect, FullReason,
+    OpacityLayer, Scene, SceneOp, SceneOwner, SceneSnapshot, SurfaceKey, TextureUpdates,
+    TransformLayer,
 };
 use flui_painting::{
     Canvas, DisplayList,
-    paint::{FilterQuality, Image, Paint, TextureId},
+    paint::{Clip, FilterQuality, Image, Paint, TextureId},
     styling::Color,
 };
 
 use super::GpuContext;
 use super::tests::context_or_skip;
 use crate::executor::{
-    FrameStatus, RasterCommand, RasterExecutor, RasterSender, SendOutcome, SlotConfig, SlotFailure,
-    SlotId, SlotTarget,
+    FrameStatus, PresentOutcome, RasterCommand, RasterExecutor, RasterSender, SendOutcome,
+    SlotConfig, SlotFailure, SlotId, SlotTarget,
 };
 use crate::frame::protocol::RasterCounters;
 use crate::tests::support::PanicAtEvent;
@@ -82,6 +83,13 @@ fn moved(by: f64, pieces: Vec<Piece>) -> Piece {
 
 fn half_shown(pieces: Vec<Piece>) -> Piece {
     Piece::Effect(Effect::from(OpacityLayer::new(0.5)), pieces)
+}
+
+/// `pieces` under a rounded clip of the whole surface.
+fn rounded(clip: Clip, pieces: Vec<Piece>) -> Piece {
+    let surface = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
+    let shape = RRect::from_rect_circular(surface, 4.0);
+    Piece::Effect(Effect::from(ClipRRectLayer::new(shape, clip)), pieces)
 }
 
 /// The square a list of render object `owner` fills: four in a row.
@@ -394,7 +402,7 @@ fn a_held_list_is_tried_when_what_it_is_recorded_from_changes() {
     type Change = fn(&mut Stage, &Piece) -> Drawn;
     const LATER: TextureId = TextureId::new(77_001);
 
-    let changes: [(&str, Change, usize); 9] = [
+    let changes: [(&str, Change, usize); 11] = [
         ("nothing", |stage, _| stage.again(), 0),
         (
             "a scroll by whole pixels",
@@ -416,6 +424,16 @@ fn a_held_list_is_tried_when_what_it_is_recorded_from_changes() {
                 // Every list that draws a texture is asked again: which one changed is not kept.
                 stage.again()
             },
+            1,
+        ),
+        (
+            "a clip above it of whole pixels",
+            |stage, list| stage.show(&[rounded(Clip::HardEdge, vec![list.clone()])]),
+            0,
+        ),
+        (
+            "a clip above it that leaves parts of pixels",
+            |stage, list| stage.show(&[rounded(Clip::AntiAlias, vec![list.clone()])]),
             1,
         ),
         (
@@ -479,10 +497,10 @@ fn a_held_list_is_tried_when_what_it_is_recorded_from_changes() {
     }
 }
 
-/// A held list whose texture came is drawn by the slot's next frame, though the scene is the same
-/// and says nothing changed: the region it was left out of is owed to the texture.
+/// A held list whose texture came is drawn by the slot's next frame, though the scene is the same.
 ///
-/// Red-check: leave `note_missing_texture` out of `Recorder::begin_entry` and nothing is drawn.
+/// Red-check: leave `PoisonedEntries::textures_changed` out of `GpuContext::apply_slot_textures`
+/// and the list is left out again.
 #[test]
 fn a_held_list_draws_once_the_texture_it_waited_for_is_there() {
     let Some(mut stage) = Stage::open() else {
@@ -502,6 +520,44 @@ fn a_held_list_draws_once_the_texture_it_waited_for_is_there() {
     assert_eq!(at(&stage.pixels(), 1), BLUE);
     assert_eq!(stage.held(), 0, "one that drew is held no more");
     assert_eq!(panics.load(Relaxed), 1);
+}
+
+/// A window is owed the region of a held list once the texture the list draws is there: a frame
+/// of a scene that says nothing changed draws that region, and the next draws nothing. An
+/// offscreen slot has no image to keep and draws every frame in full.
+///
+/// Red-check: leave `note_missing_texture` out of `Recorder::begin_entry` and the window's
+/// second frame draws nothing.
+#[test]
+fn a_window_draws_the_region_of_a_held_list_whose_texture_came() {
+    use super::refusal_tests::{Path, Rig};
+
+    let mut rig = Rig::new();
+    let mut builder = flui_layer::SceneBuilder::new();
+    builder.add_picture(textured(1, &[MISSING]));
+    rig.scene = builder.build();
+    let panics = Arc::default();
+    panicking_at(AT_FAULT, &panics, || {
+        let first = rig.frame(Path::Window);
+        assert!(matches!(first, Ok(PresentOutcome::Presented)), "{first:?}");
+        let image = Image::from_rgba8(1, 1, BLUE.to_vec());
+        let updates = TextureUpdates::from_frames(vec![(MISSING, image)]);
+        let applied = rig.context.apply_slot_textures(rig.window, updates);
+        applied.expect("the update applies");
+
+        let (second, counters) = rig.damaged_frame(Path::Window, DamageRegion::Unchanged);
+        assert!(
+            matches!(second, Ok(PresentOutcome::Presented)),
+            "{second:?}"
+        );
+        let drawn = counters.map(|counters| (counters.region_passes, counters.chunks_left_out));
+        assert_eq!(drawn, Some((1, 0)));
+        let (third, _) = rig.damaged_frame(Path::Window, DamageRegion::Unchanged);
+        assert!(matches!(third, Ok(PresentOutcome::NoDamage)), "{third:?}");
+    });
+    assert_eq!(panics.load(Relaxed), 1);
+    let told = rig.context.take_slot_left_out_panic(rig.window);
+    discard_payload(told.expect("the panic is told of"));
 }
 
 /// Of three held lists that were repainted a frame tries one and panics once. The slot asks for

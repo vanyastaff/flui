@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use crate::{
     device::pipeline_device::PipelineSource,
-    frame::outcome::RedrawOwed,
     pipelines::registered::ProgramTable,
     record::batches::{
         DrawBatcher, FillRoute, GlyphCull, GlyphDraw, GlyphInk, RecordTarget, SegmentPool,
@@ -1001,15 +1000,15 @@ impl FramePainter {
         Ok(())
     }
 
-    /// What of the last frame the slot's next one draws and it did not.
-    pub(crate) fn owes_redraw(&self) -> Option<RedrawOwed> {
-        if self.poisoned.waits() {
-            Some(RedrawOwed::Entries)
-        } else {
-            self.glyph_atlas
-                .owes_repaint()
-                .then_some(RedrawOwed::Glyphs)
-        }
+    /// Whether the last frame came to an entry that waits to be tried again after a panic
+    /// (ADR-0540 §2).
+    pub(crate) fn entries_wait(&self) -> bool {
+        self.poisoned.waits()
+    }
+
+    /// Whether the last frame left out a glyph that has room on its page now (ADR-0511 §2).
+    pub(crate) fn owes_glyphs(&self) -> bool {
+        self.glyph_atlas.owes_repaint()
     }
 
     /// Brings the glyph pages' textures to the glyphs placed so far, a page
@@ -1220,9 +1219,14 @@ impl FramePainter {
         scene: &flui_layer::SceneVersion,
         at: flui_layer::EntryAddress,
     ) -> bool {
+        let (state, track_time) = (&self.state, self.track_time);
         let ambient = crate::record::cache::AmbientKey::new(self.size, self.stripes.is_some());
-        let state = &self.state;
-        let recorded = (self.poisoned).admits(scene, at, || state.ctm(), ambient, self.track_time);
+        let recorded = (self.poisoned).admits(scene, at, || poisoned::RecordedUnder {
+            ctm: state.ctm(),
+            ambient,
+            is_cut: state.clip_chain_ref().has_antialias(),
+            track_time,
+        });
         if recorded {
             self.poisoned.begin(at);
         }

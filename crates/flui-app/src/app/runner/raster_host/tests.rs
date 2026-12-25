@@ -1154,6 +1154,21 @@ fn a_retry_beside_a_contained_panic_is_retried() {
     }
 }
 
+/// A window that closes before it reported the panic its shown frame left a list out for says so
+/// in the log, as for the panic of a failed frame: nothing else is left to tell it.
+///
+/// Red-check: take only the failed frame's panic in `RasterHost::detach_held`.
+#[test]
+fn a_closing_window_logs_the_panic_a_shown_frame_was_drawn_without() {
+    let (mut host, slots) = host();
+    slots.leave_an_entry_out("a list panicked");
+    let submitted = TestScene::new(AT).submit(&mut host);
+    assert_eq!(submitted, SubmitVerdict::Presented);
+    flui_testing::log_capture::disarm_interest_cache();
+    let ((), log) = flui_testing::log_capture::capture(|| host.detach(address()));
+    assert_eq!(log.count_containing("a list panicked"), 1, "{log}");
+}
+
 /// A window drawn through a slot of an inline host over scripted slots, its
 /// first frame presented.
 pub(in crate::app::runner) fn window_shown()

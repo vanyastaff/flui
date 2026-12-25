@@ -4082,7 +4082,7 @@ fn a_panicking_read_of_the_glyphs_left_out_leaves_the_presented_frame_settled() 
 }
 
 /// A draw that left waiting entries out asks for a frame each time, the same scene's too, since
-/// each draw tries one at least (ADR-0540 §2).
+/// each draw of it tries one at least (ADR-0540 §2).
 ///
 /// Red-check: ask for entries once a scene, as for glyphs, and the second draw asks for none.
 #[test]

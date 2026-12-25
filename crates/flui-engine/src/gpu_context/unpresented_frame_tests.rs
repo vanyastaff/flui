@@ -179,3 +179,32 @@ fn a_frame_drawn_again_without_a_list_configures_its_surface_once() {
     let told = window.context.take_left_out_panic(window.slot);
     discard_payload(told.expect("the panic is told of"));
 }
+
+/// A frame that is drawn again shows that its thread is alive after each draw, whose pipelines are
+/// built by then and show nothing: many draws take longer than an owner waits (ADR-0305 §9).
+///
+/// Red-check: leave the beat out of `GpuContext::draw_slot`.
+#[test]
+fn each_draw_of_a_frame_that_is_drawn_again_is_a_beat() {
+    let own = Arc::new(crate::pulse::Pulse::default());
+    own.is_of_this_thread();
+    let mut window = Lending::open();
+    let broken = |owner| {
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(textured(owner, &[MISSING]));
+        builder.build()
+    };
+    let panics = Arc::default();
+    let mut shows_life = |scene: &Scene| {
+        let asked = web_time::Instant::now();
+        assert!(panicking_at(AT_FAULT, &panics, || window.frame(scene)).is_ok());
+        own.beat_since(asked)
+    };
+    let held = broken(1);
+    let _pipelines_built = shows_life(&held);
+    assert!(!shows_life(&held), "a frame of one draw");
+    assert!(shows_life(&broken(2)), "a frame drawn again");
+    assert_eq!(panics.load(Ordering::Relaxed), 2);
+    let told = window.context.take_left_out_panic(window.slot);
+    discard_payload(told.expect("the panic is told of"));
+}
