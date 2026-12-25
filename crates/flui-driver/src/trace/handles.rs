@@ -321,6 +321,25 @@ impl<'a> Place<'a> {
         !self.schemas.is_empty()
     }
 
+    /// Whether the protocol describes all of `value`, which stands here: reading it drops a field that is not
+    /// described, and what was asked is then something else. A null says nothing, so it is described.
+    pub(crate) fn describes(&self, value: &Value) -> bool {
+        if value.is_null() || self.schemas.contains(&&Value::Bool(true)) {
+            return true;
+        }
+        self.is_known()
+            && match value {
+                Value::Object(fields) => fields
+                    .iter()
+                    .all(|(name, field)| self.field(name).describes(field)),
+                Value::Array(items) => {
+                    let place = self.item();
+                    items.iter().all(|item| place.describes(item))
+                }
+                _ => true,
+            }
+    }
+
     /// Whether a text match stands here, whose `match` is a word of the protocol's.
     pub(crate) fn is_text_match(&self) -> bool {
         self.field("match").string() == Some(WireString::Closed)

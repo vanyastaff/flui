@@ -195,7 +195,7 @@ pub(crate) fn is_called_by_name(method: &str) -> bool {
 /// # Errors
 ///
 /// As [`Connection::call`]; [`ErrorCode::InvalidArgument`] for a method that is not of a window, and for
-/// parameters that are not the method's.
+/// parameters it does not read. A field it does not have is passed over, as the protocol does.
 ///
 /// [`ErrorCode::InvalidArgument`]: flui_protocol::error::ErrorCode::InvalidArgument
 pub fn call_by_name<C: Connection>(

@@ -495,14 +495,16 @@ fn login<C: Connection>(t: &mut Tester<C>) {
 }
 ```
 
-It runs on the package's own binary, which it starts through `flui-driver`, unless `--launch` gives
-another expression. With `--root shop::app`, a function that answers the application's view, it runs in
-memory, with no window and no waiting for real time. An element that
-was named by its handle is found by what tells it from the others in the window:
-its identifier, its role and name, or those of what it stands in, such as the
+It runs on the package's own binary, which it starts through `flui-driver`, unless
+`--launch` gives another expression. With `--root shop::app`, a function that answers
+the application's view, it runs in memory, with no window and no waiting for real time.
+The test asks for a window of the size and scale the session had.
+
+An element that was named by its handle is found by what tells it from the others in the
+window: its identifier, its role and name, or those of what it stands in, such as the
 "Delete" of the list item with "Alice" in it. A wait that held is an assertion. A
-command that cannot be written, such as one that failed, is a comment with its
-reason. The file is never written over.
+command that cannot be written, such as one that failed, is a comment with its reason.
+The file is never written over.
 
 A replay does each command again and exits 1 at the first answer that is not the
 trace's, naming both. Start the app again before it: a replay begins where the

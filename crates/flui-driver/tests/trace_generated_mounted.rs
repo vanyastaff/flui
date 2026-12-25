@@ -3,7 +3,7 @@
 //! Not generated: 2 command(s), each marked `// not generated:` where it was sent; the test does not do what they did.
 
 use flui_driver::call_by_name;
-use flui_testing::scenario::{Connection, Find, Locator, Tester, TextMatch, WindowSpec, find, matcher};
+use flui_testing::scenario::{Connection, DevicePixelRatio, Find, Locator, Tester, TextMatch, WindowSpec, find, matcher};
 
 fn a_generated_test_taps_the_counter<C: Connection>(t: &mut Tester<C>) {
     t.tap(&find::text("Increment"));
@@ -27,6 +27,6 @@ fn a_generated_test_taps_the_counter<C: Connection>(t: &mut Tester<C>) {
 
 flui_testing::scenarios! {
     root: crate::fixtures::counter,
-    window: WindowSpec::new(800, 600),
+    window: WindowSpec::new(390, 844).scale(DevicePixelRatio::try_new(3.0).expect("a ratio")),
     [a_generated_test_taps_the_counter]
 }

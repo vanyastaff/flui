@@ -13,7 +13,7 @@ use flui_driver::trace::{self, CodegenOptions, Trace, TraceOptions};
 use flui_driver::{Driver, Error, Isolation, Launch, Locator, Role, TextMatch, expect};
 use serde_json::{Value, json};
 
-use crate::fixtures::{Counter, Probe};
+use crate::fixtures::{self, Counter, Probe};
 use crate::trace::{count, flat_screen, notes, record, tap_once, trace_dir};
 
 /// A trace written by hand: an app of the name `app`, its text kept or redacted as `privacy`
@@ -24,13 +24,18 @@ fn written(app: &str, privacy: &str, rows: &[Value]) -> Trace {
 
 /// As [`written`], recorded at `protocol`.
 fn written_at(protocol: &str, app: &str, privacy: &str, rows: &[Value]) -> Trace {
-    let root = tempfile::tempdir().expect("a temporary directory");
     let header = json!({
         "flui_trace": 2, "protocol": protocol, "isolation": "in_process", "started_unix_ms": 0,
         "target": { "kind": "headless", "os": "any", "app": app },
         "fidelity": { "positions": "exact" }, "privacy": privacy,
     });
-    let text = std::iter::once(&header)
+    opened(&header, rows)
+}
+
+/// The trace of `header` and `rows`.
+fn opened(header: &Value, rows: &[Value]) -> Trace {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let text = std::iter::once(header)
         .chain(rows)
         .fold(String::new(), |text, row| format!("{text}{row}\n"));
     std::fs::write(root.path().join("trace.jsonl"), text).expect("the rows");
@@ -57,6 +62,21 @@ fn command(seq: u64, method: &str, params: Value) -> Value {
 
 fn ok(seq: u64, value: Value) -> Value {
     json!({ "result": { "seq": seq, "t_ms": 0, "ok": value } })
+}
+
+/// The rows of the trace in `dir`, as if recorded in a window of this width, height and scale; in none it
+/// names for null.
+fn seen_in(dir: &Path, window: &Value) -> Trace {
+    let rows = std::fs::read_to_string(dir.join("trace.jsonl")).expect("the rows");
+    let mut rows = rows
+        .lines()
+        .map(|row| serde_json::from_str::<Value>(row).expect("a row"));
+    let mut header = rows.next().expect("a header");
+    header["window"] = match window {
+        Value::Null => Value::Null,
+        of => json!({ "width": of[0], "height": of[1], "scale": of[2] }),
+    };
+    opened(&header, &rows.collect::<Vec<_>>())
 }
 
 /// The app's list of windows, `w5` its first and main one.
@@ -155,7 +175,7 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
             "input.inject",
             json!({
                 "window": "w5", "actions": { "sources": [{ "type": "text", "text": "w5" }] },
-                "notes": ["w5"], "nothing": null,
+                "nothing": null,
             }),
         ),
         ok(2, json!({})),
@@ -168,7 +188,7 @@ fn codegen_marks_what_it_cannot_write_and_writes_the_main_window_as_the_tests_ow
         [
             "let window = t.window();",
             "call_by_name(t.connection_mut(), \"input.inject\", serde_json::json!({\"actions\": \
-             {\"sources\": [{\"text\": \"w5\", \"type\": \"text\"}]}, \"notes\": [\"w5\"], \
+             {\"sources\": [{\"text\": \"w5\", \"type\": \"text\"}]}, \
              \"nothing\": null, \"window\": window})).expect(\"it is answered\");",
         ],
         "only the field the schema says holds a window is the test's own: {marked}"
@@ -372,8 +392,10 @@ fn codegen_asserts_every_wait_it_writes() {
     // More than one was there, so the test does not ask for one alone; one that a pick names is one.
     let several = json!({ "end": "satisfied", "observation": { "count": 2, "matched": [] } });
     let first = json!({ "identifier": "total", "pick": "first" });
+    let strict = json!({ "identifier": "total", "pick": "strict" });
     for (locator, find) in [
         (&total, "&find::id(\"total\").all()"),
+        (&strict, "&find::id(\"total\").all()"),
         (
             &first,
             "&Find::from_locator(Locator::identifier(\"total\").pick(Pick::First))",
@@ -693,8 +715,7 @@ fn a_window_named_before_the_first_list_is_the_main_one() {
 #[test]
 fn a_traces_text_never_becomes_code_of_the_test() {
     let evil = "a\nfn b() { std::process::exit(1) }\r//\u{202e}\u{2028}\"";
-    let tap =
-        |locator: Value| json!({ "target": { "locator": locator }, "text": evil, "extra": evil });
+    let tap = |locator: Value| json!({ "target": { "locator": locator }, "text": evil });
     let [list, listed] = windows();
     let trace = written(
         evil,
@@ -710,7 +731,11 @@ fn a_traces_text_never_becomes_code_of_the_test() {
                 json!({ "target": { "locator": { "identifier": evil } }, "text": evil }),
             ),
             ok(3, json!({})),
-            command(4, "element.type_text", tap(json!({ "identifier": evil }))),
+            command(
+                4,
+                "element.type_text",
+                tap(json!({ "identifier": evil, "role": "button" })),
+            ),
             ok(4, json!({})),
             command(5, "element.tap", tap(json!({ "identifier": evil }))),
         ],
@@ -1121,7 +1146,6 @@ fn codegen_writes_a_locator_as_the_find_that_says_it() {
         json!({ "identifier": "a", "role": "button" }),
         json!({ "root": true, "identifier": "a" }),
         json!({ "role": "button", "within": { "state": { "checked": true } } }),
-        json!({ "identifier": "a", "a_later_criterion": 1 }),
     ];
     for locator in &sent {
         let test = tap(locator);
@@ -1136,6 +1160,118 @@ fn codegen_writes_a_locator_as_the_find_that_says_it() {
             "{locator}: {test}"
         );
     }
+}
+
+/// A field another version of the protocol has would be passed over as the test sends it, and the element found,
+/// or what is done to it, would be another: the command is marked, wherever in it the field is.
+#[test]
+fn codegen_sends_no_field_the_protocol_does_not_have() {
+    let target = json!({ "locator": { "identifier": "a" } });
+    let later = json!({ "locator": { "identifier": "a", "a_later_criterion": 1 } });
+    let text = json!([{ "type": "text", "text": "x", "later": true }]);
+    for (method, params) in [
+        ("element.tap", json!({ "target": later })),
+        ("element.tap", json!({ "target": target, "later": 1 })),
+        (
+            "wait.until",
+            json!({ "window": "w5", "condition": { "appears": later["locator"] } }),
+        ),
+        (
+            "input.inject",
+            json!({ "window": "w5", "actions": { "sources": text } }),
+        ),
+    ] {
+        let test = once(method, params.clone(), json!({ "end": "satisfied" }));
+        assert_eq!(code(&test), NOTHING, "{params}: {test}");
+        assert!(
+            test.contains("a field of its parameters is not this protocol's"),
+            "{params}: {test}"
+        );
+    }
+}
+
+/// The scenario is fixed to the window the trace was recorded in, and the file says so where the trace names
+/// none, or one that cannot be.
+#[test]
+fn a_generated_test_asks_for_the_window_of_its_trace() {
+    let ratio =
+        |scale: &str| format!(".scale(DevicePixelRatio::try_new({scale}).expect(\"a ratio\"))");
+    let usual = "WindowSpec::new(800, 600)".to_owned();
+    let table = [
+        (
+            json!([390, 844, 3]),
+            format!("WindowSpec::new(390, 844){}", ratio("3.0")),
+            true,
+        ),
+        (
+            json!([640.4, 480, 1]),
+            "WindowSpec::new(640, 480)".to_owned(),
+            true,
+        ),
+        (json!([640, 480, 0]), usual.clone(), false),
+        (json!([640, 480, 100]), usual.clone(), false),
+        (json!([0, 480, 1]), usual.clone(), false),
+        (json!([640, 70_000, 1]), usual.clone(), false),
+        (Value::Null, usual, false),
+    ];
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let dir = trace_dir(&root, "shown");
+    let mut driver =
+        Driver::launch(Launch::headless(fixtures::counter)).expect("the counter starts");
+    record(&mut driver, &dir, TraceOptions::new(&dir), tap_once);
+    for (window, spec, is_named) in table {
+        let trace = seen_in(&dir, &window);
+        for options in [
+            CodegenOptions::new("shown", "app()"),
+            CodegenOptions::mounted("shown", "app"),
+        ] {
+            let test = trace::codegen(&trace, &options).expect("a test");
+            assert!(test.contains(&format!("{spec},\n")), "{window}: {test}");
+            assert_eq!(
+                test.contains("//! The trace does not say the size of its window"),
+                !is_named,
+                "{window}: {test}"
+            );
+            assert_eq!(
+                of_the_kit(&test).contains("DevicePixelRatio"),
+                spec.contains("DevicePixelRatio"),
+                "{test}"
+            );
+        }
+    }
+}
+
+/// A test in memory has no operating system to send input through: what requires it is marked, and nothing
+/// tells of a lane it cannot be given.
+#[test]
+fn a_test_in_memory_sends_nothing_through_the_system() {
+    let [list, listed] = windows();
+    let tap = |seq: u64, via: Value| {
+        let target = json!({ "locator": { "identifier": "save" } });
+        command(seq, "element.tap", json!({ "target": target, "via": via }))
+    };
+    let trace = written(
+        "counter",
+        "keep_text",
+        &[
+            list,
+            listed,
+            tap(2, json!({ "prefer": "os", "require": true })),
+            ok(2, json!({ "via": "os" })),
+            tap(3, json!({ "prefer": "os" })),
+            ok(3, json!({ "via": "os" })),
+        ],
+    );
+    let options = CodegenOptions::mounted("saves", "app");
+    let test = trace::codegen(&trace, &options).expect("a test");
+    assert!(
+        test.contains("element.tap (seq 2): it requires the operating system's input"),
+        "{test}"
+    );
+    assert!(code(&test)[0].contains("\"prefer\": \"os\""), "{test}");
+    assert!(!test.contains("with_lane"), "{test}");
+    let launched = generated(&trace);
+    assert!(launched.contains("Driver::with_lane"), "{launched}");
 }
 
 /// Codegen writes a call that does not repeat and leaves out one that does (ADR-0421 §4): a
@@ -1362,6 +1498,7 @@ fn a_generated_tests_name_is_one_a_function_can_have() {
         "expect",
         "call_by_name",
         "each",
+        "t",
     ] {
         let refused = trace::codegen(&trace, &CodegenOptions::new(name, "x"));
         assert!(
@@ -1369,7 +1506,12 @@ fn a_generated_tests_name_is_one_a_function_can_have() {
             "`{name}`: {refused:?}"
         );
     }
-    for name in ["_1", "tap_1", "union", "Fn"] {
+    let root = trace::codegen(&trace, &CodegenOptions::mounted("app", "app"));
+    assert!(
+        matches!(root, Err(Error::InvalidArgument { .. })),
+        "the view's function has the name: {root:?}"
+    );
+    for name in ["_1", "tap_1", "union", "Fn", "app"] {
         let test = trace::codegen(&trace, &CodegenOptions::new(name, "x")).expect(name);
         assert!(
             test.contains(&format!("fn {name}<C: Connection>(")),
@@ -1391,7 +1533,8 @@ fn codegen_writes_the_checked_in_test_from_a_trace() {
         Launch::headless(|| Counter {
             probe: Probe::default(),
         })
-        .name("counter"),
+        .name("counter")
+        .window_size(640, 480),
     )
     .expect("the headless app starts")
     .with_lane(lane.screen(flat_screen))
@@ -1458,18 +1601,22 @@ fn codegen_writes_the_checked_in_test_from_a_trace() {
     );
     // The same scenario, in the app the driver launches and in the test's own process.
     let name = "a_generated_test_taps_the_counter";
-    let launch = "Launch::headless(crate::fixtures::counter)";
-    for (options, file) in [
+    // Each in a window that is not the usual one, whose size and scale it has to say.
+    let phone = seen_in(&dir, &json!([390, 844, 3]));
+    let launch = "Launch::headless(crate::fixtures::counter).window_size(640, 480)";
+    for (trace, options, file) in [
         (
+            &trace,
             CodegenOptions::new(name, launch),
             "tests/trace_generated.rs",
         ),
         (
+            &phone,
             CodegenOptions::mounted(name, "crate::fixtures::counter"),
             "tests/trace_generated_mounted.rs",
         ),
     ] {
-        let written = trace::codegen(&trace, &options.kit("flui_testing")).expect("a test");
+        let written = trace::codegen(trace, &options.kit("flui_testing")).expect("a test");
         let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
         if std::env::var_os("FLUI_OVERWRITE").is_some() {
             std::fs::write(&golden, &written).expect("the generated test");

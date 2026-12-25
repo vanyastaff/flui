@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::time::Duration;
 
+use flui_foundation::geometry::DevicePixelRatio;
 use flui_protocol::act::EffectKind;
 use flui_protocol::arguments::{ArgumentValue, ArgumentValues};
 use flui_protocol::input::{Direction, InputPath, InputPolicy, TypeMode};
@@ -111,7 +112,8 @@ impl CodegenOptions {
 /// - Any other command that does not repeat (ADR-0421 §4: an act, the start or the stop of a
 ///   recording, a span or a subscription) is sent as recorded, over the test's connection, its
 ///   strings as Rust literals and without the reading of the tree it was asked for with (`snapshot`);
-///   the test then needs `flui-driver` and `serde_json`, as the file's header says. A stop names the
+///   the test then needs `flui-driver` and `serde_json`, as the file's header says. One that asks for a
+///   path of its input, or holds a field this protocol does not have, is marked. A stop names the
 ///   recording or the subscription the test's own start answered. One that is not to a window (a reload)
 ///   has no place in a scenario and is marked.
 /// - Any other command that repeats (it changes nothing in the app and passes or sets its hold,
@@ -148,11 +150,18 @@ impl CodegenOptions {
 /// already ([`is_test_name`]).
 pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
     checked_name(&options.test_name)?;
+    if matches!(&options.starts, Starts::Mounted(root) if *root == options.test_name) {
+        return Err(Error::invalid_argument(format!(
+            "the test and the function that answers its view are both named `{}`: name the test otherwise",
+            options.test_name
+        )));
+    }
     let steps = trace.steps();
     let first_listed = || steps.iter().find_map(listed_main_window);
     let mut run = Run {
         schema: WireSchema::of_the_protocol(),
         redacted: trace.header().privacy == Privacy::Redact,
+        mounted: matches!(options.starts, Starts::Mounted(_)),
         main: trace
             .header()
             .window
@@ -231,8 +240,12 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
         let _ = writeln!(
             out,
             "//! {prefer_os} of its command(s) prefer the operating system's input, as the trace's did: \
-             with no lane they go to the app itself, so attach one with `Driver::with_lane` to send \
-             them there."
+             with no lane they go to the app itself{}.",
+            if run.mounted {
+                ""
+            } else {
+                ", so attach one with `Driver::with_lane` to send them there"
+            }
         );
     }
     if need_lane > 0 {
@@ -261,12 +274,24 @@ pub fn codegen(trace: &Trace, options: &CodegenOptions) -> Result<String> {
              before.\n",
         );
     }
-    write_scenario(&mut out, options, window_of(trace), &uses, &body);
+    let window = window_of(trace);
+    if window.is_none() {
+        out.push_str(
+            "//! The trace does not say the size of its window, so the test asks for one of 800 x 600.\n",
+        );
+    }
+    if !run.mounted {
+        out.push_str(
+            "//! An app whose window has another size, scale or safe area than `WindowSpec` says is refused.\n",
+        );
+    }
+    let window = window.unwrap_or_else(|| "WindowSpec::new(800, 600)".to_owned());
+    write_scenario(&mut out, options, &window, &uses, &body);
     Ok(out)
 }
 
 /// Whether a test can be named `name`: a Rust identifier that a generated file does not name something
-/// else by (`expect`, `Ok`, `call_by_name`, `each`).
+/// else by (`expect`, `Ok`, `call_by_name`, `each`, `t`).
 #[must_use]
 pub fn is_test_name(name: &str) -> bool {
     is_identifier(name) && !SHADOWED.contains(&name)
@@ -299,7 +324,7 @@ fn import(out: &mut String, path: &str, names: &BTreeSet<&str>) {
 fn write_scenario(
     out: &mut String,
     options: &CodegenOptions,
-    window: String,
+    window: &str,
     uses: &Uses,
     body: &[String],
 ) {
@@ -348,33 +373,33 @@ fn write_scenario(
         Starts::Launched(launch) => writeln!(
             out,
             "#[test]\nfn {test_name}_in_the_app() {{\n    \
-             let app = Driver::launch({launch}).expect(\"the app starts\");\n    \
-             let mut t = Tester::attach(app, {window});\n    \
+             let mut t = Tester::attach(\n        \
+             Driver::launch({launch}).expect(\"the app starts\"),\n        \
+             {window},\n    );\n    \
              {test_name}(&mut t);\n    \
              t.finish();\n}}"
         ),
     };
 }
 
-/// The window `trace` was recorded in, as the scenario fixes it; the kit's usual one for a trace that does
-/// not say.
-fn window_of(trace: &Trace) -> String {
+/// The window `trace` was recorded in, as the scenario fixes it; none where the trace does not say, or says
+/// what no window is.
+fn window_of(trace: &Trace) -> Option<String> {
     let lengths = 1.0..=f64::from(u16::MAX);
-    let recorded = trace.header().window.as_ref();
-    let Some(window) = recorded
-        .filter(|window| lengths.contains(&window.width) && lengths.contains(&window.height))
-    else {
-        return "WindowSpec::new(800, 600)".to_owned();
-    };
+    let window = trace.header().window.as_ref()?;
+    if !lengths.contains(&window.width) || !lengths.contains(&window.height) {
+        return None;
+    }
+    DevicePixelRatio::try_new(window.scale)?;
     let mut spec = format!("WindowSpec::new({:.0}, {:.0})", window.width, window.height);
-    if window.scale != 1.0 && window.scale.is_finite() {
+    if window.scale != 1.0 {
         let _ = write!(
             spec,
             ".scale(DevicePixelRatio::try_new({:?}).expect(\"a ratio\"))",
             window.scale
         );
     }
-    spec
+    Some(spec)
 }
 
 /// Write what the test `options` names imports, and the test: its app launched, then `body`. The test
@@ -505,7 +530,7 @@ fn by_the_tester(method: &str, params: &Value, uses: &mut Uses) -> Option<String
 }
 
 /// The names a generated file has something else by, which a test of the name would hide or clash with.
-const SHADOWED: &[&str] = &["Ok", "expect", "call_by_name", "each"];
+const SHADOWED: &[&str] = &["Ok", "t", "expect", "call_by_name", "each"];
 
 /// The words of Rust's grammar that no function is named: its keywords in edition 2024, strict and
 /// reserved.
@@ -603,6 +628,8 @@ struct Run {
     schema: &'static WireSchema,
     /// Its text is redacted.
     redacted: bool,
+    /// The test runs in its own process, with no window.
+    mounted: bool,
     /// The main window's handle: the first of the last list of windows the app answered, or of
     /// the first one to come when neither a list nor the trace's header named one yet.
     main: Option<WindowId>,
@@ -650,12 +677,18 @@ impl Run {
         {
             return Statement::LeftOut;
         }
-        // Whether `call_value` may send the recorded parameters: a row that no longer reads them
-        // would refuse them at that line instead of doing what the trace did.
+        if self.mounted && asked_for_os(&params) == Some(true) {
+            return marked(
+                "it requires the operating system's input, which a test with no window does not have",
+            );
+        }
         let matched = step
             .result
             .and_then(|result| result.ok.as_ref()?.pointer("/observation/count")?.as_u64());
-        let written = self.written(row.name, &params, repeats.is_some(), check, matched);
+        // A row that no longer reads the recorded parameters would refuse them at that line instead of
+        // doing what the trace did.
+        let sendable = repeats.is_some();
+        let written = self.written(row.name, &params, sendable, check, matched);
         match (shortfall(step, check), written) {
             (None, Ok(mut code)) => {
                 code.starts = started_by(row.name, step);
@@ -706,6 +739,16 @@ impl Run {
         if let Some(line) = by_the_tester(method, params, &mut code.uses) {
             code.lines.push(line);
             return Ok(code);
+        }
+        if !self
+            .schema
+            .method(method, false)
+            .is_none_or(|place| place.describes(params))
+        {
+            return Err(
+                "a field of its parameters is not this protocol's, which would pass over it and do \
+                 something else",
+            );
         }
         code = Code::default();
         if let Some(line) = waited(method, params, matched, &mut code.uses) {
@@ -1183,7 +1226,7 @@ fn expectation(condition: &Value, matched: Option<u64>, uses: &mut Uses) -> Opti
     };
     let find = find_code(locator, uses)?;
     // A set keeps no pick, and a pick names one element of several anyway.
-    let is_picked = locator.get("pick").is_some();
+    let is_picked = locator.get("pick").is_some_and(|pick| pick != "strict");
     let all = if is_a_set && !is_picked { ".all()" } else { "" };
     uses.name("matcher");
     Some(format!("t.expect(&{find}{all}, matcher::{matcher});"))

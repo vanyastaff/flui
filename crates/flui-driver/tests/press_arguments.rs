@@ -168,8 +168,8 @@ fn a_press_with_arguments_is_done_again() {
     let options = CodegenOptions::new("printed", "printer()");
     let test = trace::codegen(&trace, &options).expect("a test");
     let press = concat!(
-        ".semantics_action_with(ActionName::Invoke, ArgumentValues::new()",
-        ".with(\"count\", 3).with(\"note\", \"seat\"))?;"
+        "t.semantics_action_with(&find::id(\"print\"), ActionName::Invoke, ArgumentValues::new()",
+        ".with(\"count\", 3).with(\"note\", \"seat\"));"
     );
     assert!(test.contains(press), "{test}");
 }
