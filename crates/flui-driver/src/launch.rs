@@ -8,7 +8,7 @@
 //! driver's business, except [`Launch::cargo_example`], which builds one example of this workspace
 //! for host-desktop tests.
 
-pub(crate) mod tree;
+pub mod tree;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -362,9 +362,9 @@ impl AppProcess {
 
     /// End the process if it still runs, with everything it started, and reap it.
     pub(crate) fn end(&mut self) {
-        drop(self.tree.take());
-        // Itself too: it may have left its group.
-        tool::end(&mut self.child);
+        if let Some(tree) = self.tree.take() {
+            tree.end(&mut self.child);
+        }
     }
 }
 

@@ -2,8 +2,7 @@
 //! (ADR-0476): the glyph of 1 000 paths `svg_paths_font` builds, read by a
 //! registry that has not read it, so each sample parses the document and
 //! converts the glyph. ADR-0476's bar is this figure; the test
-//! `an_svg_glyph_converts_within_its_budget` guards the same glyph against a
-//! regression of an order of magnitude in the test profile. Run with
+//! `an_svg_glyph_converts_in_time_linear_in_its_paths` holds how it grows with the paths. Run with
 //! `cargo bench -p flui-painting --features testing --bench svg_glyph_convert`.
 
 use std::hint::black_box;

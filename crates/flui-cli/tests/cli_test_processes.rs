@@ -212,6 +212,34 @@ fn an_interrupted_run_stops_its_tests_and_says_what_ran() {
     assert_ends(&pid_file);
 }
 
+/// A `flui` that is killed can end nothing, and its test ends all the same, with what it started.
+#[cfg(unix)]
+#[test]
+fn a_test_does_not_outlive_a_killed_flui() {
+    let package = package(&[("src/lib.rs", HANGS)]);
+    let mut flui = std::process::Command::new(assert_cmd::cargo::cargo_bin!("flui"))
+        .current_dir(package.path())
+        .args(["--json", "test"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("flui runs");
+    let pid_file = package.path().join("left.pid");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while std::fs::read_to_string(&pid_file).map_or(true, |id| id.trim().is_empty()) {
+        let ended = flui.try_wait().expect("it is this process's child");
+        assert_eq!(ended, None, "flui ended before the test that hangs started");
+        assert!(
+            Instant::now() < deadline,
+            "the test that hangs did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    flui.kill().expect("flui runs until it is killed");
+    flui.wait().expect("it is gone");
+    assert_ends(&pid_file);
+}
+
 /// A test that aborts fails alone, with how its process ended.
 #[test]
 fn a_test_that_aborts_fails_alone() {

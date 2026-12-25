@@ -88,10 +88,7 @@ pub(crate) fn run(
     let finished = watch(&mut child, limit, timeout, name);
     match finished {
         Ok(_) | Err(Failure::OutputLeftOpen) => tree.release(),
-        Err(_) => {
-            drop(tree);
-            end(&mut child);
-        }
+        Err(_) => tree.end(&mut child),
     }
     finished
 }
@@ -161,15 +158,6 @@ fn watch(
         stdout: read.bytes,
         stderr,
     })
-}
-
-/// Kill `child` if it still runs, and reap it. One the process reaped by itself, as it does with
-/// `SIGCHLD` ignored, left its id for others to take, and is not killed.
-pub(crate) fn end(child: &mut Child) {
-    if let Ok(None) = child.try_wait() {
-        let _ = child.kill();
-    }
-    let _ = child.wait();
 }
 
 /// What a reader read: at most its bound, and whether there was more.

@@ -789,13 +789,12 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A wait goes to the app over a connection of its own, and the call after it over another as soon as the wait is asked for (ADR-0421 §7). Nothing in the app orders the two: where the wait is parked after the call ran, it counts no event from before. A condition on the tree is not affected, since it is read when the wait arrives.
 - The cure is an answer the app gives when it parked a wait, which the protocol does not have.
 
-### A test `flui test` runs outlives a `flui` that is killed
+### A build `flui test` runs outlives a `flui` that is killed
 
-> **Environments:** Linux, macOS, the BSDs · **Who it hurts:** Authors who close the terminal on a running test, and scripts that end `flui` with `SIGKILL` · **Parity:** none (a tool)
+> **Environments:** Linux, macOS, the BSDs · **Who it hurts:** Scripts that end `flui` with `SIGKILL` while it builds · **Parity:** none (a tool)
 
-- Each test runs in a process group of its own, which `flui` ends. Killed itself, `flui` ends none, and the limit of the test goes with it. On macOS and the BSDs a closed terminal kills it so: `flui` cannot tell there whether `nohup` started it, and does not listen for the closed terminal (`crates/flui-cli/src/interrupt.rs`). A cargo that builds is stopped by `SIGTERM` alone, and the compilers it started end by themselves.
-- The likely shape is the driver's: what `flui-driver` starts joins the group of a small process that kills it when the driver's process goes (`launch::tree`), and `crates/flui-cli/src/process_tree.rs` would run its commands through it.
-- The check is a terminal closed on macOS that leaves no test process.
+- The build runs in the terminal's foreground group, where cargo may ask for a password, so nothing holds it: a `flui` that is killed leaves cargo and its compilers to finish. `SIGTERM` stops cargo alone, and the compilers it started end by themselves. Under `--watch` the build is in a group of its own and ends with `flui`, as a test does.
+- A terminal closed on a running test ends `flui` on macOS and the BSDs as a kill does (`crates/flui-cli/src/interrupt.rs`). That the test ends then is held by a test that kills `flui`; a terminal closed on macOS was not run.
 
 ### The trail of an act misses what runs without an event context
 
