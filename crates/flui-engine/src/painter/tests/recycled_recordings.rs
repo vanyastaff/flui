@@ -57,14 +57,19 @@ fn fill(painter: &mut FramePainter, rect: Rect<f64>) {
     painter.draw_rect(rect, &Paint::fill(Color::RED).with_anti_alias(false));
 }
 
-/// A shadow of a triangle in the middle of the frame, which is a draw of its own.
+/// A triangle, whose shadow is a draw of its own.
+fn triangle([ax, ay, bx, by, cx, cy]: [f64; 6]) -> Path {
+    let mut path = Path::new();
+    path.move_to(Point::new(ax, ay));
+    path.line_to(Point::new(bx, by));
+    path.line_to(Point::new(cx, cy));
+    path.close();
+    path
+}
+
 fn shadow(painter: &mut FramePainter) {
-    let mut triangle = Path::new();
-    triangle.move_to(Point::new(48.0, 30.0));
-    triangle.line_to(Point::new(70.0, 66.0));
-    triangle.line_to(Point::new(28.0, 60.0));
-    triangle.close();
-    painter.draw_shadow(&triangle, Color::BLACK, 4.0);
+    let silhouette = triangle([48.0, 30.0, 70.0, 66.0, 28.0, 60.0]);
+    painter.draw_shadow(&silhouette, Color::BLACK, 4.0);
 }
 
 fn blurred(painter: &mut FramePainter, draw: fn(&mut FramePainter)) {
@@ -106,6 +111,7 @@ fn untaken_surface(painter: &mut FramePainter) {
     painter.end_mesh_surfaces();
 }
 
+/// A card whose picture is a shadow over a rectangle, two draws of the card's own surface.
 fn picture_on_a_card(painter: &mut FramePainter) {
     let mut canvas = Canvas::new();
     canvas.draw_rect(
@@ -119,7 +125,11 @@ fn picture_on_a_card(painter: &mut FramePainter) {
         painter,
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &placement,
-        |painter, _| fill(painter, Rect::from_xywh(0.0, 0.0, 16.0, 16.0)),
+        |painter, _| {
+            fill(painter, Rect::from_xywh(0.0, 0.0, 16.0, 16.0));
+            let silhouette = triangle([16.0, 8.0, 24.0, 22.0, 8.0, 20.0]);
+            painter.draw_shadow(&silhouette, Color::BLACK, 4.0);
+        },
     );
 }
 
@@ -183,8 +193,8 @@ const ROWS: [Row; 11] = [
         name: "a picture on a card",
         draw: picture_on_a_card,
         holds: Buffers {
-            segments: 1,
-            shadows: 0,
+            segments: 2,
+            shadows: 1,
         },
         made: 0,
     },
@@ -320,4 +330,48 @@ fn a_frame_gives_back_every_buffer_it_recorded_into() {
             );
         }
     }
+}
+
+/// A frame rendered in two passes draws in the second what was recorded after
+/// the first, and nothing twice.
+///
+/// Red-check: leave the draw order as it is at the end of
+/// `FramePainter::render_with_load` and the first veil is drawn again.
+#[test]
+fn a_second_pass_of_a_frame_draws_what_was_recorded_after_the_first() {
+    let (device, queue) = test_device_and_queue();
+    let (target, view) = crate::tests::support::create_target(
+        &device,
+        "a frame of two passes",
+        SIZE,
+        SIZE,
+        READBACK_FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        READBACK_FORMAT,
+        (SIZE, SIZE),
+    );
+    let veil = Paint::fill(Color::WHITE.with_opacity(0.5)).with_anti_alias(false);
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    painter.begin_frame().expect("the frame begins");
+    for (left, load) in [
+        (0.0, wgpu::LoadOp::Clear(wgpu::Color::BLACK)),
+        (48.0, wgpu::LoadOp::Load),
+    ] {
+        painter.draw_rect(Rect::from_xywh(left, 0.0, 48.0, 48.0), &veil);
+        painter
+            .render_to_view_with_load(&view, load, &mut encoder)
+            .expect("the pass renders");
+    }
+    painter.submit_encoder(encoder).expect("the frame submits");
+    painter.finish_frame();
+
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, SIZE, SIZE);
+    let [first, second, bare] =
+        [(24, 24), (72, 24), (24, 72)].map(|(x, y)| pixel_at(&pixels, SIZE, x, y));
+    assert_eq!(first, second, "each veil is drawn once");
+    assert_ne!(second, bare, "the second veil is drawn");
 }
