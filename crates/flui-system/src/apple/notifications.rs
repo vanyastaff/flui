@@ -296,13 +296,7 @@ mod foundation {
         /// Hear the presses of this application from now on. The centre holds
         /// its delegate weakly, this holds it.
         fn start(links: RunAppLinks) -> Result<Self, UnsupportedReason> {
-            if NSBundle::mainBundle().bundleIdentifier().is_none() {
-                return Err(UnsupportedReason::NotDeclared {
-                    what: "a bundle identifier: the application runs outside the bundle \
-                           `flui build` makes",
-                });
-            }
-            let centre = centre().map_err(|_| UnsupportedReason::NotOnThisDevice)?;
+            let centre = centre().map_err(|refused| refused.reason)?;
             let before = delegate(&centre);
             let hearing = Hearing {
                 links,
@@ -396,10 +390,17 @@ mod foundation {
         })
     }
 
-    /// The application's notification centre. Only for a process with a
-    /// bundle identifier: the framework raises without one.
-    fn centre() -> Result<Retained<AnyObject>, NotificationError> {
-        let class = class(c"UNUserNotificationCenter").ok_or(UNAVAILABLE)?;
+    /// The application's notification centre. The framework raises in a
+    /// process without a bundle identifier, so one is refused here.
+    fn centre() -> Result<Retained<AnyObject>, Unsupported> {
+        if NSBundle::mainBundle().bundleIdentifier().is_none() {
+            return Err(Unsupported::new(UnsupportedReason::NotDeclared {
+                what: "a bundle identifier: the application runs outside the bundle \
+                       `flui build` makes",
+            }));
+        }
+        let class = class(c"UNUserNotificationCenter")
+            .ok_or(Unsupported::new(UnsupportedReason::NotOnThisDevice))?;
         // SAFETY: a class method that answers the shared centre, which any
         // thread may use.
         Ok(unsafe { msg_send![class, currentNotificationCenter] })
@@ -803,7 +804,9 @@ mod foundation {
                 let Some(answer) = answer.take() else {
                     return;
                 };
-                match super::said(ended.ok().flatten()) {
+                // An abandoned question leaves its caller told the same.
+                let Ok(error) = ended else { return };
+                match super::said(error) {
                     Some(said) => {
                         let _ = answer.resolve(said);
                     }

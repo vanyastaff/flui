@@ -273,6 +273,11 @@ mod tests {
         owner.turn();
         assert!(said.calls.lock().is_empty(), "the dialog is up");
         assert!(!stand_in.is_cancelled(0), "the request is held");
+        let id = NotificationId::try_new("chat").expect("a short name");
+        let (withdrawn, answer) = owner.completions().pending();
+        notifications.withdraw(id, answer);
+        assert_eq!(owner.settle(withdrawn), Ok(Ok(())), "the dialog is up");
+        assert!(!stand_in.is_cancelled(0), "and stays so");
         let again = ask();
         assert_eq!(stand_in.taken(), 1, "one dialog answers both");
         stand_in.answer(0, ResultCode::Canceled, false);

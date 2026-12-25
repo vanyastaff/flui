@@ -300,7 +300,7 @@ pub(crate) fn a_plugin_opens_links_no_widget_asked_for() {
         fn register(&self, registrar: &mut flui_platform::capability::CapabilityRegistrar) {
             let links = registrar.app_links().clone();
             let open = links.get().map(|links| links.open("myapp:///note/7"));
-            assert!(!matches!(open, Ok(Ok(_))), "no run yet: {open:?}");
+            assert!(!matches!(open, Ok(Ok(()))), "no run yet: {open:?}");
             self.0.replace(links);
         }
     }
