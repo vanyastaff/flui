@@ -1251,7 +1251,7 @@ fn grouped_clip_prefix_and_destructive_coverage() {
     }
 }
 
-/// Exercises the antialiased path route's cropped/scaled attachment with a
+/// Exercises the four-sample path route of a cropped attachment with a
 /// captured rotated clip and a later root-coordinate nested clip.
 fn transformed_nested_clip_on_antialiased_path() {
     use flui_foundation::geometry::{Matrix4, RRect};
