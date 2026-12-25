@@ -24,7 +24,7 @@ use super::implicitly_animated::ImplicitMotion;
 const TRACK_REST: f64 = 1e-4;
 
 /// The owner of one implicitly animated value of one or two components, for a widget over
-/// `RenderAnimatedTransform` or `RenderAnimatedOpacity`.
+/// `RenderAnimatedTransform`, `RenderAnimatedOpacity` or `RenderAnimatedBlur`.
 ///
 /// A new target is stated as a track, with the animation held at that target, when its motion
 /// has a closed form the raster side evaluates (a spring, a [`Cubic`](flui_animation::Cubic)

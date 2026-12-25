@@ -45,7 +45,7 @@ use flui_foundation::geometry::{Axis, DevicePixelRatio, Size, Vec2};
 
 use crate::common::{LaidOut, lay_out, tight};
 use crate::nested_scroll::{Device, at, line, seq, show};
-use flui_animation::{SharedCurve, Vsync, curves};
+use flui_animation::{Interval, SharedCurve, Vsync, curves};
 use flui_objects::{
     RenderSliverConstrainedCrossAxis, RenderSliverCrossAxisGroup, RenderSliverToBoxAdapter,
 };
@@ -3543,17 +3543,17 @@ pub(crate) fn a_snap_cut_short_by_the_end_goes_on_when_the_end_moves_out() {
     t.finish();
 }
 
-/// Content that shrinks under an animation leaves the list at its new end until the animation is back
-/// within it: the list never shows the room past its content, and it comes to rest where the animation
-/// goes, less what an ancestor took of it.
-pub(crate) fn a_list_that_shrinks_under_an_animation_waits_for_it_at_its_end() {
+/// A list whose content shrinks under an animation goes on from its new end to where the animation goes,
+/// for the time that is left: it never shows the room past its content, never turns back, and it comes to rest
+/// there, less what an ancestor took of it.
+pub(crate) fn a_list_that_shrinks_under_an_animation_goes_on_from_its_end() {
     struct Case {
         name: &'static str,
         from: f64,
         to: f64,
-        /// What an ancestor takes of the first steps, and of the steps once the list waits.
+        /// What an ancestor takes of the first steps, and of the steps in the shorter list.
         taken: [f64; 2],
-        /// The end the content moves out to while the list waits at 500.
+        /// The end the content moves out to a frame later.
         regrown: Option<f64>,
         /// What layout moves the offset by once the list moves again, as rows above it measured otherwise.
         corrected: f64,
@@ -3606,6 +3606,21 @@ pub(crate) fn a_list_that_shrinks_under_an_animation_waits_for_it_at_its_end() {
             ..plain
         },
         Case {
+            name: "to an offset past the new end, which moves out again",
+            to: 800.0,
+            regrown: Some(900.0),
+            rests: 800.0,
+            ..plain
+        },
+        Case {
+            name: "away from the start, where an ancestor took of it before",
+            from: 0.0,
+            to: 2000.0,
+            taken: [60.0, 0.0],
+            rests: 500.0,
+            ..plain
+        },
+        Case {
             name: "away from the start",
             from: 0.0,
             to: 2000.0,
@@ -3650,7 +3665,13 @@ pub(crate) fn a_list_that_shrinks_under_an_animation_waits_for_it_at_its_end() {
         height.set(800.0);
         resized.notify_listeners();
         t.pump_for(FRAME);
-        assert_eq!(controller.pixels(), 500.0, "{name}: it waits at the end");
+        t.pump_for(FRAME);
+        assert_eq!(
+            controller.pixels() < 500.0,
+            case.rests < 500.0,
+            "{name}: it goes on at once, at {}",
+            controller.pixels()
+        );
         takes.set(case.taken[1]);
         t.pump_for(FRAME);
         if let Some(end) = case.regrown {
@@ -3658,19 +3679,26 @@ pub(crate) fn a_list_that_shrinks_under_an_animation_waits_for_it_at_its_end() {
             resized.notify_listeners();
         }
         let mut correction = case.corrected;
+        let mut before = controller.pixels();
         for _ in 0..30 {
             t.pump_for(FRAME);
+            assert!(
+                (0.0..=case.regrown.unwrap_or(500.0)).contains(&controller.pixels()),
+                "{name}: at {}",
+                controller.pixels()
+            );
+            assert!(
+                (controller.pixels() - before) * (case.rests - before) >= 0.0,
+                "{name}: turns back from {before} to {}",
+                controller.pixels()
+            );
             if correction != 0.0 && controller.pixels() < 500.0 {
                 ViewportOffset::correct_by(
                     &mut controller.position(),
                     std::mem::take(&mut correction),
                 );
             }
-            assert!(
-                (0.0..=case.regrown.unwrap_or(500.0)).contains(&controller.pixels()),
-                "{name}: at {}",
-                controller.pixels()
-            );
+            before = controller.pixels();
         }
         assert!(
             (controller.pixels() - case.rests).abs() < 1e-6,
@@ -3678,6 +3706,66 @@ pub(crate) fn a_list_that_shrinks_under_an_animation_waits_for_it_at_its_end() {
             controller.pixels(),
             case.rests
         );
+        t.finish();
+    }
+}
+
+/// An animation to the start gets there also when layout corrects the offset under it, as it does where rows
+/// above measure otherwise than they were estimated, and one a correction would carry past the end rests on
+/// the end: both as the animation ends, not before.
+pub(crate) fn an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset() {
+    // The curve, one of which stands at its end after a fifth of the time; the frame before which layout corrects
+    // the offset, and the first after that in which the list is at the end.
+    for (from, to, correction, curve, corrected, arrives) in [
+        (1500.0, 0.0, -300.0, SharedCurve::new(curves::LINEAR), 6, 21),
+        (1500.0, 0.0, 200.0, SharedCurve::new(curves::LINEAR), 6, 21),
+        (
+            500.0,
+            2000.0,
+            300.0,
+            SharedCurve::new(curves::LINEAR),
+            6,
+            21,
+        ),
+        (
+            1500.0,
+            0.0,
+            200.0,
+            SharedCurve::new(Interval::new(0.0, 0.2, curves::EASE_IN)),
+            12,
+            12,
+        ),
+    ] {
+        let controller = ScrollController::new();
+        let mut t = show(
+            300.0,
+            300.0,
+            SingleChildScrollView::new()
+                .controller(controller.clone())
+                .child(SizedBox::new(300.0, 2300.0)),
+        );
+        controller.jump_to(from).expect("no build is running");
+        t.pump();
+        controller
+            .animate_to(to, FRAME * 20, curve)
+            .expect("no build is running");
+        t.pump_for(FRAME * 5);
+        for frame in 6..36 {
+            if frame == corrected {
+                ViewportOffset::correct_by(&mut controller.position(), correction);
+            }
+            t.pump_for(FRAME);
+            assert!(
+                frame < corrected || (controller.pixels() == to) == (frame >= arrives),
+                "to {to}: frame {frame}"
+            );
+            assert!(
+                (0.0..=2000.0).contains(&controller.pixels()),
+                "to {to}: at {}",
+                controller.pixels()
+            );
+        }
+        assert_eq!(controller.pixels(), to);
         t.finish();
     }
 }

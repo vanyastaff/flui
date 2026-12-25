@@ -110,7 +110,8 @@ impl WindowSnapshotPixels {
                 {
                     for channel in 0..4 {
                         let bits = u16::from_le_bytes([src[channel * 2], src[channel * 2 + 1]]);
-                        dst[channel] = quantize_srgb_channel(f16_to_f32(bits));
+                        dst[channel] =
+                            quantize_srgb_channel(flui_foundation::half_float::decode(bits));
                     }
                 }
                 Some(out)
@@ -207,31 +208,4 @@ fn quantize_srgb_channel(value: f32) -> u8 {
         };
     }
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
-fn f16_to_f32(bits: u16) -> f32 {
-    let sign = u32::from(bits >> 15) << 31;
-    let exp = u32::from((bits >> 10) & 0x1F);
-    let mant = u32::from(bits & 0x3FF);
-    let out_bits = if exp == 0 {
-        if mant == 0 {
-            sign
-        } else {
-            let mut m = mant;
-            let mut e: i32 = -14;
-            while (m & 0x400) == 0 {
-                m <<= 1;
-                e -= 1;
-            }
-            m &= 0x3FF;
-            let f32_exp = u32::try_from(e + 127).unwrap_or(0);
-            sign | (f32_exp << 23) | (m << 13)
-        }
-    } else if exp == 31 {
-        sign | (0xFF << 23) | (mant << 13)
-    } else {
-        let f32_exp = exp + (127 - 15);
-        sign | (f32_exp << 23) | (mant << 13)
-    };
-    f32::from_bits(out_bits)
 }

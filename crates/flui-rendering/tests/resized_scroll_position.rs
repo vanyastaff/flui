@@ -1,5 +1,5 @@
-//! What an offset chosen in a viewport of one length is in one of another, and the page a viewport
-//! squeezed to no length opens on.
+//! How a position answers for an offset chosen before layout changed the viewport or the content, and the
+//! page a viewport squeezed to no length opens on.
 
 use flui_rendering::view::{DimensionChangePolicy, ScrollPosition, ViewportOffset};
 
@@ -64,4 +64,16 @@ fn a_run_ended_by_a_collapse_leaves_its_page_unless_one_was_asked_for() {
         let _ = position.apply_viewport_dimension(800.0);
         assert_eq!(position.pixels(), asked.unwrap_or(4.0) * 400.0);
     }
+}
+
+#[test]
+fn a_correction_is_counted_and_a_clamp_is_not() {
+    let mut position = ScrollPosition::fixed(900.0);
+    let _ = position.apply_viewport_dimension(300.0);
+    let _ = position.apply_content_dimensions(0.0, 1000.0);
+    position.correct_by(40.0);
+    let _ = position.apply_content_dimensions(0.0, 500.0);
+    position.correct_by(-10.0);
+    assert_eq!(position.pixels(), 490.0);
+    assert_eq!(position.corrected_by_layout(), 30.0);
 }

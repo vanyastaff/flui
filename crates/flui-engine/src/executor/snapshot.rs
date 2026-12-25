@@ -163,7 +163,8 @@ impl SnapshotPixels {
                 {
                     for channel in 0..4 {
                         let bits = u16::from_le_bytes([src[channel * 2], src[channel * 2 + 1]]);
-                        dst[channel] = quantize_srgb_channel(f16_to_f32(bits));
+                        dst[channel] =
+                            quantize_srgb_channel(flui_foundation::half_float::decode(bits));
                     }
                 }
                 Some(out)
@@ -371,36 +372,6 @@ fn quantize_srgb_channel(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// Converts an IEEE 754 binary16 (half-precision float) bit pattern to `f32`.
-fn f16_to_f32(bits: u16) -> f32 {
-    let sign = u32::from(bits >> 15) << 31;
-    let exp = u32::from((bits >> 10) & 0x1F);
-    let mant = u32::from(bits & 0x3FF);
-    let out_bits = if exp == 0 {
-        if mant == 0 {
-            sign
-        } else {
-            // Subnormal half-float: normalize into single precision.
-            let mut m = mant;
-            let mut e: i32 = -14;
-            while (m & 0x400) == 0 {
-                m <<= 1;
-                e -= 1;
-            }
-            m &= 0x3FF;
-            let f32_exp = u32::try_from(e + 127).unwrap_or(0);
-            sign | (f32_exp << 23) | (m << 13)
-        }
-    } else if exp == 31 {
-        // Infinity or NaN.
-        sign | (0xFF << 23) | (mant << 13)
-    } else {
-        let f32_exp = exp + (127 - 15);
-        sign | (f32_exp << 23) | (mant << 13)
-    };
-    f32::from_bits(out_bits)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,28 +390,6 @@ mod tests {
         )
     }
 
-    fn f32_to_f16(value: f32) -> u16 {
-        let bits = value.to_bits();
-        let sign = ((bits >> 16) & 0x8000) as u16;
-        let exp = ((bits >> 23) & 0xFF) as i32;
-        let mant = bits & 0x7F_FFFF;
-        if exp == 0xFF {
-            return sign | 0x7C00 | if mant != 0 { 0x0200 } else { 0 };
-        }
-        let half_exp = exp - 127 + 15;
-        if half_exp >= 31 {
-            return sign | 0x7C00;
-        }
-        if half_exp <= 0 {
-            if half_exp < -10 {
-                return sign;
-            }
-            let shift = 14 - half_exp;
-            return sign | (((mant | 0x80_0000) >> shift) as u16);
-        }
-        sign | ((half_exp as u16) << 10) | ((mant >> 13) as u16)
-    }
-
     #[test]
     fn to_rgba8_srgb_converts_bgra8_rgba16f_and_rgb10a2() {
         let bgra = SnapshotPixels::new(
@@ -454,7 +403,8 @@ mod tests {
 
         let mut f16_bytes = Vec::with_capacity(8);
         for channel in [-0.25_f32, 0.5_f32, 1.75_f32, 1.0_f32] {
-            f16_bytes.extend_from_slice(&f32_to_f16(channel).to_le_bytes());
+            f16_bytes
+                .extend_from_slice(&flui_foundation::half_float::encode(channel).to_le_bytes());
         }
         let wide = SnapshotPixels::new(
             wgpu::TextureFormat::Rgba16Float,

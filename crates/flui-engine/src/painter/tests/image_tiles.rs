@@ -102,7 +102,7 @@ fn assert_tiles_read_as_whole(
         });
         let layout = tiled_painter
             .texture_cache_mut()
-            .get(&TextureKey::drawn(&image, false))
+            .get(&TextureKey::drawn(&image, false).with_tile(0))
             .expect("the tiled image is cached")
             .tiles
             .as_ref()
@@ -343,7 +343,7 @@ fn oversized_image_tiles_are_charged_and_evicted_as_one_entry() {
             );
         },
     );
-    let key = TextureKey::drawn(&image, false);
+    let key = TextureKey::drawn(&image, false).with_tile(0);
     let cache = painter.texture_cache_mut();
     assert_eq!(cache.entries(), 1, "four tiles, one entry");
     let tile_bytes = (18 + 4) * (18 + 4) * 4;
@@ -361,69 +361,4 @@ fn oversized_image_tiles_are_charged_and_evicted_as_one_entry() {
     assert!(cache.evict_entry(&key.with_tile(3)));
     assert_eq!(cache.entries(), 0, "evicting one tile evicts the image");
     assert!(cache.get(&key).is_none());
-}
-
-/// A `KTX2` image past the texture side is not tiled, its blocks having no apron, and is
-/// refused as too large: the cache holds nothing for it and stores no decode refusal.
-#[test]
-fn a_ktx2_image_past_the_texture_side_is_refused_not_tiled() {
-    use flui_painting::paint::{Ktx2Format, Ktx2Image};
-
-    let (device, queue) = test_device_and_queue();
-    let texels = uneven_source();
-    let encoded = Ktx2Image::encode(
-        Ktx2Format::Rgba8Unorm,
-        40,
-        30,
-        &[texels
-            .image()
-            .content()
-            .pixel_bytes()
-            .expect("decoded pixels")],
-    )
-    .expect("a one-level RGBA8 KTX2 encodes");
-    let image = Image::from_ktx2_bytes(&encoded).expect("the KTX2 image parses");
-    let mut painter = painter(&device, &queue);
-    painter.texture_cache_mut().set_max_side(TILED_SIDE);
-    let cache = painter.texture_cache_mut();
-    assert!(!cache.needs_tiles(&image), "a KTX2 image is never tiled");
-    let refusal = cache.load_image(&image).map(|_| ());
-    assert!(
-        matches!(
-            refusal,
-            Err(crate::resources::texture_cache::TextureLoadError::Invalid(
-                _
-            ))
-        ),
-        "{refusal:?}"
-    );
-    assert_eq!(cache.entries(), 0);
-    assert_eq!(cache.refusals_kept(), 0, "too large is no decode refusal");
-}
-
-/// An image with a range is not tiled: its map is read at the whole image's coordinates,
-/// which a tile's do not give. Past the texture side it is refused as too large, and the
-/// cache holds nothing for it.
-#[test]
-fn a_ranged_image_past_the_texture_side_is_refused_not_tiled() {
-    let (device, queue) = test_device_and_queue();
-    let image = uneven_source()
-        .image()
-        .try_with_range(flui_painting::paint::ImageRange::Hdr)
-        .expect("a decoded image takes an HDR range");
-    let mut painter = painter(&device, &queue);
-    painter.texture_cache_mut().set_max_side(TILED_SIDE);
-    let cache = painter.texture_cache_mut();
-    assert!(!cache.needs_tiles(&image), "a ranged image is never tiled");
-    let refusal = cache.load_image(&image).map(|_| ());
-    assert!(
-        matches!(
-            refusal,
-            Err(crate::resources::texture_cache::TextureLoadError::Invalid(
-                _
-            ))
-        ),
-        "{refusal:?}"
-    );
-    assert_eq!(cache.entries(), 0);
 }

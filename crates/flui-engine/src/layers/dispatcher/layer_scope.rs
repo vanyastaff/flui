@@ -99,10 +99,11 @@ impl LayerDispatcher<'_> {
         if layer.has_offset() {
             self.push_offset(layer.offset());
         }
-        if layer.filter().is_identity() {
+        let filter = layer.filter_at(self.track_time());
+        if filter.is_identity() {
             return None;
         }
-        self.push_image_filter(layer.filter())
+        self.push_image_filter(&filter)
     }
 
     /// Undo what [`Self::enter_layer`] opened for `layer`, after its children:
@@ -150,7 +151,7 @@ impl LayerDispatcher<'_> {
                 }
             }
             Layer::ImageFilter(layer) => {
-                if !layer.filter().is_identity() {
+                if !layer.filter_at(self.track_time()).is_identity() {
                     self.pop_image_filter();
                 }
                 if layer.has_offset() {

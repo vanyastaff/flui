@@ -73,6 +73,7 @@ mod sliver_visibility;
 mod snap_trigger;
 mod tree_sliver;
 mod viewport;
+mod way;
 
 pub use anchored_drag::{
     AnchorIntent, AnchoredDrag, AnchoredDragController, AnchoredDragState, AnchorsError,

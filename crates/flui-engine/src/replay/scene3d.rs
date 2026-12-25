@@ -360,9 +360,7 @@ pub(super) fn load_material_color_image(
         Ok(cached) => Some((cached.view.clone(), cached.range.clone())),
         // The cache warned once when it stored the refusal.
         Err(crate::resources::texture_cache::TextureLoadError::Refused(_)) => None,
-        // An image larger than the texture side is tiled only by an image
-        // draw; a material samples one texture. Reported when the frame is
-        // finished.
+        // The image has no texels to sample. Reported when the frame is finished.
         Err(error) => {
             cache.note_unsampled(
                 crate::resources::texture_cache::WholeImageReader::Material,

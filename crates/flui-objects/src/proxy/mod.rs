@@ -1,3 +1,4 @@
+mod animated_blur;
 mod animated_decorated_box;
 mod animated_opacity;
 mod animated_transform;
@@ -26,6 +27,7 @@ mod skeleton;
 mod subtree_anchor;
 mod visibility;
 
+pub use animated_blur::RenderAnimatedBlur;
 pub use animated_decorated_box::RenderAnimatedDecoratedBox;
 pub use animated_opacity::*;
 pub use animated_transform::{RenderAnimatedTransform, TransformMotion, ValueTrack};

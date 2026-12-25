@@ -1,6 +1,9 @@
 //! GPU readback and `FilterOp` bounds tests for `CubicResampler` and `ImageSampling::Cubic`.
 
-use flui_foundation::geometry::{Point, Rect};
+use flui_foundation::{
+    geometry::{Point, Rect},
+    half_float,
+};
 use flui_layer::{BackdropFilterLayer, Layer, LayerTree, PictureLayer, SceneBuilder};
 use flui_painting::{
     Canvas,
@@ -211,48 +214,6 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
     // Direct `Rgba16Float` readback over transparent clear (no 8-bit target saturation,
     // no opaque backdrop) pins both `clamp(acc.a, 0.0, 1.0)` and `clamp(acc.rgb, 0.0, alpha)`.
     {
-        fn f32_to_f16_bits(val: f32) -> u16 {
-            let bits = val.to_bits();
-            let sign = ((bits >> 16) & 0x8000) as u16;
-            let exp = ((bits >> 23) & 0xff) as i32 - 127 + 15;
-            let mant = bits & 0x7f_ffff;
-            if exp <= 0 {
-                return sign;
-            }
-            if exp >= 31 {
-                return sign | 0x7c00;
-            }
-            let round = ((mant >> 12) & 1) + 0x0fff;
-            let h_mant = (mant + round) >> 13;
-            if h_mant >= 0x0400 {
-                sign | (((exp + 1) as u16) << 10)
-            } else {
-                sign | ((exp as u16) << 10) | (h_mant as u16)
-            }
-        }
-        fn f16_bits_to_f32(h: u16) -> f32 {
-            let sign = u32::from(h & 0x8000) << 16;
-            let exp = i32::from((h >> 10) & 0x1f);
-            let mant = u32::from(h & 0x03ff);
-            if exp == 0 {
-                if mant == 0 {
-                    return f32::from_bits(sign);
-                }
-                let mut m = mant;
-                let mut e = -14_i32;
-                while (m & 0x0400) == 0 {
-                    m <<= 1;
-                    e -= 1;
-                }
-                m &= 0x03ff;
-                return f32::from_bits(sign | (((e + 127) as u32) << 23) | (m << 13));
-            }
-            if exp == 31 {
-                return f32::from_bits(sign | 0x7f80_0000 | (mant << 13));
-            }
-            f32::from_bits(sign | (((exp - 15 + 127) as u32) << 23) | (mant << 13))
-        }
-
         let domain = std::sync::Arc::clone(renderer.context().domain());
         let device = std::sync::Arc::clone(domain.device());
         let queue = std::sync::Arc::clone(domain.queue());
@@ -290,7 +251,7 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
                 };
                 let base = (y * 8 + x) * 4;
                 for ch in 0..4 {
-                    src_f16[base + ch] = f32_to_f16_bits(rgba[ch]);
+                    src_f16[base + ch] = half_float::encode(rgba[ch]);
                 }
             }
         }
@@ -342,7 +303,7 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
             std::array::from_fn(|c| {
                 let lo = raw_out[off + c * 2];
                 let hi = raw_out[off + c * 2 + 1];
-                f16_bits_to_f32(u16::from_le_bytes([lo, hi]))
+                half_float::decode(u16::from_le_bytes([lo, hi]))
             })
         };
         let top_ring = read_f16_px(0, 0);
