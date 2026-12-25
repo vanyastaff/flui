@@ -133,7 +133,7 @@ pub(crate) struct AmbientKey {
 impl AmbientKey {
     /// The ambient of a chunk entered on a target of `viewport` pixels, its text with `stripes`
     /// or without (ADR-0528 §2).
-    pub(crate) fn new(viewport: (u32, u32), stripes: bool) -> Self {
+    pub(crate) const fn new(viewport: (u32, u32), stripes: bool) -> Self {
         Self { viewport, stripes }
     }
 }

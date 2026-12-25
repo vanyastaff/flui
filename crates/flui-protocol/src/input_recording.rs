@@ -21,7 +21,7 @@
 
 /// The input recording format's major version. It changes only with an incompatible change;
 /// unknown fields are skipped within one version.
-pub const FORMAT_VERSION: u32 = 6;
+pub const FORMAT_VERSION: u32 = 7;
 
 /// The header field that names the format and its major version.
 pub const VERSION_KEY: &str = "flui_recording";
@@ -147,12 +147,19 @@ pub struct InputRow {
     pub input: HostInput,
     /// How the window's dispatch answered the input.
     pub outcome: Outcome,
-    /// The embedded surface the input addressed; absent for the window's own.
+    /// The embedded surface the input addressed; absent for the window's own and a popup's.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub embedded_surface: Option<u64>,
+    /// The popup of the window whose surface the input addressed, by its id; absent for any other
+    /// surface, and never beside `embedded_surface`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub popup: Option<u64>,
     /// The input sequence dispatch placed the input in.
     #[cfg_attr(
         feature = "serde",

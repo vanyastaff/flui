@@ -19,7 +19,7 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, BuildContextExt};
 
 use crate::navigator::lifecycle::{RetiredValues, Terminal};
-use crate::navigator::page_stack::PageStack;
+use crate::navigator::page_stack::{PageStack, PagesOf};
 
 use super::handle::{RouterError, RouterHandle};
 use super::placement::{RoutedPage, StartedRuns};
@@ -594,7 +594,7 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
         self.shared.mounted.set(true);
         self.navigator.add_observer(Rc::clone(&self.observer));
         self.navigator
-            .set_page_stack(Some(self.shared.page_stack()));
+            .set_pages_of(PagesOf::Stack(self.shared.page_stack()));
         self.seed_initial_pages();
         self.shared.refresh_first_shell();
         // The stack it opens on is not a change.
@@ -677,7 +677,7 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
         self.shared.mounted.set(false);
         drop(self.url.take());
         self.navigator.remove_observer(&self.observer);
-        self.navigator.set_page_stack(None);
+        self.navigator.set_pages_of(PagesOf::Released);
         // The entries stay for a handle to read, but the results of those no
         // `Outlet` placed end with the tree, as the navigators end theirs.
         let unplaced: Vec<LeaveResult> = self

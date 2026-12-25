@@ -11,7 +11,7 @@
 //! navigator makes reaches the entries the other way, through its observer
 //! and [`RouterShared::pages`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -27,6 +27,7 @@ use super::run::{
     ShellContent, ShellRoute, Shown,
 };
 use crate::navigator::lifecycle::Terminal;
+use crate::navigator::page_stack::PagesOf;
 use crate::navigator::{
     NavigatorHandle, PageRoute, RouteAnimation, RouteId, RoutePageBuilder, RouteTransitionsBuilder,
 };
@@ -179,12 +180,19 @@ impl<R: Routable> RouterShared<R> {
             child_name: site.child_type_name(),
             level: site.level(self.this.clone(), run, Rc::clone(&shell)),
             scope: site.scope(),
+            looked: Cell::new(false),
+            mismatched: Cell::new(false),
         });
         let label = Rc::clone(&shell);
         let builder = Terminal::new(Rc::clone(&self.page));
+        let (shared, scoped) = (self.this.clone(), Rc::clone(&scope));
         let content: PageContent = Rc::new(move |ctx: &dyn BuildContext| {
             let page = builder.borrow().clone();
-            page(&shell.show(), ctx)
+            let content = page(&shell.show(), ctx);
+            if let Some(shared) = shared.upgrade() {
+                shared.await_outlet(run, &scoped);
+            }
+            content
         });
         RoutedPage::new(
             move |_ctx| {
@@ -198,6 +206,102 @@ impl<R: Routable> RouterShared<R> {
             &self.transitions,
             self.transition_duration.get(),
         )
+    }
+
+    /// The shell of `run` built under `scope`: look, once, whether it mounts
+    /// an `Outlet` of the run.
+    fn await_outlet(&self, run: RunKey, scope: &Rc<RunScopeData>) {
+        if scope.looked.get() {
+            return;
+        }
+        let known = self
+            .runs
+            .borrow_mut()
+            .get_mut(&run)
+            .map(|record| record.awaiting.replace(Rc::clone(scope)));
+        // One look at a time: a look that finds the shell not laid out yet
+        // looks again itself.
+        if let Some(None) = known {
+            self.look_for_outlet(run);
+        }
+        drop(known);
+    }
+
+    /// Look at the end of the next frame for the `Outlet` that `run` awaits.
+    fn look_for_outlet(&self, run: RunKey) {
+        let post_frame = self.navigator().ok().and_then(|it| it.post_frame_handle());
+        let Some(post_frame) = post_frame else {
+            return;
+        };
+        let shared = self.this.clone();
+        // Refused only once the scheduler has closed: no frame will show the
+        // shell.
+        let _ = post_frame.schedule(move |_timing| {
+            if let Some(shared) = shared.upgrade() {
+                shared.report_missing_outlet(run);
+            }
+        });
+    }
+
+    /// Report that the shell of `run` mounted no `Outlet`: the entries stay on
+    /// the stack with no page to show them. A shell not laid out yet, under a
+    /// page that covers it or the Router, say, is looked at again after the
+    /// next frame: a `LayoutBuilder` in it has built nothing. That asks for
+    /// no frame, so it costs nothing while the application is idle.
+    fn report_missing_outlet(&self, run: RunKey) {
+        if !self.mounted.get() {
+            return;
+        }
+        let missing = self
+            .runs
+            .borrow()
+            .get(&run)
+            .map(|record| record.outlet.is_none());
+        let Some(missing) = missing else {
+            return;
+        };
+        if missing && !self.is_laid_out(run) {
+            self.look_for_outlet(run);
+            return;
+        }
+        let looked = self
+            .runs
+            .borrow_mut()
+            .get_mut(&run)
+            .and_then(|record| record.awaiting.take());
+        let Some(scope) = looked else {
+            return;
+        };
+        scope.looked.set(true);
+        if missing && !scope.mismatched.get() {
+            tracing::error!(
+                variant = scope.variant,
+                child = scope.child_name,
+                "the shell of a Router's run of `{}` mounted no `Outlet<{}>`: the run's pages are \
+                 on the stack and none is shown",
+                scope.variant,
+                scope.child_name,
+            );
+        }
+    }
+
+    /// Whether the shell page of `run` has been laid out.
+    fn is_laid_out(&self, run: RunKey) -> bool {
+        let page = self
+            .pages
+            .borrow()
+            .iter()
+            .find(|(_, shown)| **shown == Shown::Shell(run))
+            .map(|(id, _)| *id);
+        let Ok(outer) = self.navigator() else {
+            return false;
+        };
+        page.and_then(|page| outer.route_subtree(page))
+            .zip(outer.render_tree())
+            .is_some_and(|(subtree, tree)| {
+                tree.with(|owner| owner.box_size(subtree.render_id))
+                    .is_some()
+            })
     }
 
     /// What the navigator of `level` (`None`: the outer one) shows when the
@@ -613,7 +717,7 @@ impl<R: Routable> RouterShared<R> {
             return;
         };
         navigator.remove_observer(placement.observer());
-        navigator.set_page_stack(None);
+        navigator.set_pages_of(PagesOf::Released);
         let ids = navigator.present_route_ids();
         let mut pages = self.pages.borrow_mut();
         for id in ids {

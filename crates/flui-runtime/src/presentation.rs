@@ -55,6 +55,7 @@ mod frame_failure;
 mod input;
 mod lost_content;
 mod motion;
+mod popup_surfaces;
 mod segment;
 mod tracks;
 pub(crate) mod window_pace;
@@ -530,11 +531,11 @@ pub struct PresentationState {
     /// presentation must not keep it alive past the window.
     accessibility: Option<Weak<dyn PlatformAccessibility>>,
     gestures: GestureBinding,
-    /// The root of the subtree each embedded surface of this window shows; a
-    /// surface's positions are that root's local coordinates (ADR-0207 §5).
+    /// The root of the subtree each embedded surface and popup of this window shows; a
+    /// surface's positions are that root's local coordinates (ADR-0207 §5, ADR-0536 §6).
     /// Owner thread only.
-    embedded_roots: RefCell<
-        rustc_hash::FxHashMap<flui_interaction::ids::EmbeddedSurfaceId, flui_foundation::RenderId>,
+    surface_roots: RefCell<
+        rustc_hash::FxHashMap<flui_interaction::ids::InputSurface, flui_foundation::RenderId>,
     >,
     /// The frame queue, outcome mailbox and observer of this presentation's
     /// haptics (ADR-0210), on the gesture clock.

@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use flui_foundation::InputSequenceId;
+use flui_foundation::{InputSequenceId, PopupId};
 use flui_interaction::{
     gesture::GestureDisposition,
     ids::{InputSurface, PointerId},
@@ -85,13 +85,13 @@ impl From<InputSequenceId> for RecordedSequence {
 }
 
 /// The surface an input addressed, as a recording names it: the window
-/// itself, or a surface embedded in it by the value its binding minted
-/// (ADR-0207 §5). A replay resolves an embedded value against the surfaces
-/// its own host embedded, in the same order.
+/// itself, a surface embedded in it by the value its binding minted
+/// (ADR-0207 §5), or a popup of it. A replay resolves an embedded value against the surfaces
+/// its own host embedded, in the same order, and opens the same popups by the same frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "a recorded surface is the window's own or one it embeds"
+    reason = "a recorded surface is the window's own, one it embeds or its popup's"
 )]
 pub enum RecordedSurface {
     /// The window's own surface.
@@ -99,6 +99,8 @@ pub enum RecordedSurface {
     Window,
     /// A surface embedded in the window.
     Embedded(NonZeroU64),
+    /// The surface of a popup of the window, by the popup's identity (ADR-0536 §6).
+    Popup(PopupId),
 }
 
 impl From<InputSurface> for RecordedSurface {
@@ -106,6 +108,7 @@ impl From<InputSurface> for RecordedSurface {
         match surface {
             InputSurface::Window => Self::Window,
             InputSurface::Embedded(id) => Self::Embedded(id.get()),
+            InputSurface::Popup(popup) => Self::Popup(popup),
         }
     }
 }

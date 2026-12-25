@@ -180,9 +180,9 @@ code on net.
   attached child each pass, so it becomes `O(band + parked)`; hit testing and
   paint read only the children the last layout showed.
 - **A parked child that keeps animating still requests frames.** It lands in
-  `run_paint`'s residue scan every frame (a `warn!`, plus its retained capture
+  `run_paint`'s residue scan every frame (a `debug!`, plus its retained capture
   evicted), and `fire_need_visual_update` wakes the loop for a boundary whose
-  content is not on screen. Flutter does not warn here; `flushPaint` checks
+  content is not on screen. Flutter's `flushPaint` checks
   `layer.attached` and calls `_skippedPaintingOnLayer()`.
 - **Releasing the last hold does not itself schedule anything.** Band eviction
   is the only path that detaches a parked child, and it runs during layout. A
@@ -197,7 +197,7 @@ code on net.
   removes.
 
 These are tracked as follow-ups rather than fixed here, because each is a
-separate mechanism (a cap and its policy, the residue scan's classification, an
+separate mechanism (a cap and its policy, the frames a parked child asks for, an
 eviction-timing contract) and folding them in would make one change four.
 
 ## Alternatives rejected

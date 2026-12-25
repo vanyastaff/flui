@@ -3742,7 +3742,9 @@ the entries as they are then, so a deep link opens the shell and its run in one
 frame (a level below the first is not built: `docs/gaps.md`), and
 an edit made before that build moves entries alone. An `Outlet` of
 another child type or under no shell shows nothing and is reported once
-with `tracing::error!`. A second `Outlet` for a run shows nothing and waits
+with `tracing::error!`; so is a shell that mounts no `Outlet` at all by the end of the
+frame that first lays it out (a covered shell is not laid out, and a
+`LayoutBuilder` in it has built nothing), whose run stays on the stack. A second `Outlet` for a run shows nothing and waits
 in the run's record: when the `Outlet` that shows the run leaves, the run
 passes to the newest one still mounted, whose next build mounts its navigator.
 
@@ -3797,6 +3799,8 @@ run does not pop itself.
 `an_outlet_under_no_shell_shows_nothing`,
 `an_outlet_of_another_child_type_shows_nothing`,
 `an_edit_before_a_waiting_outlet_mounts_moves_the_runs_entries`,
+`a_shell_that_mounts_no_outlet_is_reported_once`,
+`a_covered_shell_is_asked_for_its_outlet_once_uncovered`,
 `an_outlet_whose_page_fails_to_build_hands_its_run_back`,
 `an_outlet_moved_to_another_shell_shows_that_run_alone`,
 `a_popup_that_navigates_as_an_edit_dismisses_it_is_followed`,
@@ -3870,7 +3874,8 @@ first and those of the shell for the last entry. A system Back does the same:
 where the page on top of a navigator is not the top entry's own (a shell whose
 `Outlet` is hidden, an entry not placed yet), the Router pops in its place. A
 swipe over a page is admitted, at its start and at its release, while the page
-stands for one entry and the page inside its `Outlet` lets it leave; a release
+stands for one entry and the page inside its `Outlet` lets it leave; at its
+release no popup may cover the page either, on any navigator; a release
 refused then settles the page back. When a run at the bottom of the stack gains its
 second entry or loses it, the outer pages build again, since the shell's back
 button follows an entry its own navigator never hears of.
@@ -3891,7 +3896,8 @@ second copy of the run's length, stale after any edit that forgets it.
 `the_window_handles_a_back_while_a_run_that_is_the_whole_stack_has_two_entries`,
 `a_swipe_over_a_shell_whose_last_page_refuses_takes_nothing`,
 `a_swipe_whose_shell_gains_an_entry_settles_back`,
-`a_pop_of_the_runs_bottom_page_takes_an_entry_of_its_own_history_first` and
+`a_pop_of_the_runs_bottom_page_takes_an_entry_of_its_own_history_first`,
+`an_entry_of_the_shells_own_history_waits_for_the_runs_last_page` and
 `a_swipe_takes_one_entry_wherever_it_starts`.
 
 ### A page reaches its own route through `PageHandle`, and pushes only pageless popups
@@ -3905,9 +3911,16 @@ route id, not to the top of the stack: `maybe_pop`, `pop` and `pop_with` act
 only while their route is current, so a callback that fires after a popup
 covered its page does not pop the popup. `can_pop` is, for a route no Router placed, whether a present one
 sits below the handle's and popping would not take a Router's last page.
-`push_popup` pushes a `PopupRoute` on the route's navigator; while the UI
-runtime builds, and once the route has left its navigator, it disposes the
-popup unpushed and answers `PageError`.
+`push_popup` pushes a `PopupRoute` on the route's navigator, or, from a page
+on an `Outlet`'s navigator, on the Router's outer one, above the shell: the
+barrier covers what the shell draws beside the `Outlet`, and the rules that a
+popup covers the page, goes first and leaves with an edit are those of any
+popup over an outer page. The popup is built there, so what the shell provides
+(a theme, the run's `Router::<C>::of`) does not reach it. Popup and context menus stay on the nearest
+navigator, whose overlay they are placed in, as Flutter's `showMenu` does by
+default. While the UI runtime builds, once the route has left its
+navigator, and once its run has left the stack though its shell still runs its
+exit, `push_popup` disposes the popup unpushed and answers `PageError`.
 
 A `PageHandle` and a `RouterHandle` hold the navigator weakly; the `Router`'s
 state is the one strong owner beside the `Navigator` view it builds. The
@@ -3932,8 +3945,16 @@ through an internal `NavigatorObserver`, so the location follows it.
 
 **Pinned by:** `popup_routes_are_admitted_and_leave_the_location_alone`,
 `page_handle_pops_only_its_own_route`, `page_handle_can_pop_follows_the_route_below`,
-`a_popup_pushed_from_a_page_resolves_to_its_value` and
-`an_app_dropped_with_a_popup_open_frees_its_builder`. A `PageRoute` pushed
+`a_popup_pushed_from_a_page_resolves_to_its_value`,
+`an_app_dropped_with_a_popup_open_frees_its_builder` and `tests/run_popups.rs`:
+`a_popup_of_a_page_in_an_outlet_covers_the_bar_of_the_shell`,
+`a_popup_of_a_popup_on_the_outlets_navigator_goes_above_the_shell`,
+`each_way_back_takes_the_popup_and_leaves_the_stack`,
+`an_edit_that_moves_an_entry_takes_the_popup_with_it`,
+`the_field_a_popup_took_the_focus_from_has_it_again_once_it_closes`,
+`a_page_that_left_its_outlet_opens_no_popup`,
+`a_page_whose_run_left_opens_no_popup_while_the_shell_goes` and
+`a_swipe_released_under_a_popup_settles_the_page_back`. A `PageRoute` pushed
 through the facade refused as not addressable, and the doors that remove or
 seed refusing even a popup: **Unasserted:** no test pins this.
 

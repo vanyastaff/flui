@@ -80,6 +80,7 @@ impl PipelineOwner {
             last_follower_transforms: FxHashMap::default(),
             last_child_paint_orders: FxHashMap::default(),
             leader_watches: std::rc::Rc::default(),
+            popups: Vec::new(),
             boundary_records: FxHashMap::default(),
             follower_boundaries: FxHashSet::default(),
             scene_frame: None,

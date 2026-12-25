@@ -267,38 +267,50 @@ impl ElementTree {
         }
     }
 
-    /// Replay the live tree as synthetic `ElementMounted` events, in
-    /// pre-order (parent before children, in child order) — the
-    /// baseline for a mid-run observer attach (ADR-0040 §3).
-    ///
-    /// Walks each element's owned children from the root: the ones it lists,
-    /// and the residents of a lazy host in the order of their positions, which
-    /// `owner`'s managers hold. A resident is replayed with slot 0, as its own
-    /// mount reported it. Soft-removed keyed elements
-    /// parked in the inactive queue are NOT replayed. The caller
-    /// (`WidgetsBinding::install_tree_observer`) holds the UI runtime write lock
-    /// across replay + install, so no mutation can interleave.
-    pub fn replay_mounts(
+    /// Visits every element mounted under `root`, `root` first, parents before their children and
+    /// children in order: the items a lazy list holds among them, which are no element's
+    /// `child_ids`.
+    pub(crate) fn visit_mounted(
         &self,
-        owner: &crate::owner::BuildOwner,
-        observer: &dyn flui_foundation::observe::TreeObserver,
+        root: ElementId,
+        registry: &crate::element::child_manager::ChildManagerRegistry,
+        mut visit: impl FnMut(ElementId, &ElementNode),
     ) {
-        let Some(root) = self.root else {
-            return;
-        };
         let mut stack: Vec<ElementId> = vec![root];
         while let Some(id) = stack.pop() {
             let Some(node) = self.get(id) else {
                 continue;
             };
+            visit(id, node);
+            self.stack_owned_children(id, registry, &mut stack);
+        }
+    }
+
+    /// Replay the live tree as synthetic `ElementMounted` events, in
+    /// pre-order (parent before children, each in its order), the
+    /// baseline for a mid-run observer attach (ADR-0040 §3).
+    ///
+    /// An item of a lazy list is replayed with slot 0, as its own mount reported it.
+    /// Soft-removed keyed elements parked in the inactive queue are under no
+    /// element of the tree and are NOT replayed. The caller
+    /// (`WidgetsBinding::install_tree_observer`) holds the UI runtime write lock
+    /// across replay + install, so no mutation can interleave.
+    pub(crate) fn replay_mounts(
+        &self,
+        registry: &crate::element::child_manager::ChildManagerRegistry,
+        observer: &dyn flui_foundation::observe::TreeObserver,
+    ) {
+        let Some(root) = self.root else {
+            return;
+        };
+        self.visit_mounted(root, registry, |id, node| {
             observer.element_mounted(&flui_foundation::observe::ElementMounted::new(
                 id,
                 node.parent(),
                 node.slot(),
                 node.element().view_type_id(),
             ));
-            self.stack_owned_children(id, &owner.child_manager_registry, &mut stack);
-        }
+        });
     }
 
     /// Update an element with a new view.

@@ -29,6 +29,7 @@ use super::routable::Routable;
 use super::router::{RouterEntry, RouterScope, RouterShared};
 use super::stack_core::StackCore;
 use crate::navigator::lifecycle::Terminal;
+use crate::navigator::page_stack::PagesOf;
 use crate::navigator::result::{Completer, RouteResult};
 use crate::navigator::{NavigatorHandle, NavigatorObserver, RouteId, RouteTransitionsBuilder};
 
@@ -111,6 +112,9 @@ pub(super) struct RunRecord<R: Routable> {
     /// and did not end: a page's user code panicked in it. The next push or
     /// pop ends it first, since both take the navigator to be in step.
     pub(super) behind: bool,
+    /// The scope of the shell page that was built and may yet mount no
+    /// `Outlet`, until that has been looked for.
+    pub(super) awaiting: Option<Rc<RunScopeData>>,
 }
 
 impl<R: Routable> RunRecord<R> {
@@ -122,6 +126,7 @@ impl<R: Routable> RunRecord<R> {
             unplaced: Vec::new(),
             waiting: Vec::new(),
             behind: false,
+            awaiting: None,
         }
     }
 }
@@ -461,7 +466,7 @@ impl<R: Nest<M>, M: 'static> NestLevel<R, M> {
             return;
         };
         navigator.add_observer(observer);
-        navigator.set_page_stack(Some(shared.page_stack()));
+        navigator.set_pages_of(PagesOf::Stack(shared.page_stack()));
         if navigator.is_mounted() {
             shared.sync_run(self.run);
         }
@@ -625,6 +630,12 @@ pub(super) struct RunScopeData {
     pub(super) level: Rc<dyn Any>,
     /// Builds the shell under this scope and that of `C`'s handle.
     pub(super) scope: ShellScope,
+    /// Whether the `Outlet` of the run has been looked for, once the shell
+    /// was laid out.
+    pub(super) looked: Cell<bool>,
+    /// Whether an `Outlet` of another child type reported that it shows
+    /// nothing here: the shell mounts one, so the lack of one is no news.
+    pub(super) mismatched: Cell<bool>,
 }
 
 /// Builds a shell under the scopes `data` stands for.

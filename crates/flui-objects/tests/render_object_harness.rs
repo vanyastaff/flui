@@ -175,6 +175,8 @@ mod harness_snapshot;
 mod blend_group;
 #[path = "harness/child_sized_header.rs"]
 mod child_sized_header;
+#[path = "harness/column_content.rs"]
+mod column_content;
 #[path = "harness/configuration.rs"]
 mod configuration;
 #[path = "harness/editable_lines.rs"]
@@ -16159,6 +16161,7 @@ macro_rules! family_files {
 const FAMILY_FILES: &[(&str, &str)] = family_files![
     blend_group,
     child_sized_header,
+    column_content,
     configuration,
     editable_lines,
     filters,

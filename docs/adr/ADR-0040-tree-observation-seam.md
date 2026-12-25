@@ -129,8 +129,8 @@ impl BuildOwner {
 }
 impl ElementTree {
     /// Replay the live tree as synthetic `ElementMounted`, pre-order from the root
-    /// (parked inactive keyed elements are not replayed).
-    pub fn replay_mounts(&self, owner: &BuildOwner, observer: &dyn TreeObserver);
+    /// (parked inactive keyed elements are not replayed), the items of the lazy lists among it.
+    pub(crate) fn replay_mounts(&self, registry: &ChildManagerRegistry, observer: &dyn TreeObserver);
 }
 impl WidgetsBinding {
     /// Under ONE `inner` write guard: replay, then install. Frame drives hold the same

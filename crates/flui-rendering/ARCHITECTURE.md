@@ -637,8 +637,8 @@ was the reachable case and overrides it from `skip_count` — see
 `harness_theater_offstage_from_the_first_pass_publishes_no_semantics`, which is red without it.
 
 **A skip must drop the cached output too.** `run_paint`'s residue scan clears the dirty flag of
-any node the descent did not reach — it has always done that, with a warning, for multi-root and
-detached subtrees — and this gate makes a third case reach it: a child that received a paint-only
+any node the descent did not reach. For multi-root and detached subtrees it does so with a warning;
+this gate makes a third case reach it, logged at `debug`: a child that received a paint-only
 update while unplaced. Clearing the flag while keeping the boundary's record is what makes
 that lossy, because a child placed again under unchanged constraints short-circuits its own layout
 and requeues nothing, so the stale content is kept as it is and the update is gone for good. The
@@ -1758,9 +1758,12 @@ every watch. The pass reuses its buffers across applied scenes and once warm all
 whether it reads the watches or not (`transform_allocations::a_warm_leader_watch_check_allocates_nothing`),
 except where a watched leader comes to stand at another entry or under another node. It
 queues no delivery and requests no frame while the values hold
-(`leader_watch::a_watch_hears_only_changes`). It holds the version applied last, so a panic on the
-way (a `tracing` subscriber's, the frame-scheduled hook's) takes no change from the watches not read
-yet: the next applied scene reads every one (`a_panic_while_the_leaders_are_read_loses_no_change`).
+(`leader_watch::a_watch_hears_only_changes`). The pass itself runs no code the owner does not own: it
+stores what each watch reads now and hands back an `AppliedScene`, whose `announce` queues the
+deliveries once the owner is back in its cell. The frame-scheduled hook and a `tracing` subscriber
+run there, so a watch one of them makes starts from the scene just applied
+(`a_watch_made_as_a_change_is_told_starts_from_the_new_scene`), and a panic of one leaves each other
+watch its delivery (`a_panic_while_watches_are_told_of_a_change_loses_none`).
 A value each render
 object reports from `perform_layout` needs an opt-in per object and a flush hook beside it, and
 cannot see a move that needs no layout of the object (a scroll, a transform above it).
@@ -1778,7 +1781,7 @@ delivery, or after a listener panicked, queues the next
 
 ### A popup boundary ends what its ancestors say of the page
 
-A box whose hooks state `Boundary::Popup` shows its subtree on the surface of a popup of the window
+A box whose hooks name a `popup` shows its subtree on the surface of a popup of the window
 (ADR-0536 §5, §6). It is always a repaint boundary, painted from its own origin, and each walk that
 carries something down the tree starts over at it, except the map between a follower and its leader, which keeps
 a scale or a turn above it. Paint opens a `PopupLayer` and resets the cull. The

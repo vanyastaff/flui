@@ -36,8 +36,8 @@ use flui_view::GlobalKey;
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    AnimatedBuilder, Column, Expanded, Nested, Outlet, PageHandle, PopScope, PopupRoute, SizedBox,
-    ValueListenableBuilder,
+    AnimatedBuilder, Column, Expanded, LayoutBuilder, Nested, Outlet, PageHandle, PopScope,
+    PopupRoute, SizedBox, ValueListenableBuilder,
 };
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -110,6 +110,12 @@ impl fmt::Display for Fuse {
     }
 }
 
+/// The layout of a shell that places no `Outlet`.
+const NO_OUTLET: u8 = 6;
+
+/// The layout of a shell that places its `Outlet` once it knows its size.
+const ADAPTIVE: u8 = 7;
+
 /// A detour that sends `router` to `/login`.
 fn to_login(router: &RouterHandle<AppRoute>) -> Box<dyn FnOnce()> {
     let router = router.clone();
@@ -139,7 +145,8 @@ struct Seen {
     /// The layout of the next shell build: 0 places its `Outlet`, 1 a
     /// second one after it, 2 the second alone, 3 it under a new parent, 4
     /// two with a `Leaving` on each side of the first, 5 three, each shown
-    /// while `Seen::shown` holds its index.
+    /// while `Seen::shown` holds its index, `NO_OUTLET` none,
+    /// `ADAPTIVE` one under a `LayoutBuilder`.
     shell_layout: Cell<u8>,
     /// Which `Outlet`s of layout 5 are shown, read by a builder of its own
     /// around each, so hiding one builds no other.
@@ -311,6 +318,12 @@ fn pages(seen: &Rc<Seen>) -> impl Fn(&AppRoute, &dyn BuildContext) -> BoxedView 
                         Column::new(vec![sibling(), Expanded::new(first).boxed(), outlet()]).boxed()
                     }
                     2 => Column::new(vec![sibling(), sibling(), outlet()]).boxed(),
+                    NO_OUTLET => sibling(),
+                    ADAPTIVE => {
+                        let seen = Rc::clone(&seen);
+                        LayoutBuilder::new(move |_ctx, _constraints| settings_outlet(&seen).boxed())
+                            .boxed()
+                    }
                     5 => Column::new(
                         (0..3)
                             .map(|index| one_of_three(&seen, index))
@@ -605,9 +618,8 @@ fn a_router_pop_takes_the_runs_top_entry_and_keeps_the_shell() {
 #[test]
 fn a_router_pop_takes_a_popup_on_the_outlets_navigator_first() {
     let (mut t, seen, _) = open(vec![AppRoute::Home, settings(SettingsRoute::Index)]);
-    let index = seen.inner_page(&SettingsRoute::Index);
     let inner = seen.inner();
-    let _dialog = index.push_popup(popup()).expect("the page is current");
+    drop(inner.push(popup()));
     settle(&mut t);
     assert_eq!(
         inner.route_ids().len(),
@@ -1769,4 +1781,131 @@ fn an_outlet_moved_to_a_shell_of_another_router_shows_that_routers_run() {
     settle(&mut t);
     let shown = shown.take();
     assert!(shown.contains(&SettingsRoute::Privacy), "shown: {shown:?}");
+}
+
+#[test]
+fn a_shell_that_mounts_no_outlet_is_reported_once() {
+    let reports = |log: &log_capture::CapturedLog| log.count_containing("mounted no `Outlet<");
+    let stack = vec![
+        AppRoute::Home,
+        settings(SettingsRoute::Index),
+        settings(SettingsRoute::Privacy),
+    ];
+    for (layout, expected) in [(NO_OUTLET, 1), (0, 0), (1, 0), (ADAPTIVE, 0)] {
+        let ((mut t, seen, rebuild), log) =
+            log_capture::capture(|| open_laid_out(stack.clone(), layout));
+        assert_eq!(reports(&log), expected, "layout {layout}: {log}");
+        assert_eq!(seen.stack(), stack, "layout {layout}: the entries stay");
+        // Building the shell again, and pushing into the run, say no more.
+        let ((), log) = log_capture::capture(|| {
+            rebuild.notify();
+            settle(&mut t);
+            seen.router()
+                .push(settings(SettingsRoute::Security))
+                .expect("the Router takes the push");
+            settle(&mut t);
+        });
+        assert_eq!(reports(&log), 0, "layout {layout}: {log}");
+    }
+    // An `Outlet` of another child type reports itself, and that alone.
+    let (app, log) = log_capture::capture(|| open(vec![AppRoute::Home, other()]));
+    assert_eq!(reports(&log), 0, "{log}");
+    assert_eq!(log.count_containing("is mounted under a run of"), 1);
+    drop(app);
+}
+
+#[test]
+fn a_covered_shell_is_asked_for_its_outlet_once_uncovered() {
+    for (layout, expected) in [(NO_OUTLET, 1), (ADAPTIVE, 0)] {
+        let stack = vec![
+            AppRoute::Home,
+            settings(SettingsRoute::Index),
+            AppRoute::Login,
+        ];
+        let ((mut t, seen, _), log) = log_capture::capture(|| open_laid_out(stack, layout));
+        assert_eq!(
+            log.count_containing("mounted no `Outlet<"),
+            0,
+            "layout {layout}, covered: {log}"
+        );
+        let ((), log) = log_capture::capture(|| {
+            assert_eq!(seen.router().pop(), Ok(true));
+            settle(&mut t);
+        });
+        assert_eq!(
+            log.count_containing("mounted no `Outlet<"),
+            expected,
+            "layout {layout}, uncovered: {log}"
+        );
+    }
+}
+
+#[test]
+fn an_uncovered_shell_that_does_not_build_again_is_still_asked_for_its_outlet() {
+    let router = Rc::new(RefCell::new(None::<RouterHandle<AppRoute>>));
+    let builds = Rc::new(Cell::new(0));
+    let pages = {
+        let (router, builds) = (Rc::clone(&router), Rc::clone(&builds));
+        move |route: &AppRoute, ctx: &dyn BuildContext| {
+            if *route == AppRoute::Login {
+                *router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            } else {
+                // Reads nothing of the Router, so uncovering it builds nothing.
+                builds.set(builds.get() + 1);
+            }
+            SizedBox::new(10.0, 10.0).boxed()
+        }
+    };
+    let stack = vec![settings(SettingsRoute::Index), AppRoute::Login];
+    let (mut t, log) = log_capture::capture(|| {
+        let mut t = Tester::mount(Router::from_stack(stack, pages).expect("a stack"));
+        settle(&mut t);
+        t
+    });
+    assert_eq!(log.count_containing("mounted no `Outlet<"), 0, "{log}");
+    let built = builds.get();
+    let handle = router.borrow().clone().expect("Login was built");
+    let ((), log) = log_capture::capture(|| {
+        assert_eq!(handle.pop(), Ok(true));
+        settle(&mut t);
+    });
+    assert_eq!(builds.get(), built, "the shell was not built again");
+    assert_eq!(log.count_containing("mounted no `Outlet<"), 1, "{log}");
+}
+
+#[test]
+fn a_shell_uncovered_with_the_page_that_holds_its_router_is_asked_for_its_outlet() {
+    let host = Rc::new(RefCell::new(None::<RouterHandle<AppRoute>>));
+    let builds = Rc::new(Cell::new(0));
+    let pages = {
+        let (host, builds) = (Rc::clone(&host), Rc::clone(&builds));
+        move |route: &AppRoute, ctx: &dyn BuildContext| {
+            if *route == AppRoute::Login {
+                *host.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+                return SizedBox::new(10.0, 10.0).boxed();
+            }
+            let builds = Rc::clone(&builds);
+            let shell = move |_route: &AppRoute, _ctx: &dyn BuildContext| {
+                builds.set(builds.get() + 1);
+                SizedBox::new(10.0, 10.0).boxed()
+            };
+            Router::from_stack(vec![settings(SettingsRoute::Index)], shell)
+                .expect("a stack")
+                .boxed()
+        }
+    };
+    let stack = vec![AppRoute::Home, AppRoute::Login];
+    let (mut t, log) = log_capture::capture(|| {
+        let mut t = Tester::mount(Router::from_stack(stack, pages).expect("a stack"));
+        settle(&mut t);
+        t
+    });
+    assert!(builds.get() > 0, "the covered shell was built");
+    assert_eq!(log.count_containing("mounted no `Outlet<"), 0, "{log}");
+    let handle = host.borrow().clone().expect("Login was built");
+    let ((), log) = log_capture::capture(|| {
+        assert_eq!(handle.pop(), Ok(true));
+        settle(&mut t);
+    });
+    assert_eq!(log.count_containing("mounted no `Outlet<"), 1, "{log}");
 }
