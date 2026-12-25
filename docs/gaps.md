@@ -1283,10 +1283,6 @@ The entry closes when each line is built, measured, or stated as the rule in an 
 
 The limits of `flui-engine`, each stated where the code holds it:
 
-- a panic in one layer's paint fails the whole frame, where a layer-local recording fault leaves
-  only its list out (ADR-0463): after an unwind the painter's state is not known, so the frame's
-  painter is torn down, and isolating a layer from a panic changes the frame contract and needs
-  its own ADR;
 - a recorded segment goes back to the painter's `SegmentPool` by hand, not through a guard.
   `GpuReplay::flush_opacity_layer` (`replay/offscreen.rs`) and the segment and advanced-shape arms
   of `GpuReplay::replay_item_in_group` (`replay/items.rs`) park it when their draw succeeds, and

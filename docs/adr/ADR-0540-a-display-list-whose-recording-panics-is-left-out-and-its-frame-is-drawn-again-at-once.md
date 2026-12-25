@@ -1,15 +1,17 @@
 # ADR-0540: A display list whose recording panics is left out, and its frame is drawn again at once with a new painter
 
-- **Status:** Proposed (2026-12-25)
+- **Status:** Accepted (2026-12-25)
 - **Date:** 2026-12-25
+- **Supersedes:**
+  - [ADR-0463](ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md)
+    §2 only (the clause that a panic stays the frame's error: one inside a display list, or as an
+    effect layer opens, costs that entry alone).
+  - [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) §7 only
+    (the clauses that a panicking frame settles `Retry` and that its payload is the slot's failure:
+    one whose panic has a place in the scene is drawn again at once and settles as that draw does).
 - **Related:**
-  [ADR-0463](ADR-0463-a-layer-that-fails-to-record-is-left-out-of-its-frame-and-the-walk-restores-the-state-it-entered-with.md)
-  (a list refused with an error; its §2 keeps a panic the frame's error),
-  [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) §7 (a frame
-  that panics settles `Retry` and drops the painter),
   [ADR-0478](ADR-0478-a-render-object-whose-paint-panics-is-left-out-of-its-frame-poisoned-until-marked-again-and-reported-as-a-contained-panic.md)
-  (the rule for a render object's own paint, whose word, poison, this record takes; it calls a panic
-  in the engine the frame's),
+  (the rule for a render object's own paint, whose word, poison, this record takes),
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §2, §9 (a
   chunk's owner, ordinal and content version, and what a kept recording is keyed by),
   [ADR-0460](ADR-0460-a-frames-gpu-errors-reach-its-outcome-and-one-classification-and-one-owner-of-owed-damage-decide-the-retry.md)
@@ -95,26 +97,37 @@ submission; the present.
 
 ### §2. What is remembered, and when it is tried again
 
-`PoisonedEntries` belongs to the slot's record in `GpuContext`, is lent to the painter for a frame
-and taken back before the painter goes, as the slot's textures are. An entry holds
+`PoisonedEntries` (`painter/poisoned.rs`) belongs to the slot's record in `GpuContext`, is lent to
+the painter for a draw and taken back before the painter goes, as the slot's textures are. An entry
+holds
 
 - its place: the node, the render object that painted it, its ordinal, and whether it is a list or
   an effect layer;
-- what it was recorded from: the content (the list's `ContentVersion`; for an effect layer, which
-  has no version, the boundary's content it stands in, held as a `Weak`), the `RasterKey` and the
-  `AmbientKey` it was entered under, and for a list that draws external textures the count of the
-  slot's texture updates.
+- what its recording panicked on: the content (the list's `ContentVersion`; for an effect layer,
+  which has no version, the boundary's content it stands in, held as a `Weak`), the `RasterKey` it
+  was entered under, or the whole matrix where a transform has none, the `AmbientKey`, and for an
+  effect with a track the time it was sampled at, no later than the track comes to rest.
 
 The walk leaves out an entry whose place is held, the effect with its subtree, and counts it as
-ADR-0463 counts a refused one, with the new kind `LayerFault::Panicked`. One that was recorded from
-something else than what the scene has there now is **due**:
+ADR-0463 counts a refused one, with the kind `LayerFault::Panicked`. A list left out also names the
+external textures it draws as missing, so that one registered later owes the window the list's
+region (ADR-0463 §3).
 
-- **A frame tries one due entry**, the first it meets, or the one that has waited longest. Drawn, it
-  leaves the record; panicking, it is held with what it was recorded from this time.
-- **The others wait.** A shown frame that left a due entry untried owes the window one more, full
-  frame, through the seam that asks for the glyphs a frame left out (`RasterBackend::owes_glyphs`,
-  ADR-0511 §2, renamed for both). Each such frame settles one entry, so an idle window stops after
-  as many frames as entries were due.
+An entry recorded from something else than what the scene has there now is **due**. So is one whose
+repeated draw ended before it came to the entry, and, on any change of the slot's external textures,
+every held list that draws one: which texture a list panicked on is not known. Due entries are tried
+in turn:
+
+- **A frame tries due entries until one panics again**, and after that no other. One that records
+  whole leaves the record, so lists that are whole again all draw in one frame.
+- **The others wait**, and those that have waited longest go first: a frame that finds waiting
+  entries tries only the ones that wait since the earliest frame. One a frame did not come to, being
+  off the screen, gives up its turn and holds up no other.
+- **A shown frame with waiting entries owes the window one more**, full frame, through the seam that
+  asks for the glyphs a frame left out (ADR-0511 §2): `RasterBackend::owes_redraw` answers
+  `RedrawOwed::Glyphs` or `RedrawOwed::Entries`. Glyphs ask once a scene, entries after each draw,
+  since each settles one at least. An idle window stops after at most as many frames as entries were
+  due.
 
 A scroll by whole pixels makes nothing due, since `RasterKey` leaves them out. A zoom, a repaint and
 a new frame of a video do.
@@ -126,13 +139,15 @@ more broken lists fails its frames as before, at the price of one painter each.
 
 ### §3. The frame is drawn again at once
 
-`GpuContext::render` draws the frame again when the unwind left a note, the entry was not held or
-was due, dropping the torn painter raised no second panic, and no GPU fault was captured. The draw
-starts from a new painter and repaints in full, since the region of a list that is left out is not
-the frame's damage. Its answer is the frame's answer: shown, hidden, refused by the surface.
+`GpuContext::draw_slot` draws the frame again when the unwind left a note and the record had room
+for it, dropping the torn painter and handing over the textures the frame wrote raised no second
+panic, and no GPU fault was captured. The draw starts from a new painter and repaints in full, since
+the region of a list that is left out is not the frame's damage. Its answer is the frame's answer:
+shown, hidden, refused by the surface.
 
-A place the record did not have costs one draw, once. So a frame that brings many broken lists at
-once is late by as many draws, 256 at most, and every frame after it draws at most twice.
+A place the record did not have costs one draw, once, and a frame tries one entry in vain at most.
+So a frame that brings many broken lists at once is late by as many draws, takes at most 258, and
+every frame after it draws at most twice.
 
 A capture (`HeadlessRenderer`) and a lent scene (`RasterExecutor::render_immediate`) are given no
 record: they leave nothing out, draw once, and the panic is resumed to their caller, who is waiting
@@ -144,17 +159,18 @@ for the pixels of this scene, the second time as the first.
 there is caught at the call: its scratch (the `Tessellator`, the stroker) is replaced by a new one,
 the fill is marked as one that cannot be cut, and the frame draws its fills from tiles, as it does
 for a fill lyon refuses. The painter stays: the call writes to the scratch and, once it has
-returned, to the entry. The payload goes the way of §5; a capture resumes it once its pixels are
-drawn.
+returned, to the entry. A frame keeps the payload for §5; a capture and a lent scene resume it once
+their pixels are drawn.
 
 ### §5. Who hears of it
 
-`RasterBackend::take_left_out_panic(&mut self, slot)` answers the first panic the slot's last draw
-contained and answered all the same. The executor holds it as `SlotFailure::LeftOut(payload)`, a
-variant of its own beside `Panicked`, whatever the frame's status is. The application reports either
-one as `FrameFailureKind::CallbackPanic` with `FailureDisposition::Contained`, and settles the frame
-of a `LeftOut` by its status alone: `Panicked` refuses a frame that settled `Retry` until the next
-change, which would lose the frame whose second draw found its surface busy.
+A slot's record keeps the first panic its frames were drawn without, `LeftOutPanic`, until the
+executor takes it after the draw (`RasterBackend::take_left_out_panic`) and holds it for the owner
+beside the slot's failure, whatever the frame's status is. The owner reads it with
+`RasterSender::take_left_out_panic`. The application reports it as it reports the panic of a failed
+frame, `FrameFailureKind::CallbackPanic` with `FailureDisposition::Contained`, and settles its frame
+by the status alone: a failure refuses a frame that settled `Retry` until the next change, which
+would lose the frame whose repeated draw found its surface busy.
 
 - **No other window hears of it.** A contained panic is no painter reset for the owners
   (`DeviceSnapshot::painter_epoch`): the windows' images are committed and the scenes are theirs, so
@@ -164,8 +180,8 @@ change, which would lose the frame whose second draw found its surface busy.
   `discard_payload` and a `debug` event. A place that drew in between starts anew.
 - Each newly held place is one `error` event with the render object that painted it, the node, the
   ordinal and whether it was a list or an effect layer.
-- `RasterCounters::first_left_out` names the region and `LayerFault::Panicked` for as long as the
-  window shows without it.
+- `RasterCounters::first_left_out` names the region and `LayerFault::Panicked` in each frame that
+  comes to the entry.
 
 ### Consequences
 
@@ -178,8 +194,11 @@ change, which would lose the frame whose second draw found its surface busy.
   drawn, as with a refused list (ADR-0463).
 - Bad, because a list that panics in every version of an animation costs a painter a frame. On
   lavapipe a frame of a new painter took 6.4 to 6.6 ms against 2.2 to 3.0 ms of a warm one.
+- Bad, because a window acquires its image before the walk, so on Vulkan each repeated draw of one
+  configures the swap chain again, as after any frame that was not presented.
 - Bad, because the first frame of a scene with many broken lists takes one draw for each.
-- Bad, because a list whole again waits for its turn: with several due, one frame each.
+- Bad, because a list whole again can wait for its turn behind one that is not: one frame for each
+  that panics before it.
 - Neutral, because a panic of a `tracing` subscriber inside a list leaves that list out until
   something it is recorded from changes.
 - Neutral, because the web builds with `panic=abort`: a panic there still ends the page's program.
@@ -192,30 +211,38 @@ change, which would lose the frame whose second draw found its surface busy.
 - An effect layer that panics as it opens is left out with its subtree, and one that panics as it
   closes fails its frame (`an_effect_that_panics_as_it_opens_is_left_out_with_its_subtree`,
   `an_effect_that_panics_as_it_closes_fails_its_frame`).
-- A held list draws once its content, its scale or its texture is another, and not after a scroll
-  (`a_held_list_is_tried_when_what_it_is_recorded_from_changes`).
-- Of three due lists a frame tries one, the frames it owes try the others, and then none is owed
-  (`a_frame_tries_one_due_list_and_owes_a_frame_for_the_rest`).
+- A held list is tried again once its content, its place on the pixel grid, its scale or one of the
+  slot's textures is another, and not after a scroll or a neighbour's repaint
+  (`a_held_list_is_tried_when_what_it_is_recorded_from_changes`); a held effect once its track moved
+  it, and not after the track came to rest (`a_held_effect_is_tried_when_its_track_moved_it`).
+- A held list draws in the frame after the texture it waited for came, without a change of the scene
+  (`a_held_list_draws_once_the_texture_it_waited_for_is_there`).
+- Of three due lists that panic again a frame tries one, the frames it owes try the others, and then
+  none is owed (`a_frame_tries_one_due_list_and_owes_a_frame_for_the_rest`,
+  `a_scene_with_entries_that_wait_asks_after_every_draw`); three that are whole again draw in one
+  frame (`lists_that_are_whole_again_are_drawn_by_one_frame`); one no frame comes to holds up no
+  other (`an_entry_no_frame_comes_to_holds_up_no_other`).
 - A list that panics in every version is reported once
-  (`a_list_that_panics_in_every_version_is_reported_once`), two that panic in one frame are both
-  left out and the first is the one reported
-  (`two_lists_that_panic_in_one_frame_are_both_left_out`), and one more than the record holds fails
-  each frame with one painter (`more_broken_lists_than_the_record_holds_fail_the_frame`).
+  (`a_list_that_panics_in_every_version_is_reported_once`), and two that panic in one frame are both
+  left out and the first is the one reported (`two_lists_that_panic_in_one_frame_are_both_left_out`).
+- A record holds 256 entries, drops those whose place is gone for a new one, and refuses one more
+  (`a_record_holds_so_many_entries_and_drops_those_that_are_gone`).
 - A panic without a place, one with a GPU fault beside it and one whose painter panics as it goes
-  fail the frame as before (`a_panic_after_the_walk_fails_its_frame`,
+  fail the frame as before (`a_panic_at_the_frames_left_out_warning_fails_only_its_frame`,
   `a_fault_beside_a_panic_decides_the_frame`, `two_panics_in_a_walk_keep_the_first`).
 - Two captures of one scene both resume the panic (`a_capture_resumes_the_panic_of_a_list`).
-- The other window of a context draws its next partial frame as partial, with the right pixels
-  (`a_contained_panic_costs_the_other_window_no_repaint`).
+- The other window of a context draws its next partial frame as partial
+  (`a_contained_panic_costs_the_other_window_no_repaint`), and a rebuilt device is asked for a held
+  list again (`a_rebuilt_device_is_asked_for_a_held_list_again`).
 - A panic of the tessellator leaves the frame on its tiles, keeps the painter, and is not met again
   by the same fill (`a_fill_whose_tessellation_panics_is_drawn_from_tiles`).
-- The executor holds `LeftOut` beside whatever the frame settled, and counts no reset, over a
+- The executor holds the panic beside whatever the frame settled, and counts no reset, over a
   scripted backend (`a_contained_panic_is_held_beside_the_frames_status`); the application retries a
   frame that settled `Retry` with it (`a_retry_beside_a_contained_panic_is_retried`).
 - A frame of a scene without a held entry allocates nothing more: the engine's allocation tests
   and perf baselines stay as they are.
-- The engine's own tests draw through one helper that fails when a draw contained a panic its test
-  did not take.
+- A test of the engine that drops a slot without having taken the panic of a shown frame fails: in
+  its unit tests the destructor of `LeftOutPanic` asserts that it holds none.
 
 ## Pros and cons of the options
 
@@ -264,11 +291,7 @@ change, which would lose the frame whose second draw found its surface busy.
 
 ## More information
 
-Accepted with its code, this record supersedes ADR-0463 §2 for the clause that a panic is the
-frame's error, and ADR-0305 §7 for the clauses that a panicking frame settles `Retry` and that every
-slot's caches go with a reset the owners hear of, each only where the panic has a place (§1). The same
-change rewrites what teaches the old rule: ADR-0478's sentences on the engine side, "A panic is
-contained to its frame" in `crates/flui-engine/ARCHITECTURE.md`, the row of a panicking recording in
-`docs/PANIC-POLICY.md`, the entry of `docs/gaps.md` on the engine's limits, and the test
-`a_panic_inside_a_faulting_lists_scope_fails_only_its_frame`, which asserts `Retry` for a panic
-inside a list.
+The painter that a contained panic drops still takes every cache the windows share with it, as
+ADR-0305 §7 has it; only the owners are not told, since no image of theirs is lost (§5). A panic
+without a place keeps the whole of ADR-0305 §7: the frame settles `Retry`, the payload is the slot's
+failure, and the owners hear of the reset.
