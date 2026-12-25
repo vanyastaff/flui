@@ -222,7 +222,8 @@ fn tracks(t: &mut Tester) -> usize {
 /// duration alone changes: a curve stated as a track draws what the same curve draws as an
 /// animation on the UI thread, whatever slopes it has at its ends. So it does where only the run
 /// before the change or only the one after it is a track: neither the velocity, the shortening of a
-/// run turned back nor the time of arrival is lost between them.
+/// run turned back nor the time of arrival is lost between them, but for the one frame after
+/// which an idle animation starts.
 ///
 /// Red-check: leave the arrival term out of `CubicBezierTrack::try_continuing_from`, or the
 /// reversal, the velocity or the time left out of `Underway::turn`.

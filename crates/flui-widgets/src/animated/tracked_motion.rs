@@ -140,7 +140,8 @@ impl<T: MotionValue + 'static> TrackedMotion<T> {
     /// motion admitted it, a refused one leaving the motion as it was. The same target under
     /// the same motion leaves the run alone. A run turned back is shortened, and one whose
     /// curve alone changes keeps the time of its arrival, also where a track takes over from
-    /// the animation or the animation from a track ([`Underway::turn`]).
+    /// the animation or the animation from a track ([`Underway::turn`]); the second shows the
+    /// value it starts from for one frame more, since an idle animation starts with the next.
     pub(crate) fn retarget(&mut self, target: T, motion: &MotionSpec) -> bool {
         let now = self.now();
         let goal = target.to_vector();
@@ -153,6 +154,9 @@ impl<T: MotionValue + 'static> TrackedMotion<T> {
             }
             self.run = Some(run);
             return true;
+        }
+        if self.run.is_none() {
+            return self.animation.retarget(target, motion);
         }
         let admitted = self.animation.take_turn(turn, target, motion);
         if admitted {

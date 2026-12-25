@@ -254,9 +254,6 @@ impl<'owners> MotionUpdate<'owners> {
         motion: MotionSpec,
         origin: Option<T>,
     ) -> Result<(), AnimationError> {
-        let change = origin.as_ref().map_or(Change::Animate, |origin| {
-            Change::Continue(Turn::resting(origin.to_vector()))
-        });
         let target = Terminal::new(Rc::new(target));
         let motion = Terminal::new(motion);
         let origin = Terminal::new(origin.map(Rc::new));
@@ -264,6 +261,10 @@ impl<'owners> MotionUpdate<'owners> {
             return Err(error.clone());
         }
         self.refusal = Some(AnimationError::AdmissionAborted);
+        // The conversion is user code: a caught panic of it leaves the update refused.
+        let change = origin.get().as_ref().map_or(Change::Animate, |origin| {
+            Change::Continue(Turn::resting(origin.to_vector()))
+        });
         let prepared = match owner.prepare(&target, &motion, change, origin.get().as_ref()) {
             Ok(prepared) => prepared,
             Err(error) => {

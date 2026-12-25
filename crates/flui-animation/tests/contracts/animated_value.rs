@@ -1576,36 +1576,39 @@ fn an_ignored_refusal_keeps_every_old_run() {
 }
 
 fn a_caught_preparation_panic_keeps_every_old_run() {
-    let driver = VsyncDriver::new();
-    let registry = driver.vsync().clone();
-    let mut clock = MotionClock::new();
-    let mut left = AnimatedValue::try_new(0.0, curve(curves::LINEAR), Some(&registry)).unwrap();
-    let mut right =
-        AnimatedValue::try_new(plain(0.0), curve(curves::LINEAR), Some(&registry)).unwrap();
-    let left_old = left.animate_to(1.0).unwrap();
-    let right_old = right.animate_to(plain(2.0)).unwrap();
-    driver.tick_all(&clock.frame(Duration::ZERO));
-    let result = MotionUpdate::run(|update| {
-        update.retarget(&mut left, 3.0, curve(curves::LINEAR))?;
-        let target = ReentrantValue {
-            position: 4.0,
-            clone_hook: Rc::new(|| {}),
-            vector_hook: Rc::new(|| panic!("preparation failure")),
-        };
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| update.retarget(
-                &mut right,
-                target,
-                curve(curves::LINEAR)
-            )))
-            .is_err()
-        );
-        Ok(())
-    });
-    assert_eq!(result, Err(AnimationError::AdmissionAborted));
-    assert!(left_old.is_pending() && right_old.is_pending());
-    driver.tick_all(&clock.frame(Duration::from_secs(1)));
-    assert_eq!((left.value(), right.value().position), (1.0, 2.0));
+    // The converter that fails is the target's, or the origin's of a restart.
+    for restarted in [false, true] {
+        let driver = VsyncDriver::new();
+        let registry = driver.vsync().clone();
+        let mut clock = MotionClock::new();
+        let mut left = AnimatedValue::try_new(0.0, curve(curves::LINEAR), Some(&registry)).unwrap();
+        let mut right =
+            AnimatedValue::try_new(plain(0.0), curve(curves::LINEAR), Some(&registry)).unwrap();
+        let left_old = left.animate_to(1.0).unwrap();
+        let right_old = right.animate_to(plain(2.0)).unwrap();
+        driver.tick_all(&clock.frame(Duration::ZERO));
+        let result = MotionUpdate::run(|update| {
+            update.retarget(&mut left, 3.0, curve(curves::LINEAR))?;
+            let failing = ReentrantValue {
+                position: 4.0,
+                clone_hook: Rc::new(|| {}),
+                vector_hook: Rc::new(|| panic!("preparation failure")),
+            };
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if restarted {
+                    update.restart(&mut right, failing, plain(4.0), curve(curves::LINEAR))
+                } else {
+                    update.retarget(&mut right, failing, curve(curves::LINEAR))
+                }))
+                .is_err()
+            );
+            Ok(())
+        });
+        assert_eq!(result, Err(AnimationError::AdmissionAborted));
+        assert!(left_old.is_pending() && right_old.is_pending());
+        driver.tick_all(&clock.frame(Duration::from_secs(1)));
+        assert_eq!((left.value(), right.value().position), (1.0, 2.0));
+    }
 }
 
 fn a_later_converter_invalidates_the_whole_group() {
