@@ -174,8 +174,25 @@ fn renamed(bytes: &[u8], family: &str, weight: Option<u16>) -> Vec<u8> {
 /// `bytes` marked italic, as fontique reads a face's style: bit 0 of the
 /// OS/2 table's `fsSelection` set, its regular bit 6 cleared.
 fn italicized(mut bytes: Vec<u8>) -> Vec<u8> {
+    let os2 = os2_table(&bytes);
+    let selection = u16::from_be_bytes([bytes[os2 + 62], bytes[os2 + 63]]);
+    let italic = (selection | 0x0001) & !0x0040;
+    bytes[os2 + 62..os2 + 64].copy_from_slice(&italic.to_be_bytes());
+    bytes
+}
+
+/// `bytes` set to the condensed width, as fontique reads a face's width:
+/// the OS/2 table's `usWidthClass` set to 3.
+fn condensed(mut bytes: Vec<u8>) -> Vec<u8> {
+    let os2 = os2_table(&bytes);
+    bytes[os2 + 6..os2 + 8].copy_from_slice(&3_u16.to_be_bytes());
+    bytes
+}
+
+/// The offset of the OS/2 table in `bytes`.
+fn os2_table(bytes: &[u8]) -> usize {
     let be16 = |data: &[u8], at: usize| usize::from(u16::from_be_bytes([data[at], data[at + 1]]));
-    let os2 = (0..be16(&bytes, 4))
+    (0..be16(bytes, 4))
         .map(|index| 12 + index * 16)
         .find(|&record| &bytes[record..record + 4] == b"OS/2")
         .map(|record| {
@@ -186,11 +203,7 @@ fn italicized(mut bytes: Vec<u8>) -> Vec<u8> {
                 bytes[record + 11],
             ]) as usize
         })
-        .expect("the probe face has an OS/2 table");
-    let selection = u16::from_be_bytes([bytes[os2 + 62], bytes[os2 + 63]]);
-    let italic = (selection | 0x0001) & !0x0040;
-    bytes[os2 + 62..os2 + 64].copy_from_slice(&italic.to_be_bytes());
-    bytes
+        .expect("the probe face has an OS/2 table")
 }
 
 /// A font file that is gone by the time the collection reads it is
@@ -481,11 +494,11 @@ fn only_a_family_this_build_embeds_takes_a_host_face() {
     );
 }
 
-/// A host face joins the bundled Roboto only in a style the bundle has, and
-/// only once per source: a host Bold Italic stays out, since fontique
-/// matches style before weight and would paint every italic request in it,
+/// A host face joins the bundled Roboto only in a width and style the bundle has, and
+/// only once per source: a host Bold Italic or Bold Condensed stays out, since fontique
+/// matches width and style before weight and would paint every such request in it,
 /// and a Bold that a face before it in its source already brings stays out.
-/// Fails if a face of another style joins, or if a collection file that
+/// Fails if a face of another width or style joins, or if a collection file that
 /// holds one weight twice joins.
 #[cfg(feature = "bundled-fonts")]
 #[test]
@@ -514,6 +527,22 @@ fn a_host_face_joins_the_bundled_roboto_in_its_style_and_once() {
     };
     let bold = face(renamed(PROBE_SANS, "Roboto", Some(700)));
     let bold_italic = face(italicized(renamed(PROBE_SANS, "Roboto", Some(700))));
+    let bold_condensed = face(condensed(renamed(PROBE_SANS, "Roboto", Some(700))));
+    assert_eq!(
+        (
+            bold_italic.attributes.style,
+            bold_condensed.attributes.width
+        ),
+        (
+            parley::fontique::FontStyle::Italic,
+            parley::fontique::FontWidth::CONDENSED
+        ),
+        "fontique reads the patched faces as italic and as condensed"
+    );
+    assert!(
+        !bold_condensed.joins(&held, &[]),
+        "a host Bold Condensed joined the bundled Roboto, which holds no condensed face"
+    );
     assert!(
         bold.joins(&held, &[]),
         "a host Bold did not join the bundled Roboto"

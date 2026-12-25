@@ -193,7 +193,7 @@ fn is_embedded_text_face(source: &parley::fontique::SourceInfo) -> bool {
 pub(super) struct HostFace {
     /// The face's family name, lowercased as the feed's table keys it.
     family: String,
-    attributes: parley::fontique::Attributes,
+    pub(super) attributes: parley::fontique::Attributes,
 }
 
 impl HostFace {

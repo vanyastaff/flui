@@ -1,7 +1,7 @@
 ### Changed
 
 - `flui_painting::glyphs::Synthesis` carries `embolden_weight`, the weight synthetic bold adds to the face's own, in place of the `embolden` flag; `Synthesis::embolden_weight_for`, `BOLD_THRESHOLD`, `FULL_EMBOLDEN_WEIGHT`, `MAX_EMBOLDEN_WEIGHT`, `embolden_scale` and `embolden_width` state the rule.
-- With `bundled-fonts`, a host's own SemiBold and heavier upright Roboto faces join the bundled Roboto, so SemiBold and heavier text in the default family paints in the host's Roboto Bold where one is installed instead of synthetic bold; lighter text and italic text still measure in the bundled Regular on every host, and a family the app registers takes no host face (ADR-0451).
+- With `bundled-fonts`, a host's own SemiBold and heavier upright Roboto faces join the bundled Roboto, so SemiBold and heavier text in the default family paints in the host's Roboto Bold where one is installed instead of synthetic bold; lighter text, upright and italic, still measures in the bundled Regular on every host, and a family the app registers takes no host face (ADR-0451).
 
 ### Fixed
 
