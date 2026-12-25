@@ -3,7 +3,10 @@
 
 use super::pixel_at;
 use super::textured_vertices::{SIZE, painter, render_with};
-use crate::record::command_ir::{ImageFilterPass, ImageFilterSpec};
+use crate::record::{
+    command_ir::{ImageFilterPass, ImageFilterSpec},
+    resample::ResampleFilter,
+};
 use flui_foundation::geometry::Rect;
 use flui_painting::{
     paint::{Clip, ColorMatrix, Paint, TileMode},
@@ -53,10 +56,17 @@ fn a_clamped_blur_fills_the_viewport_however_far_its_content_is() {
         sigma_y: sigma,
         tile_mode,
     };
+    let along = |sigma_x, sigma_y| ImageFilterPass::Blur {
+        sigma_x,
+        sigma_y,
+        tile_mode: TileMode::Clamp,
+    };
     let dimmed = ImageFilterPass::ColorMatrix(ColorMatrix::grayscale());
     let clip = Rect::from_ltrb(10.0, 6.0, 50.0, 60.0);
     let cases = [
         (vec![blur(2.0, TileMode::Clamp)], None),
+        (vec![along(6.0, 0.0)], None),
+        (vec![along(0.0, 6.0)], None),
         (vec![blur(9.0, TileMode::Clamp)], None),
         (vec![blur(9.0, TileMode::Clamp)], Some(clip)),
         (
@@ -108,5 +118,34 @@ fn a_clamped_blur_fills_the_viewport_however_far_its_content_is() {
                 );
             }
         }
+    }
+}
+
+/// A step that shrinks its input past what a texture holds is refused, after a clamped blur as
+/// alone: the limit is an error of the frame, and no layer goes missing without one.
+///
+/// Red-check: answer every error of the input's frame with a layer that is not drawn.
+#[test]
+fn a_frame_past_the_texture_side_is_refused_under_a_clamped_blur() {
+    let shrink = ImageFilterPass::Resample {
+        map: glam::DAffine2::from_scale(glam::DVec2::splat(2048.0)),
+        filter: ResampleFilter::Nearest,
+    };
+    let blur = ImageFilterPass::Blur {
+        sigma_x: 4.0,
+        sigma_y: 4.0,
+        tile_mode: TileMode::Clamp,
+    };
+    for passes in [vec![shrink.clone()], vec![blur, shrink]] {
+        let mut painter = painter();
+        painter.begin_frame().expect("the frame begins");
+        painter.save_layer_with_image_filter(ImageFilterSpec::Chain(passes.into()));
+        let content = Rect::from_ltrb(0.0, 0.0, 200_000.0, 200_000.0);
+        painter.draw_rect(content, &Paint::fill(Color::BLUE));
+        painter.restore_layer();
+        assert!(matches!(
+            painter.recording_result(),
+            Err(crate::Error::PreparedResourceLimit { .. })
+        ));
     }
 }

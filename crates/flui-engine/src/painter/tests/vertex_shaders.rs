@@ -40,7 +40,7 @@ fn mesh(colors: Option<[Color; 4]>, points: Option<[(f64, f64); 4]>) -> VertexMe
 
 fn drawn(mesh: VertexMesh, mode: VertexBlendMode, paint: &Paint) -> Vec<u8> {
     render(&mut painter(), |canvas| {
-        canvas.draw_vertices(mesh, mode, paint)
+        canvas.draw_vertices(mesh, mode, paint);
     })
 }
 
@@ -271,7 +271,7 @@ fn a_paint_combines_with_the_vertex_colours_by_the_mode() {
                 let (s, d) = (s[channel], d[channel]);
                 let mixed = s * source_share + d * color_share + s * d * product;
                 let expected = mixed * opacity * 255.0;
-                let shown = (f64::from(rows[0][channel]) + f64::from(rows[1][channel])) / 2.0;
+                let shown = f64::midpoint(rows[0][channel].into(), rows[1][channel].into());
                 assert!(
                     (shown - expected).abs() <= 2.0,
                     "{name}, {mode:?}, channel {channel}: {shown}, expected {expected:.1}"

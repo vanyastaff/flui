@@ -464,9 +464,16 @@ impl FramePainter {
                     .reduce(|held, part| held.union(&part))
                     .map(|read| demands[0].held_to_a_texture(read, max_extent))
                     .filter(|read| !read.is_empty());
-                // Content no frame can be placed over shows nothing, as it does without a filter.
-                let Some(Ok((origin, dim))) = read.map(|read| self.filter_fb_rect(read)) else {
+                let Some(read) = read else {
                     return Ok(None);
+                };
+                let (origin, dim) = match self.filter_fb_rect(read) {
+                    Ok(frame) => frame,
+                    // The edge of content past every pixel a frame can be placed at is not known.
+                    Err(RecordError::Geometry(GeometryError::Unrepresentable { .. })) => {
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error),
                 };
                 Some(FilterFrame { origin, dim })
             } else {
@@ -554,10 +561,10 @@ impl FramePainter {
 
 /// The part of `content` a blur that carries its edges on reads for what shows in `demand`, which
 /// holds the reach of the kernel already: what lies in it, and no less than a reach along an axis
-/// from the edge nearest to it, past which every read is of that edge.
+/// from the edge nearest to it, nor than a pixel, past which every read is of that edge.
 fn nearest_part(content: Rect<f64>, demand: Rect<f64>, reach: [u32; 2]) -> Rect<f64> {
     let along = |content: (f64, f64), demand: (f64, f64), reach: u32| {
-        let least = f64::from(reach).min(content.1 - content.0);
+        let least = f64::from(reach.max(1)).min(content.1 - content.0);
         (
             demand.0.min(content.1 - least).max(content.0),
             demand.1.max(content.0 + least).min(content.1),
