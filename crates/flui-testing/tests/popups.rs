@@ -1,7 +1,7 @@
 //! The kit's window shows popups where a test gives it a screen, and its
 //! reports reach what opened them (ADR-0536 §2, §4).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Offset, Rect, Size};
@@ -117,19 +117,19 @@ impl ConfiguredView for Page {
 
 flui_view::impl_render_view!(Page);
 
-/// A window that shows the popup its state names, past its own edge, over a page that hears presses
+/// A window that holds a page that hears presses for each popup its state names, past its own edge,
 /// and, where `closes` is set, takes the popup away at a tap.
 #[derive(Clone, StatefulView)]
 struct Opener {
-    shown: Rc<Cell<Option<PopupId>>>,
+    shown: Rc<RefCell<Vec<PopupId>>>,
     rebuild: Rc<RefCell<Option<RebuildHandle>>>,
     heard: Rc<RefCell<Vec<&'static str>>>,
     closes: bool,
 }
 
 impl Opener {
-    fn show(&self, popup: Option<PopupId>) {
-        self.shown.set(popup);
+    fn show(&self, popups: impl IntoIterator<Item = PopupId>) {
+        self.shown.replace(popups.into_iter().collect());
         let rebuild = self.rebuild.borrow().clone().expect("mounted");
         rebuild.schedule(RebuildReason::StateChange);
     }
@@ -147,9 +147,9 @@ impl StatefulView for Opener {
 
 impl ViewState<Opener> for OpenerState {
     fn build(&self, view: &Opener, _: &dyn BuildContext) -> impl IntoView {
-        let (taps, cancels) = (Rc::clone(&view.heard), Rc::clone(&view.heard));
-        let opener = view.clone();
-        let page = view.shown.get().map(|popup| {
+        let page = |&popup: &PopupId| {
+            let (taps, cancels) = (Rc::clone(&view.heard), Rc::clone(&view.heard));
+            let opener = view.clone();
             let pressed = GestureDetector::new()
                 .behavior(HitTestBehavior::Opaque)
                 .on_tap(move |_| {
@@ -160,18 +160,13 @@ impl ViewState<Opener> for OpenerState {
                 })
                 .on_tap_cancel(move |_, _| cancels.borrow_mut().push("cancel"))
                 .child(SizedBox::new(60.0, 60.0));
-            Positioned::new(Page {
-                popup,
-                child: Child::some(pressed.into_view()),
-            })
-            .left(200.0)
-            .top(200.0)
-        });
-        Stack::new(
-            page.map(IntoView::into_view)
-                .into_iter()
-                .collect::<Vec<_>>(),
-        )
+            let child = Child::some(pressed.into_view());
+            Positioned::new(Page { popup, child })
+                .left(200.0)
+                .top(200.0)
+        };
+        let shown = view.shown.borrow();
+        Stack::new(shown.iter().map(page).collect::<Vec<_>>())
     }
 }
 
@@ -202,7 +197,7 @@ fn a_released_popup_surface_takes_no_input() {
     let ids = IdMint::<PopupId>::new();
     let (first, second) = (ids.next().expect("an id"), ids.next().expect("an id"));
     let opener = Opener {
-        shown: Rc::new(Cell::new(None)),
+        shown: Rc::default(),
         rebuild: Rc::default(),
         heard: Rc::default(),
         closes: false,
@@ -247,7 +242,7 @@ fn a_press_on_a_popup_replays_to_its_page() {
     let popup = IdMint::<PopupId>::new().next().expect("an id");
     let mount = || {
         let opener = Opener {
-            shown: Rc::new(Cell::new(Some(popup))),
+            shown: Rc::new(RefCell::new(vec![popup])),
             rebuild: Rc::default(),
             heard: Rc::default(),
             closes: true,
@@ -277,4 +272,31 @@ fn a_press_on_a_popup_replays_to_its_page() {
     fresh.embed_surface(root).expect("a surface identity");
     let _ = fresh.replay(&recording);
     assert_eq!(heard.take(), ["tap"]);
+}
+
+/// A page mounted for a popup that has one takes the popup over: the press held on the last page
+/// ends there, and the next reaches the new page.
+///
+/// Red-check: keep the page a popup shows for as long as the tree holds any page of it.
+#[test]
+fn a_page_that_takes_a_popup_over_ends_the_press_on_the_last() {
+    let popup = IdMint::<PopupId>::new().next().expect("an id");
+    let opener = Opener {
+        shown: Rc::new(RefCell::new(vec![popup])),
+        rebuild: Rc::default(),
+        heard: Rc::default(),
+        closes: false,
+    };
+    let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40));
+    host.attach(&opener).expect("a fresh host has no root");
+    let _ = host.pump(TICK);
+    press(&host, popup, true);
+    opener.show([popup, popup]);
+    let _ = host.pump(TICK);
+    assert_eq!(opener.heard.take(), ["cancel"]);
+    press(&host, popup, false);
+    assert!(opener.heard.take().is_empty(), "the press ended");
+    press(&host, popup, true);
+    press(&host, popup, false);
+    assert_eq!(opener.heard.take(), ["tap"]);
 }

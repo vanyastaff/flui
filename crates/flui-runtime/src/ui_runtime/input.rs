@@ -364,13 +364,14 @@ impl UiRuntime {
     }
 
     /// [`handle_input_addressed`](Self::handle_input_addressed) for input a
-    /// surface of `presentation_id`'s window reported: the window itself, or
+    /// surface of `presentation_id`'s window reported: the window itself, a popup of it whose page
+    /// the committed tree holds ([`InputSurface::Popup`], ADR-0536 §6), or
     /// a surface [`embed_surface`](Self::embed_surface) embedded in it, whose
     /// positions are local to the subtree it shows and which hit-tests only
-    /// that subtree. Pointer input on an embedded surface keeps that surface's own
+    /// that subtree. Pointer input on a popup or an embedded surface keeps that surface's own
     /// contacts, hover, coalescing and latches (ADR-0207 §5) and is held,
     /// like the window's, until the tree it hit-tests is committed. Pointer
-    /// input on a surface that shows no subtree (released, or minted without a
+    /// input on a surface that shows no subtree (a popup without a page, released, or minted without a
     /// root) is refused and logged at debug level. Keyboard,
     /// IME, drag-and-drop and capability input belong to the window whatever
     /// surface reported them, and are recorded on it.
@@ -555,7 +556,7 @@ impl UiRuntime {
 
     /// Whether `input` for `presentation`, reported by `surface` of its window,
     /// is dropped: the presentation is closing, the host detached, its
-    /// lifecycle refuses this kind, or it is pointer input on an embedded
+    /// lifecycle refuses this kind, or it is pointer input on a popup or an embedded
     /// surface that shows no subtree (released, or never bound by
     /// [`Self::embed_surface`]), whose coordinates name nothing.
     fn input_dropped_for(

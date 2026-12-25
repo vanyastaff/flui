@@ -23,26 +23,21 @@ impl PresentationState {
         }) else {
             return first;
         };
-        // Committed before a handler runs: it may report input on a popup.
+        // The page inserted last stands for its popup, where two name one.
         let mut ended: Vec<PopupId> = Vec::new();
-        {
-            let mut shown = self.surface_roots.borrow_mut();
-            shown.retain(|surface, page| {
-                let InputSurface::Popup(popup) = *surface else {
-                    return true;
-                };
-                // The page inserted last stands for its popup, where two name one.
-                let now = roots.iter().rev().find(|root| root.popup == popup);
-                let stays = now.is_some_and(|root| root.node == *page);
-                if !stays {
-                    ended.push(popup);
-                }
-                stays
-            });
-            for root in roots {
-                shown.insert(InputSurface::Popup(root.popup), root.node);
+        self.surface_roots.borrow_mut().retain(|surface, page| {
+            let InputSurface::Popup(popup) = *surface else {
+                return true;
+            };
+            let now = roots.iter().rev().find(|root| root.popup == popup);
+            let stays = now.is_some_and(|root| root.node == *page);
+            if !stays {
+                ended.push(popup);
             }
-        }
+            stays
+        });
+        // A popup shows nothing while its handlers run, so what they report on it is refused rather
+        // than ended with the page it left.
         for popup in ended {
             first.contain(|| {
                 self.held_pointer_input()
@@ -51,6 +46,11 @@ impl PresentationState {
                 self.gestures.withdraw_popup(popup);
             });
         }
+        let mut shown = self.surface_roots.borrow_mut();
+        for root in roots {
+            shown.insert(InputSurface::Popup(root.popup), root.node);
+        }
+        drop(shown);
         first
     }
 }

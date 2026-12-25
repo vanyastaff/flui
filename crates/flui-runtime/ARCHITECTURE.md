@@ -668,7 +668,8 @@ probe: the end of its input exits what they hovered and forgets them
 (`rebinding_or_releasing_a_surface_ends_what_it_had_open`).
 The popups follow the acknowledged tree just before that refresh (`follow_popups`), on the frame path and
 at a later settlement: each shows the page the tree holds for it, and what it had open over a page it lost
-ends as at a rebind (ADR-0536 §6, `a_queued_page_takes_input_once_its_frame_settles`).
+ends before the new one shows (ADR-0536 §6, `a_queued_page_takes_input_once_its_frame_settles`,
+`a_page_that_takes_a_popup_over_ends_the_press_on_the_last`).
 The refresh is told the presentation's hit revision at the time its hit tests read tracks
 (`PipelineOwner::hit_revision`), so after a frame that changed nothing a resting pointer is not
 probed. A surface's binding is not part of that revision, since a rebind or a release already
