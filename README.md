@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/vanyastaff/flui/actions/workflows/ci.yml/badge.svg?branch=main&event=schedule)](https://github.com/vanyastaff/flui/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](README.md#license)
-[![MSRV: 1.100](https://img.shields.io/badge/MSRV-1.100-orange.svg)](README.md#minimum-supported-rust-version)
+[![MSRV: 1.101](https://img.shields.io/badge/MSRV-1.101-orange.svg)](README.md#minimum-supported-rust-version)
 
 > A declarative UI framework for Rust: widgets in the style of Flutter, native platform hosts,
 > one GPU renderer (`wgpu`) on every target, and tooling for tests and AI agents built in.
@@ -110,7 +110,7 @@ More: [`docs/architecture.md`](docs/architecture.md) (the pipeline as built),
 
 ## Try it
 
-You need Rust 1.100 (`rust-toolchain.toml` selects it) and a GPU driver for Vulkan, Metal or
+You need Rust 1.101 (`rust-toolchain.toml` selects it) and a GPU driver for Vulkan, Metal or
 D3D12.
 
 ```bash
@@ -225,7 +225,7 @@ testing and performance. Platform holes are ranked in [`docs/gaps.md`](docs/gaps
 
 ## Minimum Supported Rust Version
 
-The MSRV is **Rust 1.100**, the `rust-version` of the workspace manifest. Before 1.0 it tracks
+The MSRV is **Rust 1.101**, the `rust-version` of the workspace manifest. Before 1.0 it tracks
 the latest stable release and moves within a week of each new one; after 1.0 it follows N-2
 ([MSRV policy](docs/getting-started.md#msrv-policy)).
 
