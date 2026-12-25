@@ -5,7 +5,7 @@
 use super::handle::RouterError;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterShared};
-use super::run::Shown;
+use super::run::{RunPath, Shown};
 use crate::navigator::page_stack::PageStack;
 use crate::navigator::{NavigatorHandle, RouteId};
 
@@ -35,21 +35,23 @@ impl<R: Routable> RouterShared<R> {
             .is_some_and(|places| Some(*places.end()) == self.top_place())
     }
 
-    /// Ask the top entry to leave, as a system Back does: the page the
-    /// `Outlet` shows first, then, for the run's last entry, the shell, whose
+    /// Ask the popup that covers the top entry to leave, or the entry, as a
+    /// system Back does: the page the innermost
+    /// `Outlet` shows first, then, for a run's last entry, its shell, whose
     /// own scopes hear it. An entry no page shows yet has none to ask.
     fn ask_top(&self) -> Result<bool, RouterError> {
         let _editing = self.editable()?;
         self.catch_up_top();
+        if let Some(covered) = self.covering_popup() {
+            return Ok(covered.maybe_pop());
+        }
         {
             let _told = self.announce_on_exit();
             if self.take_unplaced_top().is_some() {
                 return Ok(true);
             }
         }
-        if let Some(inner) = self.top_placement()
-            && inner.maybe_pop()
-        {
+        if self.top_placements().iter().any(NavigatorHandle::maybe_pop) {
             return Ok(true);
         }
         Ok(self.navigator()?.maybe_pop())
@@ -70,10 +72,24 @@ impl<R: Routable> PageStack for RouterShared<R> {
         let Some(places) = self.places_of(route) else {
             return false;
         };
-        let shell = matches!(self.pages.borrow().get(&route), Some(Shown::Shell(_)));
-        let inner = shell.then(|| self.top_placement()).flatten();
-        places.start() == places.end()
-            && inner.is_none_or(|inner| {
+        if places.start() != places.end() {
+            return false;
+        }
+        let shown = self.pages.borrow().get(&route).copied();
+        let Some(Shown::Shell(run)) = shown else {
+            return true;
+        };
+        // The page of the entry, and each shell between it and this one.
+        let inside = self.top_entry().map_or_else(RunPath::new, |top| {
+            top.runs
+                .into_iter()
+                .skip_while(|held| *held != run)
+                .collect()
+        });
+        inside
+            .iter()
+            .filter_map(|&run| self.outlet_of(run))
+            .all(|inner| {
                 inner
                     .current()
                     .is_none_or(|page| self.owns(page) && inner.lets_leave(page))
@@ -92,13 +108,13 @@ impl<R: Routable> PageStack for RouterShared<R> {
         // The top entry leaves its run's shell to the one below it.
         let stays_in_run = {
             let stack = self.stack.borrow();
-            matches!(&stack[..], [.., below, top]
-                if top.runs.first().is_some_and(|run| below.runs.first() == Some(run)))
+            matches!(&stack[..], [.., below, top] if below.shared_depth(top) > 0)
         };
         stays_in_run
             || self
-                .top_placement()
-                .is_some_and(|inner| inner.handles_back())
+                .top_placements()
+                .iter()
+                .any(NavigatorHandle::handles_back)
             || self.navigator().is_ok_and(|outer| outer.handles_back())
     }
 

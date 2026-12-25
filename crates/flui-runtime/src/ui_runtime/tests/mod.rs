@@ -336,6 +336,8 @@ mod presentation_forest_isolation;
 mod addressed_input_routing;
 // An embedded surface hit-tests the subtree it shows (ADR-0207 §5).
 mod embedded_surface_input;
+// A popup shows its page from the frame that commits it (ADR-0536 §6).
+mod popup_input;
 
 // ========================================================================
 // Per-presentation redraw wake — a redraw request that

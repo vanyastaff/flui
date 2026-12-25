@@ -14,6 +14,8 @@
   reads through `LiveBuildContext`, which knows the building `ElementId`.
 - **Revised:** 2026-12-23: §5.5: one ledger in the build owner answers who reads a provider and what
   an element reads, in place of a map in each provider and its reverse index.
+- **Revised:** 2026-12-25: §5.10 and §8.1: the readers of a signal are scheduled together, so the number of
+  them no longer decides between a signal and an `InheritedView`.
 - **Related:** [ADR-0075](ADR-0075-derived-state-and-effects.md) (derived values and effects,
   `Computed<T>` and `Effect`, which this decision does not cover)
 - **Supersedes:** the signals clause of [FOUNDATIONS](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/FOUNDATIONS.md) C1 (now §7's wording) and ADR-0008's
@@ -30,9 +32,8 @@
   which stays a target until ADR-0086 §8 step 3 replaces §5.1; the run-time guard of §5.2 stays
   authoritative.
 
-Two limits are part of the decision: a value read by hundreds of cells is an `InheritedView` +
-field-mask concern, not a per-cell signal (§5.10); structural list changes are
-`Memo<V>`/`can_update`'s job (C1, #1251).
+One limit is part of the decision: structural list changes are `Memo<V>`/`can_update`'s job (C1,
+#1251).
 
 ## 1. Context
 
@@ -195,8 +196,8 @@ signal.set(v)                         // owner thread, outside build
 - `schedule` is the entry `RebuildHandle` already uses: the owner's external inbox plus a frame
   request; the depth heap and the mid-drain absorb budget (#1180) apply unchanged. A signal cannot
   create a rebuild path the framework does not already have.
-- Writes coalesce per frame: the inbox dedups by element. One write with R readers is R inbox
-  inserts (#1249: batch under one lock).
+- Writes coalesce per frame: the inbox dedups by element. One write with R readers is one call of
+  `ExternalBuildScheduler::schedule_many`.
 - **Re-entrancy.** A read/write closure runs with no borrow of the graph held (the value is on
   loan, put back if the generation still matches). Touching *another* slot from inside is fine;
   touching the same slot is `SignalError::Reentrant`, never a `RefCell` panic.
@@ -358,12 +359,12 @@ What stays, and what each is for:
 
 - Widget-local, short-lived state read by one element is a field of the state, and the state
   rebuilds its element through the `RebuildHandle` it takes in `create_state`; shared, long-lived
-  state read by a handful of elements is a signal.
-- **Choosing by reader count.** A signal write costs about 1.3–1.8 µs per reader on top of one
-  `setState` on the readers' common parent (§8.1, 600 readers), because each reader is scheduled
-  individually. **A value with fewer than ~50 readers is a `Signal`; a value read by hundreds of
-  cells (theme slot, unit preference, media-query field) is an `InheritedView` with field masks**
-  — one dependency edge per subtree, same granularity.
+  state is a signal.
+- **A signal, whatever the number of its readers.** A write to a signal of 600 readers and the frame
+  after it take 0.68 ms where one `setState` on the readers' common parent takes 0.64 (§8.1): the
+  readers are scheduled together (`ExternalBuildScheduler::schedule_many`), about 70 ns each. A value
+  a subtree reads from its place in the tree (a theme slot, a unit preference, a media-query field) is
+  an `InheritedView` with field masks, since what it depends on is the place.
 - `ValueNotifier`/`ChangeNotifier` stay the `Listenable` contract for controllers. Bridging is a
   listener that writes the signal, or a listener that `peek`s it; no adapter type ships.
 - `InheritedView` stays the scoping mechanism; a provider whose value is a `Signal<T>` is the
@@ -432,8 +433,10 @@ What the numbers say:
 - One changed value rebuilds exactly its readers (plus each reader's child): 2 elements instead
   of 20 003 for a row, 4 instead of 44 for a keystroke; 3.6× and 2.1× faster.
 - Relayout counts are equal everywhere; idle cost is unchanged with 10 000 registered readers.
-- **Fan-out writes are slower**: 600 readers take 1.77 ms vs 1.01 ms, because each reader is
-  scheduled through the inbox individually (#1249). Hence §5.10's rule.
+- **Fan-out writes** took 1.77 ms against 1.01 for 600 readers while each reader went through the
+  inbox alone (dev profile, as the table above). With the readers scheduled together the two are
+  within each other's spread: 0.68 ms (0.66 to 0.70) against 0.64 (0.60 to 0.68), release profile,
+  2026-12-25.
 - **Append is no better**: the list root legitimately rebuilds and re-emits every child. Stopping
   propagation at unchanged children is `Memo<V>`/`can_update`'s job, orthogonal to this ADR.
 

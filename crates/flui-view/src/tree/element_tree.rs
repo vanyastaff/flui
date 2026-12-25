@@ -265,32 +265,49 @@ impl ElementTree {
         }
     }
 
-    /// Replay the live tree as synthetic `ElementMounted` events, in
-    /// pre-order (parent before children, `child_ids` slot order) — the
-    /// baseline for a mid-run observer attach (ADR-0040 §3).
-    ///
-    /// Walks from the root via `child_ids`, so soft-removed keyed elements
-    /// parked in the inactive queue are NOT replayed. The caller
-    /// (`WidgetsBinding::install_tree_observer`) holds the UI runtime write lock
-    /// across replay + install, so no mutation can interleave.
-    pub fn replay_mounts(&self, observer: &dyn flui_foundation::observe::TreeObserver) {
-        let Some(root) = self.root else {
-            return;
-        };
+    /// Visits every element mounted under `root`, `root` first, parents before their children and
+    /// children in order: the items a lazy list holds among them, which are no element's
+    /// `child_ids`.
+    pub(crate) fn visit_mounted(
+        &self,
+        root: ElementId,
+        registry: &crate::element::child_manager::ChildManagerRegistry,
+        mut visit: impl FnMut(ElementId, &ElementNode),
+    ) {
         let mut stack: Vec<ElementId> = vec![root];
         while let Some(id) = stack.pop() {
             let Some(node) = self.get(id) else {
                 continue;
             };
+            visit(id, node);
+            self.stack_owned_children(id, registry, &mut stack);
+        }
+    }
+
+    /// Replay the live tree as synthetic `ElementMounted` events, in
+    /// pre-order (parent before children, slot order), the
+    /// baseline for a mid-run observer attach (ADR-0040 §3).
+    ///
+    /// Soft-removed keyed elements parked in the inactive queue are under no
+    /// element of the tree and are NOT replayed. The caller
+    /// (`WidgetsBinding::install_tree_observer`) holds the UI runtime write lock
+    /// across replay + install, so no mutation can interleave.
+    pub(crate) fn replay_mounts(
+        &self,
+        registry: &crate::element::child_manager::ChildManagerRegistry,
+        observer: &dyn flui_foundation::observe::TreeObserver,
+    ) {
+        let Some(root) = self.root else {
+            return;
+        };
+        self.visit_mounted(root, registry, |id, node| {
             observer.element_mounted(&flui_foundation::observe::ElementMounted::new(
                 id,
                 node.parent(),
                 node.slot(),
                 node.element().view_type_id(),
             ));
-            // Reverse push keeps pre-order on a LIFO stack.
-            stack.extend(node.child_ids().iter().rev().copied());
-        }
+        });
     }
 
     /// Update an element with a new view.

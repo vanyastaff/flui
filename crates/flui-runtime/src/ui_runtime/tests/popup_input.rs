@@ -1,0 +1,220 @@
+//! A popup's surface shows its page from the frame that commits the page (ADR-0536 §6).
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use flui_foundation::geometry::Offset;
+use flui_foundation::{IdMint, PopupId};
+use flui_interaction::events::{PointerKind, make_down_event};
+use flui_interaction::ids::InputSurface;
+use flui_interaction::pointer::HitTestBehavior;
+use flui_platform::PlatformInput;
+use flui_rendering::context::PaintContext;
+use flui_rendering::layout::{Hooks, Render, RenderConfig, Through};
+use flui_rendering::protocol::BoxProtocol;
+use flui_view::{BoxedView, Child, ConfiguredView, RenderObjectContext};
+use flui_widgets::{Listener, SizedBox, Stack};
+
+use super::*;
+use crate::sink::{FrameSettlement, Settled, SubmitVerdict};
+use crate::testing::ScriptedSink;
+
+/// Set by a test to have the next question for the popup panic.
+#[derive(Clone, Default, PartialEq)]
+struct Trip(Rc<Cell<bool>>);
+
+/// Shows its child on the surface of `popup`; panics once where it is asked for it after `trip` was
+/// set.
+#[derive(RenderConfig, flui_foundation::inspect::Inspect)]
+struct RenderPage {
+    #[affects(paint)]
+    #[inspect(debug)]
+    popup: PopupId,
+    #[affects(none)]
+    #[inspect(skip)]
+    trip: Trip,
+}
+
+impl Render for RenderPage {
+    type Children = Through;
+
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .popup(|page| {
+            assert!(!page.trip.0.replace(false), "the popup hook");
+            page.popup
+        })
+        .paint(|page, ctx| ctx.with_popup(page.node.popup, PaintContext::paint_children_in_order));
+}
+
+#[derive(Clone)]
+struct Page {
+    popup: PopupId,
+    trip: Trip,
+    child: Child,
+}
+
+impl ConfiguredView for Page {
+    type Protocol = BoxProtocol;
+    type Render = RenderPage;
+
+    fn configure(&self, _: &RenderObjectContext<'_>, _: Option<&RenderPage>) -> RenderPage {
+        RenderPage {
+            popup: self.popup,
+            trip: self.trip.clone(),
+        }
+    }
+
+    flui_view::single_child_view_children!();
+}
+
+flui_view::impl_render_view!(Page);
+
+/// A runtime whose window shows two pages of one popup over content of its own.
+struct Scene {
+    ui_runtime: UiRuntime,
+    popup: InputSurface,
+    trip: Trip,
+    /// The downs and cancels heard by the window's content, the page mounted first and the second.
+    downs: [Rc<Cell<usize>>; 3],
+    cancels: Rc<Cell<usize>>,
+}
+
+impl Scene {
+    fn mount() -> Self {
+        let id = IdMint::<PopupId>::new().next().expect("an id");
+        let trip = Trip::default();
+        let downs = <[Rc<Cell<usize>>; 3]>::default();
+        let cancels = Rc::<Cell<usize>>::default();
+        let heard = |on: usize| {
+            let (down, cancel) = (Rc::clone(&downs[on]), Rc::clone(&cancels));
+            Listener::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_pointer_down(move |_, _| down.set(down.get() + 1))
+                .on_pointer_cancel(move |_, _| cancel.set(cancel.get() + 1))
+                .child(SizedBox::new(40.0, 40.0))
+        };
+        let page = |on| Page {
+            popup: id,
+            trip: trip.clone(),
+            child: Child::some(heard(on).into_view()),
+        };
+        let ui_runtime = UiRuntime::for_test();
+        ui_runtime
+            .attach_root_widget(&Stack::new(vec![
+                BoxedView::new(heard(0)),
+                BoxedView::new(page(1)),
+                BoxedView::new(page(2)),
+            ]))
+            .expect("root attaches");
+        ui_runtime.synchronize_window_snapshot(
+            ui_runtime.presentation_id(),
+            flui_platform::WindowExecutionState::Running,
+            true,
+            true,
+        );
+        Self {
+            ui_runtime,
+            popup: InputSurface::Popup(id),
+            trip,
+            downs,
+            cancels,
+        }
+    }
+
+    fn frame(&self, sink: &mut ScriptedSink) {
+        self.ui_runtime
+            .mark_needs_full_repaint_for(self.ui_runtime.presentations.primary());
+        self.ui_runtime.enter(|runtime| runtime.render_frame(sink));
+    }
+
+    fn press(&self, surface: InputSurface) {
+        let down = make_down_event(Offset::new(10.0, 10.0), PointerKind::Touch).expect("finite");
+        self.ui_runtime.enter(|runtime| {
+            runtime.handle_input_on(
+                runtime.presentation_id(),
+                surface,
+                PlatformInput::Pointer(down),
+            )
+        });
+    }
+
+    fn downs(&self) -> [usize; 3] {
+        self.downs.each_ref().map(|downs| downs.get())
+    }
+
+    fn is_shown(&self) -> bool {
+        let presentation = self.ui_runtime.presentations.primary();
+        presentation.shows_surface(self.popup)
+    }
+
+    /// Settles the frame `sink` took last as presented.
+    fn settle(&mut self, sink: &ScriptedSink) -> Settled {
+        let address = flui_foundation::PresentationAddress {
+            ui_runtime_id: self.ui_runtime.id(),
+            presentation_id: self.ui_runtime.presentation_id(),
+        };
+        let epoch = *sink.epochs.last().expect("a submitted frame");
+        self.ui_runtime.settle_frame(FrameSettlement::new(
+            address,
+            epoch,
+            SubmitVerdict::Presented,
+        ))
+    }
+}
+
+/// A frame withheld from the sink commits no page, so the popup takes no input until one is shown.
+/// Of two pages that name one popup the later stands for it, frame after frame, so a press on it is
+/// not ended by the next.
+#[test]
+fn a_popup_shows_its_latest_page_once_a_frame_commits_it() {
+    let scene = Scene::mount();
+    let mut sink = ScriptedSink::always_presents();
+    scene.ui_runtime.defer_first_frame();
+    scene.frame(&mut sink);
+    assert!(!scene.is_shown(), "nothing is committed yet");
+    scene.press(scene.popup);
+
+    scene.ui_runtime.allow_first_frame();
+    scene.frame(&mut sink);
+    assert_eq!(
+        scene.downs(),
+        [0, 0, 0],
+        "a press before the page is refused"
+    );
+    scene.press(scene.popup);
+    assert_eq!(scene.downs(), [0, 0, 1]);
+    scene.frame(&mut sink);
+    assert_eq!(scene.cancels.get(), 0);
+}
+
+/// A queued frame commits its page as it settles, which no later frame need follow.
+#[test]
+fn a_queued_page_takes_input_once_its_frame_settles() {
+    let mut scene = Scene::mount();
+    let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
+    scene.frame(&mut sink);
+    assert!(!scene.is_shown(), "the frame is not shown yet");
+    assert_eq!(scene.settle(&sink), Settled::Applied);
+    scene.press(scene.popup);
+    assert_eq!(scene.downs(), [0, 0, 1]);
+}
+
+/// A `popup` hook that panics as the pages are read leaves the rest of the settlement to run: the
+/// press held for it is delivered, the panic resumes after, and the next frame shows the page.
+#[test]
+fn a_popup_hook_that_panics_costs_the_settlement_nothing_else() {
+    let mut scene = Scene::mount();
+    let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
+    scene.frame(&mut sink);
+    scene.press(InputSurface::Window);
+    assert_eq!(scene.downs(), [0, 0, 0], "held for the frame that commits");
+
+    scene.trip.0.set(true);
+    let settled = catch_unwind(AssertUnwindSafe(|| scene.settle(&sink)));
+    assert!(settled.is_err(), "the hook's panic resumes");
+    assert_eq!(scene.downs(), [1, 0, 0], "the held press is delivered");
+    assert!(!scene.is_shown());
+
+    scene.frame(&mut ScriptedSink::always_presents());
+    assert!(scene.is_shown());
+}
