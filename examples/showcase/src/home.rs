@@ -93,11 +93,7 @@ fn stage() -> impl View + Clone {
             BoxDecoration::with_gradient(Gradient::Radial(RadialGradient::new(
                 Alignment::new(-0.2, -0.4),
                 0.9,
-                vec![Color::WHITE, Color::rgb(221, 227, 233)],
-                None,
-                flui::painting::paint::TileMode::Clamp,
-                None,
-                None,
+                [Color::WHITE, Color::rgb(221, 227, 233)],
             )))
             .set_border_radius(Some(BorderRadius::circular(18.0))),
         )
@@ -165,7 +161,7 @@ fn now_playing() -> impl View + Clone {
         .child(
             Row::new((
                 Container::new().width(48.0).height(48.0).decoration(
-                    BoxDecoration::with_gradient(Gradient::Linear(LinearGradient::diagonal(vec![
+                    BoxDecoration::with_gradient(Gradient::Linear(LinearGradient::diagonal([
                         Color::rgb(255, 94, 98),
                         Color::rgb(255, 153, 102),
                         Color::rgb(88, 86, 214),

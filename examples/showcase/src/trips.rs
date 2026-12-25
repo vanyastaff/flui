@@ -42,7 +42,7 @@ impl StatelessView for Trips {
                 .background_color(SURFACE)
                 .body(
                     Column::new((
-                        Padding::only(20.0, 56.0, 20.0, 0.0).child(
+                        Padding::only(20.0, 36.0, 20.0, 0.0).child(
                             Column::new((
                                 label("Where next, Sam?", 14.0, MUTED, FontWeight::NORMAL),
                                 label("Trips", 34.0, INK, FontWeight::BOLD),
@@ -52,13 +52,17 @@ impl StatelessView for Trips {
                         ),
                         Padding::only(16.0, 0.0, 16.0, 0.0).child(
                             Row::new((
-                                FilterChip::new(Text::new("Mountains")).selected(true),
-                                FilterChip::new(Text::new("Coast")),
-                                FilterChip::new(Text::new("Cities")),
+                                FilterChip::new(Text::new("Mountains"))
+                                    .selected(true)
+                                    .on_selected(|_ctx, _selected| {}),
+                                FilterChip::new(Text::new("Coast"))
+                                    .on_selected(|_ctx, _selected| {}),
+                                FilterChip::new(Text::new("Cities"))
+                                    .on_selected(|_ctx, _selected| {}),
                             ))
                             .spacing(8.0),
                         ),
-                        SizedBox::height(250.0).child(
+                        SizedBox::height(212.0).child(
                             CarouselView::builder(PLACES.len(), |_ctx, _scope, index| {
                                 place(&PLACES[index]).boxed()
                             })
@@ -97,10 +101,10 @@ impl StatelessView for Trips {
                 )
                 .bottom_navigation_bar(
                     NavigationBar::new(vec![
-                        NavigationDestination::new(Icon::new(IconData::new(0xE87A)), "Explore"),
-                        NavigationDestination::new(Icon::new(IconData::new(0xE866)), "Saved"),
-                        NavigationDestination::new(Icon::new(IconData::new(0xE6E1)), "Trips"),
-                        NavigationDestination::new(Icon::new(IconData::new(0xE7FD)), "Profile"),
+                        NavigationDestination::new(icon(0xE87A, 24.0, INK), "Explore"),
+                        NavigationDestination::new(icon(0xE866, 24.0, INK), "Saved"),
+                        NavigationDestination::new(icon(0xF235, 24.0, INK), "Trips"),
+                        NavigationDestination::new(icon(0xE7FD, 24.0, INK), "Profile"),
                     ])
                     .selected_index(0),
                 ),
@@ -175,13 +179,7 @@ const PLACES: [Place; 3] = [
 fn place(place: &Place) -> impl View + Clone {
     Container::new()
         .decoration(BoxDecoration::with_gradient(Gradient::Linear(
-            LinearGradient::new(
-                Alignment::TOP_CENTER,
-                Alignment::BOTTOM_CENTER,
-                place.sky.to_vec(),
-                None,
-                flui::painting::paint::TileMode::Clamp,
-            ),
+            LinearGradient::new(Alignment::TOP_CENTER, Alignment::BOTTOM_CENTER, place.sky),
         )))
         .child(
             CustomPaint::new()

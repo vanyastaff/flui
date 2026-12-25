@@ -5,7 +5,7 @@
 
 use flui::geometry::DevicePixelRatio;
 use flui::prelude::*;
-use flui::testing::golden::{self, Held};
+use flui::testing::golden;
 use flui::testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_showcase::{ScreenSize, hero, home, pulse, trips};
 
@@ -26,12 +26,9 @@ fn hold(view: impl IntoView, size: ScreenSize, scale: f64, name: &str) {
             .save_png(&path)
             .expect("the shot is written");
     }
-    let held = settled.golden(&goldens, name);
-    if std::env::var_os("FLUI_REQUIRE_GOLDENS").is_some()
-        && std::env::var_os("FLUI_BLESS").is_none()
-    {
-        assert_eq!(held, Held::Matches, "the run requires a verified golden");
-    }
+    // `GoldenRun` reads `FLUI_REQUIRE_GOLDENS` and `FLUI_BLESS`: a frame it cannot verify fails
+    // the step where the run requires goldens.
+    settled.golden(&goldens, name);
 }
 
 #[test]

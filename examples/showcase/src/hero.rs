@@ -31,13 +31,11 @@ impl StatelessView for Hero {
                 LinearGradient::new(
                     Alignment::TOP_LEFT,
                     Alignment::BOTTOM_RIGHT,
-                    vec![
+                    [
                         Color::rgb(11, 61, 60),
                         Color::rgb(14, 124, 123),
                         Color::rgb(127, 209, 199),
                     ],
-                    Some(vec![0.0, 0.5, 1.0]),
-                    flui::painting::paint::TileMode::Clamp,
                 ),
             )))
             .child(Stack::new(vec![
@@ -68,7 +66,7 @@ fn caption() -> impl View + Clone {
             FontWeight::BOLD,
         ),
         label(
-            "Desktop, phone and tablet, drawn by FLUI on the GPU",
+            "Desktop and phone, Material and Cupertino, drawn by FLUI on the GPU",
             17.0,
             Color::rgba(255, 255, 255, 220),
             FontWeight::NORMAL,

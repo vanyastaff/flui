@@ -40,49 +40,62 @@
 
 > [!WARNING]
 > FLUI is pre-release. The framework crates are not on crates.io yet, APIs change between
-> commits, and mobile and Web lack text input and accessibility. Try it, build prototypes and
+> commits, and mobile and Web are early ([Status](#status)). Try it, build prototypes and
 > file issues; don't ship a product on it yet.
 
 ## Hello, FLUI
 
-A piece of state and a button that updates it. The count is a `Signal`, read in `build` and
-written by the button's press:
+A piece of state and a button that updates it, the shape `flui create`'s `counter` template
+generates. The count is a `Signal`, read in `build` and written by the button's press:
 
 ```rust
+// examples/counter.rs
 use flui::prelude::*;
+use flui::widgets::SafeArea;
 
 #[derive(Clone, StatefulView)]
-struct Counter;
+struct CounterView;
 
 struct CounterState {
     count: Signal<usize>,
 }
 
-impl StatefulView for Counter {
+impl StatefulView for CounterView {
     type State = CounterState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        CounterState { count: ctx.signal(0) }
+        CounterState {
+            count: ctx.signal(0),
+        }
     }
 }
 
-impl ViewState<Counter> for CounterState {
-    fn build(&self, _view: &Counter, ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<CounterView> for CounterState {
+    fn build(&self, _view: &CounterView, ctx: &dyn BuildContext) -> impl IntoView {
         let count = self.count;
-        Center::new().child(Column::new((
-            Text::new(count.get(ctx).to_string()),
-            RawButton::new(Text::new("Increment"))
-                .on_pressed(move |ctx| count.update(ctx, |n| *n += 1)),
-        )))
+
+        SafeArea::new(
+            Center::new().child(
+                Column::new((
+                    Text::new("You have pushed the button this many times:"),
+                    SizedBox::height(16.0),
+                    Text::new(count.get(ctx).to_string()),
+                    SizedBox::height(16.0),
+                    RawButton::new(Text::new("Increment"))
+                        .on_pressed(move |ctx| count.update(ctx, |n| *n += 1)),
+                ))
+                .main_axis_alignment(MainAxisAlignment::Center),
+            ),
+        )
     }
 }
 
 fn main() -> Result<(), LaunchError> {
-    run_app(Counter)
+    run_app(CounterView)
 }
 ```
 
-The whole file is [`examples/counter.rs`](examples/counter.rs). You need Rust 1.100
+This is [`examples/counter.rs`](examples/counter.rs) without its module comment. You need Rust 1.100
 (`rust-toolchain.toml` selects it) and a GPU driver for Vulkan, Metal or D3D12:
 
 ```bash
@@ -191,7 +204,7 @@ decision behind each part).
 
 | Now | Next: the first release on crates.io | Later |
 |---|---|---|
-| Open issues under the [tracking epic #3461](https://github.com/vanyastaff/flui/issues/3461): render pipeline, widgets and navigation, platforms and input, tooling and agents, architecture debt, testing and performance | Ships when its readiness gates pass: the render pipeline, the cost of a control, the public API contract, the testing API for application authors and the crate names. No date before the last gate ([release requirements](docs/plans/specs/release/requirements.md), in Russian) | Text input and accessibility on mobile and the Web, and the platform holes ranked in [`docs/gaps.md`](docs/gaps.md) |
+| Open issues under the [tracking epic #3461](https://github.com/vanyastaff/flui/issues/3461): render pipeline, widgets and navigation, platforms and input, tooling and agents, architecture debt, testing and performance | Ships when its readiness gates pass: the render pipeline, the cost of a control, the public API contract, the testing API for application authors and the crate names. No date before the last gate ([release requirements](docs/plans/specs/release/requirements.md), in Russian) | The platform holes, ranked in [`docs/gaps.md`](docs/gaps.md) |
 
 ## FAQ
 
