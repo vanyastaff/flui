@@ -21,7 +21,8 @@
   application, 256 MiB elsewhere). Entries age by draws, which windows drawn in one turn share, and
   the memory pass runs once a turn after every window drew. A float (`Rgba16Float`) image is charged
   at eight bytes a pixel. A frame's foreground attachments past four budgets are refused with
-  `PreparedResourceLimit`; the kind of the device does not move that limit, 1 GiB at the least.
+  `PreparedResourceLimit`; the kind of the device does not move that limit, 1 GiB at the least
+  where the application sets no budget.
 - **`flui-engine`**: memory pressure frees by class: `Moderate` the reuse pools and the caches
   down to half the budget, `Critical` every pool and cache and each window's spare image once;
   a shown window keeps the image it presents. Until a `Moderate` notice, or 120 draws with no new

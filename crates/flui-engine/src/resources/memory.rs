@@ -75,8 +75,9 @@ impl Default for BudgetFloor {
 /// How many images of a shown window's size the window-derived budget allows.
 const IMAGES_PER_WINDOW: u64 = 12;
 
-/// How many budgets the engine's whole memory may reach before an
-/// allocation the open frame asks for is refused with a typed error.
+/// How many budgets, counted from [`BudgetFloor::SHARED`] on every device, the
+/// engine's whole memory may reach before an allocation the open frame asks for
+/// is refused with a typed error.
 ///
 /// The budget is twelve images of each shown window; a frame whose working
 /// set passes forty-eight of them (1 GiB where the windows ask for little) is a
@@ -477,7 +478,8 @@ impl MemoryLedger {
     }
 
     /// The whole past which an allocation the open frame asks for is
-    /// refused: [`HARD_LIMIT_BUDGETS`] budgets.
+    /// refused: [`HARD_LIMIT_BUDGETS`] times the application's budget, or times the larger of
+    /// [`BudgetFloor::SHARED`] and the windows' share.
     ///
     /// The kind of the device moves the budget and not this: a card may keep
     /// more between frames, and one frame may ask for the same on any device.

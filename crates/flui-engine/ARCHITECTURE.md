@@ -438,7 +438,8 @@ transient and retained, and the budget bounds all four: the larger of the floor 
 kind (`BudgetFloor`: 128, 256 or 512 MiB) and twelve images
 of each shown window, or `GpuContext::set_memory_budget`. Eviction takes only cache and
 transient; a draw that cannot fit without its own entries runs over and reports
-`EngineMemory::overrun`, and past four budgets a frame's foreground attachments are refused with
+`EngineMemory::overrun`, and past the hard limit (four budgets, counted from 256 MiB on every kind of
+device) a frame's foreground attachments are refused with
 `PreparedResourceLimit`.
 
 - **One clock.** `DrawTick` advances once per executor turn that draws

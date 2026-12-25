@@ -498,34 +498,38 @@ impl CompletionHold {
     }
 }
 
+/// Closes `ledger` and keeps `hold` until the owner's teardown, then opens the `gate`.
 fn quarantine(
     ledger: &Ledger,
-    holds: &CrossThreadMutex<Vec<Arc<CompletionHold>>>,
+    mut gate: CrossThreadMutexGuard<'_, Vec<Arc<CompletionHold>>>,
     hold: Arc<CompletionHold>,
 ) {
     ledger.state().lifecycle = Lifecycle::Lost;
-    holds.lock().push(hold);
+    gate.push(hold);
 }
 
 /// Shared production/private-failure seam. Submit panic may follow partial GPU
 /// acceptance, so no callback is taken as proof for that failed invocation.
 fn submit_and_track<T>(
     ledger: &Arc<Ledger>,
-    holds: &CrossThreadMutex<Vec<Arc<CompletionHold>>>,
+    gate: &CrossThreadMutex<Vec<Arc<CompletionHold>>>,
     permits: SubmissionPermits,
     metadata: Option<Arc<PreparedPermit>>,
     external_leases: Vec<SubmittedKeepAlive>,
     submit: impl FnOnce() -> T,
     register: impl FnOnce(Arc<CompletionHold>),
 ) -> Result<T, DomainError> {
+    let gate = gate.lock();
     let submitted = ledger.submission()?;
     let hold = CompletionHold::new(permits, Some(submitted), metadata, None, external_leases);
     let submitted = catch(submit);
     let registered = catch(|| register(Arc::clone(&hold)));
-    // Before a panic's payload is destroyed: its destructor finds the ledger lost already.
+    // The ledger is lost and the gate open before a payload is destroyed, a panic's or the
+    // submission's own: a destructor may ask either.
     if submitted.is_err() || registered.is_err() {
-        quarantine(ledger, holds, hold);
+        quarantine(ledger, gate, hold);
     } else {
+        drop(gate);
         hold.arm();
     }
     let first = match (submitted, registered) {
@@ -553,12 +557,13 @@ pub(crate) struct DeviceDomain {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     ledger: Arc<Ledger>,
-    // Serialize submit + callback registration, whose API targets previous submit.
-    submit_gate: CrossThreadMutex<()>,
-    // Owner teardown drops bookkeeping, not a claim of GPU/driver completion.
-    // Imported allocations carry only a weak Domain owner; completion holds
-    // must not form a Domain -> queue -> callback -> Domain ownership cycle.
-    quarantine: CrossThreadMutex<Vec<Arc<CompletionHold>>>,
+    /// Serializes a submit with the registration of its callback, whose API targets the previous
+    /// submit, and holds what a failed one leaves: its GPU work may still run.
+    ///
+    /// Owner teardown drops this bookkeeping, not a claim of GPU or driver completion. Imported
+    /// allocations carry only a weak owner; completion holds must not form a cycle of domain,
+    /// queue and callback.
+    submit_gate: CrossThreadMutex<Vec<Arc<CompletionHold>>>,
     /// The device's uncaptured errors, each frame's first kept while its
     /// window is open (ADR-0460 §1). The device's handler holds it, not the
     /// domain, so the handler forms no cycle with the domain.
@@ -617,8 +622,7 @@ impl DeviceDomain {
             device,
             queue,
             ledger: Ledger::new(limits),
-            submit_gate: CrossThreadMutex::new(()),
-            quarantine: CrossThreadMutex::new(Vec::new()),
+            submit_gate: CrossThreadMutex::new(Vec::new()),
             errors,
             pipeline_table: PipelineTable::default(),
             uses_error_scopes,
@@ -768,10 +772,9 @@ impl DeviceDomain {
             .ledger
             .reserve_with_closing(PreparedCost::objects(1), true)
             .map(Arc::new)?;
-        let _gate = self.submit_gate.lock();
         submit_and_track(
             &self.ledger,
-            &self.quarantine,
+            &self.submit_gate,
             prepared.permits,
             Some(metadata),
             prepared.external_leases,
@@ -831,7 +834,7 @@ impl DeviceDomain {
         if permits.is_empty() && external_leases.is_empty() {
             return;
         }
-        let _gate = self.submit_gate.lock();
+        let gate = self.submit_gate.lock();
         let retirement = if let Ok(retirement) = self.ledger.retirement() {
             Some(retirement)
         } else {
@@ -845,10 +848,11 @@ impl DeviceDomain {
                 .on_submitted_work_done(move || callback.complete());
         });
         // This method runs from an allocation's `Drop`: it never starts a second unwind, and the
-        // caught panic is destroyed under containment.
+        // caught panic is destroyed under containment, once the gate is open.
         if registered.is_err() {
-            quarantine(&self.ledger, &self.quarantine, hold);
+            quarantine(&self.ledger, gate, hold);
         } else {
+            drop(gate);
             hold.arm();
         }
     }
@@ -1201,14 +1205,15 @@ mod tests {
         }
     }
 
-    /// The panic that loses is destroyed after the ledger is lost, so what its payload's
-    /// destructor asks for is refused.
+    /// The panic that loses is destroyed once the ledger is lost and the gate open, so its
+    /// payload's destructor gets an answer from both.
     fn a_losing_panic_is_destroyed_after_the_ledger_is_lost() {
-        struct ReservesOnDrop(Arc<Ledger>, Arc<CrossThreadMutex<Option<bool>>>);
-        impl Drop for ReservesOnDrop {
+        type Gate = CrossThreadMutex<Vec<Arc<CompletionHold>>>;
+        struct AsksOnDrop(Arc<Ledger>, Arc<Gate>, Arc<CrossThreadMutex<Vec<bool>>>);
+        impl Drop for AsksOnDrop {
             fn drop(&mut self) {
                 let refused = self.0.reserve(PreparedCost::objects(1)).is_err();
-                *self.1.lock() = Some(refused);
+                *self.2.lock() = vec![refused, self.1.try_lock().is_some()];
             }
         }
         let ledger = Ledger::new(PreparedIrLimits {
@@ -1216,24 +1221,24 @@ mod tests {
             submissions: 1,
             frame_submissions: 1,
         });
-        let refused = Arc::new(CrossThreadMutex::new(None));
-        let payload = ReservesOnDrop(Arc::clone(&ledger), Arc::clone(&refused));
-        let holds = CrossThreadMutex::new(Vec::new());
+        let gate = Arc::new(Gate::new(Vec::new()));
+        let answers = Arc::new(CrossThreadMutex::new(Vec::new()));
+        let payload = AsksOnDrop(Arc::clone(&ledger), Arc::clone(&gate), Arc::clone(&answers));
         let permit = Arc::new(ledger.reserve(PreparedCost::objects(1)).expect("room"));
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             submit_and_track(
                 &ledger,
-                &holds,
+                &gate,
                 smallvec::smallvec![permit],
                 None,
                 Vec::new(),
-                || panic!("submit fault"),
+                || -> () { panic!("submit fault") },
                 |_| std::panic::panic_any(payload),
             )
-            .map(|()| ())
         }));
-        assert!(outcome.is_err(), "the submit's panic goes on");
-        assert_eq!(*refused.lock(), Some(true));
+        let first = outcome.expect_err("the submit's panic goes on");
+        assert_eq!(first.downcast_ref::<&str>().copied(), Some("submit fault"));
+        assert_eq!(*answers.lock(), [true, true], "refused, and the gate open");
     }
 
     fn competing_submit_faults_keep_charges() {
@@ -1423,7 +1428,7 @@ mod tests {
             let outcome = catch_unwind(AssertUnwindSafe(|| {
                 submit_and_track(
                     &domain.ledger,
-                    &domain.quarantine,
+                    &domain.submit_gate,
                     smallvec::SmallVec::new(),
                     None,
                     vec![lease.into()],

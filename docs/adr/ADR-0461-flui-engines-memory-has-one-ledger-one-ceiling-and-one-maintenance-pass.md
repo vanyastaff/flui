@@ -214,13 +214,13 @@ wgpu's hal takes three `unsafe` reads, of which DXGI's needs the adapter that an
 does not bring, to choose a number that no source ties to that size.
 
 A draw that cannot meet the budget without the entries it uses runs over it: what the open frame
-needs is not refused below the hard limit, four budgets (`HARD_LIMIT_BUDGETS`), and the frame's
+needs is not refused below the hard limit (`HARD_LIMIT_BUDGETS`, four), and the frame's
 report carries the most it held past the budget (`EngineMemory::overrun`). Past the hard limit
 `MemoryLedger::admit` refuses with `Error::PreparedResourceLimit`, naming the resource, the bytes
 asked for and the limit; `GpuResources::admit_foreground_target` asks it for a frame's foreground
 attachments, and `TextureCache` asks it before creating an image texture or atlas page. Four
 budgets the windows derive are 1 GiB at the least, room for a frame's pinned peak over several 4K
-`Rgba16Float` windows (66 MiB an image), and a bound that keeps a degenerate frame from the driver's
+`Rgba16Float` windows (63 MiB an image), and a bound that keeps a degenerate frame from the driver's
 out-of-memory, which is a lost device on some backends (ADR-0460) where a typed refusal fails one
 frame. The kind of the device does not move the limit, which counts 256 MiB for the floor on every
 one: a card may keep more between frames, and one frame may ask for the same on any device.
