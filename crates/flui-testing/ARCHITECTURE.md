@@ -383,7 +383,10 @@ Its frame driver is `HeadlessHost`, which pumps a
   `Placement` against the spec before the first step (`WindowSpec::differences`): another size,
   scale or safe area, or another platform when the spec names one, is
   `TestError::WindowMismatch` with each fact that differs
-  (`a_window_that_is_another_is_refused_by_the_fact_that_differs`).
+  (`a_window_that_is_another_is_refused_by_the_fact_that_differs`). `Tester::attach_any` asks for no
+  window in particular: a test of what holds in any window has no spec to differ from, and it lends its
+  connection, `&mut` being one itself, for a few steps between its own calls
+  (`a_lent_connection_is_driven_in_any_window_and_comes_back`).
 - **A scenario for every target is listed once.** `scenarios!` (`src/scenario/scenarios.rs`,
   a `macro_rules!` that names the testing kit only through `$crate`, so the facade's re-export
   expands alone; the root and the scenarios are named in the invoking module)
