@@ -5,7 +5,7 @@
 use flui_painting::paint::{FilterQuality, ImageShader, TileMode};
 
 /// Bilinear, and trilinear between the levels a shader names: an image, a layer composited,
-/// an offscreen read and a 3D card.
+/// an offscreen read, a 3D card and the generator of an image's levels.
 pub(crate) const LINEAR: wgpu::SamplerDescriptor<'static> = wgpu::SamplerDescriptor {
     label: Some("Default Texture Sampler"),
     address_mode_u: wgpu::AddressMode::ClampToEdge,

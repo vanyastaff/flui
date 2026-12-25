@@ -91,8 +91,8 @@ fn row_mean(at: vec2<i32>, across: vec3<f32>, straight: bool) -> vec4<f32> {
     return sum;
 }
 
-// Whether the texel at `at` is the mean of four whole texels of the image, as all are but those
-// of an odd side and of the image's last column and row.
+// Whether the texel at `at` is the mean of four whole texels of the image: any but those of an
+// odd side, and those partly or wholly past the image.
 fn takes_four_alike(at: vec2<i32>, size: vec2<i32>, repeats: vec2<f32>) -> bool {
     let is_even = all((size & vec2<i32>(1)) == vec2<i32>(0));
     return is_even && all(vec2<f32>(2 * at + vec2<i32>(2)) <= vec2<f32>(size) - repeats);

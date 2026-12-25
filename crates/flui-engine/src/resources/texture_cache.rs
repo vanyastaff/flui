@@ -1169,7 +1169,8 @@ impl TextureCache {
         let is_padded = [held_width, held_height] != [width, height];
         let level_zero = held_width as usize * held_height as usize * pixels.bytes_per_pixel();
         let mip_count = if mip_chain {
-            held_width.max(held_height).ilog2() + 1
+            // By the image's own sides: whole cells would add a level, and a pass, to 1023 texels.
+            width.max(height).ilog2() + 1
         } else {
             1
         };

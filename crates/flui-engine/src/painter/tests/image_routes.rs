@@ -329,12 +329,17 @@ fn cache_with(features: wgpu::Features) -> TextureCache {
 /// A chained image takes whole cells of 16 texels along each side the device has room for them,
 /// and is charged for them.
 ///
-/// Red-check: leave the device's side or the added texels out of `upload_standalone`.
+/// Red-check: leave the device's side or the added texels out of `upload_standalone`, or count the
+/// levels by the held sides.
 #[test]
 fn a_chained_image_takes_whole_cells_within_the_devices_side() {
     let mut cache = cache_with(wgpu::Features::empty());
-    cache.set_max_side(300);
-    for ([width, height], held) in [([270, 40], [272, 48]), ([299, 40], [299, 48])] {
+    cache.set_max_side(600);
+    for ([width, height], held) in [
+        ([511, 40], [512, 48]),
+        ([599, 40], [599, 48]),
+        ([300, 599], [304, 599]),
+    ] {
         let bytes = vec![255; width as usize * height as usize * 4];
         let image = Image::from_rgba8(width, height, bytes);
         let cached = cache
@@ -346,6 +351,11 @@ fn a_chained_image_takes_whole_cells_within_the_devices_side() {
         assert_eq!(cached.texels_held([width, height]), held);
         let level_zero = u64::from(held[0] * held[1] * 4);
         assert_eq!(cached.size_bytes, level_zero + level_zero / 3);
+        // No level past the last of the image's own chain: each is a pass.
+        assert_eq!(
+            cached.view.texture().mip_level_count(),
+            width.max(height).ilog2() + 1
+        );
     }
 }
 

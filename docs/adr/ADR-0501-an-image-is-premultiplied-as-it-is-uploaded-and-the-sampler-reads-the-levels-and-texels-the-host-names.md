@@ -87,9 +87,11 @@ pixel and every picture is still the one the walk draws.
   bytes once: an image whose every texel is opaque is uploaded as it is, one of `RGBA8` pixels is
   premultiplied in the copies it uploads, a tile and a mip chain with it (`mipmap_downsample.wgsl`
   halves premultiplied texels as they are and straight ones weighed by their alpha). The scan runs over
-  the whole image, and the copy after it by bands of 256 KB (`write_in_bands`), where the upload does, in
-  the frame that first draws the image: beside the image and the queue's own copy of it no third is
-  held. An image packed into the atlas is copied whole, at most 256 KB.
+  the whole image where the upload does, in the frame that first draws the image. Texels that are
+  premultiplied, and the tiles of a tiled image, are made and written by bands of 256 KB
+  (`write_in_bands`), so beside the image and the queue's own copy of it no third is held; bands of 4 MB
+  took a quarter longer on a Core i9-13900K, as one copy of the whole image had. Any other image goes to
+  the queue in one piece. One packed into the atlas is copied whole, at most 256 KB.
 - An image of wide-gamut half floats stays straight, since its sixteen-bit product is a conversion of
   every channel each way, and so does one in a `KTX2` container, whose levels its author made: a
   translucent one of either is rare beside decoded bytes.
@@ -121,6 +123,7 @@ pixel and every picture is still the one the walk draws.
   would leave the sprite's last column out. An image with a range (its gain map is mapped over the whole
   texture), an image shader (a sampler that wraps would read the repeats) and a 3D material keep the
   image's own sides, and with them the levels above. So does a side whose cells pass the device's limit.
+  The chain has as many levels as the image's own sides give, since each is a pass.
 - The repeats weigh nothing in a level: a texel that lies partly under them is the mean of the image's
   part of it, and one wholly under them repeats the last of the image's. Averaged in, they would widen a
   line along the edge with every level, and an image of 1080 texels shown at 48 pixels would have it five
@@ -239,8 +242,9 @@ pixel and every picture is still the one the walk draws.
   image's once more, a band of rows at a time: 24 translucent images of 1023 texels a side take 70 ms of
   the container's CPU in an optimised build, the queue's copies of them included, where one copy of each
   whole image took 91.
-- **Bad:** wgpu clears a texture before the first write that covers a part of it, so one written by bands
-  is written twice on the GPU, and each band is a staging buffer of the queue's.
+- **Bad:** wgpu clears a texture before the first write that covers a part of it, so one written by bands,
+  or in one piece beside its strips of repeats, is written twice on the GPU, and each piece is a staging
+  buffer of the queue's.
 - **Bad:** an image whose side is no multiple of 16 takes up to 15 more columns and rows with a chain, 3 %
   of 1000 texels a side, and one drawn by an image draw and by an image shader at `Medium` or `High` then
   holds two textures.
