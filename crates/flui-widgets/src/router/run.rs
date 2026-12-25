@@ -365,9 +365,7 @@ impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
                 .outlet
                 .as_ref()
                 .is_some_and(|outlet| outlet.is(&erased));
-            if !holds {
-                (None, None, dropped)
-            } else {
+            if holds {
                 let mut successor = None;
                 while let Some(waiter) = record.waiting.pop() {
                     let parts = waiter
@@ -384,6 +382,8 @@ impl<R: Nest<M>, M: 'static> RunLevel<R::Child> for NestLevel<R, M> {
                     }
                 }
                 (record.outlet.take(), successor, dropped)
+            } else {
+                (None, None, dropped)
             }
         };
         drop(dropped);
