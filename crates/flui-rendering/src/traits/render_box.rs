@@ -3,6 +3,7 @@
 use flui_foundation::Arity;
 use flui_foundation::geometry::Size;
 
+use crate::layout::Targets;
 use crate::{
     constraints::BoxConstraints,
     context::{BoxHitTestContext, BoxLayoutContext},
@@ -10,7 +11,6 @@ use crate::{
     protocol::BoxProtocol,
     traits::{HitTestOutcome, PaintEffects, RenderObject},
 };
-use flui_interaction::pointer::{CursorRequest, MouseTrackerAnnotation};
 
 // ============================================================================
 // RenderBox Trait with Arity and ParentData
@@ -572,63 +572,9 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         false
     }
 
-    /// The data-only pointer target this box contributes to its hit entry.
-    ///
-    /// Default `None`; override (e.g. `RenderListener`) to receive pointer
-    /// events that land on this box. The blanket `RenderObject<BoxProtocol>`
-    /// impl forwards to this — concrete types override here, not on
-    /// `RenderObject`. See [`RenderObject::pointer_target`].
-    fn pointer_target(&self) -> Option<flui_interaction::pointer::PointerTarget> {
-        None
-    }
-
-    /// The data-only arbitrated scroll-signal target this box contributes to
-    /// its hit entry.
-    ///
-    /// Default `None`; override (e.g. `RenderListener`) to compete for
-    /// wheel/trackpad scroll ticks. The blanket `RenderObject<BoxProtocol>`
-    /// impl forwards to this — concrete types override here, not on
-    /// `RenderObject`. See [`RenderObject::scroll_target`] for the two-channel
-    /// (observe vs claim) delivery contract.
-    fn scroll_target(&self) -> Option<flui_interaction::pointer::ScrollTarget> {
-        None
-    }
-
-    /// The data-only arbitrated trackpad pan-zoom target this box contributes
-    /// to its hit entry.
-    ///
-    /// Default `None`; override (e.g. `RenderListener`) to compete for
-    /// trackpad pinch ticks. The blanket `RenderObject<BoxProtocol>` impl
-    /// forwards to this. See [`RenderObject::pan_zoom_target`] for the
-    /// two-channel (observe vs claim) delivery contract.
-    fn pan_zoom_target(&self) -> Option<flui_interaction::pointer::PanZoomTarget> {
-        None
-    }
-
-    /// The data-only arbitrated smart zoom target this box contributes to its
-    /// hit entry. Default `None`; see [`RenderObject::smart_zoom_target`].
-    fn smart_zoom_target(&self) -> Option<flui_interaction::pointer::SmartZoomTarget> {
-        None
-    }
-
-    /// The mouse cursor this box contributes to its hit entry.
-    fn mouse_cursor(&self) -> CursorRequest {
-        CursorRequest::Defer
-    }
-
-    /// Opaque payload this box attaches to any hit that lands on it — see
-    /// [`RenderObject::metadata`].
-    fn metadata(&self) -> Option<flui_interaction::pointer::HitMetadata> {
-        None
-    }
-
-    /// Mouse-tracker annotation contributed to this box's hit entry.
-    fn mouse_tracker_annotation(
-        &self,
-        id: flui_foundation::RenderId,
-    ) -> Option<MouseTrackerAnnotation> {
-        let _ = id;
-        None
+    /// What this box's entry of a hit path carries. See [`RenderObject::targets`].
+    fn targets(&self) -> Targets {
+        Targets::NONE
     }
 
     // ========================================================================
@@ -993,35 +939,8 @@ where
         <T as RenderBox>::joins_hits_below(self)
     }
 
-    fn metadata(&self) -> Option<flui_interaction::pointer::HitMetadata> {
-        <T as RenderBox>::metadata(self)
-    }
-
-    fn pointer_target(&self) -> Option<flui_interaction::pointer::PointerTarget> {
-        <T as RenderBox>::pointer_target(self)
-    }
-
-    fn scroll_target(&self) -> Option<flui_interaction::pointer::ScrollTarget> {
-        <T as RenderBox>::scroll_target(self)
-    }
-
-    fn pan_zoom_target(&self) -> Option<flui_interaction::pointer::PanZoomTarget> {
-        <T as RenderBox>::pan_zoom_target(self)
-    }
-
-    fn smart_zoom_target(&self) -> Option<flui_interaction::pointer::SmartZoomTarget> {
-        <T as RenderBox>::smart_zoom_target(self)
-    }
-
-    fn mouse_cursor(&self) -> CursorRequest {
-        <T as RenderBox>::mouse_cursor(self)
-    }
-
-    fn mouse_tracker_annotation(
-        &self,
-        id: flui_foundation::RenderId,
-    ) -> Option<MouseTrackerAnnotation> {
-        <T as RenderBox>::mouse_tracker_annotation(self, id)
+    fn targets(&self) -> Targets {
+        <T as RenderBox>::targets(self)
     }
 
     fn describe_semantics_configuration(

@@ -59,7 +59,7 @@ caches the hit-test result of each pointer and compares it with a registry of
 `RenderTapRegion`s (`tap_region.dart:204`, `:312`, `:354`). That shape does not fit FLUI: the
 hit path is owned by the driver, a `PointerTarget` is data, and a render object's handler does
 not see the path (`crates/flui-rendering/ARCHITECTURE.md`, "The hit-test path is driver-owned").
-What a render object can do is mark its entry: `RenderObject::metadata()` returns a
+What a render object can do is mark its entry: `Targets::metadata` of `RenderObject::targets` is a
 `HitMetadata`, a hit entry carries its render id (`HitTestEntry::target`), and the gesture
 binding already reads one kind of metadata on the path (`FirstClickTarget`, read by
 `first_click_route`, `crates/flui-interaction/src/binding/mod.rs:184`).
@@ -799,7 +799,7 @@ are runs owed on devices: rows of `crates/flui-native/platform-parity.toml`.
 
 - Good, because the binding is where the hit path of a down already is, unpruned, and where
   every end of a contact already passes.
-- Good, because `RenderObject::metadata()` and `joins_hits_below` exist, and a hit entry
+- Good, because `Targets::metadata` and `joins_hits_below` exist, and a hit entry
   carries its render id.
 - Good, because the consuming region reuses an accepted arena rule (ADR-0208 §2 rule 4) and
   the default win's "claims nothing" (rule 5), with no new arena concept.

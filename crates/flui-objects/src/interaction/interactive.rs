@@ -15,12 +15,9 @@
 //! Like its parts, it stores only data-plane identities (ADR-0027): the
 //! handlers live with the element that owns it.
 
+use flui_foundation::Single;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
-use flui_foundation::{RenderId, Single};
-use flui_interaction::pointer::{
-    CursorRequest, HitTestBehavior, MouseTrackerAnnotation, PanZoomTarget, PointerTarget,
-    ScrollTarget, SmartZoomTarget,
-};
+use flui_interaction::pointer::HitTestBehavior;
 use flui_rendering::{
     RenderUpdateImpact,
     constraints::BoxConstraints,
@@ -29,6 +26,7 @@ use flui_rendering::{
         PaintContext,
     },
     input_regions::InputRegionSink,
+    layout::{RenderConfig as _, Targets},
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
     traits::{RenderBox, TextBaseline},
@@ -81,9 +79,9 @@ impl RenderInteractive {
         &self.pointer
     }
 
-    /// The pointer part, to configure as a [`RenderListener`] is.
-    pub fn pointer_mut(&mut self) -> &mut RenderListener {
-        &mut self.pointer
+    /// Takes the pointer part `next`, as an update of a mounted [`RenderListener`] does.
+    pub fn set_pointer(&mut self, mut next: RenderListener) -> RenderUpdateImpact {
+        self.pointer.update(&mut next)
     }
 
     /// The mouse part: the target of enter, hover and exit, and the cursor.
@@ -94,15 +92,9 @@ impl RenderInteractive {
         self.mouse.as_ref()
     }
 
-    /// The mouse part, to configure as a [`RenderMouseRegion`] is.
-    pub fn mouse_mut(&mut self) -> Option<&mut RenderMouseRegion> {
-        self.mouse.as_mut()
-    }
-
-    /// Sets or removes the mouse part, returning the previous one so its
-    /// target can be released.
-    pub fn set_mouse(&mut self, mouse: Option<RenderMouseRegion>) -> Option<RenderMouseRegion> {
-        std::mem::replace(&mut self.mouse, mouse)
+    /// Sets or removes the mouse part. It marks nothing: the next hit reads it.
+    pub fn set_mouse(&mut self, mouse: Option<RenderMouseRegion>) {
+        self.mouse = mouse;
     }
 
     /// The semantics part.
@@ -178,8 +170,11 @@ impl flui_foundation::inspect::Inspect for RenderInteractive {
 
     fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         out.field("behavior", &self.pointer.behavior());
-        out.field("has_pointer_target", &self.pointer.target().is_some())
-            .default(&false);
+        out.field(
+            "has_pointer_target",
+            &self.pointer.targets().pointer.is_some(),
+        )
+        .default(&false);
         out.field("has_mouse_part", &self.mouse.is_some())
             .default(&false);
         out.field("has_semantics_part", &self.semantics.is_some())
@@ -258,8 +253,10 @@ impl RenderBox for RenderInteractive {
         }
     }
 
-    fn describe_input_regions(&self, size: Size, regions: &mut InputRegionSink) {
-        RenderBox::describe_input_regions(&self.pointer, size, regions);
+    fn describe_input_regions(&self, _size: Size, regions: &mut InputRegionSink) {
+        if self.pointer.claims_presses() {
+            regions.claim_presses();
+        }
     }
 
     /// The rule of [`RenderListener`], on this object's own child.
@@ -280,32 +277,14 @@ impl RenderBox for RenderInteractive {
         hit_target
     }
 
-    fn pointer_target(&self) -> Option<PointerTarget> {
-        RenderBox::pointer_target(&self.pointer)
-    }
-
-    fn scroll_target(&self) -> Option<ScrollTarget> {
-        RenderBox::scroll_target(&self.pointer)
-    }
-
-    fn pan_zoom_target(&self) -> Option<PanZoomTarget> {
-        RenderBox::pan_zoom_target(&self.pointer)
-    }
-
-    fn smart_zoom_target(&self) -> Option<SmartZoomTarget> {
-        RenderBox::smart_zoom_target(&self.pointer)
-    }
-
-    fn mouse_cursor(&self) -> CursorRequest {
-        self.mouse
-            .as_ref()
-            .map_or(CursorRequest::Defer, RenderBox::mouse_cursor)
-    }
-
-    fn mouse_tracker_annotation(&self, id: RenderId) -> Option<MouseTrackerAnnotation> {
-        self.mouse
-            .as_ref()
-            .and_then(|mouse| RenderBox::mouse_tracker_annotation(mouse, id))
+    fn targets(&self) -> Targets {
+        let targets = self.pointer.targets().clone();
+        match &self.mouse {
+            Some(mouse) => targets
+                .with_mouse(mouse.target().cloned())
+                .with_cursor(mouse.cursor().clone()),
+            None => targets,
+        }
     }
 
     fn describe_semantics_configuration(&self, config: &mut SemanticsConfiguration) {

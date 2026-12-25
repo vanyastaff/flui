@@ -3,6 +3,7 @@
 use flui_foundation::Arity;
 use flui_foundation::geometry::Size;
 
+use crate::layout::Targets;
 use crate::{
     constraints::{SliverConstraints, SliverGeometry},
     context::{SliverHitTestContext, SliverLayoutContext},
@@ -190,15 +191,9 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
     // for T` forwards every call from the `RenderObject<P>` surface to these
     // RenderSliver methods — concrete types override here.
 
-    /// Opaque payload this sliver attaches to any hit that lands on it — see
-    /// [`RenderObject::metadata`].
-    ///
-    /// Present so the hook is honoured on both protocols. The pipeline's sliver
-    /// hit walk reads it exactly as the box walk does; without this forward it
-    /// would read the `RenderObject` default and no sliver could ever attach a
-    /// payload, which is a quieter failure than not offering the hook at all.
-    fn metadata(&self) -> Option<flui_interaction::pointer::HitMetadata> {
-        None
+    /// What this sliver's entry of a hit path carries. See [`RenderObject::targets`].
+    fn targets(&self) -> Targets {
+        Targets::NONE
     }
 
     /// Whether this render object should suppress all child painting. Whatever
@@ -444,8 +439,8 @@ where
     // Effect-layer and lifecycle forwards — same pattern as the BoxProtocol
     // blanket: call into the RenderSliver method so overrides are visible
     // through `&dyn RenderObject<SliverProtocol>`.
-    fn metadata(&self) -> Option<flui_interaction::pointer::HitMetadata> {
-        <T as RenderSliver>::metadata(self)
+    fn targets(&self) -> Targets {
+        <T as RenderSliver>::targets(self)
     }
 
     fn skip_paint(&self) -> bool {
