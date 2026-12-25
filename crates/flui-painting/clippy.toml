@@ -36,16 +36,15 @@ disallowed-methods = [
     # ARCHITECTURE.md). This helper keeps each global the compositor announces in a list
     # that only grows with them.
     { path = "wayland_client::globals::registry_queue_init", reason = "it keeps every global the compositor announces: read the registry through a `Dispatch<WlRegistry, ()>` that binds a global as it is announced and keeps none" },
-    # No lock poisons (ADR-0408): state two threads share is a `flui_foundation::sync::CrossThreadMutex`
-    # (ADR-0418), and a crate not yet moved to it locks with `parking_lot`.
-    # Listing the calls that take a std guard refuses a std lock in production code; test code is
-    # exempt at its crate root (ADR-0303 §5), where a reader holds the rule.
+    # The calls that take a guard of a std lock, beside the types in `disallowed-types` below: a
+    # lock reached through a dependency's field, or in a file whose tables carry a
+    # `disallowed_types` exception, never has its type written where that lint looks (ADR-0418 §4).
     { path = "std::sync::Mutex::lock", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
     { path = "std::sync::Mutex::try_lock", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
-    { path = "std::sync::RwLock::read", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
-    { path = "std::sync::RwLock::write", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
-    { path = "std::sync::RwLock::try_read", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
-    { path = "std::sync::RwLock::try_write", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
+    { path = "std::sync::RwLock::read", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
+    { path = "std::sync::RwLock::write", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
+    { path = "std::sync::RwLock::try_read", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
+    { path = "std::sync::RwLock::try_write", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
     { path = "std::sync::Condvar::wait", reason = "ADR-0418: wait with flui_foundation::sync::CrossThreadCondvar on a CrossThreadMutexGuard" },
     # flui-engine tallies the GPU work of each frame (`frame::encoder::GpuWork`): a render pass
     # begins and a texture copy is encoded through `FrameEncoder`, so neither escapes the count.
@@ -63,10 +62,9 @@ disallowed-types = [
     # No FLUI lock on the text path (ADR-0416 §3): each UI runtime shapes through its own
     # `TextContext` behind `&mut`.
     { path = "flui_foundation::sync::CrossThreadMutex", reason = "the text path takes no FLUI lock (ADR-0416 §3)" },
-    { path = "parking_lot::Mutex", reason = "the text path takes no FLUI lock (ADR-0416 §3)" },
-    { path = "parking_lot::RwLock", reason = "the text path takes no FLUI lock (ADR-0416 §3)" },
     { path = "std::sync::Mutex", reason = "the text path takes no FLUI lock (ADR-0416 §3)" },
     { path = "std::sync::RwLock", reason = "the text path takes no FLUI lock (ADR-0416 §3)" },
+    { path = "std::sync::Condvar", reason = "the text path takes no FLUI lock (ADR-0416 §3)" },
     { path = "std::collections::HashMap", reason = "hash ids with rustc_hash::FxHashMap; per-frame sets over tree ids are flui_foundation::SlotSet" },
     { path = "std::collections::HashSet", reason = "hash ids with rustc_hash::FxHashSet; per-frame sets over tree ids are flui_foundation::SlotSet" },
 ]

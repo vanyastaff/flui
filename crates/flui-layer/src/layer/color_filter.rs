@@ -13,6 +13,7 @@ use flui_painting::paint::{ColorFilter, ColorMatrix};
 /// |---|---|
 /// | [`ColorFilter::Matrix`] | 5×4 matrix in un-premultiplied RGBA |
 /// | [`ColorFilter::Mode`] | Porter-Duff / W3C blend of a solid color |
+/// | [`ColorFilter::ModeThenMatrix`] | the blend, then the matrix over its result |
 /// | [`ColorFilter::LinearToSrgbGamma`] | linear → sRGB transfer per RGB channel |
 /// | [`ColorFilter::SrgbToLinearGamma`] | sRGB → linear transfer per RGB channel |
 ///

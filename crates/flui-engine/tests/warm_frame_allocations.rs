@@ -1497,10 +1497,9 @@ fn warm_debug_overlay_mark_collection_allocates_nothing() {
 /// creates zero GPU textures and zero bind groups, including when alternating
 /// between 20 and 3 segments across warm frames.
 ///
-/// Red-check: revert `GradientStopRamp` to the 16-slot `GradientStopPool`,
-/// revert dynamic-offset `clip_table` / `tess_clip` bindings, or recreate the
-/// external texture or its bind group on same-size uploads, and warm frames
-/// report non-zero `texture_creations` or `bind_group_creations`.
+/// Creating the gradient stop ramp, a clip binding, the external texture or its
+/// bind group anew in a warm frame raises `texture_creations` or
+/// `bind_group_creations` above zero and fails it.
 #[test]
 fn warm_frame_creates_no_textures_or_bind_groups() {
     let _guard = HEAP_LOCK.lock();
@@ -1614,7 +1613,7 @@ fn warm_frame_creates_no_textures_or_bind_groups() {
             painter.save();
             painter.clip_rrect(clip, Clip::AntiAlias);
             // Keep the active scissor inside the rounded clip's interior so
-            // `clip_table` and `tess_clip` carry the rounded clip across all 20
+            // the clip table carries the rounded clip across all 20
             // segments without triggering per-frame rasterised clip masks.
             painter.clip_rect(
                 Rect::from_xywh(x + 8.0, y + 8.0, 36.0, 164.0),

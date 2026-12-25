@@ -239,7 +239,7 @@ pub(crate) struct ResidentMeshDraw {
 const _: () = assert!(std::mem::size_of::<ResidentMeshDraw>() == 40);
 
 // Boxing `DrawSegment` inside `SealedSegment` and cold-path `FilterOp` keeps
-// `DrawItem` compact (<= 448 B instead of ~2.8 KB) while `FramePainter::recycled_segments`
+// `DrawItem` compact (<= 448 B instead of ~2.8 KB) while `SegmentPool`
 // reuses `Box<DrawSegment>` across frames with zero warm-frame allocations.
 const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 
@@ -1733,7 +1733,7 @@ pub(crate) enum DrawItem {
     /// The content segment is rendered to a full-viewport pooled offscreen at
     /// replay time, the pass chain is applied (ping-pong, ≤2 live textures),
     /// and the filtered result is composited at `output_support` via the existing
-    /// premultiplied offscreen composite seam (`flush_texture_batch_premultiplied`).
+    /// premultiplied offscreen composite seam (`flush_texture_batch_premultiplied_with_mode_and_clip`).
     ///
     /// Z-order is the insertion position in `draw_order`: every earlier item
     /// is on the target before the filter result is composited over it.

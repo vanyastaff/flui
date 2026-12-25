@@ -505,7 +505,7 @@ pub enum Error {
     /// Android window between `MainEvent::TerminateWindow` and the next
     /// `MainEvent::InitWindow`).
     ///
-    /// Apart from [`Error::SurfaceCreation`], because the first often passes
+    /// Apart from [`Error::SurfaceCreation`], because an unavailable target often passes
     /// (the window resumes) and a refusal of the driver usually does not, and
     /// wgpu does not say which it met: its `CreateSurfaceError` holds the
     /// `raw_window_handle::HandleError` in a private field, shows its text, and

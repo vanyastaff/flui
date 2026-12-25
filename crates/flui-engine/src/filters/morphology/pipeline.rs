@@ -32,14 +32,14 @@
 use super::generated::morphology;
 use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
 
-// ── Byte-identity gate ────────────────────────────────────────────────────────
+// ── Layout gate ───────────────────────────────────────────────────────────────
 //
-// These const assertions are the layout gate.  If wgsl_bindgen generates a
-// struct whose layout differs from the hand-written `MorphUniform`, this file
-// will fail to compile — the layout drift must be fixed, not suppressed.
+// The uniform bytes go to the GPU as the Rust struct lays them out, so the
+// generated `MorphUniforms` must place every field where `morphology.wgsl` reads
+// it: a generator or a type map that moves one fails these assertions.
 
-/// The generated `MorphUniforms` must be exactly 48 bytes — matching the WGSL
-/// `MorphUniforms` struct and the former hand-written `MorphUniform`.
+/// The generated `MorphUniforms` must be exactly 48 bytes: the size of the WGSL
+/// `MorphUniforms` struct.
 const _GENERATED_MORPH_UNIFORMS_SIZE_CHECK: () = {
     assert!(std::mem::size_of::<morphology::MorphUniforms>() == 48);
 };

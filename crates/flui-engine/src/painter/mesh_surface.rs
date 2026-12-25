@@ -12,7 +12,7 @@ use crate::record::command_ir::{DrawItem, DrawSegment};
 use crate::record::spatial::IsolatedSurface;
 
 /// The largest side, in texels, of an offscreen a surface records into, as a captured
-/// picture's is clamped (`scene3d::record`).
+/// picture's is clamped (`painter::scene3d`).
 const MAX_SURFACE_TEXELS: f64 = 4096.0;
 
 /// What a recording apart from the frame replaced, which closing it puts back.

@@ -41,21 +41,19 @@ use super::generated::gamma;
 use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
 use crate::record::command_ir::GammaDirection;
 
-// ── Byte-identity gate ────────────────────────────────────────────────────────
+// ── Layout gate ───────────────────────────────────────────────────────────────
 //
-// These const assertions are the layout gate.  If wgsl_bindgen
-// generates a struct whose layout differs from the hand-written `GammaUniform`,
-// this file will fail to compile — which is the correct signal to stop and report
-// BLOCKED rather than silently absorb a layout divergence.
+// The uniform bytes go to the GPU as the Rust struct lays them out, so the
+// generated `GammaUniforms` must place every field where `gamma.wgsl` reads
+// it: a generator or a type map that moves one fails these assertions.
 
-/// The generated `GammaUniforms` must be exactly 16 bytes — matching the WGSL
-/// `GammaUniforms` struct and the former hand-written `GammaUniform`.
+/// The generated `GammaUniforms` must be exactly 16 bytes: the size of the WGSL
+/// `GammaUniforms` struct.
 const _GENERATED_GAMMA_UNIFORMS_SIZE_CHECK: () = {
     assert!(mem::size_of::<gamma::GammaUniforms>() == 16);
 };
 
-/// The `direction` field must be at byte offset 0 — matching the WGSL layout
-/// and the hand-written struct.
+/// The `direction` field must be at byte offset 0.
 const _GENERATED_GAMMA_DIRECTION_OFFSET_CHECK: () = {
     assert!(mem::offset_of!(gamma::GammaUniforms, direction) == 0);
 };

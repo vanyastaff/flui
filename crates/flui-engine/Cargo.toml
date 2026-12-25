@@ -64,7 +64,7 @@ tracy = ["dep:tracy-client"]
 
 # Debug groups around a frame's passes in a release build, for a capture in
 # RenderDoc, PIX or Xcode; a build with debug assertions has them without it.
-# Off, a release build encodes none (`frame::debug_group`).
+# Off, a release build encodes none (`device::debug_group`).
 debug-groups = []
 
 [dependencies]

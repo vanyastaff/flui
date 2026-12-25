@@ -1,38 +1,14 @@
-//! The GPU resources a painter owns: the vertex/index buffer pool, the image
-//! texture cache, the layer texture pool, the registry of external textures,
-//! the glyph atlas and the uniform pool.
+//! What a painter keeps on the device, and the book that counts it.
 //!
-//! [`GpuResources`] is the single owner of the four per-painter resource
-//! managers behind [`crate::painter::FramePainter`]:
+//! [`GpuResources`] owns the pools and caches behind [`crate::painter::FramePainter`]: the image
+//! cache, the pool of offscreen textures, the four-sample attachments, the vertex, index and uniform
+//! buffers, the external textures of the slot being drawn, and the [`memory::MemoryLedger`] each of
+//! them charges (ADR-0461). The glyph atlas, the path cache and the replay's caches are of the same
+//! kind and belong to the modules that fill them.
 //!
-//! | Resource                     | Sub-field                               |
-//! |------------------------------|-----------------------------------------|
-//! | vertex/index buffer pool     | `GpuResources::buffer_pool`             |
-//! | image texture cache          | `GpuResources::texture_cache`           |
-//! | layer texture pool           | `GpuResources::layer_texture_pool`      |
-//! | external textures            | `GpuResources::external_texture_registry` |
-//!
-//! **Ownership note:** `layer_texture_pool` is owned here so that the
-//! offscreen-effect passes can *borrow* it from `GpuResources` without
-//! requiring a separate field on the painter. Those borrowers are the passes
-//! that render into an intermediate texture — `advanced_blend`, `blur`,
-//! `color_matrix`, `gamma`, and `mode` — each reaching it through
-//! [`GpuResources::layer_texture_pool_mut`].
-//!
-//! **Lifecycle:** a `PooledTexture` goes back to its pool as it drops, `BufferPool`
-//! resets its per-bucket allocation cursors on `BufferPool::reset()`, and every pool and cache
-//! here is a holder of [`memory::MemoryLedger`], whose one order the painter's memory pass runs
-//! over [`GpuResources::memory_holders`] (ADR-0461).
-//!
-//! ## Borrow-split safety
-//!
-//! All four sub-fields are distinct struct fields. No method on this struct
-//! takes `&mut` references to two sub-fields simultaneously; callers reach each
-//! pool via its independent accessor. The one call site that accesses both
-//! `texture_cache` and `buffer_pool` in sequence (`flush_segment_cached_images`
-//! in `painter`) borrows them sequentially — `texture_cache.get()` returns a
-//! cloned view before `flush_texture_batch` (which uses `buffer_pool`) is
-//! called — so no `&mut` aliasing issue arises at the call site.
+//! A pool is reached through an accessor of its own; a caller that needs two at once asks for the pair
+//! ([`GpuResources::texture_cache_and_memory_mut`], [`GpuResources::layer_pool_and_phases_mut`]). At
+//! the end of a turn the painter's memory pass runs over [`GpuResources::memory_holders`].
 
 mod atlas;
 pub(crate) mod buffer_pool;
@@ -61,9 +37,6 @@ use crate::{
 };
 
 /// Single owner of the GPU resource pools and caches used by [`crate::painter::FramePainter`].
-///
-/// Provides `pub(crate)` accessors for each sub-pool so call sites reach them
-/// without coupling to the other pools.
 pub(crate) struct GpuResources {
     domain: Arc<crate::device::domain::DeviceDomain>,
     /// The book every holder of the painter charges what it keeps to
@@ -85,11 +58,8 @@ pub(crate) struct GpuResources {
     /// holder of `memory`.
     texture_cache: TextureCache,
 
-    /// Pool of offscreen textures used for opacity-layer compositing.
-    ///
-    /// Owned here so `LayerCompositor` can borrow it via
-    /// `layer_texture_pool_mut`. Each acquire returns a `PooledTexture` handle
-    /// that goes back as it drops.
+    /// The offscreen textures of layers, filters, blends and masks. A `PooledTexture`
+    /// goes back to it as the handle drops.
     layer_texture_pool: TexturePool,
 
     /// The four-sample attachments of the passes that draw tessellated
@@ -142,12 +112,8 @@ impl GpuResources {
         Self::with_source(domain, source)
     }
 
-    /// Construct all four resource managers; the image cache finds the
+    /// The resources of a painter over `domain`; the image cache finds the
     /// pipelines that draw mip levels through `source`.
-    ///
-    /// `layer_texture_pool` is built **last** because it consumes `device` by
-    /// value (`TexturePool::with_capacity(device, …)`); the other three clone
-    /// the `Arc` first.
     pub(crate) fn with_source(
         domain: Arc<crate::device::domain::DeviceDomain>,
         source: crate::device::pipeline_device::PipelineSource,
@@ -450,10 +416,7 @@ impl GpuResources {
     // TexturePool accessor
     // -------------------------------------------------------------------------
 
-    /// Exclusive reference to the offscreen layer texture pool.
-    ///
-    /// `LayerCompositor` borrows this from `GpuResources` to
-    /// acquire and return offscreen compositing textures.
+    /// The pool of offscreen textures, to take one from it.
     pub(crate) fn layer_texture_pool_mut(&mut self) -> &mut TexturePool {
         &mut self.layer_texture_pool
     }

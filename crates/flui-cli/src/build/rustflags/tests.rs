@@ -3,7 +3,7 @@ use std::str::FromStr as _;
 
 use cargo_platform::Cfg;
 
-use super::{CargoRustflags, RustflagsSource, release_rustflags};
+use super::{CargoRustflags, RustflagsSource, release_rustflags, rustflags_source};
 
 const TRIPLE: &str = "x86_64-unknown-linux-gnu";
 
@@ -278,4 +278,23 @@ fn a_release_build_trims_paths_and_leaves_the_authors_flags() {
             env: Vec::new(),
         }
     );
+}
+
+/// A release build that adds flags of its own (`--pgo`) trims the paths beside
+/// them. The flags travel by whichever source this process's environment names,
+/// so the case holds with and without `RUSTFLAGS` set.
+#[test]
+fn a_release_build_with_flags_of_its_own_still_trims_paths() {
+    let dir = Path::new(".");
+    let joined = rustflags_source(dir, TRIPLE)
+        .expect("a source")
+        .joined(&added());
+    let given = release_rustflags(dir, TRIPLE, &added()).expect("a source");
+    let trim = ["--config", "profile.release.trim-paths=\"object\""];
+    assert_eq!(given.env, joined.env);
+    assert_eq!(
+        given.args,
+        [joined.args.as_slice(), &trim.map(str::to_owned)].concat()
+    );
+    assert_ne!(joined, CargoRustflags::default());
 }
