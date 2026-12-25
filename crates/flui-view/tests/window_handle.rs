@@ -7,8 +7,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::geometry::Size;
+use flui_foundation::geometry::{Rect, Size};
 use flui_objects::RenderSizedBox;
+use flui_platform::popup::{
+    PlacementSide, PopupCommand, PopupDismissal, PopupEvent, PopupGeneration, PopupPage,
+    PopupPlacement,
+};
 use flui_platform::{
     AdmissionError, AppTitleBar, ControlsOffset, HostNotice, IconImage, SubmitError,
     SystemControls, WindowCapabilities, WindowCommand, WindowControl, WindowFrame, WindowGeometry,
@@ -20,7 +24,9 @@ use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::__runtime::{LifecycleSource, WindowSource};
 use flui_view::RebuildReason;
 use flui_view::prelude::*;
-use flui_view::{WindowClosed, WindowHandle};
+use flui_view::{ShowPopupError, WindowClosed, WindowHandle, WindowPopup};
+
+type Answer = Box<dyn Fn(&WindowCommand)>;
 
 /// A control that records the commands it was handed.
 #[derive(Clone)]
@@ -29,6 +35,8 @@ struct StubControl {
     closes: Rc<Cell<usize>>,
     /// What the window honours, published once when the control was made.
     capabilities: WindowCapabilities,
+    /// Run inside each command it takes, as a window system that answers at once.
+    answers: Rc<RefCell<Option<Answer>>>,
 }
 
 impl Default for StubControl {
@@ -39,6 +47,7 @@ impl Default for StubControl {
             capabilities: WindowCapabilities::ALL
                 .publish()
                 .expect("the process has publications left"),
+            answers: Rc::default(),
         }
     }
 }
@@ -56,6 +65,9 @@ impl WindowControl for StubControl {
     fn submit(&self, command: WindowCommand) -> Result<(), SubmitError> {
         let admitted = command.admit(&self.state().capabilities)?;
         self.submitted.borrow_mut().push(admitted.command().clone());
+        if let Some(answer) = &*self.answers.borrow() {
+            answer(admitted.command());
+        }
         Ok(())
     }
     fn request_close(&self, _asker: flui_platform::CloseAsker) {
@@ -647,4 +659,246 @@ fn a_window_that_keeps_no_screen_on_refuses_the_hold() {
         assert!(refused.unsupported().is_some(), "{refused}");
     }
     assert_eq!(*submitted.borrow(), []);
+}
+
+/// A page of 120 by 80 under an anchor.
+fn page() -> PopupPage {
+    PopupPage::new(
+        flui_platform::WindowExtent::try_new(Size::new(120.0, 80.0)).expect("an extent"),
+        Rect::from_ltrb(10.0, 10.0, 60.0, 30.0),
+        PopupPlacement::new(PlacementSide::Below),
+    )
+}
+
+fn placed(generation: PopupGeneration) -> PopupEvent {
+    PopupEvent::Placed {
+        generation,
+        rect: Rect::from_ltrb(10.0, 30.0, 130.0, 110.0),
+        side: PlacementSide::Below,
+    }
+}
+
+/// What a popup of `handle` hears, and the popup.
+fn listened(handle: &WindowHandle) -> (WindowPopup, Rc<RefCell<Vec<PopupEvent>>>) {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&heard);
+    let popup = handle
+        .open_popup(move |event| log.borrow_mut().push(event))
+        .expect("the window shows popups");
+    (popup, heard)
+}
+
+/// The id and generation of every popup shown, and the id of every one closed.
+fn popup_commands(
+    submitted: &RefCell<Vec<WindowCommand>>,
+) -> Vec<(flui_foundation::PopupId, Option<PopupGeneration>)> {
+    submitted
+        .borrow()
+        .iter()
+        .map(|command| match command {
+            WindowCommand::Popup(PopupCommand::Show(show)) => (show.id, Some(show.generation)),
+            WindowCommand::Popup(PopupCommand::Close(id)) => (*id, None),
+            other => panic!("no command of a popup: {other:?}"),
+        })
+        .collect()
+}
+
+/// Red-check: send the generation `show` carries, or drop the close.
+#[test]
+fn a_popup_is_shown_under_its_own_id_until_it_is_dropped() {
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (_source, handle) = mount(Some(control));
+    let handle = handle.expect("window");
+    let (first, _) = listened(&handle);
+    let (second, _) = listened(&handle);
+    let (never, _) = listened(&handle);
+    assert_ne!(first.id(), second.id());
+    assert_eq!(popup_commands(&submitted), [], "opened, and not shown yet");
+
+    first.show(page()).expect("shown");
+    second.show(page()).expect("shown");
+    first.show(page()).expect("moved");
+    let (one, two) = (first.id(), second.id());
+    drop(never);
+    drop(first);
+    let newest = PopupGeneration::FIRST;
+    assert_eq!(
+        popup_commands(&submitted),
+        [
+            (one, Some(newest)),
+            (two, Some(newest)),
+            (one, Some(newest.next())),
+            (one, None),
+        ],
+        "a popup never shown is not closed"
+    );
+}
+
+/// Red-check: hear a placement of any generation, or of any popup.
+#[test]
+fn a_placed_answer_of_an_older_generation_is_dropped() {
+    let (source, handle) = mount(Some(StubControl::default()));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    let (popup, heard) = listened(&handle);
+    let (other, unheard) = listened(&handle);
+    let first = PopupGeneration::FIRST;
+    source.popup(popup.id(), placed(first));
+    assert_eq!(*heard.borrow(), [], "nothing was asked");
+    popup.show(page()).expect("shown");
+    other.show(page()).expect("shown");
+    popup.show(page()).expect("moved");
+    source.popup(popup.id(), placed(first));
+    assert_eq!(*heard.borrow(), [], "the first request's");
+    source.popup(popup.id(), placed(first.next()));
+    assert_eq!(*heard.borrow(), [placed(first.next())]);
+    assert_eq!(*unheard.borrow(), []);
+    let id = popup.id();
+    drop(popup);
+    source.popup(id, placed(first.next()));
+    assert_eq!(heard.borrow().len(), 1, "nobody holds it any more");
+}
+
+/// The close follows a request the window may not have carried out yet, which
+/// would open the popup again.
+///
+/// Red-check: leave the stage as it was on a dismissal, or send no close.
+#[test]
+fn a_dismissed_popup_is_told_once_and_stays_closed() {
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    let (popup, heard) = listened(&handle);
+    popup.show(page()).expect("shown");
+    let gone = PopupEvent::Dismissed(PopupDismissal::PressOutside);
+    source.popup(popup.id(), gone);
+    source.popup(popup.id(), gone);
+    assert_eq!(*heard.borrow(), [gone]);
+    assert_eq!(popup.show(page()), Err(ShowPopupError::Dismissed));
+    let id = popup.id();
+    drop(popup);
+    assert_eq!(
+        popup_commands(&submitted),
+        [(id, Some(PopupGeneration::FIRST)), (id, None)]
+    );
+}
+
+/// Red-check: leave the generation of the refused request as the last one.
+#[test]
+fn a_refused_request_leaves_the_popup_as_it_was_asked_for_last() {
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    let nowhere = || page().at(flui_foundation::geometry::Point::new(f64::NAN, 0.0));
+    let refused = |answer| matches!(answer, Err(ShowPopupError::Submit(_)));
+
+    let (never, _) = listened(&handle);
+    assert!(refused(never.show(nowhere())));
+    drop(never);
+    assert_eq!(popup_commands(&submitted), [], "it was never asked for");
+
+    let (popup, heard) = listened(&handle);
+    popup.show(page()).expect("shown");
+    assert!(refused(popup.show(nowhere())));
+    source.popup(popup.id(), placed(PopupGeneration::FIRST));
+    assert_eq!(*heard.borrow(), [placed(PopupGeneration::FIRST)]);
+}
+
+/// Red-check: note the request after the window took it.
+#[test]
+fn a_window_may_answer_inside_the_request() {
+    let control = StubControl::default();
+    let answers = Rc::clone(&control.answers);
+    let (source, handle) = mount(Some(control));
+    let source = Rc::new(source.expect("source"));
+    let window = Rc::downgrade(&source);
+    *answers.borrow_mut() = Some(Box::new(move |command| {
+        if let WindowCommand::Popup(PopupCommand::Show(show)) = command {
+            let window = window.upgrade().expect("the window is open");
+            window.popup(show.id, placed(show.generation));
+        }
+    }));
+    let (popup, heard) = listened(&handle.expect("window"));
+    popup.show(page()).expect("shown");
+    popup.show(page()).expect("moved");
+    let first = PopupGeneration::FIRST;
+    assert_eq!(*heard.borrow(), [placed(first), placed(first.next())]);
+}
+
+/// An owner that what hears of its popup holds, and which holds the popup, is
+/// let go of as the window closes or goes.
+///
+/// Red-check: keep `heard` past the close.
+#[test]
+fn a_closed_window_lets_go_of_what_hears_of_its_popups() {
+    for drops_the_source in [false, true] {
+        let (source, handle) = mount(Some(StubControl::default()));
+        let (source, handle) = (source.expect("source"), handle.expect("window"));
+        let owner = Rc::new(RefCell::new(None::<WindowPopup>));
+        let holds = Rc::clone(&owner);
+        let popup = handle
+            .open_popup(move |_| drop(holds.take()))
+            .expect("the window shows popups");
+        popup.show(page()).expect("shown");
+        *owner.borrow_mut() = Some(popup);
+        if drops_the_source {
+            drop(source);
+        } else {
+            source.close();
+        }
+        assert_eq!(Rc::strong_count(&owner), 1, "{drops_the_source}");
+    }
+}
+
+/// An owner lets go of its popup as it hears of it, as a route that pops does.
+#[test]
+fn a_popup_may_be_dropped_by_what_hears_of_it() {
+    let (source, handle) = mount(Some(StubControl::default()));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    let held = Rc::new(RefCell::new(None::<WindowPopup>));
+    let owner = Rc::clone(&held);
+    let popup = handle
+        .open_popup(move |_| drop(owner.take()))
+        .expect("the window shows popups");
+    popup.show(page()).expect("shown");
+    let id = popup.id();
+    *held.borrow_mut() = Some(popup);
+    source.popup(id, PopupEvent::Dismissed(PopupDismissal::System));
+    assert!(held.borrow().is_none());
+}
+
+#[test]
+fn a_window_without_popups_or_closed_opens_none() {
+    let mut without = WindowCapabilities::ALL.into_parts();
+    without.popups = flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM;
+    let (_source, handle) = mount(Some(StubControl {
+        capabilities: without.into_capabilities().publish().expect("published"),
+        ..StubControl::default()
+    }));
+    let refused = handle.expect("window").open_popup(|_| {}).map(drop);
+    assert!(refused.is_err_and(|error| error.unsupported().is_some()));
+
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control));
+    let handle = handle.expect("window");
+    let (popup, _) = listened(&handle);
+    popup.show(page()).expect("shown");
+    source.expect("source").close();
+    assert_eq!(
+        popup.show(page()),
+        Err(ShowPopupError::Submit(SubmitError::Closed))
+    );
+    assert_eq!(
+        handle.open_popup(|_| {}).map(drop),
+        Err(SubmitError::Closed)
+    );
+    drop(popup);
+    assert_eq!(
+        submitted.borrow().len(),
+        1,
+        "a closed window is asked nothing"
+    );
 }

@@ -50,8 +50,7 @@ pub enum PopupCommand {
     Close(PopupId),
 }
 
-/// Where a popup is to be shown and how large, in the logical pixels of its
-/// window's content.
+/// One request to show a popup.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct PopupShow {
@@ -61,6 +60,34 @@ pub struct PopupShow {
     /// they are sent and ignores one no newer than the one the popup shows;
     /// after the popup is taken away, the next request opens it again.
     pub generation: PopupGeneration,
+    /// What to show, and where.
+    pub page: PopupPage,
+}
+
+impl PopupShow {
+    /// The first request of popup `id`.
+    #[must_use]
+    pub const fn new(id: PopupId, page: PopupPage) -> Self {
+        Self {
+            id,
+            generation: PopupGeneration::FIRST,
+            page,
+        }
+    }
+
+    /// As request `generation` of the popup.
+    #[must_use]
+    pub const fn generation(mut self, generation: PopupGeneration) -> Self {
+        self.generation = generation;
+        self
+    }
+}
+
+/// Where a popup is to be shown and how large, in the logical pixels of its
+/// window's content.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct PopupPage {
     /// The page's size, without the shadow around it.
     pub size: WindowExtent,
     /// The page's top-left corner, where the frame placed it
@@ -75,32 +102,18 @@ pub struct PopupShow {
     pub direction: TextDirection,
 }
 
-impl PopupShow {
-    /// The first request of popup `id`: a page of `size` beside `anchor` by
-    /// `placement`, in left-to-right text, at a place the compositor chooses.
+impl PopupPage {
+    /// A page of `size` beside `anchor` by `placement`, in left-to-right text,
+    /// at a place the compositor chooses.
     #[must_use]
-    pub const fn new(
-        id: PopupId,
-        size: WindowExtent,
-        anchor: Rect,
-        placement: PopupPlacement,
-    ) -> Self {
+    pub const fn new(size: WindowExtent, anchor: Rect, placement: PopupPlacement) -> Self {
         Self {
-            id,
-            generation: PopupGeneration::FIRST,
             size,
             at: None,
             anchor,
             placement,
             direction: TextDirection::Ltr,
         }
-    }
-
-    /// As request `generation` of the popup.
-    #[must_use]
-    pub const fn generation(mut self, generation: PopupGeneration) -> Self {
-        self.generation = generation;
-        self
     }
 
     /// With the page's top-left corner at `at`.

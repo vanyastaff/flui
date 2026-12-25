@@ -30,11 +30,13 @@
 //! Each route is called with no borrow of the routes held, so it may set
 //! another route, close the window or open one.
 
+use flui_foundation::PopupId;
 use flui_foundation::panic::catch;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
+use flui_platform::popup::PopupEvent;
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, PlatformWindow,
     SurfaceChange, WindowHandler, WindowId,
@@ -137,6 +139,11 @@ struct Held {
     surface: Option<SurfaceChange>,
     /// System Back requests that arrived before the route was set.
     backs: usize,
+    /// Reports of popups the route was not there for, in order: one the host
+    /// makes from inside the route, and none before the route is first set,
+    /// since a popup is shown by what the presentation mounts. What bounds them
+    /// is how long the route is out: the one call it is running.
+    popups: VecDeque<(PopupId, PopupEvent)>,
 }
 
 /// The runner's handler of one window: what each obligation does, pointed at
@@ -156,6 +163,7 @@ pub(crate) struct WindowRoutes {
     close_pending: Cell<bool>,
     surface_changed: Slot<SurfaceChange, ()>,
     back_requested: Slot<(), ()>,
+    popup: Slot<(PopupId, PopupEvent), ()>,
     held: RefCell<Held>,
 }
 
@@ -312,6 +320,23 @@ impl WindowRoutes {
             let _ = self.back_requested.call(());
         }
     }
+
+    /// Route what the window system makes of the window's popups.
+    pub(crate) fn route_popup(&self, mut route: impl FnMut(PopupId, PopupEvent) + 'static) {
+        self.popup
+            .set(Box::new(move |(id, event)| route(id, event)));
+        self.deliver_held_popups();
+    }
+
+    /// Hand the held reports to the popup route, in order, as
+    /// [`Self::deliver_held_inputs`] does input.
+    fn deliver_held_popups(&self) {
+        while self.popup.is_set() {
+            let next = self.held.borrow_mut().popups.pop_front();
+            let Some(report) = next else { break };
+            let _ = self.popup.call(report);
+        }
+    }
 }
 
 // Every method's whole body runs under one catch (ADR-0258 §4): a panic,
@@ -403,9 +428,12 @@ impl WindowHandler for WindowRoutes {
         });
     }
 
-    // Nothing in the framework shows a popup on a surface of its own yet
-    // (docs/gaps.md, ADR-0536), so a window has none to report.
-    fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
+    fn popup(&self, id: PopupId, event: PopupEvent) {
+        contained((), "window popup", || {
+            self.held.borrow_mut().popups.push_back((id, event));
+            self.deliver_held_popups();
+        });
+    }
 
     fn back_requested(&self) {
         contained((), "window back request", || {
@@ -496,6 +524,7 @@ pub(crate) struct Jammed<'a> {
     _closed: std::cell::RefMut<'a, Option<Box<dyn FnOnce()>>>,
     _surface_changed: std::cell::RefMut<'a, Option<Route<SurfaceChange, ()>>>,
     _back_requested: std::cell::RefMut<'a, Option<Route<(), ()>>>,
+    _popup: std::cell::RefMut<'a, Option<Route<(PopupId, PopupEvent), ()>>>,
     _held: std::cell::RefMut<'a, Held>,
 }
 
@@ -511,6 +540,7 @@ impl WindowRoutes {
             _closed: self.closed.borrow_mut(),
             _surface_changed: self.surface_changed.0.borrow_mut(),
             _back_requested: self.back_requested.0.borrow_mut(),
+            _popup: self.popup.0.borrow_mut(),
             _held: self.held.borrow_mut(),
         }
     }
