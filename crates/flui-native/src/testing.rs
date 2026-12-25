@@ -96,5 +96,3 @@ pub mod portal;
 pub mod wayland_compositor;
 #[cfg(all(x11_host, any(test, feature = "testing")))]
 pub mod x11;
-#[cfg(all(target_os = "linux", any(test, feature = "testing")))]
-pub mod xvfb;

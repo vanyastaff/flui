@@ -909,7 +909,7 @@ impl Drop for Weston {
     }
 }
 
-/// An Xvfb on a display number no other server holds.
+/// An Xvfb of the case's own ([`flui_platform::testing::xvfb`]), ended as it drops.
 struct Xvfb {
     server: Child,
     display: String,
@@ -920,33 +920,11 @@ impl Xvfb {
         if !available("Xvfb") {
             return None;
         }
-        let first = 100 + std::process::id() % 800;
-        for number in (first..first + 200).map(|number| 100 + number % 900) {
-            let socket = PathBuf::from(format!("/tmp/.X11-unix/X{number}"));
-            if socket.exists() {
-                continue;
-            }
-            let display = format!(":{number}");
-            let mut server = Command::new("Xvfb")
-                .args([&display, "-screen", "0", "1024x768x24", "-nolisten", "tcp"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("Xvfb starts");
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                if server.try_wait().expect("Xvfb's status").is_some() {
-                    // Another server took the number first.
-                    break;
-                }
-                if socket.exists() {
-                    return Some(Self { server, display });
-                }
-                assert!(Instant::now() < deadline, "timed out waiting for Xvfb");
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-        panic!("no free X display number");
+        let (server, display) = flui_platform::testing::xvfb::start(|command| {
+            command.args(["-screen", "0", "1024x768x24"]);
+        })
+        .expect("Xvfb starts");
+        Some(Self { server, display })
     }
 }
 

@@ -52,6 +52,9 @@ mod storage;
 
 pub use storage::{CommitBarrier, CopyHold, MemoryStorage, ReadHold, RunId, WriteHold};
 
+#[cfg(target_os = "linux")]
+pub mod xvfb;
+
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
