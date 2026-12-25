@@ -4058,14 +4058,14 @@ fn a_rebuilt_device_forgets_the_glyphs_the_old_one_left_out() {
 /// A backend whose read of the glyphs left out panics keeps the frame it presented: the frame
 /// settles, the slot holds the panic for its owner, and no frame is asked for.
 ///
-/// Red-check: read `owes_glyphs` outside the containment of `draw::draw`, and the panic leaves
+/// Red-check: read `owes_redraw` outside the containment of `draw::draw`, and the panic leaves
 /// the frame unsettled.
 #[test]
 fn a_panicking_read_of_the_glyphs_left_out_leaves_the_presented_frame_settled() {
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     let slot = at.slot;
-    rig.backend.panic_in_next_owes_glyphs();
+    rig.backend.panic_in_next_owes_redraw();
     let snapshot = snapshot(at, 1, DamageRegion::Unchanged, scene());
     let _receipt = (rig.sender)
         .send(RasterCommand::Frame { slot, snapshot })

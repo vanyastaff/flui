@@ -13,4 +13,4 @@ pub(crate) mod protocol;
 pub(crate) mod region_cost;
 pub(crate) mod retained_target;
 
-pub use outcome::PresentOutcome;
+pub use outcome::{PresentOutcome, RedrawOwed};

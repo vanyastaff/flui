@@ -324,7 +324,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         }
         // The draw's own failure is held first, a later backend call's after it.
         let mut ticked = Self::settle_tick(slot, tracked, drawn, at, rendered, first);
-        ticked.told |= after.is_some() || caught.is_held();
+        ticked.told |= after.is_some() || caught.is_held() || slot.inbox.lock().left_out.is_some();
         if let Some(payload) = after {
             hold(&slot.inbox, SlotFailure::Panicked(payload), first);
         }
@@ -344,7 +344,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let ended = match drawn {
             Drawn::Shown {
                 outcome,
-                owes_glyphs,
+                owes_redraw,
                 ..
             } => {
                 let presented = outcome == PresentOutcome::Presented;
@@ -356,9 +356,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     let mut state = slot.inbox.lock();
                     state.count_ticks(1, passed_over);
                     // The next tick draws the scene again; the last one asks the owner.
-                    slot.left_out.presented(
+                    slot.asked_to_redraw.presented(
                         tracked.frame.scene.version().id(),
-                        owes_glyphs && rests,
+                        owes_redraw.filter(|_| rests),
                         &mut state.redraw_owed,
                     );
                 }

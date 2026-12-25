@@ -172,6 +172,9 @@ pub(crate) struct Tessellator {
     /// per filled, stroked or dashed path.
     #[cfg(test)]
     lyon_calls: u64,
+    /// Whether the next call into a lyon tessellator panics.
+    #[cfg(test)]
+    panics_in_next_call: bool,
 }
 
 impl Default for Tessellator {
@@ -186,6 +189,8 @@ impl Default for Tessellator {
             max_scale: 1.0,
             #[cfg(test)]
             lyon_calls: 0,
+            #[cfg(test)]
+            panics_in_next_call: false,
         }
     }
 }
@@ -195,6 +200,29 @@ impl Tessellator {
     #[cfg(test)]
     pub(crate) const fn lyon_calls(&self) -> u64 {
         self.lyon_calls
+    }
+
+    /// The next call into a lyon tessellator panics, as lyon has on some paths.
+    #[cfg(test)]
+    pub(crate) const fn panic_in_next_call(&mut self) {
+        self.panics_in_next_call = true;
+    }
+
+    #[cfg(test)]
+    fn enter_lyon(&mut self) {
+        self.lyon_calls += 1;
+        assert!(
+            !std::mem::take(&mut self.panics_in_next_call),
+            "injected panic in lyon"
+        );
+    }
+
+    /// Lets go of what a panic may have left half written. What waits to be reported stays.
+    pub(crate) fn renew(&mut self) {
+        *self = Self {
+            dashed_strokes_drawn_solid: self.dashed_strokes_drawn_solid,
+            ..Self::default()
+        };
     }
 
     /// Create a new tessellator
@@ -415,7 +443,7 @@ impl Tessellator {
 
         #[cfg(test)]
         {
-            self.lyon_calls += 1;
+            self.enter_lyon();
         }
         self.fill_tessellator
             .tessellate(
@@ -488,7 +516,7 @@ impl Tessellator {
 
         #[cfg(test)]
         {
-            self.lyon_calls += 1;
+            self.enter_lyon();
         }
         self.stroke_tessellator
             .tessellate(
@@ -579,7 +607,7 @@ impl Tessellator {
         self.geometry.indices.clear();
         #[cfg(test)]
         {
-            self.lyon_calls += 1;
+            self.enter_lyon();
         }
         // Every dash is a subpath of one event stream: one call strokes them.
         self.stroke_tessellator

@@ -1088,11 +1088,12 @@ fn a_withheld_frame_retried_over_a_reset_painter_paints_a_new_version() {
                     SubmitVerdict::Refused,
                     "the sibling's render panics"
                 );
-                let panic = slot
+                let [panic, left_out] = slot
                     .host
-                    .try_with(|host| host.take_frame_panic(sibling))
-                    .flatten()
-                    .expect("the sibling holds its frame's panic");
+                    .try_with(|host| host.take_frame_panics(sibling))
+                    .expect("the host is idle");
+                assert!(left_out.is_none(), "the backend left nothing out");
+                let panic = panic.expect("the sibling holds its frame's panic");
                 flui_foundation::panic::discard_payload(panic);
             }
         }
