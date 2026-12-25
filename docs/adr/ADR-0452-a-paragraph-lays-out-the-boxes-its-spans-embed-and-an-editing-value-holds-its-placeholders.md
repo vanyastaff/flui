@@ -241,7 +241,7 @@ the lines of a text it has shaped (`testing.rs:103`).
 | An edit of a value that holds placeholders | none beyond the text's where no other holder keeps the older value; one more where one does, the copy of the list | `an_edit_of_a_value_with_placeholders_allocates_only_for_its_text`, under `CountingAllocator` |
 | A key typed in a long field | the counts of `main`: the narrowing of a write reads its range and its text, never the rest of the value | `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` (`crates/flui-widgets/tests/perf/long_field.rs:76`), with unchanged baselines |
 | A write that hands a chip's character back | the chip kept with its id, and the store's text equal to the text written, whether the write is a range replace, a whole `set_text`, a set by assistive technology or a session's | `a_write_that_hands_a_chips_character_back_keeps_the_chip` (one table: the same text, another text around the character, a `set_text` of the value less one chip, the same set through the semantics action, and each through an input session) |
-| What an application writes | `text.widget(Chip::new("Ada"))` inside the span it styles, and `controller.insert_placeholder()` for a chip in a field; no list to keep in step | `a_widget_nested_in_a_styled_span_is_laid_out_in_the_text`, `a_field_builds_one_inline_child_per_placeholder_in_its_value` |
+| What an application writes | `text.widget(Chip::new("Ada"))` inside the span it styles or links (`styled`, `nested`), and `controller.insert_placeholder()` for a chip in a field; no list to keep in step | `a_widget_nested_in_a_styled_span_is_laid_out_in_the_text`, `a_field_builds_one_inline_child_per_placeholder_in_its_value` |
 
 ### §1 A span's children are inline spans, and a placeholder states who sizes its box
 
@@ -307,6 +307,7 @@ What the painting change replaces, each with every user in the workspace, in tha
 | `PlaceholderSpan::width`, `height`, `alignment`, `area` and `aspect_ratio` (`:527` to `:555`) | removed: the fields are public, and a measured placeholder has no width, height, area or ratio |
 | `PlaceholderDimensions`' `alignment` and `baseline` and its five-argument `new`, `alignment`, `area` and `aspect_ratio` (`:570` to `:634`) | removed: the span is the one source of alignment and baseline, where Flutter copies both into each dimension |
 | The walkers that read `children` as text spans: `links` (`:126`), `SemanticsPieces` (`:148`), `TextSpan::to_plain_text` (`:416`), `visit` (`:434`), `layout_affecting_eq` (`:112`, `:297`), `for_each_authored` (`measure.rs:407`), the paragraph's single-span test and cursor walk (`paragraph.rs:907`, `:935`) and its link walk (`paragraph/links.rs:214`, `:259`) | walkers of `InlineSpan` children, which the compiler names one by one: `Vec<TextSpan>` and `Vec<InlineSpan>` share no iteration item |
+| `TextSpan::link_covers_text` (`:402`), read by `InlineSpan::links` (`:128`) and the paragraph's link walk (`paragraph/links.rs:235`) | `link_covers_content`: a link covers a placeholder as it covers text (§8) |
 | The tests that build a placeholder (`crates/flui-painting/tests/values.rs:2265`, `tests/text_painter_unit.rs:964`) or match a span's variant (`crates/flui-widgets/tests/text.rs:567`) | the new constructors and the children's type |
 
 None is deprecated: the old forms are deleted in the change that brings the new ones, so no
@@ -669,7 +670,8 @@ What both forms decide alike:
   background does not hide the selection. The editable paints its children inside the clip it
   paints its text in (`editable.rs:1134`).
 - **Hit test.** The shown children from the last to the first, each inside its rectangle, then
-  the object's own answer (`paragraph.rs:1131`). A child inside a link span is hit first, and
+  the object's own answer (`paragraph.rs:1131`). A child inside a link span, which
+  `InlineContentBuilder::nested` builds (§8), is hit first, and
   the paragraph still routes the link, since the placeholder's position is in the link's run.
   A box hit test rejects a point outside the box, so a child of the editable that is scrolled
   out of the field is not hit.
@@ -777,7 +779,8 @@ the regions for one label at each such width and take assistive focus with them.
   hidden link keeps its region (ADR-0503 §5), so cutting a line renumbers nothing.
 - A region's label is its spoken text. `InlineSpan::to_semantics_text` yields nothing for a
   placeholder, where it yields U+FFFC today (`text_spans.rs:163`), so no label holds the
-  replacement character. A piece with no spoken text and no link publishes no region.
+  replacement character. A piece with no spoken text and no link publishes no region; a link
+  that holds only a placeholder publishes its region, named by its span's label (§8).
 - A child's nodes are attached by its slot, so a child that publishes none moves nobody, and a
   hidden child is not visited (§5).
 - An inline child that carries a sort key of its own is ordered by it, as any keyed sibling is
@@ -849,6 +852,9 @@ impl InlineContentBuilder {
     ) -> &mut Self;
     /// Appends what `fill` appends as the children of a span with `style`.
     pub fn styled(&mut self, style: TextStyle, fill: impl FnOnce(&mut Self)) -> &mut Self;
+    /// Appends `span` as authored, with its text, style, link, cursor and label, and what
+    /// `fill` appends as its children, after the children it has.
+    pub fn nested(&mut self, span: TextSpan, fill: impl FnOnce(&mut Self)) -> &mut Self;
     /// The content appended so far. It leaves the builder empty.
     pub fn build(&mut self) -> InlineContent;
 }
@@ -863,12 +869,33 @@ is handed and returns nothing: `text.styled(bold, |text| { text.widget(Chip::new
 `Text::rich` (`text.rs:137`) and `RichText::new` (`rich_text.rs:65`) take
 `impl Into<InlineContent>`, so a call that passes a `TextSpan` compiles as it does today.
 `widget` emits the placeholder and appends the child in one call, so the two counts agree for
-what `text`, `widget`, `widget_aligned` and `styled` append. `span` and the two `From`
-conversions take a tree as authored and add no child: a tree that holds a
-`PlaceholderSize::Measured` placeholder and comes in through them has more measured
-placeholders than children, and its layout is §4's `PlaceholderCount`, with the failure path
-of §12. That error is the contract for a measured placeholder made by hand. `InlineContent`
-has no constructor that pairs a tree with a list of children.
+what `text`, `widget`, `widget_aligned`, `styled` and `nested` append. `span`, the span
+`nested` is handed and the two `From` conversions take a tree as authored and add no child: a
+tree that holds a `PlaceholderSize::Measured` placeholder and comes in through them has more
+measured placeholders than children, and its layout is §4's `PlaceholderCount`, with the
+failure path of §12. That error is the contract for a measured placeholder made by hand.
+`InlineContent` has no constructor that pairs a tree with a list of children.
+
+**A widget inside a span that is more than a style.** A link, a cursor and a spoken label are
+fields of `TextSpan` (`text_spans.rs:272`), and a link and a cursor cover the span's children
+(`:268`). `nested` takes the whole span, so a widget stands under any of them:
+`text.nested(TextSpan::default().with_link(profile).with_semantics_label("Ada's profile"),
+|link| { link.widget(Avatar::new(ada)); })`. `styled` is `nested` with a span that sets a
+style alone. Without `nested` the builder could style the span around a widget and nothing
+else, and §5's child inside a link could not be written.
+
+**A link that holds only a widget is a link.** On `main` a link counts where it covers some
+text (`TextSpan::link_covers_text`, `text_spans.rs:402`), so a link around one icon would take
+no index and route nothing. The test becomes `link_covers_content`: a link covers its own
+text, a descendant's text and a descendant placeholder, fixed or measured, with no other link
+set in between. The placeholder's character is in the link's run, so the link is tapped,
+hovered and focused over the box: a tap the child does not take is the link's (§5), the
+pointer cursor shows over the box, and the focus ring goes round it. Its region is published
+though it has no spoken text (§6) and is named by the span's `semantics_label`: the label of
+a link span with no text of its own is its region's label. On `main` a label stands in place
+of the span's own text alone (`paragraph/links.rs:245` to `:251`), which for such a span is
+no text. A link around a widget with no label is a link nothing names, as an icon button
+without one is: the builder cannot require it, since the label may be the child's own.
 
 **Who mounts the children.** `Text` is one element that owns its paragraph: a render view
 with state whose render object is `RenderParagraph` (`text.rs:397`), and such a view builds
@@ -1393,6 +1420,8 @@ Each change carries its `changelog.d` fragment (§8).
   widths from its layout.
 - Bad, because a child inserted into a paragraph that reads by regions renumbers the text
   stretches after it, so their nodes are new ones, as after an inserted link.
+- Bad, because a link that holds only a widget is named by a label its author has to give: one
+  without it is published with no name.
 - Bad, because a U+FFFC pasted into a field shows as its font draws it. Removing it is a
   formatter's work, and the controller has none (`controller.rs:291`).
 - Bad, because a stretch that changes its number of U+FFFC loses every chip in it, also one
@@ -1532,8 +1561,18 @@ Each change carries its `changelog.d` fragment (§8).
   `RichText`), `text_inside_an_inline_widget_is_scaled_once`,
   `an_inline_widget_keeps_its_state_when_the_text_around_it_changes`,
   `a_text_with_inline_children_is_rebuilt_when_its_children_are_built_anew`,
-  `a_text_without_inline_children_is_compared_as_before` and
-  `a_measured_placeholder_appended_as_a_span_is_a_layout_error`; and the gallery's
+  `a_text_without_inline_children_is_compared_as_before`,
+  `a_measured_placeholder_appended_as_a_span_is_a_layout_error` (through `span`, through the
+  span `nested` is handed and through `From`),
+  `a_link_around_text_and_a_widget_routes_a_tap_the_widget_does_not_take` (built with
+  `nested`: the tap on the text and the tap on the widget's box each reach the link, and a
+  child that takes the tap keeps it),
+  `a_link_that_holds_only_a_widget_is_a_link` (it is tapped and focused over the box, shows
+  the pointer cursor, and its region carries the span's label) and
+  `an_inline_content_builder_chains_on_a_temporary_and_fills_in_a_loop`; in
+  `crates/flui-painting/tests/`, `a_link_covers_a_placeholder_it_holds` (a link around a
+  fixed placeholder, around a measured one, and around a child span that sets its own link,
+  which it does not cover); and the gallery's
   `every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles`
   over the two stories.
 - **§9 to §11**, in `flui-widgets`: beside the type,
