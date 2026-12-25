@@ -26,12 +26,12 @@ At `caec0880`; paths are under `crates/flui-engine/src/` unless named:
 
 | Fact | Evidence |
 |---|---|
-| Every draw of a slot runs in one catch; a panic in it drops the painter every slot shares and is resumed to the executor | `gpu_context.rs:689-790`, `gpu_context/warmup.rs:325` |
-| The executor settles the frame `Retry`, holds the payload as the slot's failure and counts a painter reset, after which every window's next frame repaints in full | `executor/draw.rs:141-162`, `executor.rs:1571`, `crates/flui-app/src/app/runner/raster_host/slot_surface.rs:553-569` |
+| Every draw of a slot runs in one catch; a panic in it drops the painter every slot shares and is resumed to the executor | `gpu_context.rs:689-874`, `gpu_context/warmup.rs:325` |
+| The executor settles the frame `Retry`, holds the payload as the slot's failure and counts a painter reset, after which every window's next frame repaints in full | `executor/draw.rs:144-161`, `executor.rs:1566`, `crates/flui-app/src/app/runner/raster_host/slot_surface.rs:553-569` |
 | The application refuses such a frame and draws nothing until the window's next change, whose frame meets the same list | `crates/flui-app/src/app/runner/raster_host/frame_submit.rs:260-265` |
 | A recording fault that is no panic leaves its list or effect out, and the rest of the scene draws | ADR-0463 §1, §2 |
 | The walk knows the entry it stands at: `SceneVisitor::enter` and `exit` are given its `EntryAddress` | `layers/walk.rs:150-290` |
-| The recording code holds some 960 assertions and `expect`s of its own, and calls lyon, the font stack and a `tracing` subscriber | `layers/`, `painter/`, `record/`, tests left out |
+| The recording code holds 88 assertions and `expect`s and 20 `debug_assert`s of its own in 43 000 lines, slices as it goes, and calls lyon, the font stack and a `tracing` subscriber | `layers/`, `painter/`, `record/`, tests left out |
 | A frame's fills are cut into triangles by lyon after its walk, by path cache entry and not by list; a fill that cannot be cut keeps the frame on its tiles | `record/batches/frame_fills.rs:118`, `record/path_cache.rs:752-830` |
 | lyon's tessellator has panicked on paths applications draw more than once | its issues 500, 521, 562, 599, 674, 953 |
 
@@ -209,8 +209,8 @@ through the path a panic beside a shown frame already takes.
 
 - Good, because it costs a rewind and no painter, and the frame needs no second draw.
 - Bad, because a rewind gives back arenas and stacks and not what the caches hold: the glyph pages,
-  the path and image caches, the scratch of lyon and of the font stack can each be half written at any of
-  some 960 assertions. The rule that they never are would be one no type holds, and its breach would
+  the path and image caches, the scratch of lyon and of the font stack can each be half written at any
+  panic point. The rule that they never are would be one no type holds, and its breach would
   show as wrong pixels in another list.
 - §4 takes this form for the one call whose writes are all to a scratch of its own.
 
