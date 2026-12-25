@@ -12,9 +12,9 @@
 //!   no counterpart properties yet; they join when it grows them.
 //! * A `merge` wrapper that layers a partial style over the enclosing scope's —
 //!   a convenience over a plain `depend_on` read; add it when a caller exists.
-//! * An inheritance opt-out — `TextStyle` fields are all optional and unset
-//!   fields always inherit via `merge`, so a run that wants no inheritance
-//!   sets every field it cares about.
+//! * An inheritance opt-out: the properties of a `TextStyle` are all optional and unset
+//!   ones always inherit via `merge`, so a run that wants no inheritance
+//!   sets every property it cares about.
 
 use flui_foundation::CreationSite;
 use flui_painting::typography::{TextAlign, TextStyle};

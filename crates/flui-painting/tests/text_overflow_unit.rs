@@ -383,8 +383,10 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
 /// what the shaped paragraph holds: `TextPainter::set_text` answers
 /// `Layout` for a field the shaped runs depend on and `Paint` for one they do
 /// not, and a `Paint` answer keeps a layout whose glyph geometry equals a
-/// fresh layout of the new text. Both fixtures name every field, so a new
-/// field stops this test compiling until it has a row.
+/// fresh layout of the new text. The span fixture names every field, so a new one
+/// stops this test compiling until it has a row. A new field of a style, whose fields are
+/// private, does not compile until `layout_affecting_eq` and `SpanPaint::of` name it, and gets
+/// its row here.
 pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragraph_holds() {
     use std::sync::Arc;
 
@@ -453,40 +455,9 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
         keeping_nothing(&fonts),
     );
 
-    // Every field set, none defaulted: a new field fails to compile here.
-    let TextStyle {
-        fill,
-        background_color,
-        font_size,
-        sizing,
-        font_weight,
-        font_style,
-        letter_spacing,
-        word_spacing,
-        height,
-        font_family,
-        font_family_fallback,
-        font_features,
-        font_variations,
-        shadows,
-        decoration,
-    } = TextStyle {
-        fill: Some(TextFill::Color(Color::RED)),
-        background_color: Some(Color::rgb(250, 240, 10)),
-        font_size: Some(30.0),
-        sizing: Some(TextSizingIntent::Fixed),
-        font_weight: Some(FontWeight::BOLD),
-        font_style: Some(FontStyle::Italic),
-        letter_spacing: Some(8.0),
-        word_spacing: Some(12.0),
-        height: Some(2.0),
-        font_family: Some("monospace".into()),
-        font_family_fallback: ["serif"].into(),
-        font_features: [FontFeature::enable(OpenTypeTag::new(*b"smcp"))].into(),
-        font_variations: [FontVariation::new(OpenTypeTag::new(*b"wght"), 700.0)].into(),
-        shadows: Some([Shadow::new(Color::BLACK, Offset::new(1.0, 1.0), 2.0)].into()),
-        decoration: Some(TextDecoration::UNDERLINE),
-    };
+    let fill = TextFill::Color(Color::RED);
+    let shadows: Arc<[Shadow]> = [Shadow::new(Color::BLACK, Offset::new(1.0, 1.0), 2.0)].into();
+    // Every field of a span set, none defaulted: a new one fails to compile here.
     let TextSpan {
         text,
         style,
@@ -531,150 +502,105 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
     let rows: Vec<(&str, InlineSpan, Invalidation, Option<Color>)> = vec![
         (
             "child font_size",
-            child_style(TextStyle {
-                font_size,
-                ..TextStyle::new()
-            }),
+            child_style(TextStyle::new().with_font_size(30.0)),
             Layout,
             None,
         ),
         (
             "child sizing",
-            child_style(TextStyle {
-                sizing,
-                ..TextStyle::new()
-            }),
+            child_style(TextStyle::new().with_sizing(TextSizingIntent::Fixed)),
             Layout,
             None,
         ),
         (
             "child font_weight",
-            child_style(TextStyle {
-                font_weight,
-                ..TextStyle::new()
-            }),
+            child_style(TextStyle::new().with_font_weight(FontWeight::BOLD)),
             Layout,
             None,
         ),
         (
             "child font_style",
-            child_style(TextStyle {
-                font_style,
-                ..TextStyle::new()
-            }),
+            child_style(TextStyle::new().with_font_style(FontStyle::Italic)),
             Layout,
             None,
         ),
         (
             "child letter_spacing",
-            child_style(TextStyle {
-                letter_spacing,
-                ..TextStyle::new()
-            }),
+            child_style(TextStyle::new().with_letter_spacing(8.0)),
             Layout,
             None,
         ),
         (
             "child word_spacing",
-            child_style(TextStyle {
-                word_spacing,
-                ..TextStyle::new()
-            }),
+            child_style(TextStyle::new().with_word_spacing(12.0)),
             Layout,
             None,
         ),
         (
             "child height",
-            child_style(TextStyle {
-                height,
-                ..TextStyle::new()
-            }),
+            child_style(TextStyle::new().with_height(2.0)),
             Layout,
             None,
         ),
         (
             "child font_family",
-            child_style(TextStyle {
-                font_family,
-                ..TextStyle::new()
-            }),
+            child_style(TextStyle::new().with_font_family("monospace")),
             Layout,
             None,
         ),
         (
             "child font_family_fallback",
-            child_style(TextStyle {
-                font_family_fallback,
-                ..TextStyle::new()
-            }),
+            child_style(TextStyle::new().with_font_family_fallback(["serif"])),
             Layout,
             None,
         ),
         (
             "child font_features",
-            child_style(TextStyle {
-                font_features,
-                ..TextStyle::new()
-            }),
+            child_style(
+                TextStyle::new()
+                    .with_font_features([FontFeature::enable(OpenTypeTag::new(*b"smcp"))]),
+            ),
             Layout,
             None,
         ),
         (
             "child font_variations",
-            child_style(TextStyle {
-                font_variations,
-                ..TextStyle::new()
-            }),
+            child_style(
+                TextStyle::new()
+                    .with_font_variations([FontVariation::new(OpenTypeTag::new(*b"wght"), 700.0)]),
+            ),
             Layout,
             None,
         ),
         // The one field that changes what the glyphs paint: they are collected again, not shaped.
         (
             "child color",
-            child_style(TextStyle {
-                fill: fill.clone(),
-                ..TextStyle::new()
-            }),
+            child_style(TextStyle::new().with_fill(fill.clone())),
             Paint,
             None,
         ),
         (
             "child background_color",
-            child_style(TextStyle {
-                background_color,
-                ..TextStyle::new()
-            }),
+            child_style(TextStyle::new().with_background_color(Color::rgb(250, 240, 10))),
             Paint,
             None,
         ),
         (
             "child shadows",
-            child_style(TextStyle {
-                shadows,
-                ..TextStyle::new()
-            }),
+            child_style(TextStyle::new().with_shadows(shadows)),
             Paint,
             None,
         ),
         (
             "child decoration",
-            child_style(TextStyle {
-                decoration,
-                ..TextStyle::new()
-            }),
+            child_style(TextStyle::new().with_decoration(TextDecoration::UNDERLINE)),
             Paint,
             None,
         ),
         // The root colour rides on the paragraph command.
         (
             "root color",
-            root(
-                TextStyle {
-                    fill,
-                    ..root_style.clone()
-                },
-                base_child.clone(),
-            ),
+            root(root_style.clone().with_fill(fill), base_child.clone()),
             Paint,
             Some(Color::RED),
         ),
@@ -742,10 +668,7 @@ pub(crate) fn every_style_and_span_field_is_classified_by_what_the_shaped_paragr
         base_paragraph.runs().any(|run| !run.glyphs().is_empty()),
         "the fixture shapes glyphs; without a font this test would pass vacuously"
     );
-    let spaced = child_style(TextStyle {
-        letter_spacing,
-        ..TextStyle::new()
-    });
+    let spaced = child_style(TextStyle::new().with_letter_spacing(8.0));
     assert_ne!(
         geometry(&base_paragraph),
         geometry(&recorded(&laid_out(&mut ctx, spaced)).0),

@@ -14,7 +14,7 @@ use crate::styling::{Color, Gradient, LinearGradient, RadialGradient, SweepGradi
 ///
 /// let sunrise = LinearGradient::horizontal([Color::RED, Color::YELLOW]);
 /// let heading = TextStyle::new().with_gradient(sunrise);
-/// assert!(matches!(heading.fill, Some(TextFill::Gradient(_))));
+/// assert!(matches!(heading.fill(), Some(TextFill::Gradient(_))));
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

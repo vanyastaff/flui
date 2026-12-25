@@ -87,7 +87,7 @@ pub(super) fn harness_icon_takes_a_colour_over_the_glyph_it_has() {
         assert_eq!(impact, RenderUpdateImpact::LAYOUT, "{what}");
         assert_eq!(run.box_geometry(root).width, side, "{what}");
         let (glyph, color) = painted(&run);
-        assert_eq!(Some(TextFill::Color(color)), style.fill, "{what}");
+        assert_eq!(Some(&TextFill::Color(color)), style.fill(), "{what}");
         assert!(!Arc::ptr_eq(&glyph, &shaped), "{what}");
     }
 }
@@ -96,11 +96,10 @@ pub(super) fn harness_icon_takes_a_colour_over_the_glyph_it_has() {
 /// the line it is laid out on is the first family's.
 pub(super) fn harness_icon_of_a_listed_family_stands_as_one_of_its_own() {
     let icon = |family: &'static str, listed: &[&'static str]| {
-        let style = TextStyle {
-            font_family: Some(family.into()),
-            font_family_fallback: listed.iter().copied().collect(),
-            ..TextStyle::new().with_color(Color::BLACK)
-        };
+        let style = TextStyle::new()
+            .with_color(Color::BLACK)
+            .with_font_family(family)
+            .with_font_family_fallback(listed);
         let mut run = RenderTester::mount(box_node(RenderIcon::new(24.0, Some('\u{e88a}'), style)))
             .with_constraints(loose(80.0))
             .run_frame();

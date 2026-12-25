@@ -242,7 +242,7 @@ fn same(one: &DisplayList, other: &DisplayList) -> bool {
 /// blocks do too.
 pub(crate) fn what_is_drawn_beside_the_glyphs_moves_with_the_lines() {
     let mut marked = TextStyle::new();
-    marked.background_color = Some(Color::rgb(255, 255, 0));
+    marked = marked.with_background_color(Color::rgb(255, 255, 0));
     let cast = TextStyle::new().with_shadow(Shadow {
         color: Color::BLACK,
         offset: Offset::new(1.0, 1.0),

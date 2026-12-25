@@ -70,9 +70,9 @@ the same way?
 Chosen option: 3, because it paints what applications already write, and every site that matches
 a paragraph op has to classify a shadow before it compiles.
 
-§1. **One paint vocabulary.** A `TextStyle` paints with `color` (the glyphs), `background_color`
-(the span's line boxes) and `shadows: Option<Arc<[Shadow]>>` (`None` inherits, an empty list
-clears). `foreground`, `background` and `TextShadow` are removed. The paint fields are read in one
+§1. **One paint vocabulary.** A `TextStyle` paints with a fill (the glyphs, ADR-0509), a background
+colour (the span's line boxes) and shadows (unset inherits, an empty list paints
+none). `foreground`, `background` and `TextShadow` are removed. The paint fields are read in one
 exhaustive destructure, `SpanPaint::of`, the twin of `TextStyle::layout_affecting_eq`: a new field
 does not compile until both classify it.
 

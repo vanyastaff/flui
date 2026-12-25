@@ -18,6 +18,7 @@
 //!
 //! Out of scope for this object (separable): inline `WidgetSpan` children.
 
+mod interaction;
 mod links;
 
 pub use links::{ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute};
@@ -57,6 +58,7 @@ use flui_semantics::{SemanticsAnchor, SemanticsConfiguration, SemanticsRegions, 
 
 use crate::SubtreeAnchor;
 use crate::text::runs::{LaidLines, text_runs};
+use interaction::Interaction;
 use links::{ShownGlyphs, SpanRuns};
 
 /// Render object that lays out and paints a styled text span.
@@ -65,28 +67,8 @@ pub struct RenderParagraph {
     /// The shaping + metrics authority. Owns the text, alignment, scale,
     /// what is done with what does not fit, and the cached layout.
     painter: TextPainter,
-    /// The text cut where its link or cursor changes.
-    runs: SpanRuns,
-    /// How the owner reaches each link, in [`InlineSpan::links`] order;
-    /// empty while nothing handles them.
-    link_routes: Vec<TextLinkRoute>,
-    /// The link holding the primary keyboard focus.
-    link_focus: Option<TextLinkFocus>,
-    /// Told which links have glyphs after a layout that changed it.
-    shown_links_listener: Option<ShownLinksListener>,
-    /// What the listener was last told.
-    shown_links: Vec<bool>,
-    /// The anchor a selection area registered this text under, while it is
-    /// selectable: it then publishes its runs (ADR-0214).
-    selectable: Option<SemanticsAnchor>,
-    /// The bytes of the text to highlight as selected, if any.
-    selection: Option<std::ops::Range<usize>>,
-    /// The highlight behind the selected glyphs.
-    selection_color: Color,
-    /// Where the selection's start is published for a handle, if anywhere.
-    start_handle: Option<LayerLink>,
-    /// Where the selection's end is published for a handle, if anywhere.
-    end_handle: Option<LayerLink>,
+    /// What answers its links and shows a selection; `None` until the text first has either.
+    interaction: Option<Box<Interaction>>,
     /// Where the paragraph publishes its own id while it is mounted, for
     /// whoever measures its glyphs.
     anchor: Option<SubtreeAnchor>,
@@ -97,28 +79,33 @@ pub struct RenderParagraph {
     plain_text: RefCell<Option<Rc<str>>>,
 }
 
+// A page holds one for every text on it.
+const _: () = assert!(size_of::<RenderParagraph>() <= 392);
+
 impl RenderParagraph {
     /// Creates a paragraph for `text` laid out in `direction`.
     pub fn new(text: impl Into<InlineSpan>, direction: TextDirection) -> Self {
         let text = text.into();
         Self {
-            runs: SpanRuns::of(&text),
+            interaction: Interaction::of(SpanRuns::of(&text)),
             painter: TextPainter::new()
                 .with_text(text)
                 .with_text_direction(direction),
-            link_routes: Vec::new(),
-            link_focus: None,
-            shown_links_listener: None,
-            shown_links: Vec::new(),
-            selectable: None,
-            selection: None,
-            selection_color: Color::TRANSPARENT,
-            start_handle: None,
-            end_handle: None,
             anchor: None,
             mounted: None,
             plain_text: RefCell::new(None),
         }
+    }
+
+    fn interaction(&self) -> &Interaction {
+        self.interaction.as_deref().unwrap_or(Interaction::NONE)
+    }
+
+    /// The interaction to set a field of. A setter asks for it once it knows that the field
+    /// changes: a paragraph that sets none holds none.
+    fn interaction_mut(&mut self) -> &mut Interaction {
+        self.interaction
+            .get_or_insert_with(|| Box::new(Interaction::none()))
     }
 
     /// Publishes this paragraph's identity into `anchor` while it is mounted,
@@ -147,7 +134,7 @@ impl RenderParagraph {
     /// [`InlineSpan::links`] order.
     #[must_use]
     pub fn with_link_routes(mut self, routes: Vec<TextLinkRoute>) -> Self {
-        self.link_routes = routes;
+        let _: flui_rendering::RenderUpdateImpact = self.set_link_routes(routes);
         self
     }
 
@@ -158,12 +145,14 @@ impl RenderParagraph {
         &mut self,
         routes: Vec<TextLinkRoute>,
     ) -> flui_rendering::RenderUpdateImpact {
-        let unchanged = routes.len() == self.link_routes.len()
+        let unchanged = routes.len() == self.interaction().link_routes.len()
             && routes
                 .iter()
-                .zip(&self.link_routes)
+                .zip(&self.interaction().link_routes)
                 .all(|(new, old)| new.same_registration(old));
-        self.link_routes = routes;
+        if !(unchanged && routes.is_empty()) {
+            self.interaction_mut().link_routes = routes;
+        }
         if unchanged {
             flui_rendering::RenderUpdateImpact::NONE
         } else {
@@ -174,7 +163,7 @@ impl RenderParagraph {
 
     /// The routes the text's links are reached through.
     pub fn link_routes(&self) -> &[TextLinkRoute] {
-        &self.link_routes
+        &self.interaction().link_routes
     }
 
     /// Makes the text selectable under `anchor`, the identity a selection
@@ -188,16 +177,16 @@ impl RenderParagraph {
         &mut self,
         anchor: Option<SemanticsAnchor>,
     ) -> flui_rendering::RenderUpdateImpact {
-        if self.selectable == anchor {
+        if self.interaction().selectable == anchor {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        self.selectable = anchor;
+        self.interaction_mut().selectable = anchor;
         flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
     /// The anchor the text is selectable under, if it is.
     pub fn selectable(&self) -> Option<&SemanticsAnchor> {
-        self.selectable.as_ref()
+        self.interaction().selectable.as_ref()
     }
 
     /// Highlights `selection`, bytes of the text, behind its glyphs, or no
@@ -208,26 +197,27 @@ impl RenderParagraph {
         &mut self,
         selection: Option<std::ops::Range<usize>>,
     ) -> flui_rendering::RenderUpdateImpact {
-        if self.selection == selection {
+        if self.interaction().selection == selection {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        self.selection = selection;
+        self.interaction_mut().selection = selection;
         flui_rendering::RenderUpdateImpact::PAINT
     }
 
     /// The highlighted bytes, if any.
     pub fn selection(&self) -> Option<std::ops::Range<usize>> {
-        self.selection.clone()
+        self.interaction().selection.clone()
     }
 
     /// Sets the colour of the selection highlight; a transparent colour
     /// paints none.
     pub fn set_selection_color(&mut self, color: Color) -> flui_rendering::RenderUpdateImpact {
-        if self.selection_color == color {
+        if self.interaction().selection_color == color {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        self.selection_color = color;
+        self.interaction_mut().selection_color = color;
         if self
+            .interaction()
             .selection
             .as_ref()
             .is_some_and(|range| !range.is_empty())
@@ -240,7 +230,7 @@ impl RenderParagraph {
 
     /// The colour of the selection highlight.
     pub fn selection_color(&self) -> Color {
-        self.selection_color
+        self.interaction().selection_color
     }
 
     /// Publishes where the selection's ends sit, for handles that follow
@@ -254,16 +244,16 @@ impl RenderParagraph {
         start: Option<LayerLink>,
         end: Option<LayerLink>,
     ) -> flui_rendering::RenderUpdateImpact {
-        if self.start_handle == start && self.end_handle == end {
+        if self.interaction().start_handle == start && self.interaction().end_handle == end {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        self.start_handle = start;
-        self.end_handle = end;
+        self.interaction_mut().start_handle = start;
+        self.interaction_mut().end_handle = end;
         flui_rendering::RenderUpdateImpact::PAINT
     }
 
     fn publishes_handles(&self) -> bool {
-        self.start_handle.is_some() || self.end_handle.is_some()
+        self.interaction().start_handle.is_some() || self.interaction().end_handle.is_some()
     }
 
     /// Pushes a leader at each selection end that has a link. The start
@@ -273,7 +263,7 @@ impl RenderParagraph {
     /// Each stands where [`shown_caret`](Self::shown_caret) has it; the clip around the leaders of a
     /// paragraph that clips its text hides the handle of one the box does not show.
     fn paint_handle_leaders(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        let Some(range) = self.selection.as_ref() else {
+        let Some(range) = self.interaction().selection.as_ref() else {
             return;
         };
         // The ends sit where the highlight ends: on the grapheme boundaries
@@ -282,10 +272,13 @@ impl RenderParagraph {
         let floor = |byte: usize| text_boundaries::grapheme_floor(&text, byte);
         let ends = [
             (
-                self.start_handle,
+                self.interaction().start_handle,
                 TextPosition::downstream(floor(range.start)),
             ),
-            (self.end_handle, TextPosition::upstream(floor(range.end))),
+            (
+                self.interaction().end_handle,
+                TextPosition::upstream(floor(range.end)),
+            ),
         ];
         let lines = self.painter.line_metrics();
         let within = self.keeps_within(ctx.size());
@@ -306,10 +299,10 @@ impl RenderParagraph {
     /// Paints the selection's boxes behind the glyphs, each once: with a
     /// translucent colour an overlap would read darker.
     fn paint_selection(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        let Some(range) = self.selection.as_ref() else {
+        let Some(range) = self.interaction().selection.as_ref() else {
             return;
         };
-        if range.is_empty() || self.selection_color.is_transparent() {
+        if range.is_empty() || self.interaction().selection_color.is_transparent() {
             return;
         }
         if self.painter.text().is_none() {
@@ -321,7 +314,7 @@ impl RenderParagraph {
         if start >= end {
             return;
         }
-        let paint = Paint::fill(self.selection_color);
+        let paint = Paint::fill(self.interaction().selection_color);
         let mut drawn: smallvec::SmallVec<[Rect; 8]> = smallvec::SmallVec::new();
         // The blanks a line ends with stand past it.
         let within = self.keeps_within(ctx.size());
@@ -384,13 +377,13 @@ impl RenderParagraph {
     /// so each region holds its own. `None` for text that is not selectable,
     /// not laid out, or silenced whole: such text publishes nothing.
     fn selectable_runs(&self) -> Option<TextContent> {
-        self.selectable.as_ref()?;
+        self.interaction().selectable.as_ref()?;
         let span = self.painter.text()?;
         if span.semantics_text_is_empty() {
             return None;
         }
         let cuts = if self.reads_by_regions() {
-            self.runs.region_edges()
+            self.interaction().runs.region_edges()
         } else {
             Vec::new()
         };
@@ -402,7 +395,9 @@ impl RenderParagraph {
     /// accessibility override reads part of it differently from its glyphs
     /// (ADR-0282, and its amendment for overrides).
     fn reads_by_regions(&self) -> bool {
-        self.routes_links() || (self.selectable.is_some() && self.runs.override_count() > 0)
+        self.routes_links()
+            || (self.interaction().selectable.is_some()
+                && self.interaction().runs.override_count() > 0)
     }
 
     /// Names the link that holds the primary keyboard focus and the ring it
@@ -411,7 +406,10 @@ impl RenderParagraph {
         &mut self,
         focus: Option<TextLinkFocus>,
     ) -> flui_rendering::RenderUpdateImpact {
-        let previous = std::mem::replace(&mut self.link_focus, focus);
+        let previous = self.interaction().link_focus;
+        if previous != focus {
+            self.interaction_mut().link_focus = focus;
+        }
         if previous.map(|focus| focus.link) != focus.map(|focus| focus.link) {
             flui_rendering::RenderUpdateImpact::PAINT
                 | flui_rendering::RenderUpdateImpact::SEMANTICS
@@ -426,34 +424,37 @@ impl RenderParagraph {
     /// glyphs (builder form).
     #[must_use]
     pub fn with_shown_links_listener(mut self, listener: ShownLinksListener) -> Self {
-        self.shown_links_listener = Some(listener);
+        self.interaction_mut().shown_links_listener = Some(listener);
         self
     }
 
     /// Replaces the shown-links listener. A new listener is told at the next
     /// layout, whatever an earlier one was told.
     pub fn set_shown_links_listener(&mut self, listener: Option<ShownLinksListener>) {
-        let same = match (&self.shown_links_listener, &listener) {
+        let same = match (&self.interaction().shown_links_listener, &listener) {
             (Some(current), Some(new)) => current.same(new),
             (None, None) => true,
             _ => false,
         };
         if !same {
-            self.shown_links_listener = listener;
-            self.shown_links.clear();
+            self.interaction_mut().shown_links_listener = listener;
+            self.interaction_mut().shown_links.clear();
         }
     }
 
     /// Tells the listener which links the committed layout shows at `size`, when that
     /// changed or the text's links did.
     fn publish_shown_links(&mut self, size: Size) {
-        let Some(listener) = &self.shown_links_listener else {
+        let Some(listener) = &self.interaction().shown_links_listener else {
             return;
         };
-        let shown = self.runs.shown_links(&self.shown_glyphs(size));
-        if shown != self.shown_links {
+        let shown = self
+            .interaction()
+            .runs
+            .shown_links(&self.shown_glyphs(size));
+        if shown != self.interaction().shown_links {
             listener.notify(&shown);
-            self.shown_links = shown;
+            self.interaction_mut().shown_links = shown;
         }
     }
 
@@ -466,13 +467,15 @@ impl RenderParagraph {
         if !self.painter.has_layout() {
             return None;
         }
-        self.runs.link_bounds(&self.shown_glyphs(size), link)
+        self.interaction()
+            .runs
+            .link_bounds(&self.shown_glyphs(size), link)
     }
 
     /// Whether the paragraph publishes its links as accessible nodes of
     /// their own: some link has a route.
     fn routes_links(&self) -> bool {
-        self.runs.link_count() > 0 && !self.link_routes.is_empty()
+        self.interaction().runs.link_count() > 0 && !self.interaction().link_routes.is_empty()
     }
 
     /// Sets the text alignment (builder form).
@@ -587,27 +590,29 @@ impl RenderParagraph {
         let text = text.into();
         let runs = SpanRuns::of(&text);
         // The runs decide the link nodes' boundaries and labels.
-        let semantics_changed = runs != self.runs
+        let semantics_changed = runs != self.interaction().runs
             || !self
                 .painter
                 .text()
                 .is_some_and(|old| old.semantics_text_eq(&text));
         // The listener was told by place in the text, so what it heard says
         // nothing of other links; layout is what tells it.
-        let links_changed = self.shown_links_listener.is_some()
-            && (runs != self.runs
+        let links_changed = self.interaction().shown_links_listener.is_some()
+            && (runs != self.interaction().runs
                 || !self
                     .painter
                     .text()
                     .is_some_and(|old| old.links() == text.links()));
-        self.runs = runs;
+        if runs != self.interaction().runs {
+            self.interaction_mut().runs = runs;
+        }
         *self.plain_text.borrow_mut() = None;
         let mut impact = text_invalidation_impact(self.painter.set_text(Some(text)), true);
         if semantics_changed {
             impact |= flui_rendering::RenderUpdateImpact::SEMANTICS;
         }
         if links_changed {
-            self.shown_links.clear();
+            self.interaction_mut().shown_links.clear();
             impact |= flui_rendering::RenderUpdateImpact::LAYOUT;
         }
         impact
@@ -648,9 +653,9 @@ impl RenderParagraph {
     pub fn set_overflow(&mut self, overflow: TextOverflow) -> flui_rendering::RenderUpdateImpact {
         let invalidation = self.painter.set_overflow(overflow);
         let mut impact = text_invalidation_impact(invalidation, true);
-        if invalidation != Invalidation::None && self.runs.link_count() > 0 {
+        if invalidation != Invalidation::None && self.interaction().runs.link_count() > 0 {
             impact |= flui_rendering::RenderUpdateImpact::SEMANTICS;
-            if self.shown_links_listener.is_some() {
+            if self.interaction().shown_links_listener.is_some() {
                 impact |= flui_rendering::RenderUpdateImpact::LAYOUT;
             }
         }
@@ -875,15 +880,19 @@ impl Inspect for RenderParagraph {
         out.field("wrap", &self.painter.wrap());
         out.field(
             "selection_start",
-            &self.selection.as_ref().map(|range| range.start),
+            &self
+                .interaction()
+                .selection
+                .as_ref()
+                .map(|range| range.start),
         );
         out.field(
             "selection_end",
-            &self.selection.as_ref().map(|range| range.end),
+            &self.interaction().selection.as_ref().map(|range| range.end),
         );
-        out.field("selection_color", &self.selection_color);
-        out.field("start_handle", &self.start_handle);
-        out.field("end_handle", &self.end_handle);
+        out.field("selection_color", &self.interaction().selection_color);
+        out.field("start_handle", &self.interaction().start_handle);
+        out.field("end_handle", &self.interaction().end_handle);
         out.field("max_lines", &self.painter.max_lines());
         out.field("overflow", &self.painter.overflow());
         // The plain text lets a test find a paragraph by its content without walking the
@@ -1099,9 +1108,13 @@ impl RenderBox for RenderParagraph {
         if let Some(TextLinkFocus {
             link,
             ring: Some(style),
-        }) = self.link_focus
+        }) = self.interaction().link_focus
         {
-            for text_box in self.runs.link_boxes(&self.shown_glyphs(ctx.size()), link) {
+            for text_box in self
+                .interaction()
+                .runs
+                .link_boxes(&self.shown_glyphs(ctx.size()), link)
+            {
                 style.paint_around(ctx.canvas(), text_box.rect);
             }
         }
@@ -1116,14 +1129,18 @@ impl RenderBox for RenderParagraph {
         if !ctx.is_within_own_size() {
             return false;
         }
-        if (self.link_routes.is_empty() && !self.runs.has_cursor()) || !self.painter.has_layout() {
+        if (self.interaction().link_routes.is_empty() && !self.interaction().runs.has_cursor())
+            || !self.painter.has_layout()
+        {
             return true;
         }
         let shown = self.shown_glyphs(ctx.own_size());
-        let Some(run) = self.runs.run_at(&shown, ctx.offset()) else {
+        let Some(run) = self.interaction().runs.run_at(&shown, ctx.offset()) else {
             return true;
         };
-        let route = run.link.and_then(|link| self.link_routes.get(link));
+        let route = run
+            .link
+            .and_then(|link| self.interaction().link_routes.get(link));
         if let Some(route) = route {
             ctx.set_self_hit_pointer_target(route.pointer_target());
         }
@@ -1144,8 +1161,13 @@ impl RenderBox for RenderParagraph {
             return;
         }
         let shown = self.shown_glyphs(size);
-        for link in 0..self.runs.link_count().min(self.link_routes.len()) {
-            for text_box in self.runs.link_boxes(&shown, link) {
+        for link in 0..self
+            .interaction()
+            .runs
+            .link_count()
+            .min(self.interaction().link_routes.len())
+        {
+            for text_box in self.interaction().runs.link_boxes(&shown, link) {
                 regions.claim_presses_over(text_box.rect);
             }
         }
@@ -1168,10 +1190,10 @@ impl RenderBox for RenderParagraph {
                     .collect()
             });
         SemanticsRegions {
-            before_children: self.runs.semantics_regions(
+            before_children: self.interaction().runs.semantics_regions(
                 &self.shown_glyphs(size),
-                &self.link_routes,
-                self.link_focus.map(|focus| focus.link),
+                &self.interaction().link_routes,
+                self.interaction().link_focus.map(|focus| focus.link),
                 self.painter.text_direction(),
                 flui_foundation::geometry::Rect::from_ltwh(0.0, 0.0, size.width, size.height),
                 &run_ranges,
@@ -1218,7 +1240,7 @@ impl RenderBox for RenderParagraph {
         // span's accessibility override), it is a merge boundary instead, so
         // each region keeps its own node and reading and holds the runs in
         // its bytes (`semantics_regions`). Either way it names its anchor.
-        if let Some(anchor) = &self.selectable {
+        if let Some(anchor) = &self.interaction().selectable {
             config.add_anchor(anchor.clone());
             config.set_semantics_boundary(true);
             if let Some(content) = self.selectable_runs() {

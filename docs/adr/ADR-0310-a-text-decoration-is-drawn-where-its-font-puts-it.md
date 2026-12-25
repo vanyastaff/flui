@@ -66,7 +66,7 @@ For the composing underline, given option 3:
 Chosen option: 3 with b, because it paints what a style says where the font says, with the ops the
 engine already rasterises, and the composing underline becomes the same line a span draws.
 
-§1. **The value.** `TextStyle::decoration: Option<TextDecoration>`: `None` inherits,
+§1. **The value.** A `TextStyle` sets a `TextDecoration` or inherits one: `None` inherits,
 `TextDecoration::NONE` clears an inherited one. `TextDecoration` is a `#[non_exhaustive]` `Copy`
 struct of `lines: TextDecorationLines` (a bit set of `UNDERLINE`, `OVERLINE`, `LINE_THROUGH`),
 `style: TextDecorationStyle` (`#[non_exhaustive]`: `Solid`, `Double`, `Dotted`, `Dashed`, `Wavy`),

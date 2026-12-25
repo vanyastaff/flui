@@ -1,6 +1,6 @@
 //! An immutable list a text style shares with its copies.
 //!
-//! A style is copied wherever it is inherited, merged or resolved (each `DefaultTextStyle`
+//! A style is copied wherever it is inherited or resolved (each `DefaultTextStyle`
 //! read, each paragraph a theme styles, each icon), so its lists are shared rather than owned:
 //! a copy costs a reference count, not an allocation. A style travels with the painter that
 //! lays it out, which may move between threads, so the sharing is `Arc`.
@@ -38,6 +38,11 @@ impl<T> SharedSlice<T> {
     #[must_use]
     pub fn as_slice(&self) -> &[T] {
         self.0.as_deref().unwrap_or_default()
+    }
+
+    /// This list, or `other` where this one is empty.
+    pub(super) fn or(&self, other: &Self) -> Self {
+        if self.is_empty() { other } else { self }.clone()
     }
 
     /// This list with `item` appended: a new list, which the copies of this one do not see.
@@ -104,6 +109,12 @@ impl<T> From<Vec<T>> for SharedSlice<T> {
 impl<T, I: Into<T>, const LEN: usize> From<[I; LEN]> for SharedSlice<T> {
     fn from(items: [I; LEN]) -> Self {
         items.into_iter().collect()
+    }
+}
+
+impl<T, I: Into<T> + Clone> From<&[I]> for SharedSlice<T> {
+    fn from(items: &[I]) -> Self {
+        items.iter().cloned().collect()
     }
 }
 

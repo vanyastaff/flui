@@ -18,7 +18,6 @@ use flui_sdk::animation::{
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::Alignment;
 use flui_sdk::painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
-use flui_sdk::painting::typography::{TextFill, TextStyle};
 use flui_sdk::platform::Brightness;
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::RebuildHandle;
@@ -673,10 +672,7 @@ impl CupertinoButton {
         } else {
             &theme.text_theme.action_text_style
         };
-        let text_style = TextStyle {
-            fill: Some(TextFill::Color(foreground_color)),
-            ..text_style.clone()
-        };
+        let text_style = text_style.clone().with_color(foreground_color);
 
         let fill_color = match background_color {
             Some(_) if !enabled => Some(self.disabled_color.resolve(ctx)),

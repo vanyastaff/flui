@@ -560,7 +560,10 @@ pub(crate) fn a_rich_text_reads_the_style_and_weight_around_it() {
         (text.expect("the paragraph has text"), adjustment)
     };
     let root_size = |text: &InlineSpan| match text {
-        InlineSpan::Text(span) => span.style.as_ref().and_then(|style| style.font_size),
+        InlineSpan::Text(span) => span
+            .style
+            .as_ref()
+            .and_then(flui_painting::typography::TextStyle::font_size),
         InlineSpan::Placeholder(_) => None,
     };
     let bold = |view: BoxedView| {

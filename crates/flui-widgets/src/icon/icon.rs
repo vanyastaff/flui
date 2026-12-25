@@ -165,16 +165,14 @@ impl Icon {
             }
             _ => color,
         };
-        TextStyle {
-            fill: color.map(TextFill::Color),
-            font_size: Some(size),
-            font_family: icon.font_family.clone(),
-            font_family_fallback: icon.font_family_fallback.clone(),
-            height: Some(1.0),
-            font_variations: Self::font_variations(theme),
-            shadows: theme.shadows.clone(),
-            ..TextStyle::default()
-        }
+        TextStyle::new()
+            .with_font_family_or_inherit(icon.font_family.clone())
+            .with_fill(color.map(TextFill::Color))
+            .with_font_size(size)
+            .with_font_family_fallback(icon.font_family_fallback.clone())
+            .with_height(1.0)
+            .with_font_variations(Self::font_variations(theme))
+            .with_shadows(theme.shadows.clone())
     }
 }
 

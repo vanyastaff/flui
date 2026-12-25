@@ -219,19 +219,13 @@ pub(crate) fn paragraph_extent_covers_every_rasterized_glyph() {
         (
             "synthetic_bold",
             "Hamburg",
-            TextStyle {
-                font_weight: Some(FontWeight::W700),
-                ..size.clone()
-            },
+            size.clone().with_font_weight(FontWeight::W700),
             false,
         ),
         (
             "synthetic_italic",
             "Hamburg",
-            TextStyle {
-                font_style: Some(FontStyle::Italic),
-                ..size.clone()
-            },
+            size.clone().with_font_style(FontStyle::Italic),
             false,
         ),
         ("multi_line", "Hg\nqy\n", size.clone(), false),
@@ -242,7 +236,7 @@ pub(crate) fn paragraph_extent_covers_every_rasterized_glyph() {
             println!("{name}: skipped, no host face covers {text:?}");
             continue;
         }
-        let tight = style.height.is_some();
+        let tight = style.height().is_some();
         let mut painter = TextPainter::new()
             .with_text(TextSpan::new(text).with_style(style))
             .with_text_direction(TextDirection::Ltr);

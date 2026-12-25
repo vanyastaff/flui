@@ -480,8 +480,8 @@ fn line_height(paragraph: &ParagraphSpec<'_>, style: Option<&TextStyle>) -> f32 
             .or_else(default)
             .map(|value| value as f32)
     };
-    let size = own(|style| style.font_size).unwrap_or(paragraph.font_size);
-    own(|style| style.height).map_or_else(
+    let size = own(TextStyle::font_size).unwrap_or(paragraph.font_size);
+    own(TextStyle::height).map_or_else(
         || paragraph.line_height.unwrap_or(size * 1.2),
         |height| height * size,
     )

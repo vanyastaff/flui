@@ -12,6 +12,7 @@ use super::{
     DEFAULT_FONT_SIZE, TextBaseline, TextConstraints, TextMeasurementError, TextPainter, TextSizing,
 };
 use crate::parley_text::{Dropped, Moved, ParagraphLayout};
+use crate::typography::TextStyle;
 use crate::{TextContext, TextLayoutError};
 
 /// One borrowed shaping context and an explicitly selected numeric authority.
@@ -311,13 +312,15 @@ pub(super) fn prepare(
 }
 
 fn authored_request(
-    style: Option<&crate::typography::TextStyle>,
+    style: Option<&TextStyle>,
 ) -> Result<(TextSizeRequest, TextSizingIntent), TextLayoutError> {
-    let authored = style.and_then(|s| s.font_size).unwrap_or(DEFAULT_FONT_SIZE);
+    let authored = style
+        .and_then(TextStyle::font_size)
+        .unwrap_or(DEFAULT_FONT_SIZE);
     let size = TextSize::try_new(authored)
         .map_err(|_| TextLayoutError::InvalidFontSize { size: authored })?;
     let intent = style
-        .and_then(|s| s.sizing)
+        .and_then(TextStyle::sizing)
         .unwrap_or(TextSizingIntent::Profile(TextScaleProfile::Body));
     let profile = match intent {
         TextSizingIntent::Profile(profile) => profile,
@@ -327,20 +330,21 @@ fn authored_request(
 }
 
 fn apply_resolved_style(
-    style: Option<&mut crate::typography::TextStyle>,
+    style: Option<&mut TextStyle>,
     (request, intent): (TextSizeRequest, TextSizingIntent),
     resolved: f64,
     sizing: &TextSizing,
 ) {
     if let Some(style) = style {
-        style.font_size = Some(resolved);
-        if let Some(spacing) = style.letter_spacing {
+        let mut sized = std::mem::take(style).with_font_size(resolved);
+        if let Some(spacing) = sized.letter_spacing() {
             let factor = match (&sizing.0, intent) {
                 (_, TextSizingIntent::Fixed) | (Policy::Fixed, _) => 1.0,
                 (Policy::Linear(factor), _) => *factor,
                 (Policy::Exact(_), _) => resolved / request.size.value(),
             };
-            style.letter_spacing = Some(spacing * factor);
+            sized = sized.with_letter_spacing(spacing * factor);
         }
+        *style = sized;
     }
 }

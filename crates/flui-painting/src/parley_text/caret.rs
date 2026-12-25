@@ -8,6 +8,7 @@
 //! dropped lines, answers its end.
 
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use flui_foundation::geometry::{Offset, Rect};
 use parley::layout::BreakReason;
@@ -78,12 +79,28 @@ pub(super) struct PlacedLine {
     logical_order: bool,
 }
 
+/// The kept lines, and what was asked of them.
+#[derive(Debug)]
+pub(super) struct PlacedLines {
+    lines: Vec<PlacedLine>,
+    /// The lines by run and grapheme, for `TextPainter::line_layouts`; built on the first query.
+    layouts: OnceLock<Vec<TextLineLayout>>,
+}
+
 impl ParagraphLayout {
     /// The kept lines with their clusters, in painted coordinates, built on
     /// the first query and kept with the layout.
     fn placed_lines(&self) -> &[PlacedLine] {
-        self.placed
-            .get_or_init(|| self.place_lines().into_boxed_slice())
+        &self.placed().lines
+    }
+
+    fn placed(&self) -> &PlacedLines {
+        self.placed.get_or_init(|| {
+            Box::new(PlacedLines {
+                lines: self.place_lines(),
+                layouts: OnceLock::new(),
+            })
+        })
     }
 
     /// Places what the kept lines show where paint puts it: their clusters, and an ellipsis over
@@ -385,8 +402,7 @@ impl ParagraphLayout {
     /// layout with no line reports one empty line box of the
     /// paragraph's line height.
     pub(crate) fn line_layouts(&self) -> &[TextLineLayout] {
-        self.line_layouts
-            .get_or_init(|| self.lay_out_lines().into_boxed_slice())
+        self.placed().layouts.get_or_init(|| self.lay_out_lines())
     }
 
     fn lay_out_lines(&self) -> Vec<TextLineLayout> {

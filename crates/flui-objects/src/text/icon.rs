@@ -37,7 +37,7 @@ pub struct RenderIcon {
 impl RenderIcon {
     /// Construct an icon with authored logical dimensions and optional glyph.
     ///
-    /// `side` determines the glyph size, overriding `style.font_size`. The style's
+    /// `side` determines the glyph size, overriding the style's own. The style's
     /// sizing intent selects its growth profile, or preserves the authored side
     /// when fixed. An absent intent uses the body profile. A zero side without
     /// a glyph remains empty and requires no text-sizing answer.
@@ -131,13 +131,13 @@ impl RenderIcon {
         }
         let size = TextSize::try_new(self.side)
             .map_err(|_| flui_painting::TextLayoutError::InvalidFontSize { size: self.side })?;
-        let profile = if let Some(TextSizingIntent::Profile(profile)) = self.style.sizing {
+        let profile = if let Some(TextSizingIntent::Profile(profile)) = self.style.sizing() {
             profile
         } else {
             TextScaleProfile::Body
         };
         let fixed = TextSizing::fixed();
-        let sizing = if self.style.sizing == Some(TextSizingIntent::Fixed) {
+        let sizing = if self.style.sizing() == Some(TextSizingIntent::Fixed) {
             Some(&fixed)
         } else {
             self.sizing.as_ref()
@@ -155,8 +155,7 @@ impl RenderIcon {
 
     fn glyph_span(&self, side: f64) -> Option<InlineSpan> {
         self.glyph.map(|glyph| {
-            let mut style = self.style.clone();
-            style.font_size = Some(side);
+            let style = self.style.clone().with_font_size(side);
             TextSpan::styled(glyph.to_string(), style).into()
         })
     }

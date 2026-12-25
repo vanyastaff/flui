@@ -1081,6 +1081,19 @@ fn value_contract() {
                 values::a_style_copy_and_merge_share_its_font_lists,
             ),
             (
+                "a_style_property_is_set_replaced_inherited_and_cleared",
+                values::a_style_property_is_set_replaced_inherited_and_cleared,
+            ),
+            (
+                "a_common_style_allocates_nothing",
+                values::a_common_style_allocates_nothing,
+            ),
+            #[cfg(feature = "serde")]
+            (
+                "a_style_serializes_as_its_properties",
+                values::a_style_serializes_as_its_properties,
+            ),
+            (
                 "spoken_text_compares_without_being_built",
                 values::spoken_text_compares_without_being_built,
             ),

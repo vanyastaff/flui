@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::styling::{Color, OpaqueColor};
-use flui_sdk::painting::typography::{FontWeight, TextFill, TextStyle};
+use flui_sdk::painting::typography::{FontWeight, TextStyle};
 use flui_sdk::platform::{Brightness, Locale};
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::{MediaQuery, PlatformConvention};
@@ -80,16 +80,13 @@ impl ThemeMode {
 
 /// The deliberately ugly fallback style for text rendered outside a
 /// `Material`/`DefaultTextStyle`, passed to `WidgetsApp` as the
-/// application-level text style. It has no underline decoration — FLUI's
-/// [`TextStyle`] carries no decoration fields yet.
+/// application-level text style. It has no underline.
 fn error_text_style() -> TextStyle {
-    TextStyle {
-        fill: Some(TextFill::Color(Color::from_argb(0xD0FF_0000))),
-        font_family: Some("monospace".into()),
-        font_size: Some(48.0),
-        font_weight: Some(FontWeight::W900),
-        ..TextStyle::default()
-    }
+    TextStyle::new()
+        .with_color(Color::from_argb(0xD0FF_0000))
+        .with_font_family("monospace")
+        .with_font_size(48.0)
+        .with_font_weight(FontWeight::W900)
 }
 
 /// Brightness selects a palette family; contrast selects an authored variant

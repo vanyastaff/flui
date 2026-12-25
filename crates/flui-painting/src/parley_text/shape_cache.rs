@@ -381,30 +381,13 @@ fn spans_text_is(spans: &[(String, Option<TextStyle>)], text: &str) -> bool {
 }
 
 /// Whether text is shaped the same in both styles, whatever they paint: the fields
-/// [`hash_text_style`] hashes.
+/// [`TextStyle::hash_layout_affecting`] hashes.
 fn shapes_alike(one: Option<&TextStyle>, other: Option<&TextStyle>) -> bool {
     match (one, other) {
         (None, None) => true,
         (Some(one), Some(other)) => one.layout_affecting_eq(other),
         _ => false,
     }
-}
-
-fn style_heap_bytes(style: Option<&TextStyle>) -> usize {
-    let Some(style) = style else {
-        return 0;
-    };
-    style.font_family.as_deref().map_or(0, str::len)
-        + style
-            .font_family_fallback
-            .iter()
-            .map(|family| size_of::<String>() + family.len())
-            .sum::<usize>()
-        + style.font_features.len() * size_of::<crate::typography::FontFeature>()
-        + style.font_variations.len() * size_of::<crate::typography::FontVariation>()
-        + style.shadows.as_ref().map_or(0, |shadows| {
-            shadows.len() * size_of::<crate::styling::Shadow>()
-        })
 }
 
 /// The styles the text of `spec` is laid out in, the paragraph's own first.
@@ -416,7 +399,7 @@ fn styles<'a>(spec: &ParagraphSpec<'a>) -> impl Iterator<Item = Option<&'a TextS
 fn gradients<'a>(
     styles: impl Iterator<Item = Option<&'a TextStyle>> + Clone,
 ) -> impl Iterator<Item = &'a Arc<Gradient>> + Clone {
-    styles.filter_map(|style| match style?.fill.as_ref()? {
+    styles.filter_map(|style| match style?.fill()? {
         TextFill::Gradient(gradient) => Some(gradient),
         TextFill::Color(_) => None,
     })
@@ -457,80 +440,10 @@ fn key_bytes(spec: &ParagraphSpec<'_>) -> usize {
     size_of::<TextKey>()
         + spilled
         + gradient_bytes(gradients(styles(spec)))
-        + styles(spec).map(style_heap_bytes).sum::<usize>()
-}
-
-/// Hashes a canonical `f64` option so `-0.0` and `+0.0` hash identically,
-/// matching `PartialEq` in [`TextKey::matches`].
-fn hash_opt_f64(hasher: &mut rustc_hash::FxHasher, value: Option<f64>) {
-    match value {
-        Some(v) => {
-            hasher.write_u8(1);
-            let canonical = if v == 0.0 { 0.0_f64 } else { v };
-            hasher.write_u64(canonical.to_bits());
-        }
-        None => hasher.write_u8(0),
-    }
-}
-
-/// Hashes the fields of `style` text is shaped with into `hasher` without allocating.
-fn hash_text_style(hasher: &mut rustc_hash::FxHasher, style: Option<&TextStyle>) {
-    let Some(style) = style else {
-        hasher.write_u8(0);
-        return;
-    };
-    hasher.write_u8(1);
-    let TextStyle {
-        // Painted: [`shapes_alike`] reads none of these either.
-        fill: _,
-        font_size,
-        sizing,
-        font_weight,
-        font_style,
-        letter_spacing,
-        word_spacing,
-        height,
-        font_family,
-        font_family_fallback,
-        font_features,
-        font_variations,
-        background_color: _,
-        shadows: _,
-        decoration: _,
-    } = style;
-    if let Some(family) = font_family {
-        hasher.write_usize(family.len());
-        hasher.write(family.as_bytes());
-    } else {
-        hasher.write_usize(usize::MAX);
-    }
-    hasher.write_usize(font_family_fallback.len());
-    for fallback in font_family_fallback {
-        hasher.write_usize(fallback.len());
-        hasher.write(fallback.as_bytes());
-    }
-    hash_opt_f64(hasher, *font_size);
-    sizing.hash(hasher);
-    hasher.write_u16(font_weight.map_or(u16::MAX, crate::typography::FontWeight::value));
-    hasher.write_u8(font_style.map_or(u8::MAX, |s| s as u8));
-    hash_opt_f64(hasher, *letter_spacing);
-    hash_opt_f64(hasher, *word_spacing);
-    hash_opt_f64(hasher, *height);
-    hasher.write_usize(font_features.len());
-    for feature in font_features {
-        hasher.write(&feature.tag.to_bytes());
-        hasher.write_u16(feature.value);
-    }
-    hasher.write_usize(font_variations.len());
-    for variation in font_variations {
-        hasher.write(&variation.axis.to_bytes());
-        let canonical = if variation.value == 0.0 {
-            0.0_f64
-        } else {
-            variation.value
-        };
-        hasher.write_u64(canonical.to_bits());
-    }
+        + styles(spec)
+            .flatten()
+            .map(TextStyle::heap_bytes)
+            .sum::<usize>()
 }
 
 impl SpecHashes {
@@ -540,9 +453,9 @@ impl SpecHashes {
         for (text, style) in spec.spans {
             hasher.write_usize(text.len());
             hasher.write(text.as_bytes());
-            hash_text_style(&mut hasher, style.as_ref());
+            TextStyle::hash_layout_affecting(style.as_ref(), &mut hasher);
         }
-        hash_text_style(&mut hasher, spec.default_style);
+        TextStyle::hash_layout_affecting(spec.default_style, &mut hasher);
         hasher.write_u32(spec.font_size.to_bits());
         hasher.write_i32(spec.font_weight_adjustment);
         hasher.write_u32(spec.line_height.map_or(u32::MAX, f32::to_bits));
@@ -665,7 +578,7 @@ fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> HeldByte
 /// justified paragraph has gaps too, in place of the table of its line ends, which is counted.
 fn may_have_gaps(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> bool {
     let spaced = |style: &TextStyle| {
-        [style.letter_spacing, style.word_spacing]
+        [style.letter_spacing(), style.word_spacing()]
             .into_iter()
             .flatten()
             .any(|spacing| spacing != 0.0)
@@ -996,10 +909,7 @@ mod tests {
     /// A key counts the heap its styles hold, beside its own size.
     #[test]
     fn a_key_counts_its_styles() {
-        let family = |name: &str| TextStyle {
-            font_family: Some(name.into()),
-            ..TextStyle::default()
-        };
+        let family = |name: &str| TextStyle::new().with_font_family(name);
         let default_style = family("Inter");
         let kept = vec![("Some words".to_owned(), Some(family("Mono")))];
         let spec = ParagraphSpec {
@@ -1009,6 +919,12 @@ mod tests {
         assert_eq!(
             key_bytes(&spec),
             size_of::<TextKey>() + "Inter".len() + "Mono".len()
+        );
+        let listed = TextStyle::new().with_font_family_fallback(["Noto Sans"]);
+        let listed = vec![("Some words".to_owned(), Some(listed))];
+        assert!(
+            key_bytes(&self::spec(&listed)) >= size_of::<TextKey>() + 100 + "Noto Sans".len(),
+            "what few styles set is counted with the block that holds it"
         );
         let gradient = LinearGradient::horizontal([Color::RED, Color::GREEN, Color::BLUE]);
         let of_key = size_of::<Gradient>() + 3 * size_of::<ColorStop>();
@@ -1050,10 +966,7 @@ mod tests {
     fn a_key_matches_only_its_own_spans() {
         let kept = spans(&["Some ", "words"]);
         let key = TextKey::of(&spec(&kept));
-        let bold = TextStyle {
-            font_weight: Some(FontWeight::W700),
-            ..TextStyle::default()
-        };
+        let bold = TextStyle::new().with_font_weight(FontWeight::W700);
         let mut styled = kept;
         styled[1].1 = Some(bold);
         let others = [

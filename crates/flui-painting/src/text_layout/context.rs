@@ -302,10 +302,7 @@ mod tests {
         ctx: &mut TextContext,
         registry: Option<&mut crate::glyphs::FontRegistry>,
     ) -> crate::glyphs::FaceKey {
-        let style = TextStyle {
-            font_family: Some("Roboto".into()),
-            ..TextStyle::default()
-        };
+        let style = TextStyle::new().with_font_family("Roboto");
         let spans: Vec<(String, Option<TextStyle>)> = vec![("Hamburg".to_owned(), Some(style))];
         let paragraph = ctx
             .shape(&ParagraphSpec {

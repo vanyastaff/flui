@@ -499,11 +499,9 @@ fn a_host_face_joins_a_bundled_family_with_a_weight_it_lacks() {
     let bundled = FontCollection::new();
     // (width, the weight synthetic bold adds to each run)
     let shape = |fonts: &FontCollection, family: Option<&str>, weight: FontWeight| {
-        let style = TextStyle {
-            font_family: family.map(Into::into),
-            font_weight: Some(weight),
-            ..TextStyle::default()
-        };
+        let style = TextStyle::new()
+            .with_font_family_or_inherit(family.map(Into::into))
+            .with_font_weight(weight);
         let spans: Vec<(String, Option<TextStyle>)> = vec![("ABoo".to_owned(), Some(style))];
         let layout = TextContext::new(fonts)
             .shape(&ParagraphSpec {
@@ -727,11 +725,9 @@ mod family_resolution {
     }
 
     fn chained(family: &str, chain: &[&str]) -> TextStyle {
-        TextStyle {
-            font_family: Some(family.into()),
-            font_family_fallback: chain.iter().copied().collect(),
-            ..TextStyle::default()
-        }
+        TextStyle::new()
+            .with_font_family(family)
+            .with_font_family_fallback(chain)
     }
 
     /// The families each style is shaped with, in order: those of its own name and its chain
@@ -746,10 +742,7 @@ mod family_resolution {
             FontFamilyName::from("Material Icons"),
         );
         let (roboto, icons) = (Family::Name(&roboto), Family::Name(&icons));
-        let unnamed = TextStyle {
-            font_family: None,
-            ..chained("", &["Absent", "Material Icons"])
-        };
+        let unnamed = TextStyle::new().with_font_family_fallback(["Absent", "Material Icons"]);
         let rows: [(TextStyle, &[Family<'_>]); 11] = [
             (TextStyle::default(), &[Family::SansSerif]),
             (unnamed, &[Family::SansSerif, icons]),
@@ -780,8 +773,8 @@ mod family_resolution {
         ];
         for (style, expected) in rows {
             let got: Vec<_> = resolve_families(
-                style.font_family.as_ref(),
-                style.font_family_fallback.as_slice(),
+                style.font_family(),
+                style.font_family_fallback().as_slice(),
                 |name| holds_exactly(&mut collection, name),
             )
             .collect();
@@ -823,10 +816,7 @@ mod family_resolution {
             Some(&host),
             Registration::Direct,
         )));
-        let style = TextStyle {
-            font_family: Some("CupertinoSystemText".into()),
-            ..TextStyle::default()
-        };
+        let style = TextStyle::new().with_font_family("CupertinoSystemText");
         let spans: Vec<(String, Option<TextStyle>)> = vec![("Ao Bo".to_owned(), Some(style))];
         let paragraph = TextContext::new(&fonts)
             .shape(&ParagraphSpec {

@@ -16,9 +16,7 @@ use std::sync::LazyLock;
 
 use flui_sdk::foundation::{TextScaleProfile, TextSizingIntent};
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::typography::{
-    FontFamilyName, FontWeight, SharedSlice, TextFill, TextStyle,
-};
+use flui_sdk::painting::typography::{FontFamilyName, FontWeight, SharedSlice, TextStyle};
 
 use crate::colors::{ColorResolver, CupertinoColor, CupertinoColors};
 
@@ -61,10 +59,7 @@ use crate::colors::{ColorResolver, CupertinoColor, CupertinoColors};
 ///
 /// let mut theme = CupertinoThemeData::default();
 /// theme.text_theme.primary_color = Some(CupertinoColors::SYSTEM_RED.into());
-/// theme.text_theme.picker_text_style = Some(TextStyle {
-///     font_size: Some(19.0),
-///     ..TextStyle::default()
-/// });
+/// theme.text_theme.picker_text_style = Some(TextStyle::new().with_font_size(19.0));
 /// assert_eq!(theme.text_theme.text_style, None);
 /// ```
 #[non_exhaustive]
@@ -183,19 +178,17 @@ enum Family {
 
 impl RoleDefault {
     fn style(&self, fonts: &DefaultFonts, color: Color) -> TextStyle {
-        TextStyle {
-            sizing: Some(TextSizingIntent::Profile(self.profile)),
-            font_family: Some(match self.family {
+        TextStyle::new()
+            .with_sizing(TextSizingIntent::Profile(self.profile))
+            .with_font_family(match self.family {
                 Family::Text => fonts.text.clone(),
                 Family::Display => fonts.display.clone(),
-            }),
-            font_family_fallback: fonts.fallback.clone(),
-            font_size: Some(self.font_size),
-            font_weight: self.font_weight,
-            letter_spacing: Some(self.letter_spacing),
-            fill: Some(TextFill::Color(color)),
-            ..TextStyle::default()
-        }
+            })
+            .with_font_family_fallback(fonts.fallback.clone())
+            .with_font_size(self.font_size)
+            .with_font_weight(self.font_weight)
+            .with_letter_spacing(self.letter_spacing)
+            .with_color(color)
     }
 }
 

@@ -410,11 +410,9 @@ const TEXT_ROLES: [TextRole; 9] = [
 pub fn every_text_role_set_on_the_theme_reaches_a_reader() {
     let defaults = resolved(CupertinoThemeData::default()).text_theme;
     for (index, (name, slot, _)) in TEXT_ROLES.iter().enumerate() {
-        let authored = TextStyle {
-            font_size: Some(100.0 + f64::from(u8::try_from(index).unwrap())),
-            fill: Some(TextFill::Color(Color::rgb(1, 2, 3))),
-            ..TextStyle::default()
-        };
+        let authored = TextStyle::new()
+            .with_font_size(100.0 + f64::from(u8::try_from(index).unwrap()))
+            .with_color(Color::rgb(1, 2, 3));
         let mut theme = CupertinoThemeData::default();
         *slot(&mut theme.text_theme) = Some(authored.clone());
         let roles = resolved(theme).text_theme;
@@ -431,14 +429,14 @@ pub fn every_text_role_set_on_the_theme_reaches_a_reader() {
     let mut theme = CupertinoThemeData::default();
     theme.text_theme.primary_color = Some(CupertinoColors::SYSTEM_RED.into());
     let resolved = resolved(theme);
-    let red = Some(TextFill::Color(Color::rgb(255, 59, 48)));
+    let red = TextFill::Color(Color::rgb(255, 59, 48));
     for (name, _, read) in &TEXT_ROLES {
         let expected = if name.contains("action") {
-            &red
+            Some(&red)
         } else {
-            &read(&defaults).fill
+            read(&defaults).fill()
         };
-        assert_eq!(&read(&resolved.text_theme).fill, expected, "{name}");
+        assert_eq!(read(&resolved.text_theme).fill(), expected, "{name}");
     }
     assert_eq!(
         resolved.primary_color,

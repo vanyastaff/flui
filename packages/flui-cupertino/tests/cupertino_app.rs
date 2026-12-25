@@ -53,17 +53,11 @@ impl StatelessView for Probe {
             brightness: CupertinoTheme::brightness_of(ctx),
             published_primary: theme.primary_color,
             label_resolved_here: CupertinoColor::Dynamic(CupertinoColors::LABEL).resolve(ctx),
-            text_color: theme
-                .text_theme
-                .text_style
-                .fill
-                .as_ref()
-                .map(TextFill::flat),
+            text_color: theme.text_theme.text_style.fill().map(TextFill::flat),
             action_color: theme
                 .text_theme
                 .action_text_style
-                .fill
-                .as_ref()
+                .fill()
                 .map(TextFill::flat),
             selection: DefaultSelectionStyle::maybe_of(ctx),
             focus_ring: DefaultFocusRingStyle::of(ctx),

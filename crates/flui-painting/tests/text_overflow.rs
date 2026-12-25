@@ -286,10 +286,7 @@ pub(crate) fn a_cut_word_is_filled_up_to_the_ellipsis() {
 /// A carriage return before the line feed that ends a cut line takes no room there: the line stands,
 /// is painted and is found where one that ends in a line feed alone does.
 pub(crate) fn a_carriage_return_takes_no_room_beside_the_ellipsis() {
-    let red = || TextStyle {
-        background_color: Some(Color::RED),
-        ..TextStyle::new()
-    };
+    let red = || TextStyle::new().with_background_color(Color::RED);
     for (name, direction) in [
         ("several words of a name", TextDirection::Ltr),
         (HEBREW, TextDirection::Rtl),
@@ -679,10 +676,7 @@ pub(crate) fn the_ellipsis_is_painted_as_the_root_is() {
 
     // Its background, shadow and decoration are the root's: with a root that has none, nothing is
     // drawn where the ellipsis is, and with one that does, the drawing reaches past it.
-    let highlighted = |color| TextStyle {
-        background_color: Some(color),
-        ..plain()
-    };
+    let highlighted = |color| plain().with_background_color(color);
     let shadow = Shadow {
         color: Color::BLACK,
         offset: Offset::new(0.0, 30.0),

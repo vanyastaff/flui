@@ -2422,12 +2422,7 @@ fn styled_text(style: flui_painting::typography::TextStyle) -> Constrain {
 /// and a change mid-flight starts from the size shown instead of jumping.
 pub(crate) fn default_text_style_grows_between_sizes_and_restarts_from_the_shown_one() {
     use flui_painting::typography::TextStyle;
-    let tree = |size: f64| {
-        styled_text(TextStyle {
-            font_size: Some(size),
-            ..TextStyle::default()
-        })
-    };
+    let tree = |size: f64| styled_text(TextStyle::new().with_font_size(size));
     let height = |t: &mut Tester| size_of(t, VIEW).height;
     let mut t = Tester::mount(tree(10.0));
     let small = height(&mut t);
@@ -2688,11 +2683,11 @@ pub(crate) fn animated_lerp_retires_each_anchor_on_unmount() {
 pub(crate) fn default_text_style_keeps_a_traded_line_height_shapeable() {
     use flui_painting::typography::TextStyle;
     let tree = |font_size: f64, height: f64| {
-        styled_text(TextStyle {
-            font_size: Some(font_size),
-            height: Some(height),
-            ..TextStyle::default()
-        })
+        styled_text(
+            TextStyle::new()
+                .with_font_size(font_size)
+                .with_height(height),
+        )
     };
     // Each end shapes on its own; half way, the size and the relative
     // height are each about 5e29, whose product overflows f32.
@@ -2715,13 +2710,13 @@ pub(crate) fn text_style_overshoot_stays_shapeable() {
     use flui_foundation::geometry::Lerp;
     use flui_painting::typography::TextStyle;
     let huge = f64::from(f32::MAX);
-    let spaced = |spacing: f64| TextStyle {
-        letter_spacing: Some(spacing),
-        word_spacing: Some(spacing),
-        ..TextStyle::default()
+    let spaced = |spacing: f64| {
+        TextStyle::new()
+            .with_letter_spacing(spacing)
+            .with_word_spacing(spacing)
     };
     let past = spaced(huge / 2.0).lerp_to(&spaced(huge), 1.2);
-    for spacing in [past.letter_spacing, past.word_spacing] {
+    for spacing in [past.letter_spacing(), past.word_spacing()] {
         let spacing = spacing.expect("both ends set the spacing");
         #[expect(clippy::cast_possible_truncation, reason = "shaping narrows to f32")]
         let narrowed = spacing as f32;
@@ -2730,11 +2725,8 @@ pub(crate) fn text_style_overshoot_stays_shapeable() {
 
     // Shaping resolves an unset size from the paragraph, 14 by default.
     let tall = huge / 14.0 * 0.99;
-    let lined = |height: f64| TextStyle {
-        height: Some(height),
-        ..TextStyle::default()
-    };
+    let lined = |height: f64| TextStyle::new().with_height(height);
     let past = lined(1.0).lerp_to(&lined(tall), 1.2);
-    let height = past.height.expect("both ends set the height");
+    let height = past.height().expect("both ends set the height");
     assert!(height <= tall, "overshot line height {height} past {tall}");
 }

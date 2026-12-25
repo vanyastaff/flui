@@ -557,7 +557,7 @@ impl ViewState<InputDecorator> for InputDecoratorState {
                 // Flutter's `_kFinalLabelScale` (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/input_decorator.dart:42`) —
                 // applied as a snap, not Flutter's
                 // 167ms-animated interpolation. See [`InputDecorator`]'s docs.
-                if let Some(font_size) = label_style.font_size {
+                if let Some(font_size) = label_style.font_size() {
                     label_style = label_style.with_font_size(font_size * 0.75);
                 }
             }
