@@ -3,7 +3,6 @@
 //! surface is configured with, and the acquire-and-present protocol.
 
 pub(crate) mod factory;
-pub(crate) mod held;
 pub(crate) mod layers;
 mod lease;
 pub(crate) mod pacing;

@@ -307,9 +307,9 @@ fn too_deep(size: (u16, u16)) -> Scene {
 }
 
 /// A frame that fails with the image it was to draw into in hand, refused or unwound by its host,
-/// gives the image to the frame after it: more of them than a swap chain has images leave the
-/// window what it showed and present the next frame, and a window resized with such an image left
-/// over is presented at its new size.
+/// costs the window no image: more of them than a swap chain has images leave the window what it
+/// showed and present the next frame, and a window resized after such a frame is presented at its
+/// new size.
 #[test]
 fn a_window_is_presented_to_after_any_number_of_frames_that_failed() {
     let mut size = (96, 64);

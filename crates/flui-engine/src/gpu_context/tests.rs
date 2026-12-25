@@ -2656,7 +2656,7 @@ fn a_wide_gamut_window_frame_reaches_its_texture_through_the_conversion_blit() {
 }
 
 /// A window frame the submission ledger refuses after its acquisition handed
-/// out a texture answers the refusal: the texture is left unpresented, no
+/// out a texture answers the refusal: the texture is dropped unpresented, no
 /// present is announced and no counters are delivered.
 ///
 /// Red-check: unwrap what `FrameProtocol::run` answers in
@@ -2814,7 +2814,7 @@ fn each_swap_chain_is_told_of_before_its_first_present() {
 /// and the second pass finds nothing owed, so the frame answers `NoDamage`
 /// after one present; answer `Presented` in place of the second
 /// `self.present` and the frame presents once; give each frame a new
-/// `SuboptimalEpisode` and the second frame presents twice.
+/// `OwedConfigures` and the second frame presents twice.
 #[cfg(feature = "testing")]
 #[test]
 fn a_suboptimal_window_frame_presents_configures_and_presents_once_more() {

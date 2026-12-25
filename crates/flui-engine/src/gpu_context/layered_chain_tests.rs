@@ -16,8 +16,7 @@ use super::tests::{
 };
 use crate::error::Error;
 use crate::executor::{PresentOutcome, RasterBackend, SlotId};
-use crate::surface::held::HeldSurface;
-use crate::surface::layers::{LayerSource, LayeredChains};
+use crate::surface::layers::{HeldSurface, LayerSource, LayeredChains};
 use crate::surface::slot::WindowSlot;
 use crate::testing::{FakeWindow, RefusedCalls, ScriptedAcquire, ScriptedConfigure};
 

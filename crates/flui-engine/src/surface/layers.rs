@@ -4,11 +4,51 @@
 
 use std::sync::Arc;
 
-#[cfg(windows)]
-use flui_platform::LayerSurface;
-use flui_platform::SurfaceTarget;
+use flui_platform::{LayerSurface, SurfaceTarget};
 
-use crate::surface::held::HeldSurface;
+/// A surface as its slot holds it, with what it is made on.
+pub(crate) struct HeldSurface {
+    /// Dropped before the layer: DXGI leaves the handle to its maker.
+    surface: wgpu::Surface<'static>,
+    on_window: bool,
+    #[cfg_attr(
+        not(windows),
+        expect(dead_code, reason = "no value of it exists off Windows")
+    )]
+    layer: Option<LayerSurface>,
+}
+
+impl HeldSurface {
+    /// A surface made on the window itself.
+    pub(crate) const fn on_window(surface: wgpu::Surface<'static>) -> Self {
+        Self {
+            surface,
+            on_window: true,
+            layer: None,
+        }
+    }
+
+    /// A surface made on `layer`; a test's has none.
+    #[cfg(any(windows, all(test, feature = "testing")))]
+    pub(crate) const fn on_layer(
+        surface: wgpu::Surface<'static>,
+        layer: Option<LayerSurface>,
+    ) -> Self {
+        Self {
+            surface,
+            on_window: false,
+            layer,
+        }
+    }
+
+    pub(crate) const fn surface(&self) -> &wgpu::Surface<'static> {
+        &self.surface
+    }
+
+    pub(crate) const fn is_on_window(&self) -> bool {
+        self.on_window
+    }
+}
 
 /// Where the surface of each new swap chain comes from.
 pub(crate) trait LayerSource: Send {
@@ -179,7 +219,10 @@ impl LayerSource for HostLayers {
     }
 
     fn show(&mut self, surface: &HeldSurface) -> bool {
-        surface.layer().is_some_and(|layer| self.layers.show(layer))
+        surface
+            .layer
+            .as_ref()
+            .is_some_and(|layer| self.layers.show(layer))
     }
 }
 
