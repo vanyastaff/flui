@@ -443,3 +443,35 @@ fn perf_dashboard_messages_resize_with_1000_messages() {
 fn perf_dashboard_messages_resize_with_3000_messages() {
     messages_resize("dashboard_messages_resize_3000", 3_000);
 }
+
+/// WIP: how many of the page's paragraphs repeat another word for word in the same style.
+#[test]
+fn wip_repeated_paragraphs() {
+    for rows in [300, 1000, 3000] {
+        let mut t = settled(rows);
+        for page in ["overview", "messages"] {
+            if page == "messages" {
+                open_messages(&mut t);
+            }
+            let all = t.frame().read_all::<RenderParagraph, (usize, String)>(|paragraph| {
+                let text = paragraph.painter().text();
+                (
+                    text.map_or_default(InlineSpan::to_plain_text).len(),
+                    format!("{text:?}"),
+                )
+            });
+            let mut unique = std::collections::BTreeMap::<String, (usize, usize)>::new();
+            for (_, (len, text)) in &all {
+                unique.entry(text.clone()).or_insert((*len, 0)).1 += 1;
+            }
+            let bytes: usize = all.iter().map(|(_, (len, _))| len).sum();
+            let unique_bytes: usize = unique.values().map(|(len, _)| len).sum();
+            println!(
+                "DUP {page} {rows}: {} paragraphs, {} unique; {bytes} bytes, {unique_bytes} unique",
+                all.len(),
+                unique.len()
+            );
+        }
+        t.finish();
+    }
+}

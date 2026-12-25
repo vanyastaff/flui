@@ -40,6 +40,7 @@ use flui::painting::typography::{FontWeight, TextStyle};
 use flui::prelude::*;
 use flui::scheduler::{AsyncDriver, TaskToken};
 use flui::view::WriterSource;
+use flui::widgets::{CustomScrollView, DecoratedSliver, SliverFixedExtentList, SliverList, SliverMainAxisGroup, SliverPadding, SliverToBoxAdapter};
 
 /// The window the dashboard is laid out for, in logical pixels.
 pub const WINDOW_WIDTH: u32 = 1280;
@@ -436,6 +437,9 @@ impl ViewState<DashboardPage> for DashboardPageState {
 
 impl DashboardPageState {
     fn overview(&self) -> BoxedView {
+        if lazy_rows() {
+            return self.lazy_overview();
+        }
         SingleChildScrollView::new()
             .child(
                 Padding::all(24.0).child(
@@ -470,6 +474,9 @@ impl DashboardPageState {
     }
 
     fn messages(&self) -> BoxedView {
+        if lazy_rows() {
+            return self.lazy_messages();
+        }
         let cards = self
             .messages
             .iter()
@@ -874,6 +881,20 @@ fn cell(width: Option<f64>, child: impl IntoView) -> BoxedView {
 
 impl StatelessView for OrdersTable {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let (mut rows, shown) = self.parts(ctx);
+        rows.extend(shown.into_iter().map(|order| {
+            OrderRow {
+                key: ValueKey::new(order.number),
+                order,
+            }
+            .boxed()
+        }));
+        panel(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Stretch))
+    }
+}
+
+impl OrdersTable {
+    fn parts(&self, ctx: &dyn BuildContext) -> (Vec<BoxedView>, Vec<Order>) {
         let sort = self.sort.get(ctx);
         let filter = self.filter.get(ctx);
         let query = self.search.with(ctx, |search| search.to_lowercase());
@@ -912,7 +933,7 @@ impl StatelessView for OrdersTable {
             })
             .collect::<Vec<BoxedView>>();
         let count = shown.len();
-        let mut rows = vec![
+        let rows = vec![
             Row::new((
                 Expanded::new(Text::new("Recent orders").style(heading())),
                 Text::new(format!("{count} orders")).style(caption()),
@@ -920,14 +941,7 @@ impl StatelessView for OrdersTable {
             .boxed(),
             SizedBox::height(ROW_HEIGHT).child(Row::new(header)).boxed(),
         ];
-        rows.extend(shown.into_iter().map(|order| {
-            OrderRow {
-                key: ValueKey::new(order.number),
-                order,
-            }
-            .boxed()
-        }));
-        panel(Column::new(rows).cross_axis_alignment(CrossAxisAlignment::Stretch))
+        (rows, shown)
     }
 }
 
@@ -1029,6 +1043,126 @@ impl StatelessView for MessageCard {
             ))
             .cross_axis_alignment(CrossAxisAlignment::Stretch)
             .spacing(4.0),
+        )
+    }
+}
+
+/// WIP: whether the rows and the cards are lazy children of the page's viewport.
+fn lazy_rows() -> bool {
+    std::env::var_os("WIP_ROWS").is_some()
+}
+
+fn gap(height: f64) -> BoxedView {
+    SliverToBoxAdapter::new()
+        .child(SizedBox::height(height))
+        .boxed()
+}
+
+impl DashboardPageState {
+    fn lazy_overview(&self) -> BoxedView {
+        let top = Column::new((
+            MetricCards {
+                ticks: self.ticks,
+                orders: self.orders,
+            },
+            Row::new((
+                Expanded::new(Chart {
+                    compare: self.compare,
+                })
+                .flex(2),
+                Expanded::new(Filters {
+                    filter: self.filter,
+                }),
+            ))
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+            .spacing(16.0),
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .spacing(16.0);
+        CustomScrollView::new(vec![
+            SliverPadding::new(EdgeInsets::all(24.0))
+                .child(SliverMainAxisGroup::new((
+                    SliverToBoxAdapter::new().child(top),
+                    gap(16.0),
+                    LazyOrders {
+                        table: OrdersTable {
+                            orders: self.orders,
+                            sort: self.sort,
+                            filter: self.filter,
+                            search: self.search,
+                        },
+                    },
+                )))
+                .boxed(),
+        ])
+        .boxed()
+    }
+
+    fn lazy_messages(&self) -> BoxedView {
+        let messages = Rc::clone(&self.messages);
+        CustomScrollView::new(vec![
+            SliverPadding::new(EdgeInsets::all(24.0))
+                .child(SliverMainAxisGroup::new((
+                    SliverToBoxAdapter::new().child(
+                        TextField::new(self.reply_field.clone()).decoration(InputDecoration {
+                            hint_text: Some("Write a reply".to_owned()),
+                            ..InputDecoration::default()
+                        }),
+                    ),
+                    gap(16.0),
+                    SliverList::new(
+                        messages.len(),
+                        80.0,
+                        Rc::new(move |index| {
+                            let message = messages.get(index)?;
+                            Some(
+                                Padding::only(0.0, 0.0, 0.0, 8.0)
+                                    .child(MessageCard {
+                                        key: ValueKey::new(message.number),
+                                        message: message.clone(),
+                                    })
+                                    .boxed(),
+                            )
+                        }),
+                    ),
+                )))
+                .boxed(),
+        ])
+        .boxed()
+    }
+}
+
+/// The orders as a sliver: the header and one lazy row per order.
+#[derive(Clone, StatelessView)]
+struct LazyOrders {
+    table: OrdersTable,
+}
+
+impl StatelessView for LazyOrders {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let (header, shown) = self.table.parts(ctx);
+        let shown: Rc<[Order]> = shown.into();
+        let count = shown.len();
+        DecoratedSliver::new(
+            BoxDecoration::with_color(Color::rgb(255, 255, 255))
+                .set_border_radius(Some(BorderRadius::circular(12.0))),
+        )
+        .child(
+            SliverPadding::new(EdgeInsets::all(16.0)).child(SliverMainAxisGroup::new((
+                SliverToBoxAdapter::new().child(
+                    Column::new(header).cross_axis_alignment(CrossAxisAlignment::Stretch),
+                ),
+                SliverFixedExtentList::builder(ROW_HEIGHT, count, move |index| {
+                    let order = *shown.get(index)?;
+                    Some(
+                        OrderRow {
+                            key: ValueKey::new(order.number),
+                            order,
+                        }
+                        .boxed(),
+                    )
+                }),
+            ))),
         )
     }
 }
