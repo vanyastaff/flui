@@ -294,6 +294,8 @@ impl<R: Routable> Router<R> {
 
     /// A handle to the nearest ancestor `Router<R>`, Flutter's
     /// `GoRouter.of(context)` (ADR-0330 §3).
+    /// Under the shell of a `#[nest]` variant, `R` being its child type, it is
+    /// the handle of the shell's run instead (ADR-0443 §2).
     ///
     /// Call it in `build` and move the handle into the callbacks that
     /// navigate: a callback runs after the build, with no position in the
