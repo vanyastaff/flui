@@ -5,11 +5,13 @@ use flui_rendering::layout::{Boundary, Hooks, Mounted, Render, RenderConfig, Thr
 use flui_rendering::{RenderObject, protocol::SliverProtocol};
 
 #[derive(RenderConfig, Inspect)]
-struct Popup {}
+struct Popup {
+    id: PopupId,
+}
 
 impl Render for Popup {
     type Children = Through;
-    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.boundary(Boundary::Popup);
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.popup(|popup| popup.id);
 }
 
 fn main() {

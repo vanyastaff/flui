@@ -2,8 +2,8 @@
 
 use std::fmt;
 
-use flui_foundation::Single;
 use flui_foundation::geometry::{Offset, Rect, Size};
+use flui_foundation::{PopupId, Single};
 use flui_interaction::events::PointerKind;
 use flui_semantics::SemanticsConfiguration;
 
@@ -39,12 +39,6 @@ pub enum Boundary {
     /// A repaint boundary that descendants also measure their paint position from
     /// ([`PaintContext::paint_anchor`](crate::context::PaintContext::paint_anchor)).
     PaintAnchor,
-    /// A [`PaintAnchor`](Self::PaintAnchor) whose subtree is shown on the surface of a popup of
-    /// its window
-    /// ([`RenderObject::is_popup_boundary`](crate::traits::RenderObject::is_popup_boundary)). The
-    /// node draws through [`PaintContext::with_popup`](crate::context::PaintContext::with_popup)
-    /// and stands in a box tree alone.
-    Popup,
 }
 
 /// Where a box's line of text is, for a parent that aligns its children by their baselines. The
@@ -103,6 +97,7 @@ pub struct Hooks<T> {
     pub(super) paint: Option<Paint<T>>,
     pub(super) skip_paint: Option<fn(&T) -> bool>,
     pub(super) boundary: Option<Boundary>,
+    pub(super) popup: Option<fn(&T) -> PopupId>,
     pub(super) line: Line,
     pub(super) fills_without_child: bool,
     pub(super) hit: Option<fn(&T) -> Hit>,
@@ -128,6 +123,7 @@ impl<T> Hooks<T> {
         paint: None,
         skip_paint: None,
         boundary: None,
+        popup: None,
         line: Line::Child,
         fills_without_child: false,
         hit: None,
@@ -246,6 +242,17 @@ impl<T> Hooks<T> {
     #[must_use]
     pub const fn boundary(mut self, boundary: Boundary) -> Self {
         self.boundary = Some(boundary);
+        self
+    }
+
+    /// The popup of the window on whose surface the subtree is shown
+    /// ([`RenderObject::popup`](crate::traits::RenderObject::popup)). The node is a
+    /// [`PaintAnchor`](Boundary::PaintAnchor) whatever its [`boundary`](Self::boundary), draws
+    /// through [`PaintContext::with_popup`](crate::context::PaintContext::with_popup) and stands in
+    /// a box tree alone. Without the hook, the subtree is shown where the node is.
+    #[must_use]
+    pub const fn popup(mut self, hook: fn(&T) -> PopupId) -> Self {
+        self.popup = Some(hook);
         self
     }
 
@@ -434,6 +441,7 @@ impl<T> fmt::Debug for Hooks<T> {
             .field("paint", &self.paint.is_some())
             .field("skip_paint", &self.skip_paint.is_some())
             .field("boundary", &self.boundary)
+            .field("popup", &self.popup.is_some())
             .field("line", &self.line)
             .field("fills_without_child", &self.fills_without_child)
             .field("hit", &self.hit.is_some())

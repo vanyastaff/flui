@@ -248,16 +248,21 @@ impl PipelineOwner {
     /// a freshly-inserted id, but a stale id passes through silently
     /// rather than panicking).
     #[inline]
-    pub(super) fn bootstrap_repaint_boundary_flag(&self, id: RenderId) {
+    pub(super) fn bootstrap_repaint_boundary_flag(&mut self, id: RenderId) {
         if let Some(node) = self.render_tree.get(id) {
             let is_boundary = node.is_repaint_boundary();
             debug_assert!(
-                is_boundary || !node.shows_popup(),
+                is_boundary || !node.popup().is_some(),
                 "BUG: {} is a popup boundary and no repaint boundary, so the walks take it for \
-                 neither (RenderObject::is_popup_boundary)",
+                 neither (RenderObject::popup)",
                 node.kind(),
             );
             node.set_repaint_boundary_flag(is_boundary);
+            if node.popup().is_some() {
+                self.popups
+                    .retain(|popup| self.render_tree.contains(*popup));
+                self.popups.push(id);
+            }
         }
     }
 

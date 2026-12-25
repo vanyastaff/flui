@@ -55,6 +55,7 @@ mod frame_failure;
 mod input;
 mod lost_content;
 mod motion;
+mod popup_surfaces;
 mod segment;
 mod tracks;
 pub(crate) mod window_pace;
@@ -536,6 +537,9 @@ pub struct PresentationState {
     embedded_roots: RefCell<
         rustc_hash::FxHashMap<flui_interaction::ids::EmbeddedSurfaceId, flui_foundation::RenderId>,
     >,
+    /// The surface each popup whose page stands in the committed tree takes its input on
+    /// (ADR-0536 §6). Owner thread only.
+    popup_surfaces: RefCell<Vec<popup_surfaces::PopupSurface>>,
     /// The frame queue, outcome mailbox and observer of this presentation's
     /// haptics (ADR-0210), on the gesture clock.
     haptics: flui_interaction::haptics::HapticsHost,

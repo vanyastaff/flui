@@ -366,6 +366,7 @@ impl PresentationState {
             accessibility: accessibility.as_ref().map(Rc::downgrade),
             gestures,
             embedded_roots: RefCell::default(),
+            popup_surfaces: RefCell::default(),
             haptics,
             wheel_preferences: flui_interaction::pointer::WheelPreferencesSource::new(
                 flui_platform::WheelPreferences::default(),
@@ -545,6 +546,7 @@ impl PresentationState {
             accessibility: accessibility.as_ref().map(Rc::downgrade),
             gestures,
             embedded_roots: RefCell::default(),
+            popup_surfaces: RefCell::default(),
             haptics,
             wheel_preferences: flui_interaction::pointer::WheelPreferencesSource::new(
                 flui_platform::WheelPreferences::default(),

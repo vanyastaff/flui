@@ -30,6 +30,7 @@ mod paint_poison;
 mod pass;
 mod placement;
 mod poison;
+mod popups;
 mod presented;
 mod query;
 #[cfg(any(test, feature = "testing"))]
@@ -52,6 +53,7 @@ pub use leader_watch::{LeaderGeometry, LeaderWatch};
 pub use paint_panic::{PAINT_PANIC_REPORT_BOUND, PaintPanic, PaintPanicSite, TakenPaintPanics};
 pub use pass::FramePass;
 pub use placement::PresentedPlacement;
+pub use popups::PopupRoot;
 pub use presented::{PresentedKind, PresentedNode};
 pub use relocation::{
     AttachRenderSubtreesError, AttachRenderSubtreesFailure, DetachRenderSubtreesError,
@@ -324,6 +326,10 @@ pub struct PipelineOwner {
     /// scene that changes what stands over their leaders. Shared with the [`PipelineCell`], which
     /// registers them without checking the owner out.
     pub(crate) leader_watches: Rc<LeaderWatches>,
+
+    /// The nodes inserted that show their subtree on a popup's surface, in the order of insertion, a
+    /// removed one until the next is inserted ([`Self::popup_roots`]).
+    pub(crate) popups: Vec<RenderId>,
 
     /// What this owner keeps of each repaint boundary it published in the
     /// scene (ADR-0304 §8): its node, its content and where its parent placed

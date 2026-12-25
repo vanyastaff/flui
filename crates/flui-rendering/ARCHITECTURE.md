@@ -1778,7 +1778,7 @@ delivery, or after a listener panicked, queues the next
 
 ### A popup boundary ends what its ancestors say of the page
 
-A box whose hooks state `Boundary::Popup` shows its subtree on the surface of a popup of the window
+A box whose hooks name a `popup` shows its subtree on the surface of a popup of the window
 (ADR-0536 §5, §6). It is always a repaint boundary, painted from its own origin, and each walk that
 carries something down the tree starts over at it, except the map between a follower and its leader, which keeps
 a scale or a turn above it. Paint opens a `PopupLayer` and resets the cull. The
