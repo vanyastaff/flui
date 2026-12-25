@@ -11,7 +11,7 @@ use super::PresentationState;
 impl PresentationState {
     /// Follows the committed tree: the surface of each popup it holds shows the popup's page, and
     /// that of a popup whose page left it shows nothing. What a popup had open over a page it no
-    /// longer shows ends as [`UiRuntime::rebind_surface`](crate::UiRuntime::rebind_surface) ends it.
+    /// longer shows ends as [`UiRuntime::rebind_surface`](crate::ui_runtime::UiRuntime::rebind_surface) ends it.
     /// Returns the first panic of a render object asked for its popup, which leaves every surface as
     /// it was, or of a handler that ran, once every surface follows.
     pub(crate) fn follow_popups(&self) -> FirstPanic {
