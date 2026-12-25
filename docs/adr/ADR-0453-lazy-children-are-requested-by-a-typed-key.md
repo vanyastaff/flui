@@ -1954,8 +1954,8 @@ the walk stops.
   demand.
 - Bad, because a walk that stops leaves the residents past the stop without a layout in that
   pass, children already painted among them, which `main` never does.
-- Bad, because `ChildLayout` gains an answer, and each of the seven matches on it in
-  flui-objects gains an arm with a rule of its own.
+- Bad, because `ChildLayout` gains an answer, and each match on it in flui-objects gains an
+  arm with a rule of its own.
 - Bad, because an ordinary first frame passes it: 1,296 cells of 80 by 20 pixels fill a
   screen of 1920 by 1080.
 
