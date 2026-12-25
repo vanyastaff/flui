@@ -27,7 +27,7 @@ struct Level {
 }
 
 // Fullscreen oversized CCW triangle synthesized from the low two bits of `vertex_index`. The bits
-// above are `repeats` in 256ths of a texel, twelve for each axis (`packed_repeats` in mipmap.rs).
+// above are `repeats` in steps of 1/256 texel, twelve for each axis (`packed_repeats` in mipmap.rs).
 @vertex
 fn vs_main(@builtin(vertex_index) vertex_index: u32) -> Level {
     let x = f32(vertex_index & 2u);

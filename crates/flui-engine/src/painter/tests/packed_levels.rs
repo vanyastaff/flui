@@ -451,15 +451,25 @@ fn a_sprite_of_a_sheet_of_any_side_keeps_its_borders() {
     }
 }
 
-/// A white line along the last column and the last row of a large image keeps its light however
-/// small the image is shown: the columns past it, which fill its cells, repeat it and add none.
+/// A white line along the last column and the last row of an image keeps its light when the image
+/// is shown smaller, from a page and from a texture of its own: the columns past it, which fill
+/// its cells, repeat it and add none. The last texel of a level may be a part of one that the
+/// sampler takes for a whole one, so at some scales the line is dimmer, as the last case is.
 ///
-/// Red-check: give `PendingMipmaps` the texture's sides for the image's in `upload_standalone`,
-/// and the line is two to eight times as bright.
+/// Red-check: give `PendingMipmaps` the texture's sides for the image's in `upload_standalone`, or
+/// answer `None` in `PackedLevels::edge_shares`, and the line is up to eight times as bright.
 #[test]
-fn a_line_along_the_edge_of_a_large_image_keeps_its_light() {
+fn a_line_along_the_edge_of_an_image_keeps_its_light() {
     let mut stage = Stage::new(SIZE);
-    for (side, shown) in [(1080, 48), (1025, 32), (1033, 64), (1030, 100)] {
+    for (side, shown, least) in [
+        (1080, 48, 0.5),
+        (1025, 32, 0.5),
+        (1033, 64, 0.5),
+        (1030, 100, 0.5),
+        (249, 16, 0.5),
+        (47, 6, 0.5),
+        (1161, 116, 0.2),
+    ] {
         let lined = image(side, |x, y| {
             let grey = if x.max(y) + 1 == side { 255 } else { 0 };
             [grey, grey, grey, 255]
@@ -477,7 +487,7 @@ fn a_line_along_the_edge_of_a_large_image_keeps_its_light() {
             let light = f64::from(pixels[((y * SIZE.0 + x) * 4) as usize]);
             let line = 255.0 / texels;
             assert!(
-                light >= line * 0.5 && light <= line * 1.5,
+                light >= line * least && light <= line * 1.5,
                 "{side} at {shown}, pixel {x}, {y}: {light}, a line of one texel is {line:.1}"
             );
         }

@@ -124,8 +124,10 @@ pixel and every picture is still the one the walk draws.
 - The repeats weigh nothing in a level: a texel that lies partly under them is the mean of the image's
   part of it, and one wholly under them repeats the last of the image's. Averaged in, they would widen a
   line along the edge with every level, and an image of 1080 texels shown at 48 pixels would have it five
-  times as bright (`a_line_along_the_edge_of_a_large_image_keeps_its_light`). The vertex index of the
+  times as bright (`a_line_along_the_edge_of_an_image_keeps_its_light`). The vertex index of the
   downsampler's draw carries how many there are, so it needs no uniform buffer.
+  The sampler takes that partly filled texel for a whole one, so where the side is no multiple of 16 a line
+  along the edge can still show at 0.2 to 1.5 of its light at some scales; the texels inside are exact.
 - `TexelWindow::halved` gives the texels of the next level that are averaged from the window's alone, by
   the downsampler's own arithmetic, whatever the side. The read stops at the last level that holds at
   least three quarters of the source's span there and a whole texel, or two texels, or all of the source,
@@ -205,8 +207,9 @@ pixel and every picture is still the one the walk draws.
   gutter: each level is read at the clamp of §2, inside the cells.
 - The CPU averages the levels as the image is packed (`PackedLevels`), at most 87 296 texels, and writes
   them with the page's other uploads. A chain on the GPU is a pass a level of each image.
-- A level is the mean of two by two of the one before, and an odd last texel is its own mean, so the
-  levels of a page lie on whole texels of level zero, as those of a texture in whole cells do (§2).
+- A level is the mean of two by two of the one before, each texel weighed by the part of it that the image
+  covers (`PackedLevels`), so the levels of a page lie on whole texels of level zero and hold what those of a
+  texture in whole cells do (§2).
 - The first page of levels is 1024 texels a side, 5.6 MB, and each one after it 2048. Four pages of each
   kind are kept; an image past them has a texture and a chain of its own.
 - An image shown at under a thirty-second of its size is read from the last level and aliases: it is then
@@ -278,7 +281,8 @@ pixel and every picture is still the one the walk draws.
   - `subregion_sprite_and_nine_slice_clamp_with_zero_neighbor_bleed` and
     `bicubic_high_quality_matches_mitchell_weights_and_clamps_premul`
     (`painter/tests/image_sampling.rs`);
-  - the tests of `painter/tests/packed_levels.rs` and of `resources/atlas/page_levels.rs` for §7;
+  - the tests of `painter/tests/packed_levels.rs` for §2 and §7, those of `resources/atlas/page_levels.rs` for
+    §7, and `a_generated_level_is_the_area_mean_of_the_one_before` (`tests/mipmap_readback.rs`) for §2;
   - `a_filtered_image_is_what_the_filter_layer_over_it_draws` (`tests/mode_filter_readback.rs`);
   - the unit tests of `record/texel_read.rs`, which read the level, the share, the points and the
     clamps of a draw, and hold the constants the host packs a read with to the shader's;

@@ -77,8 +77,9 @@ impl TexelWindow {
         }
     }
 
-    /// The texels of the next level of the chain that are averaged from this window's alone
-    /// (`mipmap_downsample.wgsl`), or `None` where one axis has none. A `KTX2` image brings
+    /// The texels of the next level of the chain that take nothing from the texels beside
+    /// this window (`mipmap_downsample.wgsl`; the repeats past an image stand for it), or `None`
+    /// where one axis has none. A `KTX2` image brings
     /// levels of its author's, whose filter may have reached further.
     fn halved(self) -> Option<Self> {
         let axis = |axis: usize| -> Option<(u32, u32, u32)> {

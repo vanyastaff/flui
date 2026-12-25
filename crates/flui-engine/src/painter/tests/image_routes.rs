@@ -83,15 +83,10 @@ fn the_sampler_and_the_walk_read_the_same_picture() {
             ),
         ]
     };
-    // One side above the atlas's and two below it. The odd ones have no pixel of a quad on whole
-    // pixels whose centre is between two texels, where the nearest is either. A page repeats an
-    // odd edge with a whole weight and a chain by the part it covers, so on a page of levels the
-    // side is a number of whole cells.
-    for (side, qualities) in [
-        (509, &[FilterQuality::None, Low, Medium, High][..]),
-        (47, &[FilterQuality::None, Low]),
-        (48, &[Medium, High]),
-    ] {
+    // One side above the atlas's and one below it. Both odd: no pixel of a quad on whole pixels
+    // has its centre between two texels, where the nearest is either.
+    for side in [509, 47] {
+        let qualities = [FilterQuality::None, Low, Medium, High];
         let extent = f64::from(side);
         let sources = [
             ("whole", Rect::from_xywh(0.0, 0.0, extent, extent)),
@@ -108,7 +103,7 @@ fn the_sampler_and_the_walk_read_the_same_picture() {
         let mut painter = painter(&device, &queue);
         for (placed, placement) in placements(extent) {
             for (cut, src) in sources {
-                for &quality in qualities {
+                for quality in qualities {
                     for (picture, images) in &pictures {
                         let paint = Paint::fill(Color::WHITE).with_filter_quality(quality);
                         let [sampled, walked] = images.each_ref().map(|image| {

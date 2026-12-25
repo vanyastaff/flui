@@ -41,7 +41,7 @@ pub(crate) struct PendingMipmaps {
 }
 
 /// How many texels of level `mip` the repeats past `image` take along each side of a texture of
-/// `size`, as `vs_main` reads them above the two low bits of a vertex index: in 256ths of a texel,
+/// `size`, as `vs_main` reads them above the two low bits of a vertex index: in steps of 1/256 texel,
 /// twelve bits an axis.
 fn packed_repeats(size: [u32; 2], image: [u32; 2], mip: u32) -> u32 {
     let [across, down] = [0, 1].map(|axis| {
