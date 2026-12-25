@@ -8,6 +8,7 @@ use std::task::Waker;
 
 use flui_foundation::PresentationId;
 use flui_foundation::panic::catch;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::CountingWaker;
 use flui_foundation::trail::Trail;
 use flui_protocol::clock::{ClockParams, ClockRequest};
@@ -584,12 +585,12 @@ fn a_driver_gone_hook_finds_the_conversations_leases_ended() {
     let agent = ui_runtime
         .dev_agent_window(presentation, &Trail::new())
         .expect("the runtime hosts the presentation");
-    let asked: Arc<std::sync::Mutex<Option<flui_view::dev_agent::AgentAnswer<_>>>> = Arc::default();
+    let asked: Arc<CrossThreadMutex<Option<flui_view::dev_agent::AgentAnswer<_>>>> = Arc::default();
     let hook = {
         let asked = Arc::clone(&asked);
         move || {
             let answer = agent.lease(ClientRole::Driver).expect("room");
-            *asked.lock().expect("unpoisoned") = Some(answer);
+            *asked.lock() = Some(answer);
         }
     };
     let wire = Wire {
@@ -621,7 +622,6 @@ fn a_driver_gone_hook_finds_the_conversations_leases_ended() {
     let _report = ui_runtime.drain_commands();
     let lease = asked
         .lock()
-        .expect("unpoisoned")
         .take()
         .expect("the hook ran")
         .try_take()

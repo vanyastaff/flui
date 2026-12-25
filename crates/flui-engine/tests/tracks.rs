@@ -1078,3 +1078,27 @@ fn a_tick_drawn_holds_the_idle_release_off() {
     assert_eq!(ticked.ticks, 1);
     assert_eq!(ticked.idle_release_at, Some(rig.clock.now() + after));
 }
+
+/// Glyphs left out of a scene whose tracks still move come with its next tick, so its owner is
+/// asked for no frame (ADR-0511 §2). The tick that shows the tracks at rest is the last: glyphs it
+/// leaves out are the owner's to ask for, and it wakes the owner.
+///
+/// Red-check: ask for a moving scene too, and the frame or the first tick does; ask for no tick's
+/// glyphs, and the resting one leaves them out for good.
+#[test]
+fn glyphs_left_out_of_a_moving_scene_ask_for_a_frame_once_it_rests() {
+    let mut rig = rig();
+    rig.backend.leave_glyphs_out([true, true, true]);
+    let _spring = rig.send_spring();
+    assert!(!rig.sender.take_redraw_owed(rig.slot), "a tick is due");
+    rig.clock.advance(INTERVAL);
+    assert_eq!(rig.executor.step().ticks, 1);
+    assert!(!rig.sender.take_redraw_owed(rig.slot), "so is another");
+
+    let woken = rig.wakes.load(Ordering::SeqCst);
+    rig.clock.advance(Duration::from_secs(5));
+    assert_eq!(rig.executor.step().ticks, 1);
+    assert_eq!(rig.executor.next_track_tick(), None, "at rest");
+    assert!(rig.sender.take_redraw_owed(rig.slot), "no tick is due");
+    assert_eq!(rig.wakes.load(Ordering::SeqCst), woken + 1);
+}

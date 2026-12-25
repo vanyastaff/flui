@@ -773,6 +773,12 @@ impl WindowSlot {
         self.frame.counters()
     }
 
+    /// Whether the image the slot drew last lacks a glyph its next frame draws
+    /// (ADR-0511 §2).
+    pub(crate) const fn owes_glyphs(&self) -> bool {
+        self.frame.owes_glyphs()
+    }
+
     /// The surface the slot holds; `None` while it is released.
     pub(crate) fn surface(&self) -> Option<&wgpu::Surface<'static>> {
         self.lease.surface().map(HeldSurface::surface)

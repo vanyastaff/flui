@@ -195,6 +195,7 @@ fn a_filtered_image_is_what_the_filter_layer_over_it_draws() {
             color: FILTER,
             blend_mode: BlendMode::ColorBurn,
         },
+        ColorFilter::mode_then_matrix(FILTER, BlendMode::ColorBurn, alpha_from_red),
     ];
     let texels = |glass| -> Vec<u8> {
         (0..5 * 5)

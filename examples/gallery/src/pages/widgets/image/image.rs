@@ -138,6 +138,26 @@ pub(super) const PAGE: Page = Page {
             },
         },
         Story {
+            name: "The image, its inversion, and a color inverted after it is blended",
+            build: || {
+                stage::cases(
+                    176.0,
+                    &[
+                        (".invert_colors(false)", (None, false)),
+                        (".invert_colors(true)", (None, true)),
+                        (".color(..).invert_colors(true)", (Some(swatch::LINE), true)),
+                    ],
+                    |(color, inverted)| {
+                        let image = checker().fit(BoxFit::Fill).invert_colors(inverted);
+                        boxed(match color {
+                            Some(color) => image.color(color),
+                            None => image,
+                        })
+                    },
+                )
+            },
+        },
+        Story {
             name: "Opacities of 1, 0.5 and 0.2",
             build: || {
                 stage::cases(

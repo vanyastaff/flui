@@ -961,10 +961,10 @@ fn rejected_text_layout_is_fallible_through_queries_and_frames() {
 
 fn numeric_sizing_commits_every_measurement_before_reentrant_wake() {
     use flui_foundation::RenderId;
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_objects::RenderConstrainedBox;
     use flui_painting::TextSizing;
     use flui_rendering::PipelineCell;
-    use parking_lot::Mutex;
     use std::cell::RefCell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{
@@ -1021,7 +1021,7 @@ fn numeric_sizing_commits_every_measurement_before_reentrant_wake() {
             })
         };
         let initial = cell.with_mut(widths);
-        let observed = Arc::new(Mutex::new(None));
+        let observed = Arc::new(CrossThreadMutex::new(None));
         let seen = Arc::clone(&observed);
         let healthy_wakes = Arc::new(AtomicUsize::new(0));
         let successor_wakes = Arc::clone(&healthy_wakes);

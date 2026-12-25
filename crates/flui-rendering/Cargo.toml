@@ -86,7 +86,6 @@ flui-scheduler = { workspace = true }
 # takes the collected regions in (ADR-0217 §5).
 flui-platform = { workspace = true }
 
-parking_lot = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 bitflags = { workspace = true }

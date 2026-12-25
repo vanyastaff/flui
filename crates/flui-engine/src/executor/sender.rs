@@ -431,6 +431,14 @@ impl RasterSender {
         (self.inbox(slot)).is_some_and(|inbox| std::mem::take(&mut inbox.lock().tracks_cut))
     }
 
+    /// Whether the image `slot` shows lacks glyphs that had no room and have it now, taken once: a
+    /// frame of the scene the slot shows draws them (ADR-0511 §2). A scene asks once, until a draw
+    /// owes none, and a scene whose tracks still move asks at the draw that shows them at rest.
+    #[must_use]
+    pub fn take_redraw_owed(&self, slot: SlotId) -> bool {
+        (self.inbox(slot)).is_some_and(|inbox| std::mem::take(&mut inbox.lock().redraw_owed))
+    }
+
     /// The failure `slot` holds since the last take: the first, or the first
     /// panic in place of a refusal held before it, since the owner reports a
     /// panic and only logs a refusal. Taking it ends the slot's panic mark:

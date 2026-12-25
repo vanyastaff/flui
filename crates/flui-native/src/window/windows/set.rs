@@ -83,9 +83,9 @@ fn display_adapters() -> Vec<DisplayAdapter> {
             let desktop_outputs = (0..)
                 // SAFETY: as above, an index into the live adapter's outputs.
                 .map_while(|index| unsafe { adapter.EnumOutputs(index) }.ok())
-                // SAFETY: a read of the live output's description, returned
-                // by value.
                 .filter(|output| {
+                    // SAFETY: a read of the live output's description, returned
+                    // by value.
                     unsafe { output.GetDesc() }.is_ok_and(|d| d.AttachedToDesktop.as_bool())
                 })
                 .count();

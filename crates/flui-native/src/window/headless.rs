@@ -13,10 +13,11 @@ use std::{
 };
 
 use cursor_icon::CursorIcon;
+use flui_foundation::PopupId;
 use flui_foundation::geometry::{Bounds, Point, Rect, Size, device_size, snap};
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::input::regions::{DeviceInputRegion, InputRegion};
-use flui_platform::popup::{PopupArea, PopupCommand, PopupShow, WorkAreas};
+use flui_platform::popup::{PopupArea, PopupCommand, PopupEvent, PopupShow, WorkAreas};
 use flui_platform::text::store::TextStoreHost;
 use flui_platform::{
     AdmittedCommand, ApplyError, Brightness, Cursor, CursorError, CursorGrab, DispatchEventResult,
@@ -1776,6 +1777,22 @@ impl HeadlessHostWindow {
         self.publish_state();
     }
 
+    /// Simulate the window system placing popup `id` or taking it away: the
+    /// handler hears `event`, and a popup dismissed is on the screen no more.
+    /// A popup the window does not show has nothing to report.
+    pub fn simulate_popup(&self, id: PopupId, event: PopupEvent) {
+        {
+            let mut state = self.state.borrow_mut();
+            let Some(at) = state.popups.iter().position(|shown| shown.id == id) else {
+                return;
+            };
+            if matches!(event, PopupEvent::Dismissed(_)) {
+                state.popups.remove(at);
+            }
+        }
+        self.delivery.dispatch_popup(id, event);
+    }
+
     /// Move this window to display `id`, as the user dragging it onto another
     /// monitor does. Fires the handler's `state_changed` when the snapshot differs; a
     /// closed window ignores the report.
@@ -2231,6 +2248,8 @@ mod owner_tests {
         fn closed(&self) {}
         fn surface_changed(&self, _: SurfaceChange) {}
         fn back_requested(&self) {}
+
+        fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
     }
 
     #[test]

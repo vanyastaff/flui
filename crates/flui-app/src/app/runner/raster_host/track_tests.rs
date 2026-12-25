@@ -234,7 +234,7 @@ fn a_perf_span_reads_the_ticks_of_the_windows_slot() {
 /// A frame that could not draw the tracks owes the window one that draws its scene, in a window
 /// where nothing else changes: the tracks move on from there.
 ///
-/// Red-check: drop the word that the tracks were cut in `RasterSlot::settle_tracks`, and the
+/// Red-check: drop the word that the tracks were cut in `RasterSlot::settle_picture`, and the
 /// window asks for no frame while its box stands on its way.
 #[test]
 fn tracks_that_could_not_be_drawn_move_on_with_the_next_frame() {

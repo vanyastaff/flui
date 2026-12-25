@@ -1420,6 +1420,10 @@ impl RasterBackend for GpuContext {
         }
     }
 
+    fn owes_glyphs(&self, slot: SlotId) -> bool {
+        (self.slots.get(slot)).is_some_and(|record| record.target.owes_glyphs())
+    }
+
     fn set_visibility(&mut self, slot: SlotId, visibility: crate::executor::SlotVisibility) {
         let shown = visibility.is_shown();
         if let Some(record) = self.slots.get_mut(slot) {

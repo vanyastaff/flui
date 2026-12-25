@@ -32,6 +32,7 @@ mod device_health;
 mod draw;
 mod idle;
 mod inbox;
+mod left_out;
 mod sender;
 mod shared;
 mod slot;
@@ -194,6 +195,8 @@ struct ExecutorSlot {
     tracks_seen: Option<tracks::TracksSeen>,
     /// The settle time of the tracks the owner was told last rest on the screen.
     rest_told: Option<TrackTime>,
+    /// What the images the slot showed lacked for want of room, and whether the owner was asked.
+    left_out: left_out::LeftOutGlyphs,
     /// The slot's frames that settled with a GPU fault in a row (ADR-0460 §2).
     faults: verdict::FaultStreak,
 }
@@ -737,6 +740,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 tracked: None,
                 tracks_seen: None,
                 rest_told: None,
+                left_out: left_out::LeftOutGlyphs::default(),
                 faults: verdict::FaultStreak::default(),
             });
             return 0;
@@ -1026,6 +1030,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             slot.faults.reset();
             let mut state = slot.inbox.lock();
             state.surface = state.surface.on(SurfaceEvent::DeviceRebuilt);
+            slot.left_out.device_rebuilt(&mut state.redraw_owed);
         }
         for (id, error) in refused {
             let Some(slot) = self.attached(id) else {
@@ -1509,6 +1514,13 @@ impl<B: RasterBackend> RasterExecutor<B> {
             Err(undrawn) => (Err(undrawn), None),
         };
         let rendered = drawn.as_ref().is_ok_and(Drawn::painted);
+        let owes_glyphs = matches!(
+            drawn,
+            Ok(Drawn::Shown {
+                owes_glyphs: true,
+                ..
+            })
+        );
         let fault = drawn.as_ref().ok().and_then(Drawn::fault);
         // A frame that settles without a present, other than one a dead
         // executor never drew, holds nothing back on a host that waits for the
@@ -1528,6 +1540,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             Ok(Drawn::Shown {
                 outcome: PresentOutcome::Presented,
                 counters,
+                ..
             }) => {
                 slot.full_redraw = None;
                 (FrameStatus::Presented, counters, SurfaceLoss::Kept)
@@ -1656,6 +1669,14 @@ impl<B: RasterBackend> RasterExecutor<B> {
             let extra = failure.and_then(|failure| state.hold_failure(failure));
             state.count_ticks(0, passed_over);
             state.tracks_cut &= !presented;
+            // A moving scene is drawn again at its next tick, which asks for nobody.
+            if verdict == FrameStatus::Presented {
+                slot.left_out.presented(
+                    frame.scene.version().id(),
+                    owes_glyphs && sampling.moving.is_none(),
+                    &mut state.redraw_owed,
+                );
+            }
             state.settle(&frame, verdict, counters.as_ref(), fault, granted);
             extra
         };

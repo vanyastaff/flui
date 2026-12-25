@@ -19093,6 +19093,10 @@ fn family_image_paint() {
                 "image_filter_quality_marks_needs_paint_and_reaches_display_list",
                 image_paint::harness_image_filter_quality_marks_needs_paint_and_reaches_display_list,
             ),
+            (
+                "image_draws_its_tint_then_its_inversion_as_one_filter",
+                image_paint::harness_image_draws_its_tint_then_its_inversion_as_one_filter,
+            ),
         ],
     );
 }
