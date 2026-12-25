@@ -73,6 +73,20 @@ impl HasDisplayHandle for Display {
 
 impl DisplayConnection for Display {}
 
+/// How two pictures first differ, row by row from the top left.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Difference {
+    Size {
+        ours: (u32, u32),
+        theirs: (u32, u32),
+    },
+    Pixel {
+        at: (u32, u32),
+        ours: [u8; 3],
+        theirs: [u8; 3],
+    },
+}
+
 /// The pixels of a window, `[red, green, blue]` from the top left, row by row.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Picture {
@@ -93,22 +107,31 @@ impl Picture {
     pub(super) fn from_rgba(size: (u32, u32), rgba: &[u8]) -> Self {
         Self {
             size,
-            pixels: rgba.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect(),
+            pixels: rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| [p[0], p[1], p[2]])
+                .collect(),
         }
     }
 
-    /// The first pixel that differs from `other`'s: its place, and the two.
-    pub(super) fn first_difference(
-        &self,
-        other: &Self,
-    ) -> Option<((u32, u32), [u8; 3], Option<[u8; 3]>)> {
+    /// How this picture first differs from `other`.
+    pub(super) fn first_difference(&self, other: &Self) -> Option<Difference> {
         if self.size != other.size {
-            return Some(((0, 0), BLANK, None));
+            return Some(Difference::Size {
+                ours: self.size,
+                theirs: other.size,
+            });
         }
         let (at, (ours, theirs)) =
             (self.pixels.iter().zip(&other.pixels).enumerate()).find(|(_, (a, b))| a != b)?;
         let at = u32::try_from(at).expect("a window of a test is small");
-        Some(((at % self.size.0, at / self.size.0), *ours, Some(*theirs)))
+        Some(Difference::Pixel {
+            at: (at % self.size.0, at / self.size.0),
+            ours: *ours,
+            theirs: *theirs,
+        })
     }
 }
 
@@ -235,7 +258,12 @@ impl Window {
             .reply()
             .expect("the whole window is on the screen");
         // Depth 24 in 32 bits, the least significant byte blue: Xvfb on a little-endian machine.
-        let pixels = image.data.chunks_exact(4).map(|p| [p[2], p[1], p[0]]);
+        let pixels = image
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| [p[2], p[1], p[0]]);
         Picture {
             size: (size.width.into(), size.height.into()),
             pixels: pixels.collect(),
