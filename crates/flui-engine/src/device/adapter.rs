@@ -1,19 +1,16 @@
-//! Shared adapter/device acquisition policy for the production GPU stacks.
+//! What the engine asks of an adapter and of its device.
 //!
-//! Every production `request_adapter`/`request_device` in this crate follows
-//! one policy, held here, so a wgpu migration that adds a request option
-//! touches one file:
-//!
-//! - `trusted_adapter_options`: the `RequestAdapterOptions` used everywhere.
+//! - `trusted_adapter_options`: the options of every production adapter
+//!   request, so an option wgpu adds is decided once.
 //! - `adapter_for` and `device_on`: the adapter a
 //!   probed backend attempt asks for and its capability-negotiated device,
 //!   which the GPU probe and the context's device rebuild both take.
 //! - `required_features` and `negotiated_limits`: what that device asks
 //!   for, read from the adapter's [`GpuCapabilities`].
 //!
-//! `HeadlessRenderer` and the offscreen contexts deliberately do not use the
-//! negotiated device: capture wants wgpu's default (downlevel-friendly)
-//! device instead.
+//! `HeadlessRenderer` and the offscreen contexts ask for a device of their own
+//! (`recipe::offscreen_device`): a capture wants wgpu's default,
+//! downlevel-friendly limits.
 
 use crate::{
     device::{domain::MAX_PREPARED_OBJECTS, report::LimitReduction},

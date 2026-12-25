@@ -77,7 +77,8 @@ this one path (ADR-0151 §9).
   (`PlatformHaptics` and the second haptic tier, which the facade and
   `flui-sdk` re-export only under `unstable-input`, ADR-0210 §9, while
   `HapticFeedback` is at the root), `assets`, `capability`, `executor`,
-  `file` (`read_bounded`, the one reader of local files for content), `http`, `launch` and
+  `file` (`read_bounded`, the one reader of local files for content), `http`, `launch`, `menu`,
+  `popup` (where a popup goes beside its anchor, for the overlay and the hosts, ADR-0536 §1) and
   `sandbox`. The UTF-16 offset types live in
   `text::store::utf16` beside the conversions that take them. The areas
   import in one direction (`lib.rs` names the edges): `window` names `input`,
@@ -86,9 +87,7 @@ this one path (ADR-0151 §9).
   `PressId` from `flui-foundation`, which defines it, so `transfer` names no
   other area. `capability` names `window` (a `WindowRef` holds its window)
   and `window` names nothing of `capability`, which
-  `the_window_area_names_nothing_of_the_capability_area` holds. The menu
-  model's area lands with its first implementation
-  and its consumer (ADR-0151 §2's table). `testing` exists only under
+  `the_window_area_names_nothing_of_the_capability_area` holds. `testing` exists only under
   the `testing` feature and in this crate's own unit tests: the doubles of its contracts, among them the
   one window double, `MockWindow` (no crate
   outside the core host and the kits implements `PlatformWindow`), and

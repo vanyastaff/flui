@@ -39,9 +39,9 @@ use crate::localization::{BoxedWidgetsLocalizations, Directionality};
 use crate::navigator::modal_route::BarrierName;
 use crate::navigator::{NavigatorHandle, PopupRoute, RouteId};
 use crate::{
-    Align, AnchoredLayout, AnchoredPlacement, ColoredBox, Column, ConstrainedBox,
-    CustomSingleChildLayout, DecoratedBox, ExcludeSemantics, IntrinsicWidth, NoFit, Padding,
-    PlacementAlignment, PlacementArea, PlacementMemory, PlacementSide, PopupOrigin, SelectionMenu,
+    Align, AnchoredLayout, ColoredBox, Column, ConstrainedBox, CustomSingleChildLayout,
+    DecoratedBox, ExcludeSemantics, IntrinsicWidth, NoFit, Padding, PlacementAlignment,
+    PlacementArea, PlacementMemory, PlacementSide, PopupOrigin, PopupPlacement, SelectionMenu,
     SelectionPopup, Semantics, Text, ToolbarItems, ToolbarPlacementWatch,
 };
 use flui_semantics::SemanticsRole;
@@ -267,8 +267,8 @@ impl Presenter {
 /// the anchor until under it has room to spare again), then kept inside the
 /// area. A menu with room on neither side keeps its size on the side with
 /// more room and may cover its anchor.
-fn menu_placement() -> AnchoredPlacement {
-    AnchoredPlacement::new(PlacementSide::Below)
+fn menu_placement() -> PopupPlacement {
+    PopupPlacement::new(PlacementSide::Below)
         .fallback(PlacementSide::Above)
         .alignment(PlacementAlignment::Start)
         .no_fit(NoFit::Overlap)

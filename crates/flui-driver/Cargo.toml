@@ -31,7 +31,7 @@ wayland = ["dep:reis"]
 # The Chrome lane: a web build of the app served on the loopback, driven in headless Chrome over two pipes
 # of its DevTools protocol (trusted input, an input method, the
 # canvas's screenshot), with the agent reached through the page's export (ADR-0238 §5, ADR-0239, ADR-0531).
-chrome = ["dep:base64", "flui-protocol/page", "dep:icu_segmenter"]
+chrome = ["dep:base64", "flui-protocol/page", "dep:icu_segmenter", "dep:tempfile"]
 # The MCP server of `flui mcp`: the protocol's methods as tools, a screenshot in base64
 # (ADR-0421 §10).
 mcp = ["dep:base64"]
@@ -71,14 +71,16 @@ roxmltree = { workspace = true }
 # segments it (FLUI's one Unicode source, ADR-0416 §6).
 base64 = { version = "0.23", optional = true }
 icu_segmenter = { workspace = true, optional = true }
+# The Chrome lane's browser profile and the file its stderr goes to.
+tempfile = { workspace = true, optional = true }
 
 # Local sockets: a named pipe on Windows, a Unix domain socket elsewhere.
 [target.'cfg(any(unix, windows))'.dependencies]
 interprocess = { workspace = true }
-# The private directory a launched app's Unix socket lives in, and the profile of the Chrome lane's browser.
-tempfile = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
+# The private directory a launched app's Unix socket lives in.
+tempfile = { workspace = true }
 # The user id that names the private directory of the OS-input lock, and the process group a launched
 # app is in; how the session file is opened.
 rustix = { workspace = true, features = ["fs", "process"] }

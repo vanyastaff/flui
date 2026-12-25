@@ -770,7 +770,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
     /// the last device it sent, so the context's instance has to be that
     /// device's. The owner sends one only for a device it read given up and
     /// with no retry of its own still unserved (ADR-0267), which the
-    /// device's record counts ([`DeviceRetryStats`]).
+    /// device's record counts ([`DeviceRetryStats`](crate::device::DeviceRetryStats)).
     ///
     /// Adopting drops every window's surface, made on the instance the
     /// device's replaces, so each window slot asks its owner for another;

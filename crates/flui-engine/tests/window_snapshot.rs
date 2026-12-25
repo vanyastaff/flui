@@ -503,7 +503,7 @@ fn an_idle_executor_completes_a_pending_map() {
 }
 
 /// A wide-gamut / HDR (`Rgba16Float`) slot snapshot reports `Rgba16Float` and
-/// converts cleanly to 8-bit sRGB RGBA (ADR-0472 §2, §4).
+/// holds the colour drawn as half floats (ADR-0472 §2).
 #[test]
 fn a_wide_grant_snapshot_reports_its_format() {
     let Some(context) = gpu_context_or_skip() else {

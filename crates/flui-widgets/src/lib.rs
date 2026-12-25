@@ -265,12 +265,11 @@ pub use popup_menu::{MenuStyle, PlainSelectionMenu};
 // resolves. The mutation surface (`insert`/`rearrange`/…) stays private to
 // the crate — `Navigator` and `Draggable`'s feedback layer are its callers.
 pub use overlay::{InsertPosition, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle};
-// The placement of a floating child (a menu, a selection toolbar) against
-// its anchor, inside the overlay less the keyboard and the safe area.
-pub use overlay::{
-    AnchoredLayout, AnchoredPlacement, NoFit, Placed, PlacementAlignment, PlacementArea,
-    PlacementMemory, PlacementSide,
-};
+// A floating child (a menu, a selection toolbar) laid out against its anchor,
+// inside the overlay less the keyboard and the safe area, and the placement it
+// takes, which the platform states (ADR-0536 §1).
+pub use flui_platform::popup::{NoFit, Placed, PlacementAlignment, PlacementSide, PopupPlacement};
+pub use overlay::{AnchoredLayout, PlacementArea, PlacementMemory};
 pub use paint::{
     AnnotatedRegion, BackdropFilter, BackdropGroup, BackdropGroupState, BlendGroup, ColorFiltered,
     ColoredBox, CustomPaint, DecoratedBox, IgnorePointer, ImageFiltered, Mask, Opacity,
