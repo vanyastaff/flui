@@ -1,7 +1,8 @@
 error[E0080]: evaluation panicked: a render object whose `boundary` is `Boundary::Popup` stands in a box tree alone: a popup's surface shows a box
  --> $RUST/core/src/panic.rs
   |
-  = note: evaluation of `flui_rendering::layout::through::<impl flui_rendering::RenderObject<flui_rendering::SliverProtocol> for flui_rendering::layout::Mounted<Popup>>::hit_test_raw::{constant#1}` failed here
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::through::<impl flui_rendering::RenderObject<flui_rendering::SliverProtocol> for flui_rendering::layout::Mounted<Popup>>::hit_test_raw::{constant#1}` failed here
   |
  ::: src/layout/through.rs
   |

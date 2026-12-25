@@ -51,7 +51,7 @@ fn page() -> TreeNode {
 }
 
 /// The window's content under [`page`], whose popup stands under a clip to the window, at half
-/// opacity. The clip is a semantics node of its own.
+/// opacity.
 fn window() -> TreeNode {
     box_node(RenderStack::new())
         .child(
@@ -60,29 +60,30 @@ fn window() -> TreeNode {
                 .with_stack_parent_data(StackParentData::new().with_left(0.0).with_top(0.0)),
         )
         .child(
-            annotated(
-                RenderSemanticsAnnotations::from_configuration(labelled("route"))
-                    .with_container(true),
-            )
-            .label("route")
-            .with_stack_parent_data(
-                StackParentData::new()
-                    .with_left(0.0)
-                    .with_top(0.0)
-                    .with_right(0.0)
-                    .with_bottom(0.0),
-            )
-            .child(
-                box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
-                    box_node(Mounted::new(RenderOpacity::new(0.5))).child(
-                        box_node(RenderStack::new()).child(at_page(
-                            box_node(Mounted::new(RenderPopup::new(popup_id())))
-                                .label("popup")
-                                .child(page()),
-                        )),
+            box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
+                .with_stack_parent_data(
+                    StackParentData::new()
+                        .with_left(0.0)
+                        .with_top(0.0)
+                        .with_right(0.0)
+                        .with_bottom(0.0),
+                )
+                .child(
+                    annotated(
+                        RenderSemanticsAnnotations::from_configuration(labelled("route"))
+                            .with_container(true),
+                    )
+                    .label("route")
+                    .child(
+                        box_node(Mounted::new(RenderOpacity::new(0.5))).child(
+                            box_node(RenderStack::new()).child(at_page(
+                                box_node(Mounted::new(RenderPopup::new(popup_id())))
+                                    .label("popup")
+                                    .child(page()),
+                            )),
+                        ),
                     ),
                 ),
-            ),
         )
 }
 
