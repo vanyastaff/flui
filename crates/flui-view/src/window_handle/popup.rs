@@ -77,23 +77,25 @@ impl WindowPopup {
     /// Layout placed the popup's page: `page` in the coordinates of whatever
     /// lays it out, with its corner. The window is asked to show it once the
     /// frame's layout is done, where the tree then puts the page, and again
-    /// only as one of the two changes. For a layout to call: it runs no code
+    /// only as one of the two changes. A page with no area is shown nowhere: the
+    /// popup leaves the screen until one that has some. For a layout to call: it runs no code
     /// it does not own.
-    pub fn lay_out(&self, page: PopupPage) {
+    pub fn follow_layout(&self, page: PopupPage) {
         self.entry.laid_out.replace(Some(page));
     }
 }
 
 impl Drop for WindowPopup {
     fn drop(&mut self) {
+        // Whatever still walks the popups neither shows nor tells this one.
+        let before = self.entry.stage.replace(Stage::Dismissed);
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
         shared.popups.forget(self.entry.id);
-        if shared.closed.get() || !matches!(self.entry.stage.get(), Stage::Asked(_)) {
-            return;
+        if !shared.closed.get() && matches!(before, Stage::Asked(_)) {
+            shared.close_popup(self.entry.id);
         }
-        shared.close_popup(self.entry.id);
     }
 }
 
@@ -104,7 +106,9 @@ enum Stage {
     Opened,
     /// The window was asked last by this request.
     Asked(PopupGeneration),
-    /// It was taken away.
+    /// Its page has no area, so it was closed after this request.
+    Emptied(PopupGeneration),
+    /// It was taken away, or dropped.
     Dismissed,
 }
 
@@ -164,13 +168,11 @@ impl Standing {
     fn moved_to(&self, state: &WindowState) -> bool {
         let (before, now) = (self.position, state.outer.position());
         match before.zip(now) {
-            // A position is measured on its display: across a change of
-            // display alone the monitors stay where they were around the
-            // window.
-            Some((before, now)) if before.display() != now.display() => {
-                self.area != state.popup_area
-            }
-            _ => before != now,
+            Some((before, now)) if before.display() == now.display() => before != now,
+            // A position is measured on its display, and a window may learn it
+            // late: where the monitors stay as they were around the window, it
+            // did not move.
+            _ => before != now && self.area != state.popup_area,
         }
     }
 
@@ -252,7 +254,7 @@ impl Shared {
         let before = entry.stage.get();
         let generation = match before {
             Stage::Opened => PopupGeneration::FIRST,
-            Stage::Asked(last) => last.next(),
+            Stage::Asked(last) | Stage::Emptied(last) => last.next(),
             Stage::Dismissed => return Err(ShowPopupError::Dismissed),
         };
         let standing = Standing::of(state, &page);
@@ -278,20 +280,70 @@ impl Shared {
         }
     }
 
-    /// Take the popup away, once, and tell what shows it.
+    /// Take the popup away, once, and tell what shows it, though asking the
+    /// window to close it fails.
     fn dismiss_popup(&self, entry: &Entry, dismissal: PopupDismissal) {
         let before = entry.stage.replace(Stage::Dismissed);
         if before == Stage::Dismissed {
             return;
         }
+        let heard = entry.heard.take();
+        let mut first = FirstPanic::new();
         if matches!(before, Stage::Asked(_)) {
             // A request the window has not carried out yet would open the
             // popup again.
-            self.close_popup(entry.id);
+            first.contain(|| self.close_popup(entry.id));
         }
-        let heard = entry.heard.take();
-        if let Some(heard) = heard {
-            heard(PopupEvent::Dismissed(dismissal));
+        first.contain(|| {
+            if let Some(heard) = heard {
+                heard(PopupEvent::Dismissed(dismissal));
+            }
+        });
+        first.resume();
+    }
+
+    /// Ask the window for `entry`'s page as the last layout placed it, its
+    /// corner at `corner` of the window, unless it was asked for that already.
+    fn follow_popup(&self, entry: &Entry, corner: Point<f64>, state: &WindowState) {
+        let laid_out = entry.laid_out.borrow().clone();
+        let Some(laid_out) = laid_out else {
+            return;
+        };
+        let asked = Some((laid_out, corner));
+        if *entry.followed.borrow() == asked {
+            return;
+        }
+        let Some((laid_out, _)) = &asked else {
+            return;
+        };
+        let mut page = laid_out.clone();
+        let size = page.size.get();
+        if size.width <= 0.0 || size.height <= 0.0 {
+            if let Stage::Asked(last) = entry.stage.get() {
+                entry.stage.set(Stage::Emptied(last));
+                entry.window.replace(None);
+                self.close_popup(entry.id);
+            }
+            entry.followed.replace(asked);
+            return;
+        }
+        if let Some(at) = page.at {
+            page.anchor = page.anchor.translate(corner - at);
+        }
+        page.at = matches!(state.popup_area, PopupArea::Screen(_)).then_some(corner);
+        match self.show_popup(entry, page, state) {
+            Ok(()) => {
+                entry.followed.replace(asked);
+            }
+            Err(ShowPopupError::Dismissed) => {}
+            Err(ShowPopupError::Submit(error)) => {
+                let mut first = FirstPanic::new();
+                first.contain(|| {
+                    tracing::debug!(%error, "the window refused to show its popup");
+                });
+                first.contain(|| self.dismiss_popup(entry, PopupDismissal::System));
+                first.resume();
+            }
         }
     }
 
@@ -358,7 +410,7 @@ impl WindowSource {
     }
 
     /// A frame laid its tree out: ask the window to show each popup whose page
-    /// was laid out ([`WindowPopup::lay_out`]) or stands elsewhere since it was
+    /// was laid out ([`WindowPopup::follow_layout`]) or stands elsewhere since it was
     /// asked last. `corner` answers the window point the tree puts the page's
     /// corner at, and `None` for a page the tree does not hold. Nothing is
     /// asked while the window is hidden or minimized, which keeps no request:
@@ -378,15 +430,8 @@ impl WindowSource {
         }
         let mut first = FirstPanic::new();
         for entry in open {
-            let Some(page) = entry.laid_out_at(corner(entry.id), &state.popup_area) else {
-                continue;
-            };
-            match self.shared.show_popup(&entry, page, &state) {
-                Ok(()) | Err(ShowPopupError::Dismissed) => {}
-                Err(ShowPopupError::Submit(error)) => {
-                    tracing::debug!(%error, "the window refused to show its popup");
-                    first.contain(|| self.shared.dismiss_popup(&entry, PopupDismissal::System));
-                }
+            if let Some(corner) = corner(entry.id) {
+                first.contain(|| self.shared.follow_popup(&entry, corner, &state));
             }
         }
         first.resume();
@@ -418,29 +463,5 @@ impl WindowSource {
                 }
             }
         }
-    }
-}
-
-impl Entry {
-    /// The page to ask the window for, its corner at `corner` of the window;
-    /// `None` when it was asked for already.
-    fn laid_out_at(&self, corner: Option<Point<f64>>, area: &PopupArea) -> Option<PopupPage> {
-        let corner = corner?;
-        let laid_out = self.laid_out.borrow();
-        let laid_out = laid_out.as_ref()?;
-        let mut followed = self.followed.borrow_mut();
-        if followed
-            .as_ref()
-            .is_some_and(|(page, at)| page == laid_out && *at == corner)
-        {
-            return None;
-        }
-        followed.replace((laid_out.clone(), corner));
-        let mut page = laid_out.clone();
-        if let Some(at) = page.at {
-            page.anchor = page.anchor.translate(corner - at);
-        }
-        page.at = matches!(area, PopupArea::Screen(_)).then_some(corner);
-        Some(page)
     }
 }

@@ -39,12 +39,12 @@ fn screen() -> PopupArea {
     PopupArea::Screen(WorkAreas::try_new([area]).expect("an area"))
 }
 
-/// A window of [`WINDOW`]'s size showing `page`, with the screen around it
-/// when it shows popups.
-fn open(page: impl IntoView, shows_popups: bool) -> HeadlessHost {
+/// A window of [`WINDOW`]'s size showing `page`, with the area around
+/// it reports.
+fn open(page: impl IntoView, area: Option<PopupArea>) -> HeadlessHost {
     let mut window = HeadlessWindow::new(WINDOW.0, WINDOW.1);
-    if shows_popups {
-        window = window.with_popups(screen());
+    if let Some(area) = area {
+        window = window.with_popups(area);
     }
     let mut host = HeadlessHost::new(window);
     host.attach(&WidgetsApp::new(page))
@@ -130,7 +130,7 @@ fn press_button(host: &mut HeadlessHost) {
 #[test]
 fn a_menu_at_the_window_edge_opens_past_it() {
     let (page, exports) = menu();
-    let mut host = open(page, true);
+    let mut host = open(page, Some(screen()));
     press_button(&mut host);
     let _ = host.pump(TICK);
     let show = shown(&host);
@@ -158,15 +158,18 @@ fn a_menu_at_the_window_edge_opens_past_it() {
 /// Red-check: open the popup without asking the window for its area.
 #[test]
 fn a_menu_falls_back_into_the_overlay_where_no_surface_is_offered() {
-    let (page, exports) = menu();
-    let mut host = open(page, false);
-    press_button(&mut host);
-    settle(&mut host);
-    assert!(shows_none(&host));
-    // The menu, too tall for the window, hangs over the button.
-    tap(&mut host, None, 20.0, 50.0);
-    settle(&mut host);
-    assert_eq!(exports.get(), 1, "an item inside the window");
+    let output = WindowExtent::try_new(Size::new(1000.0, 800.0)).expect("an extent");
+    for area in [None, Some(PopupArea::Compositor { output })] {
+        let (page, exports) = menu();
+        let mut host = open(page, area.clone());
+        press_button(&mut host);
+        settle(&mut host);
+        assert!(shows_none(&host), "{area:?}");
+        // The menu, too tall for the window, hangs over the button.
+        tap(&mut host, None, 20.0, 50.0);
+        settle(&mut host);
+        assert_eq!(exports.get(), 1, "{area:?}: an item inside the window");
+    }
 }
 
 /// The window's page: what it opens and where it says so.
@@ -243,7 +246,7 @@ fn sized(width: f64, height: f64) -> PopupRoute<u32> {
 #[test]
 fn the_popup_page_reads_the_theme_and_focus_of_its_window() {
     let (page, exports) = menu();
-    let mut host = open(page, true);
+    let mut host = open(page, Some(screen()));
     press_button(&mut host);
     settle(&mut host);
     for (code, key) in [
@@ -285,40 +288,55 @@ fn the_popup_page_reads_the_theme_and_focus_of_its_window() {
     assert_eq!(size.get(), Some(37.0));
 }
 
-/// Red-check: pop the page now on top, whatever it is, at each dismissal.
+/// Red-check: pop the page on top at a dismissal, whatever it is.
 #[test]
 fn two_dismissals_pop_the_route_once() {
     let opener = Opener::new(|| sized(50.0, 50.0));
-    let mut host = open(opener.clone(), true);
-    opener.push();
+    let mut host = open(opener.clone(), Some(screen()));
     opener.push();
     settle(&mut host);
-    let popups = host.window().popups();
-    let [under, over] = &popups[..] else {
-        panic!("two popups: {popups:?}")
-    };
+    let under = shown(&host).id;
+    let result = opener.result.borrow_mut().take().expect("pushed");
+    opener.push();
+    settle(&mut host);
+    let over = host.window().popups()[1].id;
+
     let gone = PopupEvent::Dismissed(PopupDismissal::PressOutside);
     let window = host.primary_window();
-    host.report_popup(window, over.id, gone);
-    host.report_popup(window, over.id, gone);
+    host.report_popup(window, under, gone);
+    host.report_popup(window, under, gone);
     settle(&mut host);
-    assert_eq!(shown(&host).id, under.id, "the route under it stays");
+    assert_eq!(shown(&host).id, over, "the route over it stays");
     assert!(!opener.is_on_top());
-    let result = opener.result.borrow_mut().take().expect("pushed");
     assert_eq!(result.try_take(), Some(Ok(None)), "popped with no value");
 
-    host.report_popup(window, under.id, gone);
+    host.report_popup(window, over, gone);
     opener.set_mode(WindowMode::Minimized);
     settle(&mut host);
     assert!(shows_none(&host));
     assert!(opener.is_on_top(), "the page under both is left");
 }
 
+/// Red-check: let the window drop its popups without a word.
+#[test]
+fn a_window_minimized_and_back_dismisses_its_popups() {
+    let opener = Opener::new(|| sized(50.0, 50.0));
+    let mut host = open(opener.clone(), Some(screen()));
+    opener.push();
+    settle(&mut host);
+    // Both before the UI runtime reads the window's state again.
+    opener.set_mode(WindowMode::Minimized);
+    opener.set_mode(WindowMode::Normal);
+    settle(&mut host);
+    assert!(shows_none(&host));
+    assert!(opener.is_on_top(), "no route is left over a popup gone");
+}
+
 /// Red-check: leave the route open over a popup the window lost.
 #[test]
 fn a_resized_window_dismisses_its_menus() {
     let (page, _) = menu();
-    let mut host = open(page, true);
+    let mut host = open(page, Some(screen()));
     press_button(&mut host);
     settle(&mut host);
     let first = shown(&host).id;
@@ -332,7 +350,8 @@ fn a_resized_window_dismisses_its_menus() {
     assert_ne!(shown(&host).id, first);
 }
 
-/// Red-check: ask for the size of the first layout alone.
+/// Red-check: ask for the size of the first layout alone, or for one with no
+/// area.
 #[test]
 fn a_grown_page_asks_for_its_new_size() {
     let height = SharedSignal::new(50.0);
@@ -343,7 +362,7 @@ fn a_grown_page_asks_for_its_new_size() {
         let page = page.clone();
         below(move |_| page.clone().boxed())
     });
-    let mut host = open(opener.clone(), true);
+    let mut host = open(opener.clone(), Some(screen()));
     opener.push();
     settle(&mut host);
     let first = shown(&host);
@@ -352,6 +371,13 @@ fn a_grown_page_asks_for_its_new_size() {
     let grown = shown(&host);
     assert_eq!(rect(&grown).size(), Size::new(80.0, 400.0));
     assert_eq!(grown.generation, first.generation.next(), "asked once more");
+    height.set(0.0);
+    settle(&mut host);
+    assert!(shows_none(&host), "nothing to show");
+    assert!(!opener.is_on_top(), "and the route stays");
+    height.set(60.0);
+    settle(&mut host);
+    assert_eq!(rect(&shown(&host)).size(), Size::new(80.0, 60.0));
 }
 
 /// A page as tall as its signal says.
@@ -383,7 +409,7 @@ fn a_removed_route_closes_its_surface_after_its_transition() {
             .barrier_dismissible(true)
             .reverse_transition_duration(TICK * 10)
     });
-    let mut host = open(opener.clone(), true);
+    let mut host = open(opener.clone(), Some(screen()));
     opener.push();
     settle(&mut host);
     let id = shown(&host).id;
@@ -401,7 +427,7 @@ fn a_removed_route_closes_its_surface_after_its_transition() {
 #[test]
 fn a_page_kept_inside_its_window_opens_no_popup() {
     let opener = Opener::new(|| sized(50.0, 50.0).inside_window());
-    let mut host = open(opener.clone(), true);
+    let mut host = open(opener.clone(), Some(screen()));
     opener.push();
     settle(&mut host);
     assert!(shows_none(&host));
@@ -415,7 +441,7 @@ fn a_page_kept_inside_its_window_opens_no_popup() {
 #[test]
 fn a_popup_opened_while_minimized_is_shown_on_return() {
     let opener = Opener::new(|| sized(50.0, 50.0));
-    let mut host = open(opener.clone(), true);
+    let mut host = open(opener.clone(), Some(screen()));
     opener.set_mode(WindowMode::Minimized);
     settle(&mut host);
     opener.push();
@@ -424,4 +450,46 @@ fn a_popup_opened_while_minimized_is_shown_on_return() {
     opener.set_mode(WindowMode::Normal);
     settle(&mut host);
     assert_eq!(rect(&shown(&host)).size(), Size::new(50.0, 50.0));
+}
+
+/// The page is placed on the monitors as they are: around a window that came
+/// back elsewhere, and as a dock takes room from one that stands still.
+///
+/// Red-check: keep the monitors of the page's first build, or leave the
+/// monitor out of what lays the page out again.
+#[test]
+fn a_popup_follows_the_monitors_around_its_window() {
+    let opener = Opener::new(|| {
+        PopupRoute::new(|_, _, _| SizedBox::new(50.0, 50.0).boxed())
+            .anchored(
+                BUTTON,
+                PopupPlacement::new(PlacementSide::Below).fallback(PlacementSide::Above),
+                TextDirection::Ltr,
+            )
+            .transition_duration(Duration::ZERO)
+    });
+    let ending_at = |bottom| {
+        let area = Rect::from_ltrb(-100.0, -100.0, 900.0, bottom);
+        PopupArea::Screen(WorkAreas::try_new([area]).expect("an area"))
+    };
+    let top = |host: &HeadlessHost| rect(&shown(host)).top();
+    let mut host = open(opener.clone(), Some(screen()));
+    let window = host.primary_window();
+    opener.set_mode(WindowMode::Minimized);
+    settle(&mut host);
+    opener.push();
+    settle(&mut host);
+    host.set_popup_area(window, ending_at(120.0));
+    opener.set_mode(WindowMode::Normal);
+    let _ = host.pump(TICK);
+    assert_eq!(top(&host), 10.0, "above the button, from the first request");
+    let generation = shown(&host).generation;
+    assert_eq!(generation, flui_platform::popup::PopupGeneration::FIRST);
+
+    host.set_popup_area(window, screen());
+    settle(&mut host);
+    assert_eq!(top(&host), 100.0, "room below again");
+    host.set_popup_area(window, ending_at(140.0));
+    settle(&mut host);
+    assert_eq!(top(&host), 10.0, "a dock took the room");
 }

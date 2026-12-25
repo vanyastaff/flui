@@ -208,8 +208,15 @@ fn popups_leave_the_screen_with_their_window() {
         show(&window, &popup(id, 100.0));
         assert_eq!(mock(&window).popups().len(), 1, "{case}");
         let gone = matches!(command, WindowCommand::Close);
+        window.handler.take_calls();
         do_it(&window, command);
         assert!(mock(&window).popups().is_empty(), "{case}");
+        let left = HandlerCall::Popup(id, PopupEvent::Dismissed(PopupDismissal::WindowChanged));
+        let told = window.handler.take_calls().contains(&left);
+        assert_eq!(
+            told, !gone,
+            "{case}: reported, unless nobody is left to hear"
+        );
         if !gone {
             show(&window, &popup(id, 100.0));
             assert!(

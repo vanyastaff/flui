@@ -200,11 +200,14 @@ hands placement to the system.
    - the parent moved, resized, hidden, minimized or closed, held by the runtime on every host by
      comparing the parent's snapshot with the one the placement read: a change of the display a
      position is measured on, with the window standing where it stood, is no move. An owned Win32 popup
-     and an X11 override-redirect window do not follow their parent, so the rule is the same on all;
+     and an X11 override-redirect window do not follow their parent, so the rule is the same on all. A
+     host reports each popup it takes away as its window leaves the screen, so a window back before its
+     snapshot is read leaves no route open over a popup that is gone;
    - the monitor under the popup removed.
 
    A press inside the parent window lands on the route's barrier in the parent's overlay, as today; this
-   record does not answer ADR-0424 §5's open form, a route dismissed outside. A host closes a window's
+   record does not answer ADR-0424 §5's open form, a route dismissed outside. A page with no area closes its
+   popup and keeps its route, whose next page with one opens it again. A host closes a window's
    popups, topmost first, before the window's own surface goes.
 10. **A popup goes on a surface where the window reports `Screen` or `Compositor`, and into the overlay
     otherwise**, with the same placement against the overlay's area. `PopupRoute::inside_window` keeps
@@ -253,12 +256,14 @@ hands placement to the system.
   (on a surface, with a field focused in it), `two_dismissals_pop_the_route_once` (a dismissal then the
   parent hidden, one result, the page under the route kept), `a_press_in_another_window_dismisses_the_menu`,
   `a_resized_window_dismisses_its_menus`, `a_popup_opened_while_minimized_is_shown_on_return`,
+  `a_popup_follows_the_monitors_around_its_window`, `a_window_minimized_and_back_dismisses_its_popups`,
   `a_page_kept_inside_its_window_opens_no_popup`,
   `a_context_menu_grabs_with_the_stamp_of_its_press`, `a_grown_page_asks_for_its_new_size` and
   `a_removed_route_closes_its_surface_after_its_transition`. The headless host gets a verb that
   dismisses a popup as a system would.
 - `flui-view`: `a_laid_out_popup_is_asked_for_as_it_changes`,
-  `a_laid_out_popup_the_window_refuses_is_dismissed` and
+  `a_laid_out_popup_the_window_refuses_is_dismissed`, `a_popup_dropped_by_what_hears_of_another_stays_closed`,
+  `a_failed_request_is_made_again_and_costs_no_other_popup` and
   `a_window_that_changed_under_its_popup_takes_it_away`, a row for each change of item 9 and for a
   position measured on another display, which dismisses nothing.
 - `flui-runtime`: `a_placed_answer_of_an_older_generation_is_dropped`,

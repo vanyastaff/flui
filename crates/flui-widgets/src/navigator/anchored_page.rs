@@ -4,15 +4,20 @@
 //! page owns the popup, from its first build to its disposal, however its
 //! route left; a popup that is taken away takes the route with it.
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Point, Rect};
 use flui_foundation::{PopupId, TextDirection};
 use flui_objects::RenderPopup;
 use flui_platform::popup::{PopupArea, PopupEvent, PopupPlacement, WorkAreas};
+use flui_platform::{WindowMode, WindowState};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, Child, ConfiguredView, RenderObjectContext, WindowPopup};
+use flui_view::{
+    BoxedView, Child, ConfiguredView, RebuildReason, RenderObjectContext, WindowPopup,
+    WindowSubscription,
+};
 
 use super::page_handle::PageHandle;
 use crate::{AnchoredLayout, CustomSingleChildLayout, PlacementArea, PlacementMemory};
@@ -40,31 +45,26 @@ pub(crate) struct AnchoredPage {
 pub(crate) struct AnchoredPageState {
     /// The side the page is on, for as long as it is shown.
     memory: PlacementMemory,
-    /// The popup the page is on, and the monitors around the window as it opened:
-    /// a window that moves among them takes the popup away. None in the overlay,
-    /// and none once disposed.
-    popup: Option<(Rc<WindowPopup>, WorkAreas)>,
+    /// The popup the page is on. None in the overlay, and none once disposed.
+    on_popup: Option<OnPopup>,
 }
 
-impl StatefulView for AnchoredPage {
-    type State = AnchoredPageState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        AnchoredPageState {
-            memory: PlacementMemory::new(),
-            popup: self.open_popup(ctx),
-        }
-    }
+/// A page's popup, with the monitors around its window.
+struct OnPopup {
+    popup: Rc<WindowPopup>,
+    /// As the window last reported them, kept current by the subscription.
+    monitors: Rc<RefCell<WorkAreas>>,
+    _subscription: WindowSubscription,
 }
 
-impl AnchoredPage {
-    /// The popup the page goes on, where its window says what is around it.
-    fn open_popup(&self, ctx: &dyn LifecycleContext) -> Option<(Rc<WindowPopup>, WorkAreas)> {
-        if self.inside_window {
-            return None;
-        }
+impl OnPopup {
+    /// A popup of the window that takes the route of `ctx`'s page with it as
+    /// it is taken away, where the window says what is around it. A change
+    /// of that, and the window coming on the screen, rebuild the element of `ctx`.
+    fn open(ctx: &dyn LifecycleContext) -> Option<Self> {
         let window = ctx.window()?;
-        let PopupArea::Screen(monitors) = window.state().ok()?.popup_area else {
+        let state = window.state().ok()?;
+        let PopupArea::Screen(monitors) = state.popup_area.clone() else {
             return None;
         };
         let route = PageHandle::get_of(ctx)?;
@@ -78,15 +78,56 @@ impl AnchoredPage {
                 tracing::debug!(%error, "a popup route's page stays inside its window");
             })
             .ok()?;
-        Some((Rc::new(popup), monitors))
+        let monitors = Rc::new(RefCell::new(monitors));
+        let known = Rc::downgrade(&monitors);
+        let rebuild = ctx.rebuild_handle();
+        // A window off the screen is asked for nothing, so the page asks for a
+        // frame as the window comes back.
+        let was_seen = Cell::new(on_screen(&state));
+        let (_, subscription) = window
+            .subscribe(move |state| {
+                let (Some(known), PopupArea::Screen(now)) = (known.upgrade(), &state.popup_area)
+                else {
+                    return;
+                };
+                let seen = on_screen(state);
+                let back = seen && !was_seen.get();
+                was_seen.set(seen);
+                if back || *known.borrow() != *now {
+                    known.replace(now.clone());
+                    rebuild.schedule(RebuildReason::StateChange);
+                }
+            })
+            .ok()?;
+        Some(Self {
+            popup: Rc::new(popup),
+            monitors,
+            _subscription: subscription,
+        })
+    }
+}
+
+/// Whether the window can have a popup on the screen.
+fn on_screen(state: &WindowState) -> bool {
+    state.visible && state.mode != WindowMode::Minimized
+}
+
+impl StatefulView for AnchoredPage {
+    type State = AnchoredPageState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        AnchoredPageState {
+            memory: PlacementMemory::new(),
+            on_popup: (!self.inside_window).then(|| OnPopup::open(ctx)).flatten(),
+        }
     }
 }
 
 impl ViewState<AnchoredPage> for AnchoredPageState {
-    /// The popup goes with its page, though a layout that placed the page
-    /// may outlive it to the end of the frame.
+    /// The popup leaves the screen with its page, in the build that removed
+    /// it: the state itself is dropped after the frame (ADR-0541).
     fn dispose(&mut self) {
-        drop(self.popup.take());
+        drop(self.on_popup.take());
     }
 
     fn build(&self, view: &AnchoredPage, ctx: &dyn BuildContext) -> impl IntoView {
@@ -102,15 +143,15 @@ impl ViewState<AnchoredPage> for AnchoredPageState {
             direction,
             self.memory.clone(),
         );
-        let Some((popup, monitors)) = &self.popup else {
+        let Some(on) = &self.on_popup else {
             return CustomSingleChildLayout::new(layout).child(view.page.clone());
         };
         let page = PopupSurface {
-            popup: popup.id(),
+            popup: on.popup.id(),
             page: Child::some(view.page.clone()),
         };
-        let screen = monitor_in_overlay(monitors, anchor, ctx);
-        CustomSingleChildLayout::new(layout.on_popup(popup, screen)).child(page)
+        let monitor = monitor_in_overlay(&on.monitors.borrow(), anchor, ctx);
+        CustomSingleChildLayout::new(layout.on_popup(&on.popup, monitor)).child(page)
     }
 }
 

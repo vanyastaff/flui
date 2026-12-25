@@ -260,7 +260,8 @@ impl Presenter {
 // The menu
 // ============================================================================
 
-/// Where the menu goes inside the overlay less the keyboard and the safe
+/// Where the menu goes on the monitor its popup is on, or else inside the
+/// overlay less the keyboard and the safe
 /// area: hanging from its anchor towards the reading direction's trailing
 /// side and down, flipped across the anchor on an axis without room (over
 /// the anchor until under it has room to spare again), then kept inside the
@@ -395,7 +396,7 @@ fn room(insets: EdgeInsets) -> EdgeInsets {
     })
 }
 
-/// The menu's page: the panel of items, placed.
+/// The menu's page: the panel of items, which its route places.
 #[derive(Clone, StatefulView)]
 struct MenuPanel {
     items: Rc<[MenuItem]>,

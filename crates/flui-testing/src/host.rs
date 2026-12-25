@@ -795,6 +795,15 @@ impl HeadlessHost {
                 .take_unobserved()
             {
                 self.observe(presentation, flui_runtime::owner::WindowObservation::State);
+                // The window took its popups away as it left the screen.
+                let native = self.window_of(HeadlessWindowId(presentation));
+                let left = native.popups.borrow_mut().take_left();
+                for popup in left {
+                    let gone = flui_platform::popup::PopupEvent::Dismissed(
+                        flui_platform::popup::PopupDismissal::WindowChanged,
+                    );
+                    self.ui_runtime().handle_popup(presentation, popup, gone);
+                }
             }
         }
         // Each open presentation's texture frames ride the frames its scene

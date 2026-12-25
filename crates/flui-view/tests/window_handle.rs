@@ -967,7 +967,7 @@ fn a_laid_out_popup_is_asked_for_as_it_changes() {
     };
 
     assert_eq!(at(50.0, 60.0), [], "nothing is laid out");
-    popup.lay_out(laid_out());
+    popup.follow_layout(laid_out());
     assert_eq!(at(50.0, 60.0), [], "the window is hidden");
     stands.replace(Some(seen));
     let moved = PopupPage::new(
@@ -977,7 +977,7 @@ fn a_laid_out_popup_is_asked_for_as_it_changes() {
     );
     let first = PopupGeneration::FIRST;
     assert_eq!(at(50.0, 60.0), [(moved.at(Point::new(50.0, 60.0)), first)]);
-    popup.lay_out(laid_out());
+    popup.follow_layout(laid_out());
     assert_eq!(at(50.0, 60.0), [], "laid out the same, at the same place");
     assert_eq!(
         at(10.0, 30.0),
@@ -985,7 +985,7 @@ fn a_laid_out_popup_is_asked_for_as_it_changes() {
         "the page moved"
     );
     let grown = laid_out().direction(TextDirection::Rtl);
-    popup.lay_out(grown.clone());
+    popup.follow_layout(grown.clone());
     assert_eq!(at(10.0, 30.0), [(grown, first.next().next())]);
     source.show_laid_out(|_| None);
     assert_eq!(shows(&submitted), [], "the tree holds no page of it");
@@ -1001,7 +1001,7 @@ fn a_laid_out_popup_the_window_refuses_is_dismissed() {
     let (popup, heard) = listened(&handle);
     let mut nowhere = laid_out();
     nowhere.anchor = Rect::from_ltrb(f64::NAN, 0.0, 1.0, 1.0);
-    popup.lay_out(nowhere);
+    popup.follow_layout(nowhere);
     source.show_laid_out(|_| Some(Point::ZERO));
     source.show_laid_out(|_| Some(Point::ZERO));
     assert_eq!(
@@ -1098,4 +1098,92 @@ fn a_window_that_changed_under_its_popup_takes_it_away() {
             .count();
         assert_eq!(closes, usize::from(!stays), "{change}: the window is told");
     }
+}
+
+/// Red-check: leave a dropped popup's stage as it was.
+#[test]
+fn a_popup_dropped_by_what_hears_of_another_stays_closed() {
+    let control = StubControl::default();
+    let submitted = Rc::clone(&control.submitted);
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    let other = Rc::new(RefCell::new(None::<WindowPopup>));
+    let held = Rc::clone(&other);
+    let refused = handle
+        .open_popup(move |_| drop(held.take()))
+        .expect("the window shows popups");
+    let (second, heard) = listened(&handle);
+    let id = second.id();
+    second.follow_layout(laid_out());
+    other.replace(Some(second));
+    let mut nowhere = laid_out();
+    nowhere.anchor = Rect::from_ltrb(f64::NAN, 0.0, 1.0, 1.0);
+    refused.follow_layout(nowhere);
+    source.show_laid_out(|_| Some(Point::ZERO));
+    assert_eq!(popup_commands(&submitted), [], "neither is shown");
+
+    // Dropped as another popup hears that the window changed.
+    let (third, _) = listened(&handle);
+    third.show(page()).expect("shown");
+    let last = Rc::new(RefCell::new(Some(third)));
+    let held = Rc::clone(&last);
+    let first = handle
+        .open_popup(move |_| drop(held.take()))
+        .expect("the window shows popups");
+    first.show(page()).expect("shown");
+    assert_ne!(first.id(), id);
+    source.publish(source_state(&handle).with_visible(false));
+    source.drain();
+    let commands = popup_commands(&submitted);
+    let closes = commands.iter().filter(|(_, show)| show.is_none()).count();
+    assert_eq!(closes, 2, "each closed once: {commands:?}");
+    assert_eq!(*heard.borrow(), []);
+}
+
+fn source_state(handle: &WindowHandle) -> WindowState {
+    handle.state().expect("the window is open")
+}
+
+/// A window that fails inside a request keeps the rest of the frame's popups, and the one it
+/// failed on is asked for again; one that fails inside a close still tells what showed the popup.
+///
+/// Red-check: note the page as asked for before the window took it, or close before the listener
+/// is taken.
+#[test]
+fn a_failed_request_is_made_again_and_costs_no_other_popup() {
+    let control = StubControl::default();
+    let (submitted, answers) = (Rc::clone(&control.submitted), Rc::clone(&control.answers));
+    let (source, handle) = mount(Some(control));
+    let (source, handle) = (source.expect("source"), handle.expect("window"));
+    let ((first, heard), (second, _)) = (listened(&handle), listened(&handle));
+    for popup in [&first, &second] {
+        popup.follow_layout(laid_out());
+    }
+    let failing = first.id();
+    let fails = move |command: &WindowCommand| match command {
+        WindowCommand::Popup(PopupCommand::Show(show)) => assert_ne!(show.id, failing, "no luck"),
+        WindowCommand::Popup(PopupCommand::Close(_)) => panic!("no luck"),
+        _ => {}
+    };
+    answers.replace(Some(Box::new(fails)));
+    let frame = || {
+        let run = std::panic::AssertUnwindSafe(|| source.show_laid_out(|_| Some(Point::ZERO)));
+        std::panic::catch_unwind(run).is_ok()
+    };
+    assert!(!frame(), "the failure is raised");
+    let asked = |id| {
+        let commands = popup_commands(&submitted);
+        commands.iter().filter(|(shown, _)| *shown == id).count()
+    };
+    assert_eq!((asked(first.id()), asked(second.id())), (1, 1));
+    answers.replace(None);
+    assert!(frame());
+    assert_eq!((asked(first.id()), asked(second.id())), (2, 1));
+
+    answers.replace(Some(Box::new(fails)));
+    let gone = PopupEvent::Dismissed(PopupDismissal::PressOutside);
+    let report = std::panic::AssertUnwindSafe(|| source.popup(first.id(), gone));
+    assert!(std::panic::catch_unwind(report).is_err());
+    assert_eq!(*heard.borrow(), [gone]);
+    answers.replace(None);
 }

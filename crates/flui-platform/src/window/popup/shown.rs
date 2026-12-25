@@ -5,12 +5,14 @@ use flui_foundation::PopupId;
 use super::{PopupCommand, PopupEvent, PopupShow};
 
 /// The popups of one window as a window system without a screen keeps them:
-/// what each request does to them, the same in every such host. They leave
-/// ([`clear`](Self::clear)) as their window leaves the screen.
+/// what each request does to them, the same in every such host. They
+/// [`leave`](Self::leave) the screen with their window.
 #[derive(Debug, Clone, Default)]
 pub struct ShownPopups {
     /// In the order they opened.
     popups: Vec<PopupShow>,
+    /// Those the window took away and has not reported.
+    left: Vec<PopupId>,
 }
 
 impl ShownPopups {
@@ -43,9 +45,26 @@ impl ShownPopups {
         true
     }
 
-    /// The window left the screen, or shows popups no more.
+    /// The window left the screen, or shows popups no more: it takes them
+    /// away, and owes a report of each ([`take_left`](Self::take_left)).
+    pub fn leave(&mut self) {
+        let left = self.popups.drain(..).map(|shown| shown.id);
+        self.left.extend(left);
+    }
+
+    /// The popups the window took away as it left and has not reported yet:
+    /// the host reports each
+    /// [`Dismissed(WindowChanged)`](super::PopupDismissal::WindowChanged), after
+    /// the state that says why.
+    #[must_use]
+    pub fn take_left(&mut self) -> Vec<PopupId> {
+        std::mem::take(&mut self.left)
+    }
+
+    /// The window closed: its popups go, and nobody is told.
     pub fn clear(&mut self) {
         self.popups.clear();
+        self.left.clear();
     }
 
     /// The popups on the screen, in the order they opened, each as it was last

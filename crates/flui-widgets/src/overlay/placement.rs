@@ -1,10 +1,12 @@
-//! A popup placed inside its window's overlay: [`AnchoredLayout`] lays a
-//! floating child (a menu, a selection toolbar) out by a [`PopupPlacement`].
+//! [`AnchoredLayout`] lays a floating child (a menu, a selection toolbar) out
+//! by a [`PopupPlacement`]: inside its window's overlay, or, for the page of an
+//! anchored popup route on a popup of the window, on the monitor around it.
 //!
 //! The side is remembered across rebuilds by a [`PlacementMemory`] the
-//! popup's state owns, since a delegate is made anew on each build. The area
-//! is the overlay less what covers the window ([`PlacementArea::of`]): the
-//! keyboard and the safe area, taken by this one function for every caller.
+//! popup's state owns, since a delegate is made anew on each build. The area in
+//! the overlay is the overlay less what covers the window
+//! ([`PlacementArea::of`]): the keyboard and the safe area, taken by this one
+//! function for every caller. On a monitor it is the monitor's work area.
 
 use std::any::Any;
 use std::cell::Cell;
@@ -230,12 +232,12 @@ impl AnchoredLayout {
         let placed = self.place_child_dry(size, child_size);
         self.memory.0.set(Some(placed.side));
         let popup = self.popup.as_ref().and_then(|on| on.popup.upgrade());
-        // A child with no area is no page to show.
+
         if let Some((popup, extent)) = popup.zip(WindowExtent::try_new(child_size).ok()) {
             let page = PopupPage::new(extent, self.anchor, self.placement)
                 .at(Point::ZERO + placed.offset)
                 .direction(self.direction);
-            popup.lay_out(page);
+            popup.follow_layout(page);
         }
         placed
     }
@@ -250,6 +252,10 @@ impl AnchoredLayout {
             self.direction,
             self.memory.0.get(),
         )
+    }
+
+    fn monitor(&self) -> Option<Rect> {
+        self.popup.as_ref().map(|on| on.monitor)
     }
 
     fn area_of(&self, size: Size) -> Rect {
@@ -298,6 +304,7 @@ impl SingleChildLayoutDelegate for AnchoredLayout {
                     || old.anchor != self.anchor
                     || old.area != self.area
                     || old.direction != self.direction
+                    || old.monitor() != self.monitor()
             })
     }
 }
