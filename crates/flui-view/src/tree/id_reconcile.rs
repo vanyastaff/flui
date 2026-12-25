@@ -369,8 +369,8 @@ impl Pass {
         let new_slot = self.placed.len();
         let id = self.unclaimed[old_slot]
             .expect("BUG: a pass updates only a child it found unclaimed at its slot");
-        // What an `Unmount` of a substituted child names, read before the update
-        // replaces the view, and only for a subscriber: the hash is the key's code.
+        // What the `Unmount` of a substituted child names, read before the update
+        // replaces the view.
         let substituted = reconcile_event::enabled().then(|| {
             let resident = tree
                 .get(id)
@@ -386,12 +386,9 @@ impl Pass {
             // identity to move.
             self.place(now, RebuildReason::InitialMount);
             if let Some((old_view_type, old_key_hash)) = substituted {
-                emit_event(&ReconcileEvent::unmount(
-                    parent_id,
-                    old_slot,
-                    old_view_type,
-                    old_key_hash,
-                ));
+                emit_event(|| {
+                    ReconcileEvent::unmount(parent_id, old_slot, old_view_type, old_key_hash)
+                });
             }
             return;
         }
@@ -409,26 +406,12 @@ impl Pass {
         {
             owner.reserve_global_key(parent_id, id, key);
         }
+        let key_hash = || key.map(flui_foundation::ViewKey::key_hash);
+        let view_type = new.view_type_id();
         if old_slot == new_slot {
-            if reconcile_event::enabled() {
-                let key_hash = key.map(flui_foundation::ViewKey::key_hash);
-                emit_event(&ReconcileEvent::reuse(
-                    parent_id,
-                    new_slot,
-                    new.view_type_id(),
-                    key_hash,
-                ));
-            }
+            emit_event(|| ReconcileEvent::reuse(parent_id, new_slot, view_type, key_hash()));
         } else {
-            if reconcile_event::enabled() {
-                let key_hash = key.map(flui_foundation::ViewKey::key_hash);
-                emit_event(&ReconcileEvent::reorder(
-                    parent_id,
-                    new_slot,
-                    new.view_type_id(),
-                    key_hash,
-                ));
-            }
+            emit_event(|| ReconcileEvent::reorder(parent_id, new_slot, view_type, key_hash()));
             // ADR-0040: a keyed match pulled the surviving child across slots,
             // or the bottom slice shifted because the middle resized.
             crate::owner::emit_observation(owner.tree_observer, |o| {
@@ -458,12 +441,7 @@ impl Pass {
         self.unclaimed[old_slot] = None;
         remove_child(tree, old_id, owner);
         if let Some((view_type, key_hash)) = unmounted {
-            emit_event(&ReconcileEvent::unmount(
-                self.parent,
-                old_slot,
-                view_type,
-                key_hash,
-            ));
+            emit_event(|| ReconcileEvent::unmount(self.parent, old_slot, view_type, key_hash));
         }
     }
 

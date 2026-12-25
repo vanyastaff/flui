@@ -377,16 +377,14 @@ fn settle_retaken(
             new_slot,
             "ElementTree::insert retook the element of a GlobalKey"
         );
-        if super::super::reconcile_event::enabled() {
-            super::super::reconcile_event::emit(&super::super::reconcile_event::ReconcileEvent {
-                kind: super::super::reconcile_event::ReconcileEventKind::Reparent,
-                parent: new_parent,
-                child_key: Some(key.key_hash()),
-                slot: new_slot,
-                view_type_id: view.view_type_id(),
-                from_parent,
-            });
-        }
+        super::super::reconcile_event::emit(|| super::super::reconcile_event::ReconcileEvent {
+            kind: super::super::reconcile_event::ReconcileEventKind::Reparent,
+            parent: new_parent,
+            child_key: Some(key.key_hash()),
+            slot: new_slot,
+            view_type_id: view.view_type_id(),
+            from_parent,
+        });
         Ok(())
     });
     match settled {
