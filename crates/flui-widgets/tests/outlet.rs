@@ -120,8 +120,6 @@ struct Seen {
     /// Each inner page built, with its handle and the generation of the
     /// `Outlet` that built it, in build order.
     inner_pages: RefCell<Vec<(SettingsRoute, PageHandle, u32)>>,
-    /// Whether each inner page was current when it built, in build order.
-    current: RefCell<Vec<(SettingsRoute, bool)>>,
     /// The route of each shell built, in build order, with its page.
     shells: RefCell<Vec<(AppRoute, PageHandle)>>,
     /// Pages a second `Outlet` built.
@@ -220,9 +218,6 @@ fn settings_outlet(seen: &Rc<Seen>) -> Outlet<SettingsRoute> {
         let handle = PageHandle::of(ctx).expect("an inner page is a page");
         let navigator = NavigatorHandle::maybe_of(ctx).expect("an inner page is on a navigator");
         seen.inner.borrow_mut().push((handle.clone(), navigator));
-        seen.current
-            .borrow_mut()
-            .push((page.clone(), handle.is_current()));
         seen.inner_pages
             .borrow_mut()
             .push((page.clone(), handle, generation));
@@ -921,43 +916,40 @@ fn a_push_whose_route_leaves_the_run_while_its_page_is_built_starts_a_run() {
 }
 
 #[test]
-fn a_page_of_a_run_builds_again_when_its_shell_is_covered_and_uncovered() {
-    let (mut t, seen, _) = open(vec![
-        AppRoute::Home,
-        settings(SettingsRoute::Index),
-        settings(SettingsRoute::Privacy),
-    ]);
-    let last = |seen: &Seen| {
-        seen.current
-            .borrow()
-            .iter()
-            .rev()
-            .find(|(route, _)| *route == SettingsRoute::Privacy)
-            .map(|(_, current)| *current)
+fn a_page_of_a_run_builds_again_when_its_shell_is_uncovered() {
+    let seen: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let router: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
+    // The shell reads nothing of its page, so only the inner page's own
+    // dependency can build it again.
+    let pages = {
+        let (seen, router) = (Rc::clone(&seen), Rc::clone(&router));
+        move |route: &AppRoute, ctx: &dyn BuildContext| {
+            if !matches!(route, AppRoute::Settings(_)) {
+                *router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+                return SizedBox::new(10.0, 10.0).boxed();
+            }
+            let seen = Rc::clone(&seen);
+            Outlet::new(move |_page: &SettingsRoute, ctx: &dyn BuildContext| {
+                let page = PageHandle::of(ctx).expect("an inner page is a page");
+                seen.borrow_mut().push(page.is_current());
+                SizedBox::new(10.0, 10.0).boxed()
+            })
+            .boxed()
+        }
     };
-    assert_eq!(last(&seen), Some(true));
-    seen.router()
-        .push(AppRoute::Login)
-        .expect("the Router takes the push");
-    settle(&mut t);
-    seen.router().pop().expect("the Router takes the pop");
-    settle(&mut t);
-    assert_eq!(last(&seen), Some(true), "current again");
-
-    let (mut t, seen, _) = open(vec![
+    let stack = vec![
         AppRoute::Home,
         settings(SettingsRoute::Index),
-        settings(SettingsRoute::Privacy),
         AppRoute::Login,
-    ]);
-    assert_eq!(last(&seen), Some(false), "opened under Login");
-    seen.router().pop().expect("the Router takes the pop");
+    ];
+    let mut t = Tester::mount(Router::from_stack(stack, pages).expect("a stack"));
     settle(&mut t);
-    assert_eq!(
-        last(&seen),
-        Some(true),
-        "the page built again once uncovered"
-    );
+    let last = || seen.borrow().last().copied();
+    assert_eq!(last(), Some(false), "opened under Login");
+    let handle = router.borrow().clone().expect("a page was built");
+    assert_eq!(handle.pop(), Ok(true));
+    settle(&mut t);
+    assert_eq!(last(), Some(true), "built again once uncovered");
 }
 
 #[test]

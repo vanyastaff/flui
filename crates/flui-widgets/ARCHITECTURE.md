@@ -3748,7 +3748,9 @@ rebuilds.
 An edit builds every page it adds first, then commits the entries, then
 brings each navigator to what they say it shows (`src/router/placement.rs`):
 user code that panics while a page is built (a route's `Clone`, `to_path` or
-label) leaves the stack and the navigators as they were. The pages shared
+label) leaves the stack and the navigators as they were. A sync of an
+`Outlet`'s navigator that such a panic cuts short is ended by the next push or
+pop. The pages shared
 from the bottom stay, one added on top is pushed, a replaced top page is
 replaced, pages above the shared part pop, and any other change replaces the
 tail. A push that continues the top run is a page of the run's `Outlet`, and
@@ -3783,7 +3785,13 @@ run does not pop itself.
 `a_push_into_a_run_no_outlet_placed_yet_resolves_without_its_value`,
 `a_run_left_while_its_outlet_is_mounted_starts_again_with_a_new_one`,
 `an_outlet_takes_a_new_page_function_to_its_pages`,
-`an_outlet_remounted_places_its_run`, `a_second_outlet_for_one_run_shows_nothing`,
+`an_outlet_remounted_places_its_run`,
+`an_outlet_replaced_in_one_build_keeps_its_run_shown`,
+`a_run_handed_over_while_a_page_fails_to_build_is_whole_after_the_next_edit`,
+`a_go_whose_route_navigates_while_its_page_is_built_keeps_its_run_shown`,
+`a_push_whose_route_leaves_the_run_while_its_page_is_built_starts_a_run`,
+`a_page_of_a_run_builds_again_when_its_shell_is_uncovered`,
+`a_second_outlet_for_one_run_shows_nothing`,
 `an_outlet_under_no_shell_shows_nothing`,
 `an_outlet_of_another_child_type_shows_nothing` and
 `perf_a_nested_push_allocates_no_more_than_a_flat_push`.

@@ -2,8 +2,14 @@
 
 - **Status:** Accepted (2026-12-25)
 - **Date:** 2026-12-14
+- **Supersedes:** [ADR-0330](ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md) §1's
+  "Nesting" bullet, §2's "Dialogs" bullet for a popup opened inside an `Outlet`, §3's `can_pop` in
+  a run, typed-result block and Back-key sentence, §4's "only navigator" clause and the guard
+  sketched in its "More information";
+  [ADR-0262](ADR-0262-persisted-documents-over-a-byte-storage-capability.md) §6's constructor
+  `Router::from_stack` only ("Decision" states each clause)
 - **Related:** [ADR-0330](ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md) (the
-  typed Router this extends; the clauses it would replace are named under "Decision"),
+  typed Router this extends; the clauses it replaces are named under "Decision"),
   [ADR-0262](ADR-0262-persisted-documents-over-a-byte-storage-capability.md) §6 (the stack an
   application restores; its constructor is named under "Decision"),
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
@@ -150,7 +156,7 @@ stay true and gain the nested rows of `tests/wasm32/history_back.rs`. What this 
 history record is an entry identity that outlives the entry's page (`EntryKey`, §2) and one Back
 path (§3); "More information" lists what that record must answer.
 
-Once accepted, this record would supersede, of ADR-0330: in §1, the "Nesting" bullet
+This record supersedes, of ADR-0330: in §1, the "Nesting" bullet
 (`Settings(SettingsRoute)` becomes `Settings(Nested<SettingsRoute>)`; its "one stack, one URL" is
 kept and given its runtime shape here) and the compile-time rejection of every tuple variant (a
 `#[nest]` variant may be one); in §2, the "Dialogs" bullet's rule that a popup belongs to the page
@@ -163,7 +169,7 @@ sentence that the Back key reaches the Router through its pages' `BackIntent`, "
 sketched in its "More information" (`Router::guard(|from: Option<&R>, to: &R| -> Guard<R>)` with
 `Guard::{Allow, Redirect(R), Deny}`), decided here as §5's shape, with `Refuse`, the word the rest
 of the navigation API uses (`NavigationRefused`, `OpenUrlRefused`). ADR-0330 §2's "Inbound URLs"
-bullet, §5 and the web history it leaves as a feature stand. Of ADR-0262 §6 it would supersede the
+bullet, §5 and the web history it leaves as a feature stand. Of ADR-0262 §6 it supersedes the
 constructor `Router::from_stack` and `RouterError::EmptyStack`: a restore opens over the Router's
 floor (`Router::new(floor, page).restore(Restore::new(stack))`, §5), so a restored stack is never
 the value a refusal falls back to, and an empty one opens the floor instead of failing.
@@ -1119,8 +1125,8 @@ The order of building, one pull request each, each with its tests and the record
    `NavigationRefused` variants. It moves every caller of `from_stack`
    (`crates/flui-widgets/tests/router.rs`, `packages/flui-material/tests/app_bar.rs`,
    `tests/fixtures/acceptance_app/app.rs`, `RouterHandle::stack`'s doc in
-   `crates/flui-widgets/src/router/handle.rs`) and the records that teach it: ADR-0262 §6 gets
-   `Superseded-by:` for its constructor, and the restoration bullet of ADR-0093.
+   `crates/flui-widgets/src/router/handle.rs`) and rewrites the records that
+   teach it.
 4. Typed results: `returns`, `ResultType`, the refusals before the edit, `maybe_pop_with` with
    `RefusedPop`, `PoppedByScope` and `Busy`, the delivering mark, `PopScope<T>`,
    `Route::on_pop_invoked`'s new shape, and the deletion of `RouteResultError`. It rewrites
