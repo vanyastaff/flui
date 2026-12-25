@@ -827,9 +827,13 @@ out. A node with no declared role (`SemanticsRole::None`) is not checked: it nam
 role whose table could reject anything. A set's position and size are not checked: the framework
 derives them from the collection a node sits in, whatever role the node itself declares.
 
-The owner queues what a publication left out, once per node and attribute within it, and reports
-nothing itself: a flush runs inside the pipeline's checkout and the widgets binding's lock, and a
-`tracing` subscriber is user code that may reach either. After each flush the pipeline moves the
+The owner queues what a publication left out, once per node and attribute within it, with what is
+wrong with the tree as a whole: several nodes that claim focus, or a defect of its assembly for
+which nothing is published (`TreeDefect`: a node reached twice, two rooted nodes under one
+identity). It reports nothing itself: a flush runs inside the pipeline's checkout and the widgets
+binding's lock, and a `tracing` subscriber is user code that may reach either. A read of such a tree
+runs inside the checkout too, so it answers `Malformed` and logs nothing; the publication that met
+the defect has queued it, once for as long as the defect lasts. After each flush the pipeline moves the
 queue onto itself, so disabling semantics or replacing the owner does not drop it. Every frame
 driver reports it once its locks are released (`PipelineCell::report_semantics_diagnostics`: the
 runtime's frame, a failed one included, once layout availability reflects it;
@@ -840,7 +844,7 @@ anything queued since. The runtime contains a reporting panic, so the frame's ou
 stays the one returned; the runtime also schedules another frame to retry the report.
 A finding still queued and the same finding from a
 newer change are two reports. `flui-testing`'s `HeadlessHost::pump` fails every frame in which an open window's publication
-left anything out (`a_bare_host_frame_fails_on_an_attribute_its_role_does_not_support`), from a record the pipeline keeps apart from the
+left anything out or first showed a defect of the tree (`a_bare_host_frame_fails_on_an_attribute_its_role_does_not_support`), from a record the pipeline keeps apart from the
 report queue (`PipelineOwner::take_unchecked_semantics_diagnostics`, with the `testing` feature),
 so a reporting subscriber cannot hide a finding and a widget's author error surfaces in its own
 tests.
@@ -859,6 +863,11 @@ and `a_range_is_supported_on_a_separator_only_when_focusable` in `src/applicabil
 `an_inapplicable_attribute_is_reported_once_per_change` and
 `a_queued_diagnostic_and_a_newer_change_are_two_reports` and
 `a_state_the_role_does_not_support_routes_no_action` in `owner.rs`;
+`a_defect_of_the_tree_is_queued_by_its_publication_and_never_logged_by_it_or_a_read` and
+`a_defect_that_lasts_is_queued_once_and_again_when_it_returns` and
+`an_installed_callback_queues_what_its_first_publication_finds` in `tests/tree_defects.rs`;
+`a_subscriber_reads_the_window_while_a_tree_defect_is_reported` in
+`crates/flui-rendering/tests/semantics_assembly.rs`;
 `a_diagnostic_is_reported_outside_the_pipeline_checkout` in
 `crates/flui-widgets/tests/semantics.rs`; `a_selectable_tile_is_an_option_whether_or_not_selected`
 and `a_filter_chip_announces_its_selection_as_pressed` in `packages/flui-material/tests/`;

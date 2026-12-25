@@ -2164,6 +2164,7 @@ dependencies = [
  "wesl",
  "wgpu",
  "wgsl_bindgen",
+ "x11rb 0.14.0",
 ]
 
 [[package]]

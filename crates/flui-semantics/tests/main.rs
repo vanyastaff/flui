@@ -43,6 +43,8 @@ mod reading_order;
 mod route_change;
 #[path = "text_runs.rs"]
 mod text_runs;
+#[path = "tree_defects.rs"]
+mod tree_defects;
 #[path = "wait.rs"]
 mod wait;
 
