@@ -120,6 +120,11 @@ impl PipelineOwner {
         let own_invalidation =
             laid_out || paint_changed || render_node.needs_composited_layer_update();
         let owes_paint = own_invalidation || render_node.needs_paint();
+        // Whoever takes the flags tells the blocks: a walk may end before it comes to the children, and
+        // the next one finds the flags spent.
+        if owes_paint {
+            composer.work.reach.blocks.unsettle(node_id);
+        }
 
         // Clear BEFORE paint so the post-paint check catches a paint
         // body that marks its own node dirty (paint-must-not-redirty).

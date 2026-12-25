@@ -16,6 +16,7 @@ use crate::{
 use super::{PipelineOwner, subtree_arena::ensure_stack};
 
 mod caught;
+mod child_blocks;
 mod child_order;
 mod composer;
 mod effect_layers;
@@ -30,6 +31,7 @@ mod retire;
 mod scratch;
 mod settled_tracks;
 
+use child_blocks::{BlockLook, ChildBlocks};
 pub(super) use child_order::ChildPaintOrder;
 use child_order::PaintedChildren;
 use composer::{FragmentComposer, PaintOutcome};
@@ -274,11 +276,7 @@ impl PipelineOwner {
                 // The reaches kept over it hold the old one: a row
                 // that holds it is walked again to learn where it
                 // reaches now (ADR-0490 §7).
-                let mut at = Some(id);
-                while let Some(node) = at {
-                    work.reach.forget(node);
-                    at = self.render_tree.parent(node);
-                }
+                work.reach.forget_over(&self.render_tree, id);
                 self.settle_reach(&mut staged, id, root_id, &mut repaint_next);
             }
             self.staged_scene = Some(staged);
@@ -512,11 +510,10 @@ impl PipelineOwner {
     /// one a clip would hide by the reach it kept is painted again before it is left out.
     fn unsettle_over_queued(&self, composer: &mut FragmentComposer<'_, '_, '_>) {
         for queued in self.scheduler.nodes_needing_paint() {
-            let mut at = Some(queued.id);
-            while let Some(node) = at {
-                composer.work.reach.forget(node);
-                at = self.render_tree.parent(node);
-            }
+            composer
+                .work
+                .reach
+                .forget_over(&self.render_tree, queued.id);
             let mut parent = self
                 .boundary_records
                 .get(&queued.id)
@@ -808,6 +805,13 @@ impl PipelineOwner {
         // Which slots this paint painted, to tell a child painted again.
         let mut painted_slots = PaintedSlots::default();
         let mut reach = FragmentReach::new(cull, own);
+        // Blocks of children the clips hide together; a parent of few has none.
+        let mut blocks =
+            composer
+                .work
+                .reach
+                .blocks
+                .take(node_id, children, render_node.layout_generation());
         // A parent of one child is itself the subtree a clip hides.
         let leaves_out = children > 1;
         for at in start..end {
@@ -871,7 +875,38 @@ impl PipelineOwner {
                 FragmentOp::Children(slots) => (slots, None),
                 FragmentOp::ChildAt { index, offset } => (index..index + 1, Some(offset)),
             };
-            for index in slots {
+            let mut next = slots.start;
+            while next < slots.end {
+                let index = next;
+                if let Some(blocks) = &mut blocks
+                    && offset_override.is_none()
+                    && let Some(block) = blocks.starting_at(index, &slots)
+                    && let Some(walked) = self.step_over(
+                        composer,
+                        render_node,
+                        blocks,
+                        block.clone(),
+                        origin,
+                        reach.cull(),
+                    )
+                {
+                    painted_slots.paint_run(
+                        &mut composer.work.painted_slots,
+                        children,
+                        &painted_children,
+                        block.clone(),
+                    );
+                    painted_children.paint_run(block.clone());
+                    reach.add_child(walked);
+                    next = block.end;
+                    continue;
+                }
+                next += 1;
+                #[cfg(any(test, feature = "testing"))]
+                self.probes.child_looked_at();
+                if let Some(blocks) = &mut blocks {
+                    blocks.come_to(index, origin);
+                }
                 // A second paint of a child in the content is not where
                 // its first one was, and neither is its subtree's.
                 let repeated = painted_slots.paint(
@@ -920,8 +955,17 @@ impl PipelineOwner {
                     composer.work.reach.forget(child_id);
                     self.paint_subtree(composer, child_id, site, inputs)
                 };
+                if let Some(blocks) = &mut blocks
+                    && offset_override.is_none()
+                    && composer.work.reach.holds(child_id, false)
+                {
+                    blocks.learn(index, painted);
+                }
                 reach.add_child(painted);
             }
+        }
+        if let Some(blocks) = blocks {
+            composer.work.reach.blocks.put_back(node_id, blocks);
         }
         painted_slots.release(&mut composer.work.painted_slots);
         composer.end_fragment(start);
@@ -933,6 +977,39 @@ impl PipelineOwner {
         }
 
         reach.finish(read_anchor)
+    }
+
+    /// Steps over the children of `parent` in the slots `block`, painted at `origin`, when the
+    /// clips open around them hide them all by the reaches kept of them, and answers what a look at
+    /// each would have learned of them together. The mark is the one each would have been taken
+    /// at: nothing is recorded between them.
+    fn step_over(
+        &self,
+        composer: &mut FragmentComposer<'_, '_, '_>,
+        parent: &crate::storage::RenderNode,
+        blocks: &mut ChildBlocks,
+        block: std::ops::Range<usize>,
+        origin: Offset,
+        cull: Cull,
+    ) -> Option<Walked> {
+        let BlockLook::Hidden { walked, ask } = blocks.look(block.start, origin, cull) else {
+            return None;
+        };
+        if ask {
+            let start = block.start;
+            let holds = |&child: &RenderId| {
+                self.render_tree
+                    .get(child)
+                    .is_some_and(|node| composer.work.reach.holds(child, node.owes_paint_work()))
+            };
+            if !parent.children().get(block)?.iter().all(holds) {
+                return None;
+            }
+            blocks.stands(start);
+        }
+        // Seals the parent's open run.
+        composer.mark();
+        Some(walked)
     }
 
     /// Paints the child `child_id` into the content the composer is building, or leaves it

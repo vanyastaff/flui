@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::Offset;
+use flui_foundation::{RenderId, SlotSet};
 use flui_layer::{BoundaryContent, Effect, EntryIndex, SceneNodeId};
 use flui_painting::{CommandValues, DisplayList};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -85,6 +85,11 @@ impl PaintScratch {
         keep_room(ops, kept);
         let peak = std::mem::take(&mut composer.run_peak);
         composer.run_room = composer.long_runs.after_pass(peak, KEPT_RUN_COMMANDS);
+    }
+
+    /// Lets go of what is kept between passes for each parent in `removed`, which left the tree.
+    pub(in crate::pipeline::owner) fn evict(&mut self, removed: &SlotSet<RenderId>) {
+        self.composer.reach.blocks.evict(removed);
     }
 
     /// Hands back the maps a staged patch held, for the next pass to stage

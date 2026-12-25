@@ -20,8 +20,10 @@ use flui_painting::DamageExtent;
 use flui_painting::paint::Clip;
 use smallvec::SmallVec;
 
+use super::child_blocks::BlockCache;
 use super::own_reach::OwnReach;
 use crate::context::FragmentScope;
+use crate::storage::RenderTree;
 use crate::traits::PaintClip;
 
 /// How far past its own rect a clip still shows ink, in the units of the content: one, the device
@@ -489,6 +491,8 @@ pub(super) struct ReachCache {
     learned: Vec<Option<Learned>>,
     /// The pass being made: see [`Self::kept`].
     pass: u32,
+    /// The unions of what is kept of neighbours, for the parents with many children.
+    pub(super) blocks: BlockCache,
 }
 
 impl ReachCache {
@@ -496,7 +500,7 @@ impl ReachCache {
     pub(super) fn begin_pass(&mut self) {
         self.pass = self.pass.checked_add(1).unwrap_or_else(|| {
             // The numbers start over, so nothing keeps one from before.
-            self.learned.clear();
+            self.clear();
             0
         });
     }
@@ -504,6 +508,7 @@ impl ReachCache {
     /// Forgets every reach: the recordings they were read from are no longer the scene's.
     pub(in crate::pipeline::owner) fn clear(&mut self) {
         self.learned.clear();
+        self.blocks.clear();
     }
 
     /// Forgets how far `child` reaches: something below it changed without a mark that
@@ -513,6 +518,17 @@ impl ReachCache {
             && learned.child == child
         {
             learned.rect = None;
+        }
+    }
+
+    /// Forgets how far `node` and everything above it reach: something of `node` changed, or may
+    /// in this pass, without a mark for paint that reaches them.
+    pub(super) fn forget_over(&mut self, tree: &RenderTree, node: RenderId) {
+        let mut at = Some(node);
+        while let Some(node) = at {
+            self.forget(node);
+            self.blocks.unsettle(node);
+            at = tree.parent(node);
         }
     }
 
@@ -565,6 +581,18 @@ impl ReachCache {
             .filter(|learned| learned.child == child)
     }
 
+    /// Whether what the last walk of `child` learned holds, as [`Self::kept`] reads it.
+    pub(super) fn holds(&self, child: RenderId, owes: bool) -> bool {
+        self.standing(child, owes)
+            .is_some_and(|learned| learned.rect.is_some())
+    }
+
+    /// What the last walk of `child` learned, while it holds.
+    fn standing(&self, child: RenderId, owes: bool) -> Option<&Learned> {
+        self.learned(child)
+            .filter(|learned| !owes || learned.pass == self.pass)
+    }
+
     /// What a walk of `child` at `origin` under `cull` would learn, while what the last walk
     /// learned holds: `child` owes no paint work (`owes` is false), or this pass walked it already.
     /// The flag of a composited-layer update stays set until the pass commits, whatever walk served
@@ -576,9 +604,7 @@ impl ReachCache {
         origin: Offset,
         cull: Cull,
     ) -> Option<Walked> {
-        let learned = self
-            .learned(child)
-            .filter(|learned| !owes || learned.pass == self.pass)?;
+        let learned = self.standing(child, owes)?;
         Some(Walked {
             measurable: !learned.paint_only,
             ..Walked::of(reach_at(learned.rect?, origin), cull)
