@@ -1298,6 +1298,12 @@ The limits of `flui-engine`, each stated where the code holds it:
   only its list out (ADR-0463): after an unwind the painter's state is not known, so the frame's
   painter is torn down, and isolating a layer from a panic changes the frame contract and needs
   its own ADR;
+- a recorded segment goes back to the painter's `SegmentPool` by hand, not through a guard.
+  `GpuReplay::flush_opacity_layer` (`replay/offscreen.rs`) and the segment and advanced-shape arms
+  of `GpuReplay::replay_item_in_group` (`replay/items.rs`) park it when their draw succeeds, and
+  drop it with its buffers when a draw, a limit or a panic ends them first, so the next frame
+  allocates in its place. A pooled texture has the guard (`PooledTexture`'s `Drop`). A restructure
+  inside accepted decisions;
 - a clip mask is reused by a later draw only where its contours are the same in the pixels of the mask (ADR-0499 §6): a clip that moved by a part of a pixel, or of which the damage takes another part, is cut and drawn again. Each takes a texture of its own, and no atlas packs them. The memory ledger counts it as pinned while the frame that draws it is open and as a cache after, and the device domain admits it as a prepared object held until the GPU has run the submission that drew it. The ledger's hard limit refuses only a frame's foreground attachments (`GpuResources::admit_foreground_target`); a mask, a layer texture or a filter's scratch past it is still made;
 - the masks of a frame share 2^26 units of work and hold at most 2^22 edges at once
   ([ADR-0499](adr/ADR-0499-a-clip-mask-is-tiles-cut-on-the-cpu-along-its-contours.md) §4): a frame

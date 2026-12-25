@@ -209,7 +209,7 @@ and outside the counts; an overlay that fails is dropped alone.
 | What a frame owes | the slot's `DamageTracker` | taken out as `OwedDamage`; dropped unpaid it comes back as a full repaint with its reason ([ADR-0460] §3) |
 | The last image of a window | the slot's `RetainedTarget` | one image; valid from a verdict without a fault until a frame writes it or goes past it |
 | A rebuild in progress | the executor's `DeviceRebuilds` | `Healthy`, `Rebuilding` or `GivenUp`; the owner reads the `DeviceHealth` it publishes |
-| Recordings, paths, images, glyphs, colour tables, 3D resources | the painter's `GpuResources` and `ReplayResources` | each a holder of the memory ledger |
+| Recordings, paths, images, glyphs, colour tables, 3D resources | `FramePainter`, its `GpuResources` and its `ReplayResources` | each a holder of the memory ledger |
 | Pipelines and what they are made of | `DeviceDomain`'s `PipelineTable` | each made once a device by whoever asks first ([ADR-0513]) |
 | Registered fragment programs | `GpuContext`'s `ProgramTable` | bounded; it survives a rebuild, and what the device built of it does not |
 
