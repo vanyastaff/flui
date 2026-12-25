@@ -91,26 +91,32 @@ mod tests {
     /// Two cases of one process that start a server at once each have their own.
     #[test]
     fn servers_started_at_once_are_two() {
-        let started: Vec<_> = std::thread::scope(|scope| {
-            // An array: every thread runs before one is waited for.
+        // An array's `map` runs over all before the next step: every thread is started before one
+        // is waited for, and every server ended before one is looked at, so that a server that did
+        // not start, or a thread that panicked, leaves none of the others behind.
+        let joined = std::thread::scope(|scope| {
             [(); 4]
                 .map(|()| scope.spawn(|| start(|_| {})))
-                .into_iter()
-                .map(|thread| thread.join().expect("a server starts"))
-                .collect()
+                .map(std::thread::ScopedJoinHandle::join)
+        });
+        let ended = joined.map(|started| {
+            started.map(|server| {
+                server.map(|(mut server, display)| {
+                    let _ = server.kill();
+                    let _ = server.wait();
+                    display
+                })
+            })
         });
         let mut displays = Vec::new();
-        for server in started {
-            let (mut server, display) = match server {
+        for display in ended {
+            match display.expect("the thread that starts a server does not panic") {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     eprintln!("skipped: no Xvfb");
                     return;
                 }
-                server => server.expect("Xvfb starts"),
-            };
-            let _ = server.kill();
-            let _ = server.wait();
-            displays.push(display);
+                display => displays.push(display.expect("Xvfb starts")),
+            }
         }
         displays.sort();
         displays.dedup();
